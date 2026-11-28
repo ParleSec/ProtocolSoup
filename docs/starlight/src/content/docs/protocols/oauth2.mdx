@@ -235,6 +235,11 @@ another resource is therefore refused.
   is not accepted as the caller's own credential. Looking Glass runs the flow
   as `machine-client` over HTTP Basic, so it reports a Client Credentials
   token as active and a token issued to `public-app` as not active.
+- Client authentication at `/oauth2/token`: the authorization server metadata
+  lists `client_secret_basic`, `client_secret_post`, `private_key_jwt` and
+  `none` under `token_endpoint_auth_methods_supported`. `none` is the public
+  client (RFC 7591 §2): `public-app` redeems an authorization code, a refresh
+  token or a device code with no authentication.
 - Failed client authentication: `invalid_client`. At `/oauth2/token`,
   `/oauth2/revoke` and `/oauth2/device/authorize` the status is `401` with
   `WWW-Authenticate: Basic realm="oauth2"` when the client used the

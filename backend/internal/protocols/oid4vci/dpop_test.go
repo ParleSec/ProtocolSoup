@@ -1032,12 +1032,14 @@ func TestAccessTokenCarriesTheClientThatRequestedIt(t *testing.T) {
 // sentence of RFC 7519 Section 4.1.3: "If the principal processing the claim
 // does not identify itself with a value in the "aud" claim when this claim is
 // present, then the JWT MUST be rejected." The token is signed by the
-// issuer's own authorization server key and unexpired, so only its aud can
-// refuse it, at each resource endpoint, with RFC 6750 Section 3.1's
-// invalid_token.
+// issuer's own authorization server key, names that authorization server as
+// its issuer and is unexpired, so only its aud can refuse it, at each
+// resource endpoint, with RFC 6750 Section 3.1's invalid_token.
 func TestResourceEndpointsRejectTokenForAnotherAudience(t *testing.T) {
 	env := newTestEnvironment(t)
+	const authorizationServer = "http://localhost:8080/oid4vci"
 	forAnotherResource, err := env.IDP.JWTService().CreateUnprofiledAccessToken(internalcrypto.AccessToken{
+		Issuer:   authorizationServer,
 		Subject:  "wallet:other",
 		Audience: "http://localhost:8080/oidc/userinfo",
 		Scope:    "vc:issue",
@@ -1046,16 +1048,81 @@ func TestResourceEndpointsRejectTokenForAnotherAudience(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	withoutAudience, err := env.IDP.JWTService().CreateRefreshToken("wallet:other", "wallet-client", "vc:issue", time.Minute)
+	now := time.Now()
+	withoutAudience, err := env.IDP.JWTService().SignClaimsRS256(map[string]interface{}{
+		"iss":   authorizationServer,
+		"sub":   "wallet:other",
+		"scope": "vc:issue",
+		"iat":   now.Unix(),
+		"exp":   now.Add(time.Minute).Unix(),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	rejectedAtResourceEndpoints(t, env, map[string]string{
+		"aud names another resource": forAnotherResource,
+		"no aud":                     withoutAudience,
+	}, "the access token's aud claim does not name this Credential Issuer")
+}
+
+// TestResourceEndpointsRejectTokenFromAnotherIssuer covers RFC 8725 Section
+// 3.8: "when the JWT contains a "sub" (subject) claim, the application MUST
+// validate that the subject value corresponds to a valid subject and/or
+// issuer-subject pair at the application. This may include confirming that
+// the issuer is trusted by the application. If the issuer, subject, or the
+// pair are invalid, the application MUST reject the JWT." Each token is
+// signed by the key this Credential Issuer verifies with, is unexpired and
+// names the Credential Issuer as its audience, so only its iss can refuse it.
+func TestResourceEndpointsRejectTokenFromAnotherIssuer(t *testing.T) {
+	env := newTestEnvironment(t)
+	const credentialIssuer = "http://localhost:8080/oid4vci"
+	fromTheOpenIDProvider, err := env.IDP.JWTService().CreateUnprofiledAccessToken(internalcrypto.AccessToken{
+		Subject:  "wallet:other",
+		Audience: credentialIssuer,
+		Scope:    "vc:issue",
+		Lifetime: time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromTheOAuthIssuer, err := env.IDP.JWTService().CreateAccessToken(internalcrypto.AccessToken{
+		Issuer:   "http://localhost:8080/oauth2",
+		Subject:  "wallet-client",
+		Audience: credentialIssuer,
+		ClientID: "wallet-client",
+		Scope:    "vc:issue",
+		Lifetime: time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	withoutIssuer, err := env.IDP.JWTService().SignClaimsRS256(map[string]interface{}{
+		"sub":   "wallet:other",
+		"aud":   credentialIssuer,
+		"scope": "vc:issue",
+		"iat":   now.Unix(),
+		"exp":   now.Add(time.Minute).Unix(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rejectedAtResourceEndpoints(t, env, map[string]string{
+		"iss is the OpenID Provider":  fromTheOpenIDProvider,
+		"iss is the OAuth 2.0 issuer": fromTheOAuthIssuer,
+		"no iss":                      withoutIssuer,
+	}, "the access token's iss claim does not name this Credential Issuer's authorization server")
+}
+
+// rejectedAtResourceEndpoints presents each token to every resource endpoint
+// as a Bearer token and expects RFC 6750 Section 3.1's invalid_token with
+// the given description.
+func rejectedAtResourceEndpoints(t *testing.T, env *oid4vciTestEnvironment, tokens map[string]string, description string) {
+	t.Helper()
 	for _, endpoint := range []string{"/oid4vci/credential", "/oid4vci/deferred_credential", "/oid4vci/notification"} {
-		for name, token := range map[string]string{
-			"aud names another resource": forAnotherResource,
-			"no aud":                     withoutAudience,
-		} {
+		for name, token := range tokens {
 			t.Run(endpoint+" "+name, func(t *testing.T) {
 				resp := postJSONWithHeaders(t, env.Server.URL+endpoint, map[string]interface{}{},
 					map[string]string{"Authorization": "Bearer " + token})
@@ -1067,10 +1134,54 @@ func TestResourceEndpointsRejectTokenForAnotherAudience(t *testing.T) {
 				if payload["error"] != "invalid_token" {
 					t.Fatalf("error = %v, want invalid_token", payload["error"])
 				}
-				if payload["error_description"] != "the access token's aud claim does not name this Credential Issuer" {
+				if payload["error_description"] != description {
 					t.Fatalf("error_description = %v", payload["error_description"])
 				}
 			})
 		}
+	}
+}
+
+// TestAccessTokenNamesItsAuthorizationServer covers RFC 7519 Section 4.1.1:
+// "The "iss" (issuer) claim identifies the principal that issued the JWT."
+// The principal is the authorization server whose RFC 8414 metadata names
+// the token endpoint that issued the token, so the token's iss is that
+// metadata's issuer, which is also the one entry of the Credential Issuer's
+// authorization_servers.
+func TestAccessTokenNamesItsAuthorizationServer(t *testing.T) {
+	env := newTestEnvironment(t)
+	metadataResp, err := http.Get(env.Server.URL + "/oid4vci/.well-known/oauth-authorization-server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertStatus(t, metadataResp, http.StatusOK)
+	metadata := decodeJSONMap(t, metadataResp)
+	issuer := asString(t, metadata["issuer"])
+	if metadata["token_endpoint"] != issuer+"/token" {
+		t.Fatalf("token_endpoint = %v, want it under issuer %q", metadata["token_endpoint"], issuer)
+	}
+
+	offerResp := postJSON(t, env.Server.URL+"/oid4vci/offers/pre-authorized", map[string]interface{}{
+		"credential_configuration_ids": []string{"UniversityDegreeCredential"},
+	})
+	assertStatus(t, offerResp, http.StatusCreated)
+	offer := decodeJSONMap(t, offerResp)
+	tokenResp, err := http.PostForm(env.Server.URL+"/oid4vci/token", url.Values{
+		"grant_type":          {"urn:ietf:params:oauth:grant-type:pre-authorized_code"},
+		"pre-authorized_code": {asString(t, offer["pre_authorized_code"])},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertStatus(t, tokenResp, http.StatusOK)
+	decoded, err := internalcrypto.DecodeTokenWithoutValidation(asString(t, decodeJSONMap(t, tokenResp)["access_token"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Payload["iss"] != issuer {
+		t.Fatalf("iss = %v, want the authorization server's issuer identifier %q", decoded.Payload["iss"], issuer)
+	}
+	if decoded.Payload["aud"] != issuer {
+		t.Fatalf("aud = %v, want the Credential Issuer Identifier %q", decoded.Payload["aud"], issuer)
 	}
 }

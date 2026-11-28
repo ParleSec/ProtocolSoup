@@ -93,7 +93,7 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 					To:          "Agent",
 					Type:        "response",
 					Parameters: map[string]string{
-						"access_token": "Signed JWT, one hour lifetime",
+						"access_token": "JWT access token (RFC 9068): typ at+jwt, iss this authorization server, aud the origin, sub and client_id the agent, one hour lifetime",
 						"scope":        scopePreClaim,
 						"token_type":   "Bearer",
 					},

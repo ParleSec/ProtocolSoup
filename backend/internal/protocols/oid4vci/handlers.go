@@ -665,11 +665,11 @@ func (p *Plugin) handleToken(w http.ResponseWriter, r *http.Request) {
 	sessionID := p.getSessionFromRequest(r)
 
 	if !requestHasMediaType(r, "application/x-www-form-urlencoded") {
-		writeOID4VCIError(w, http.StatusBadRequest, "invalid_request", "Content-Type must be application/x-www-form-urlencoded")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_request", "Content-Type must be application/x-www-form-urlencoded")
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		writeOID4VCIError(w, http.StatusBadRequest, "invalid_request", "invalid token request")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_request", "invalid token request")
 		return
 	}
 	requiresHAIPSecurity := p.tokenRequestRequiresHAIPSecurity(r)
@@ -688,13 +688,12 @@ func (p *Plugin) handleToken(w http.ResponseWriter, r *http.Request) {
 			map[string]interface{}{"reason": err.Error()},
 			p.vcAnnotation("client_attestation")...,
 		)
-		w.Header().Set("WWW-Authenticate", "Bearer")
+		setClientAuthenticationChallenge(w, r)
 		writeOID4VCIError(w, http.StatusUnauthorized, "invalid_client", err.Error())
 		return
 	}
 	if requiresHAIPSecurity && !attestationUsed {
-		w.Header().Set("WWW-Authenticate", "Bearer")
-		writeOID4VCIError(w, http.StatusUnauthorized, "invalid_client", "OAuth client attestation is required for HAIP issuance")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusUnauthorized, "invalid_client", "OAuth client attestation is required for HAIP issuance")
 		return
 	}
 
@@ -751,17 +750,16 @@ func (p *Plugin) handleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if requiresHAIPSecurity && !dpopResult.Present {
-		writeOID4VCIError(w, http.StatusBadRequest, dpop.ErrorInvalidDPoPProof, "a DPoP proof is required for HAIP issuance")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, dpop.ErrorInvalidDPoPProof, "a DPoP proof is required for HAIP issuance")
 		return
 	}
 	if p.tokenRequestRequiresDPoP(r) && !dpopResult.Present {
-		writeOID4VCIError(w, http.StatusBadRequest, dpop.ErrorInvalidDPoPProof, "a DPoP proof is required to redeem this refresh token")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, dpop.ErrorInvalidDPoPProof, "a DPoP proof is required to redeem this refresh token")
 		return
 	}
 	if attestationUsed {
 		if commitErr := p.commitClientAttestationPoP(attestation); commitErr != nil {
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			writeOID4VCIError(w, http.StatusUnauthorized, "invalid_client", commitErr.Error())
+			p.refuseTokenRequest(w, r, sessionID, http.StatusUnauthorized, "invalid_client", commitErr.Error())
 			return
 		}
 	}
@@ -785,7 +783,7 @@ func (p *Plugin) handleToken(w http.ResponseWriter, r *http.Request) {
 	case "refresh_token":
 		p.handleRefreshTokenGrant(w, r, sessionID, attestation, attestationUsed, dpopResult.JKT)
 	default:
-		writeOID4VCIError(w, http.StatusBadRequest, "unsupported_grant_type", "grant_type is not supported")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "unsupported_grant_type", "grant_type is not supported")
 	}
 }
 
@@ -793,6 +791,86 @@ func (p *Plugin) handleToken(w http.ResponseWriter, r *http.Request) {
 // bound to the grant without consuming it. HAIP 1.0 requires OAuth client
 // authentication and DPoP sender-constrained access tokens for HAIP issuance;
 // the issuer's non-HAIP educational profiles retain their own OAuth policy.
+// refuseTokenRequest answers a token request this authorization server will
+// not honour and records the refusal in Looking Glass, so an exchange that
+// failed is as visible as one that succeeded. The error codes are those of
+// RFC 6749 Section 5.2, and RFC 9449 Section 5 adds invalid_dpop_proof: "If
+// the DPoP proof is invalid, the authorization server issues an error
+// response per Section 5.2 of [RFC6749] with invalid_dpop_proof as the
+// value of the error parameter."
+func (p *Plugin) refuseTokenRequest(w http.ResponseWriter, r *http.Request, sessionID string, status int, code, description string) {
+	annotation := lookingglass.Annotation{
+		Type:      lookingglass.AnnotationTypeSecurityHint,
+		Title:     "Token Error Response: " + code,
+		Severity:  "warning",
+		Reference: "RFC 6749 Section 5.2",
+	}
+	switch code {
+	case "invalid_request":
+		annotation.Description = `"The request is missing a required parameter, includes an unsupported parameter value (other than grant type), repeats a parameter, includes multiple credentials, utilizes more than one mechanism for authenticating the client, or is otherwise malformed."`
+	case "invalid_client":
+		annotation.Description = `"Client authentication failed (e.g., unknown client, no client authentication included, or unsupported authentication method)."`
+	case "invalid_grant":
+		annotation.Description = `"The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client."`
+	case "unsupported_grant_type":
+		annotation.Description = `"The authorization grant type is not supported by the authorization server."`
+	case dpop.ErrorInvalidDPoPProof:
+		annotation.Description = `"If the DPoP proof is invalid, the authorization server issues an error response per Section 5.2 of [RFC6749] with invalid_dpop_proof as the value of the error parameter."`
+		annotation.Reference = "RFC 9449 Section 5"
+	}
+
+	data := map[string]interface{}{
+		"endpoint":          r.URL.Path,
+		"grant_type":        r.PostFormValue("grant_type"),
+		"status":            status,
+		"error":             code,
+		"error_description": description,
+	}
+	if clientID := strings.TrimSpace(r.PostFormValue("client_id")); clientID != "" {
+		data["client_id"] = clientID
+	}
+	p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Token Request Refused", data, annotation)
+
+	if status == http.StatusUnauthorized && code == "invalid_client" {
+		setClientAuthenticationChallenge(w, r)
+	}
+	writeOID4VCIError(w, status, code, description)
+}
+
+// setClientAuthenticationChallenge adds the challenges a 401 for failed
+// client authentication carries. RFC 6749 Section 5.2: "The authorization
+// server MAY return an HTTP 401 (Unauthorized) status code to indicate which
+// HTTP authentication schemes are supported. If the client attempted to
+// authenticate via the "Authorization" request header field, the
+// authorization server MUST respond with an HTTP 401 (Unauthorized) status
+// code and include the "WWW-Authenticate" response header field matching the
+// authentication scheme used by the client."
+//
+// HTTP Basic is the HTTP authentication scheme this token endpoint supports
+// (client_secret_basic in its metadata), so its challenge is always sent. A
+// client that used another scheme gets that scheme back as well, when it is
+// an RFC 9110 Section 5.6.2 token, so no unvalidated input reaches the
+// header. Bearer carries a realm because RFC 6750 Section 3 says of it: "This
+// scheme MUST be followed by one or more auth-param values."
+func setClientAuthenticationChallenge(w http.ResponseWriter, r *http.Request) {
+	w.Header().Add("WWW-Authenticate", `Basic realm="oid4vci"`)
+	scheme, _, _ := strings.Cut(strings.TrimSpace(r.Header.Get("Authorization")), " ")
+	if scheme == "" || strings.EqualFold(scheme, "Basic") {
+		return
+	}
+	for _, c := range []byte(scheme) {
+		isAlphanumeric := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		if !isAlphanumeric && strings.IndexByte("!#$%&'*+-.^_`|~", c) < 0 {
+			return
+		}
+	}
+	if strings.EqualFold(scheme, "Bearer") {
+		w.Header().Add("WWW-Authenticate", `Bearer realm="oid4vci"`)
+		return
+	}
+	w.Header().Add("WWW-Authenticate", scheme)
+}
+
 func (p *Plugin) tokenRequestRequiresHAIPSecurity(r *http.Request) bool {
 	if r == nil {
 		return false
@@ -920,7 +998,7 @@ func (p *Plugin) handlePreAuthorizedTokenGrant(w http.ResponseWriter, r *http.Re
 	preAuthorizedCode := strings.TrimSpace(r.FormValue("pre-authorized_code"))
 	txCode := strings.TrimSpace(r.FormValue("tx_code"))
 	if preAuthorizedCode == "" {
-		writeOID4VCIError(w, http.StatusBadRequest, "invalid_request", "pre-authorized_code is required")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_request", "pre-authorized_code is required")
 		return
 	}
 
@@ -933,30 +1011,30 @@ func (p *Plugin) handlePreAuthorizedTokenGrant(w http.ResponseWriter, r *http.Re
 	exchanged := record != nil && record.Exchanged
 	p.mu.RUnlock()
 	if !ok || record == nil {
-		writeOID4VCIError(w, http.StatusBadRequest, "invalid_grant", "unknown pre-authorized code")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_grant", "unknown pre-authorized code")
 		return
 	}
 	if exchanged {
-		writeOID4VCIError(w, http.StatusBadRequest, "invalid_grant", "pre-authorized code has already been exchanged")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_grant", "pre-authorized code has already been exchanged")
 		return
 	}
 	if time.Now().UTC().After(record.ExpiresAt) {
-		writeOID4VCIError(w, http.StatusBadRequest, "invalid_grant", "pre-authorized code expired")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_grant", "pre-authorized code expired")
 		return
 	}
 	if record.TxCodeRequired && txCode == "" {
-		writeOID4VCIError(w, http.StatusBadRequest, "invalid_request", "tx_code is required")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_request", "tx_code is required")
 		return
 	}
 	if !record.TxCodeRequired && txCode != "" {
-		writeOID4VCIError(w, http.StatusBadRequest, "invalid_request", "tx_code was not expected")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_request", "tx_code was not expected")
 		return
 	}
 	// tx_code is a secret the user transcribes from another channel, so it is
 	// compared in constant time. Its length is not secret: the offer's tx_code
 	// object publishes it (OID4VCI 1.0 Section 4.1.1).
 	if record.TxCodeRequired && subtle.ConstantTimeCompare([]byte(txCode), []byte(record.TxCodeValue)) != 1 {
-		writeOID4VCIError(w, http.StatusBadRequest, "invalid_grant", "invalid tx_code")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_grant", "invalid tx_code")
 		return
 	}
 
@@ -971,12 +1049,12 @@ func (p *Plugin) handlePreAuthorizedTokenGrant(w http.ResponseWriter, r *http.Re
 	}
 	requestedCredentialIDs, authorizationDetailsUsed, err := p.parseAuthorizationDetails(r.FormValue("authorization_details"))
 	if err != nil {
-		writeOID4VCIError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 	if authorizationDetailsUsed {
 		if err := validateCredentialConfigurationSubset(requestedCredentialIDs, allowedCredentialIDs); err != nil {
-			writeOID4VCIError(w, http.StatusBadRequest, "invalid_request", err.Error())
+			p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_request", err.Error())
 			return
 		}
 		allowedCredentialIDs = make(map[string]struct{}, len(requestedCredentialIDs))
@@ -991,7 +1069,7 @@ func (p *Plugin) handlePreAuthorizedTokenGrant(w http.ResponseWriter, r *http.Re
 	currentRecord := p.offers[currentOfferID]
 	if !stillAvailable || currentRecord == nil || currentRecord != record || currentRecord.Exchanged {
 		p.mu.Unlock()
-		writeOID4VCIError(w, http.StatusBadRequest, "invalid_grant", "pre-authorized code has already been exchanged")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_grant", "pre-authorized code has already been exchanged")
 		return
 	}
 	currentRecord.Exchanged = true
@@ -1028,7 +1106,7 @@ func (p *Plugin) handlePreAuthorizedTokenGrant(w http.ResponseWriter, r *http.Re
 
 	wallet, ok := p.getWalletByID(record.WalletID)
 	if !ok {
-		writeOID4VCIError(w, http.StatusBadRequest, "invalid_grant", "wallet context for offer is unavailable")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_grant", "wallet context for offer is unavailable")
 		return
 	}
 
@@ -1105,7 +1183,7 @@ func (p *Plugin) handleAuthorizationCodeTokenGrant(w http.ResponseWriter, r *htt
 		if clientID == "" {
 			clientID = attestation.ClientID
 		} else if clientID != attestation.ClientID {
-			writeOID4VCIError(w, http.StatusBadRequest, "invalid_client", "client_id does not match the authenticated client attestation subject")
+			p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_client", "client_id does not match the authenticated client attestation subject")
 			return
 		}
 		// Attestation alone authenticates the Client Instance. FAPI2
@@ -1119,24 +1197,22 @@ func (p *Plugin) handleAuthorizationCodeTokenGrant(w http.ResponseWriter, r *htt
 	}
 
 	if code == "" || clientID == "" || redirectURI == "" {
-		writeOID4VCIError(w, http.StatusBadRequest, "invalid_request", "code, client_id, and redirect_uri are required")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_request", "code, client_id, and redirect_uri are required")
 		return
 	}
 	tokenRequestedCredentialIDs, tokenAuthorizationDetailsUsed, err := p.parseAuthorizationDetails(r.FormValue("authorization_details"))
 	if err != nil {
-		writeOID4VCIError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 
 	client, exists := p.mockIDP.GetClient(clientID)
 	if !exists {
-		w.Header().Set("WWW-Authenticate", "Bearer")
-		writeOID4VCIError(w, http.StatusUnauthorized, "invalid_client", "unknown client")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusUnauthorized, "invalid_client", "unknown client")
 		return
 	}
 	if client.TokenEndpointAuthMethod == "attest_jwt_client_auth" && !attestationUsed {
-		w.Header().Set("WWW-Authenticate", "Bearer")
-		writeOID4VCIError(w, http.StatusUnauthorized, "invalid_client", "OAuth client attestation is required for this client")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusUnauthorized, "invalid_client", "OAuth client attestation is required for this client")
 		return
 	}
 	if !attestationUsed && !client.Public {
@@ -1144,19 +1220,18 @@ func (p *Plugin) handleAuthorizationCodeTokenGrant(w http.ResponseWriter, r *htt
 		// Client Attestation + PoP already authenticates the Client Instance,
 		// replacing (not stacking with) client_secret authentication.
 		if _, err := p.mockIDP.ValidateClient(clientID, clientSecret); err != nil {
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			writeOID4VCIError(w, http.StatusUnauthorized, "invalid_client", "client authentication failed")
+			p.refuseTokenRequest(w, r, sessionID, http.StatusUnauthorized, "invalid_client", "client authentication failed")
 			return
 		}
 	}
 
 	authCode, err := p.mockIDP.ValidateAuthorizationCode(code, clientID, redirectURI, codeVerifier)
 	if err != nil {
-		writeOID4VCIError(w, http.StatusBadRequest, "invalid_grant", err.Error())
+		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_grant", err.Error())
 		return
 	}
 	if authCode.DPoPJKT != "" && dpopJKT != authCode.DPoPJKT {
-		writeOID4VCIError(w, http.StatusBadRequest, "invalid_grant", "authorization code is bound to a different DPoP key")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_grant", "authorization code is bound to a different DPoP key")
 		return
 	}
 
@@ -1167,20 +1242,20 @@ func (p *Plugin) handleAuthorizationCodeTokenGrant(w http.ResponseWriter, r *htt
 	// such as one from a plain OpenID Connect login, authorizes no issuance.
 	authorizedCredentialConfigurationIDs := authCode.CredentialConfigurationIDs
 	if len(authorizedCredentialConfigurationIDs) == 0 {
-		writeOID4VCIError(w, http.StatusBadRequest, "invalid_grant", "authorization code was not issued for any credential_configuration_id")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_grant", "authorization code was not issued for any credential_configuration_id")
 		return
 	}
 	authorizedCredentialConfigurations := make(map[string]struct{}, len(authorizedCredentialConfigurationIDs))
 	for _, credentialConfigurationID := range authorizedCredentialConfigurationIDs {
 		if _, supported := p.credentialConfigurations[credentialConfigurationID]; !supported {
-			writeOID4VCIError(w, http.StatusBadRequest, "invalid_grant", "authorization code contains an unsupported credential_configuration_id")
+			p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_grant", "authorization code contains an unsupported credential_configuration_id")
 			return
 		}
 		authorizedCredentialConfigurations[credentialConfigurationID] = struct{}{}
 	}
 	if tokenAuthorizationDetailsUsed {
 		if err := validateCredentialConfigurationSubset(tokenRequestedCredentialIDs, authorizedCredentialConfigurations); err != nil {
-			writeOID4VCIError(w, http.StatusBadRequest, "invalid_request", err.Error())
+			p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_request", err.Error())
 			return
 		}
 		authorizedCredentialConfigurationIDs = tokenRequestedCredentialIDs
@@ -1329,7 +1404,7 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 		if clientID == "" {
 			clientID = attestation.ClientID
 		} else if clientID != attestation.ClientID {
-			writeOID4VCIError(w, http.StatusBadRequest, "invalid_client", "client_id does not match the authenticated client attestation subject")
+			p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_client", "client_id does not match the authenticated client attestation subject")
 			return
 		}
 		p.ensureAttestedWalletClient(clientID, "")
@@ -1338,42 +1413,39 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 	}
 
 	if refreshToken == "" || clientID == "" {
-		writeOID4VCIError(w, http.StatusBadRequest, "invalid_request", "refresh_token and client_id are required")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_request", "refresh_token and client_id are required")
 		return
 	}
 
 	client, exists := p.mockIDP.GetClient(clientID)
 	if !exists {
-		w.Header().Set("WWW-Authenticate", "Bearer")
-		writeOID4VCIError(w, http.StatusUnauthorized, "invalid_client", "unknown client")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusUnauthorized, "invalid_client", "unknown client")
 		return
 	}
 	// RFC 6749 ?6 / FAPI2 SP: confidential and attestation-authenticated
 	// clients MUST authenticate on refresh; omitting auth is rejected.
 	if client.TokenEndpointAuthMethod == "attest_jwt_client_auth" && !attestationUsed {
-		w.Header().Set("WWW-Authenticate", "Bearer")
-		writeOID4VCIError(w, http.StatusUnauthorized, "invalid_client", "OAuth client attestation is required for this client")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusUnauthorized, "invalid_client", "OAuth client attestation is required for this client")
 		return
 	}
 	if !attestationUsed && !client.Public {
 		if _, err := p.mockIDP.ValidateClient(clientID, clientSecret); err != nil {
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			writeOID4VCIError(w, http.StatusUnauthorized, "invalid_client", "client authentication failed")
+			p.refuseTokenRequest(w, r, sessionID, http.StatusUnauthorized, "invalid_client", "client authentication failed")
 			return
 		}
 	}
 
 	rt, ok := p.mockIDP.GetRefreshToken(refreshToken)
 	if !ok {
-		writeOID4VCIError(w, http.StatusBadRequest, "invalid_grant", "invalid refresh token")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_grant", "invalid refresh token")
 		return
 	}
 	if rt.ClientID != clientID {
-		writeOID4VCIError(w, http.StatusBadRequest, "invalid_grant", "client ID mismatch")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_grant", "client ID mismatch")
 		return
 	}
 	if rt.ExpiresAt.Before(time.Now()) {
-		writeOID4VCIError(w, http.StatusBadRequest, "invalid_grant", "refresh token expired")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_grant", "refresh token expired")
 		return
 	}
 
@@ -1381,17 +1453,16 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 		// draft-ietf-oauth-attestation-based-client-auth ?10.3: refresh MUST
 		// use attestation with the same Client Instance Key as issuance.
 		if !attestationUsed {
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			writeOID4VCIError(w, http.StatusUnauthorized, "invalid_client", "OAuth client attestation is required to redeem this refresh token")
+			p.refuseTokenRequest(w, r, sessionID, http.StatusUnauthorized, "invalid_client", "OAuth client attestation is required to redeem this refresh token")
 			return
 		}
 		if attestation.InstanceJKT != rt.ClientInstanceJKT {
-			writeOID4VCIError(w, http.StatusBadRequest, "invalid_grant", "refresh token is bound to a different client instance key")
+			p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_grant", "refresh token is bound to a different client instance key")
 			return
 		}
 	}
 	if rt.JKT != "" && dpopJKT != rt.JKT {
-		writeOID4VCIError(w, http.StatusBadRequest, "invalid_grant", "refresh token is bound to a different DPoP key")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_grant", "refresh token is bound to a different DPoP key")
 		return
 	}
 
@@ -1399,7 +1470,7 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 	priorGrant := p.refreshGrants[refreshToken]
 	p.mu.RUnlock()
 	if priorGrant == nil {
-		writeOID4VCIError(w, http.StatusBadRequest, "invalid_grant", "refresh token grant context is unavailable")
+		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_grant", "refresh token grant context is unavailable")
 		return
 	}
 	if scope == "" {

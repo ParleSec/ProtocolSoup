@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
+	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/golang-jwt/jwt/v5"
 )
 
@@ -306,26 +306,36 @@ func (p *Plugin) validateIdentityAssertion(assertion string) (jwt.MapClaims, err
 	return claims, nil
 }
 
-// mintAccessToken signs the bearer token an agent presents to protected
-// resources.
+// mintAccessToken signs the access token an agent presents to the protected
+// resource at the origin, whose RFC 9728 metadata names this authorization
+// server. The token follows the JWT Profile for OAuth 2.0 Access Tokens (RFC
+// 9068). Section 2.1: "JWT access tokens MUST include this media type in the
+// "typ" header parameter to explicitly declare that the JWT represents an
+// access token complying with this profile." The type also tells the token
+// from the identity assertion this issuer signs with the same key (RFC 8725
+// Section 3.12: "If more than one kind of JWT can be issued by the same
+// issuer, the validation rules for those JWTs MUST be written such that they
+// are mutually exclusive, rejecting JWTs of the wrong kind.").
+//
+// The agent is the OAuth client, and registration issued it agent_id, so
+// that is the client_id RFC 9068 Section 2.2 makes REQUIRED. No resource
+// owner's resources are involved in either grant, and for that case Section
+// 2.2 says: "the value of "sub" SHOULD correspond to an identifier the
+// authorization server uses to indicate the client application."
 func (p *Plugin) mintAccessToken(agentID, scope string, claimed bool) (string, error) {
-	now := time.Now()
-
-	claims := jwt.MapClaims{
-		"iss":      p.issuer(),
-		"sub":      agentID,
-		"aud":      p.origin(),
-		"exp":      now.Add(accessTokenTTL).Unix(),
-		"iat":      now.Unix(),
-		"nbf":      now.Unix(),
-		"jti":      randomToken(),
-		"scope":    scope,
-		"claimed":  claimed,
-		"agent_id": agentID,
+	if p.keySet == nil {
+		return "", errors.New("no signing key is available")
 	}
-
-	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
-	token.Header["kid"] = p.keySet.RSAKeyID()
-
-	return token.SignedString(p.keySet.RSAPrivateKey())
+	return crypto.NewJWTService(p.keySet, p.issuer()).CreateAccessToken(crypto.AccessToken{
+		Issuer:   p.issuer(),
+		Subject:  agentID,
+		Audience: p.origin(),
+		ClientID: agentID,
+		Scope:    scope,
+		Lifetime: accessTokenTTL,
+		Claims: map[string]interface{}{
+			"claimed":  claimed,
+			"agent_id": agentID,
+		},
+	})
 }

@@ -3,12 +3,26 @@ package agentauth
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 )
 
 // handleAuthorizationServerMetadata serves RFC 8414 Authorization Server
 // Metadata for the agentic registration server, extended with the auth.md
 // agent_auth block that tells an agent where to register.
+//
+// RFC 8414 Section 3 places the document "at a path formed by inserting a
+// well-known URI string into the authorization server's issuer identifier
+// between the host component and the path component, if any", which for
+// this issuer is /.well-known/oauth-authorization-server/agentauth. It is
+// also served under the issuer's own path. Any other suffix names a
+// different issuer, whose metadata this is not.
 func (p *Plugin) handleAuthorizationServerMetadata(w http.ResponseWriter, r *http.Request) {
+	switch strings.TrimRight(r.URL.Path, "/") {
+	case "/.well-known/oauth-authorization-server/agentauth", "/agentauth/.well-known/oauth-authorization-server":
+	default:
+		http.NotFound(w, r)
+		return
+	}
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	writeJSONCacheable(w, http.StatusOK, p.AuthorizationServerMetadata())
 }
@@ -22,9 +36,15 @@ func (p *Plugin) AuthorizationServerMetadata() map[string]interface{} {
 	return map[string]interface{}{
 		"issuer":         issuer,
 		"token_endpoint": issuer + "/token",
-		// RFC 7009 Section 2 revocation for identity assertions.
-		"revocation_endpoint": issuer + "/revoke",
-		"jwks_uri":            p.origin() + "/api/.well-known/jwks.json",
+		// RFC 7009 Section 2 revocation for identity assertions. The endpoint
+		// authenticates no client: the claim_token it is handed is the only
+		// credential an agent holds. RFC 8414 Section 2 says of
+		// revocation_endpoint_auth_methods_supported: "If omitted, the
+		// default is "client_secret_basic"", which this endpoint does not
+		// implement, so the method it does use is stated.
+		"revocation_endpoint":                        issuer + "/revoke",
+		"revocation_endpoint_auth_methods_supported": []string{"none"},
+		"jwks_uri": p.origin() + "/api/.well-known/jwks.json",
 
 		"grant_types_supported": []string{grantTypeJWTBearer, grantTypeClaim},
 		// RFC 8414 Section 2 marks response_types_supported REQUIRED. This
@@ -34,10 +54,14 @@ func (p *Plugin) AuthorizationServerMetadata() map[string]interface{} {
 		"response_types_supported": []string{},
 		"scopes_supported":         []string{"agent:read", "agent:write"},
 		// The assertion is signed by the server that consumes it, so there is
-		// no separate client authentication step at the token endpoint.
-		"token_endpoint_auth_methods_supported":            []string{"none"},
-		"token_endpoint_auth_signing_alg_values_supported": []string{"RS256"},
-		"service_documentation":                            p.origin() + "/auth.md",
+		// no separate client authentication step at the token endpoint, and
+		// token_endpoint_auth_signing_alg_values_supported is left out: RFC
+		// 8414 Section 2 defines it for "the JWT [JWT] used to authenticate
+		// the client at the token endpoint for the "private_key_jwt" and
+		// "client_secret_jwt" authentication methods", and neither is
+		// supported here.
+		"token_endpoint_auth_methods_supported": []string{"none"},
+		"service_documentation":                 p.origin() + "/auth.md",
 
 		"agent_auth": p.AgentAuthMetadata(),
 	}

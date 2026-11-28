@@ -97,6 +97,13 @@ In addition to `pre-authorized_code`, the token endpoint accepts
    Section 12.3), and `token_endpoint_auth_methods_supported`. Scope-only authorization does not
    invent `authorization_details` in the Token Response; RAR requests still
    receive `credential_identifiers` for the requested configurations.
+   The access tokens this authorization server signs name it: `iss` is the
+   `issuer` of this metadata (`https://host/oid4vci`), not the OpenID
+   Provider at the origin, and `aud` is the Credential Issuer Identifier. The
+   credential, nonce, deferred credential and notification endpoints answer
+   `401` `invalid_token` to a token with any other `iss` (RFC 8725 Section
+   3.8) or an `aud` that does not name the Credential Issuer (RFC 7519
+   Section 4.1.3).
 3. HAIP wallets push the request to the advertised RFC 9126
    `pushed_authorization_request_endpoint` with client attestation and PKCE
    S256. A PAR body must not include `request_uri` (RFC 9126 §2.1); the

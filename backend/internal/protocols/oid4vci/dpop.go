@@ -158,7 +158,11 @@ func (e *resourceAuthError) respond(w http.ResponseWriter) {
 }
 
 // accessTokenFor describes an access token this issuer's authorization
-// server signs. RFC 7519 Section 4.1.3: "Each principal intended to process
+// server signs. RFC 7519 Section 4.1.1: "The "iss" (issuer) claim identifies
+// the principal that issued the JWT." That principal is the authorization
+// server whose RFC 8414 metadata names this token endpoint, so "iss" is the
+// issuer identifier that metadata publishes, not the OpenID Provider's at the
+// origin. RFC 7519 Section 4.1.3: "Each principal intended to process
 // the JWT MUST identify itself with a value in the audience claim." The
 // principal that processes it is the Credential Issuer, so "aud" is the
 // Credential Issuer Identifier. clientID is the client that requested the
@@ -167,6 +171,7 @@ func (e *resourceAuthError) respond(w http.ResponseWriter) {
 // Section 2.2 makes client_id REQUIRED.
 func (p *Plugin) accessTokenFor(subject, clientID, scope string, claims map[string]interface{}) crypto.AccessToken {
 	return crypto.AccessToken{
+		Issuer:   p.issuerID(),
 		Subject:  subject,
 		Audience: p.issuerID(),
 		ClientID: clientID,
@@ -177,7 +182,21 @@ func (p *Plugin) accessTokenFor(subject, clientID, scope string, claims map[stri
 }
 
 // validateAccessTokenJWT checks the JWT a resource endpoint was handed before
-// its grant is looked up: the signature and time claims, then the audience.
+// its grant is looked up: the signature and time claims, then the issuer and
+// the audience.
+//
+// The issuer is checked because the key that signs this authorization
+// server's access tokens signs other issuers' JWTs too. RFC 8725 Section 3.8:
+// "when the JWT contains a "sub" (subject) claim, the application MUST
+// validate that the subject value corresponds to a valid subject and/or
+// issuer-subject pair at the application. This may include confirming that
+// the issuer is trusted by the application. If the issuer, subject, or the
+// pair are invalid, the application MUST reject the JWT." The one issuer this
+// Credential Issuer trusts is the authorization server its metadata names in
+// authorization_servers (OpenID4VCI 1.0 Section 12.2.4: "an identifier of the
+// OAuth 2.0 Authorization Server (as defined in [RFC8414]) the Credential
+// Issuer relies on for authorization").
+//
 // RFC 7519 Section 4.1.3: "If the principal processing the claim does not
 // identify itself with a value in the "aud" claim when this claim is present,
 // then the JWT MUST be rejected." A token with no "aud" was not issued for
@@ -192,13 +211,33 @@ func (p *Plugin) validateAccessTokenJWT(token, sessionID, endpoint string) *reso
 	if err != nil {
 		return &resourceAuthError{status: http.StatusUnauthorized, code: "invalid_token", description: "unknown access token"}
 	}
-	if crypto.AudienceContains(claims["aud"], p.issuerID()) {
-		return nil
-	}
 	dpopBound := false
 	if cnf, ok := claims["cnf"].(map[string]interface{}); ok {
 		jkt, _ := cnf["jkt"].(string)
 		dpopBound = jkt != ""
+	}
+	if iss, _ := claims["iss"].(string); iss != p.issuerID() {
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Access Token Issuer Rejected", map[string]interface{}{
+			"endpoint":             endpoint,
+			"error":                "invalid_token",
+			"iss":                  claims["iss"],
+			"authorization_server": p.issuerID(),
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeSecurityHint,
+			Title:       "Issuer Restriction",
+			Description: "The Credential Issuer accepts only an access token whose iss claim is the authorization server its metadata names in authorization_servers. The same key signs other issuers' JWTs, so the signature alone does not say which authorization server issued the token.",
+			Severity:    "warning",
+			Reference:   "RFC 8725 Section 3.8",
+		})
+		return &resourceAuthError{
+			status:      http.StatusUnauthorized,
+			code:        "invalid_token",
+			description: "the access token's iss claim does not name this Credential Issuer's authorization server",
+			dpopBound:   dpopBound,
+		}
+	}
+	if crypto.AudienceContains(claims["aud"], p.issuerID()) {
+		return nil
 	}
 	p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Access Token Audience Rejected", map[string]interface{}{
 		"endpoint":          endpoint,

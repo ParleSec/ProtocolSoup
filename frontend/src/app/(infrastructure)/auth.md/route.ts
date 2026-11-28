@@ -71,7 +71,9 @@ assertion's \`jti\` has not been seen before. **Assertions are single use.**
 Every failure returns \`invalid_grant\` without saying which check failed.
 
 An unclaimed agent receives the scope \`agent:read\`. Access tokens live one
-hour.
+hour. Each is a JWT access token as RFC 9068 profiles it: the \`typ\` header
+is \`at+jwt\`, \`iss\` is \`${AGENT_AUTH_ISSUER}\`, \`aud\` is
+\`${SITE_ORIGIN}\`, and \`sub\` and \`client_id\` are both your \`agent_id\`.
 
 ## Claiming an agent
 
