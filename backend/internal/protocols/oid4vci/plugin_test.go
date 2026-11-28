@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -2643,5 +2644,153 @@ func asString(t *testing.T, value interface{}) string {
 		return string(serialized)
 	default:
 		return fmt.Sprint(value)
+	}
+}
+
+// TestTokenEndpointReportsEachRefusal checks that a token request the
+// authorization server refuses leaves a Looking Glass event carrying the
+// error it answered with, for each grant type and for an unsupported one.
+// RFC 6749 Section 5.2 defines invalid_grant ("The provided authorization
+// grant (e.g., authorization code, resource owner credentials) or refresh
+// token is invalid, expired, revoked, does not match the redirection URI
+// used in the authorization request, or was issued to another client.") and
+// unsupported_grant_type ("The authorization grant type is not supported by
+// the authorization server.").
+func TestTokenEndpointReportsEachRefusal(t *testing.T) {
+	env := newTestEnvironment(t)
+	cases := []struct {
+		name string
+		form url.Values
+		code string
+	}{
+		{
+			name: "authorization code that was never issued",
+			form: url.Values{
+				"grant_type":    {"authorization_code"},
+				"code":          {"never-issued"},
+				"client_id":     {"public-app"},
+				"redirect_uri":  {"http://localhost:3000/callback"},
+				"code_verifier": {strings.Repeat("v", 43)},
+			},
+			code: "invalid_grant",
+		},
+		{
+			name: "pre-authorized code that was never issued",
+			form: url.Values{
+				"grant_type":          {"urn:ietf:params:oauth:grant-type:pre-authorized_code"},
+				"pre-authorized_code": {"never-issued"},
+			},
+			code: "invalid_grant",
+		},
+		{
+			name: "refresh token that was never issued",
+			form: url.Values{
+				"grant_type":    {"refresh_token"},
+				"refresh_token": {"never-issued"},
+				"client_id":     {"public-app"},
+			},
+			code: "invalid_grant",
+		},
+		{
+			name: "grant type this server does not support",
+			form: url.Values{"grant_type": {"client_credentials"}},
+			code: "unsupported_grant_type",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			session, _, err := env.LookingGlass.CreateSession("oid4vci", "token")
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := http.NewRequest(http.MethodPost, env.Server.URL+"/oid4vci/token", strings.NewReader(tc.form.Encode()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("X-Looking-Glass-Session", session.ID)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertStatus(t, resp, http.StatusBadRequest)
+			payload := decodeJSONMap(t, resp)
+			if payload["error"] != tc.code {
+				t.Fatalf("error = %v, want %s", payload["error"], tc.code)
+			}
+
+			stored, ok := env.LookingGlass.GetSession(session.ID)
+			if !ok || len(stored.Events) != 1 {
+				t.Fatalf("session holds %d events, want the one refusal", len(stored.Events))
+			}
+			event := stored.Events[0]
+			if event.Title != "Token Request Refused" || event.Type != lookingglass.EventTypeSecurityWarning {
+				t.Fatalf("event = %q (%s)", event.Title, event.Type)
+			}
+			if event.Data["error"] != tc.code || event.Data["error_description"] != payload["error_description"] {
+				t.Fatalf("event reports %v / %v, response said %v / %v",
+					event.Data["error"], event.Data["error_description"], payload["error"], payload["error_description"])
+			}
+			if event.Data["grant_type"] != tc.form.Get("grant_type") {
+				t.Fatalf("event grant_type = %v", event.Data["grant_type"])
+			}
+			if len(event.Annotations) != 1 || event.Annotations[0].Reference != "RFC 6749 Section 5.2" {
+				t.Fatalf("annotations = %+v", event.Annotations)
+			}
+		})
+	}
+}
+
+// TestTokenEndpointChallengesFailedClientAuthentication covers RFC 6749
+// Section 5.2: "If the client attempted to authenticate via the
+// "Authorization" request header field, the authorization server MUST
+// respond with an HTTP 401 (Unauthorized) status code and include the
+// "WWW-Authenticate" response header field matching the authentication
+// scheme used by the client." A client that sent Bearer also gets a Bearer
+// challenge, with a realm: RFC 6750 Section 3, "This scheme MUST be followed
+// by one or more auth-param values."
+func TestTokenEndpointChallengesFailedClientAuthentication(t *testing.T) {
+	env := newTestEnvironment(t)
+	cases := map[string]struct {
+		authorization string
+		challenges    []string
+	}{
+		"Basic with a wrong secret": {
+			authorization: "Basic " + base64.StdEncoding.EncodeToString([]byte("demo-app:wrong")),
+			challenges:    []string{`Basic realm="oid4vci"`},
+		},
+		"Bearer": {
+			authorization: "Bearer not-a-client-credential",
+			challenges:    []string{`Basic realm="oid4vci"`, `Bearer realm="oid4vci"`},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			form := url.Values{
+				"grant_type":   {"authorization_code"},
+				"code":         {"never-issued"},
+				"redirect_uri": {"http://localhost:3000/callback"},
+			}
+			if !strings.HasPrefix(tc.authorization, "Basic ") {
+				form.Set("client_id", "demo-app")
+			}
+			req, err := http.NewRequest(http.MethodPost, env.Server.URL+"/oid4vci/token", strings.NewReader(form.Encode()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Authorization", tc.authorization)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertStatus(t, resp, http.StatusUnauthorized)
+			if got := resp.Header.Values("WWW-Authenticate"); strings.Join(got, "\n") != strings.Join(tc.challenges, "\n") {
+				t.Fatalf("WWW-Authenticate = %q, want %q", got, tc.challenges)
+			}
+			if payload := decodeJSONMap(t, resp); payload["error"] != "invalid_client" {
+				t.Fatalf("error = %v, want invalid_client", payload["error"])
+			}
+		})
 	}
 }

@@ -1966,3 +1966,46 @@ func containsInterfaceString(values []interface{}, expected string) bool {
 	}
 	return false
 }
+
+// TestOAuthAuthorizationServerMetadataListsNoneForPublicClients covers RFC
+// 8414 Section 2's token_endpoint_auth_methods_supported: "JSON array
+// containing a list of client authentication methods supported by this token
+// endpoint." A public client uses this token endpoint with no authentication
+// (RFC 7591 Section 2, "none": "The client is a public client as defined in
+// OAuth 2.0, Section 2.1, and does not have a client secret."), so the list
+// has to say so. The request below gets past client authentication and is
+// refused for its grant, not for its client.
+func TestOAuthAuthorizationServerMetadataListsNoneForPublicClients(t *testing.T) {
+	testServer := newOAuthAssertionTestServer(t)
+	testServer.plugin.baseURL = "https://as.example"
+	response, err := http.Get(testServer.server.URL + "/oauth2/.well-known/oauth-authorization-server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var metadata map[string]interface{}
+	if err := json.NewDecoder(response.Body).Decode(&metadata); err != nil {
+		t.Fatal(err)
+	}
+	methods, _ := metadata["token_endpoint_auth_methods_supported"].([]interface{})
+	if !containsInterfaceString(methods, "none") {
+		t.Fatalf("none missing from %#v", methods)
+	}
+
+	tokenResponse, err := http.PostForm(testServer.server.URL+"/oauth2/token", url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {"never-issued"},
+		"client_id":     {"public-app"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tokenResponse.Body.Close()
+	var refusal map[string]interface{}
+	if err := json.NewDecoder(tokenResponse.Body).Decode(&refusal); err != nil {
+		t.Fatal(err)
+	}
+	if tokenResponse.StatusCode != http.StatusBadRequest || refusal["error"] != "invalid_grant" {
+		t.Fatalf("public client with no authentication got %d %v, want 400 invalid_grant", tokenResponse.StatusCode, refusal["error"])
+	}
+}

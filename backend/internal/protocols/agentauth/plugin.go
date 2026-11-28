@@ -150,7 +150,7 @@ func NewPlugin() *Plugin {
 			Version:     "1.0.0",
 			Description: "Registration and credential issuance for autonomous agents: identity assertions, an RFC 8628-style claim ceremony that binds an agent to a person, and the RFC 7523 JWT bearer grant that turns an assertion into an access token.",
 			Tags:        []string{"agents", "authentication", "registration", "auth.md"},
-			RFCs:        []string{"RFC 7523", "RFC 8628", "RFC 8414", "RFC 9728", "auth.md"},
+			RFCs:        []string{"RFC 7523", "RFC 8628", "RFC 8414", "RFC 9068", "RFC 9728", "auth.md"},
 		}),
 		identities:       make(map[string]*agentIdentity),
 		attempts:         make(map[string]*claimAttempt),
@@ -188,9 +188,10 @@ func (p *Plugin) Shutdown(ctx context.Context) error {
 // RegisterRoutes registers the plugin's HTTP routes.
 func (p *Plugin) RegisterRoutes(router chi.Router) {
 	// RFC 8414 metadata for this authorization server, carrying the auth.md
-	// agent_auth block. The wildcard serves the canonical root-level URL
+	// agent_auth block. The second route serves the canonical root-level URL
 	// /.well-known/oauth-authorization-server/agentauth, which the core
-	// router forwards here with the path intact.
+	// router forwards here with the path intact; the handler answers that
+	// path and no other suffix.
 	router.Get("/.well-known/oauth-authorization-server", p.handleAuthorizationServerMetadata)
 	router.Get("/.well-known/oauth-authorization-server/*", p.handleAuthorizationServerMetadata)
 
@@ -285,10 +286,17 @@ func (p *Plugin) evictExpiredState() {
 	}
 }
 
-// writeJSON writes a JSON body with the given status.
+// writeJSON writes a JSON body with the given status. Every response it
+// carries comes from an endpoint that issues assertions or tokens. RFC 6749
+// Section 5.1: "The authorization server MUST include the HTTP
+// "Cache-Control" response header field [RFC2616] with a value of "no-store"
+// in any response containing tokens, credentials, or other sensitive
+// information, as well as the "Pragma" response header field [RFC2616] with
+// a value of "no-cache"."
 func writeJSON(w http.ResponseWriter, status int, body interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(body)
 }

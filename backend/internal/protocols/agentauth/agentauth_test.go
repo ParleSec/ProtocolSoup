@@ -532,3 +532,149 @@ func TestAuthorizationServerMetadataIsWellFormed(t *testing.T) {
 		t.Error("response_types_supported is missing")
 	}
 }
+
+// TestAccessTokenFollowsTheJWTAccessTokenProfile validates an issued access
+// token the way RFC 9068 Section 4 has a resource server validate one, with
+// the issuer this server's metadata publishes and the origin as the resource,
+// and checks the claims Section 2.2 makes REQUIRED: "iss", "exp", "aud",
+// "sub", "client_id", "iat" and "jti". Section 2.1: "JWT access tokens MUST
+// include this media type in the "typ" header parameter to explicitly declare
+// that the JWT represents an access token complying with this profile."
+func TestAccessTokenFollowsTheJWTAccessTokenProfile(t *testing.T) {
+	p := newTestPlugin(t)
+	assertion, _ := registerAnonymously(t, p)
+	status, body := postForm(t, p.handleToken, "/agentauth/token", url.Values{
+		"grant_type": {grantTypeJWTBearer},
+		"assertion":  {assertion},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("token status = %d, body = %v", status, body)
+	}
+	accessToken, _ := body["access_token"].(string)
+
+	issuer, _ := p.AuthorizationServerMetadata()["issuer"].(string)
+	claims, err := crypto.NewJWTService(p.keySet, issuer).ValidateAccessToken(accessToken, issuer, testIssuer)
+	if err != nil {
+		t.Fatalf("the access token does not validate as an RFC 9068 access token: %v", err)
+	}
+	for _, required := range []string{"iss", "exp", "aud", "sub", "client_id", "iat", "jti"} {
+		if _, present := claims[required]; !present {
+			t.Errorf("REQUIRED claim %q is missing", required)
+		}
+	}
+	agentID, _ := claims["agent_id"].(string)
+	if agentID == "" || claims["sub"] != agentID || claims["client_id"] != agentID {
+		t.Errorf("sub = %v, client_id = %v, want both to be the agent %q", claims["sub"], claims["client_id"], agentID)
+	}
+	if claims["scope"] != scopePreClaim {
+		t.Errorf("scope = %v, want %q", claims["scope"], scopePreClaim)
+	}
+
+	// RFC 8725 Section 3.12: "If more than one kind of JWT can be issued by
+	// the same issuer, the validation rules for those JWTs MUST be written
+	// such that they are mutually exclusive, rejecting JWTs of the wrong
+	// kind." The access token is no authorization grant, and the identity
+	// assertion is no access token.
+	status, body = postForm(t, p.handleToken, "/agentauth/token", url.Values{
+		"grant_type": {grantTypeJWTBearer},
+		"assertion":  {accessToken},
+	})
+	if status != http.StatusBadRequest || body["error"] != "invalid_grant" {
+		t.Errorf("an access token presented as an assertion got %d %v, want 400 invalid_grant", status, body["error"])
+	}
+	fresh, _ := registerAnonymously(t, p)
+	if _, err := crypto.NewJWTService(p.keySet, issuer).ValidateAccessToken(fresh, issuer, issuer); err == nil {
+		t.Error("an identity assertion validated as an access token")
+	}
+}
+
+// TestTokenResponsesAreNotCacheable covers RFC 6749 Section 5.1: "The
+// authorization server MUST include the HTTP "Cache-Control" response header
+// field [RFC2616] with a value of "no-store" in any response containing
+// tokens, credentials, or other sensitive information, as well as the
+// "Pragma" response header field [RFC2616] with a value of "no-cache"."
+func TestTokenResponsesAreNotCacheable(t *testing.T) {
+	p := newTestPlugin(t)
+
+	identity := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, testIssuer+"/agentauth/identity", strings.NewReader(`{"type":"anonymous"}`))
+	request.Header.Set("Content-Type", "application/json")
+	p.handleIdentity(identity, request)
+	assertion, _ := decodeBody(t, identity)["identity_assertion"].(string)
+
+	token := httptest.NewRecorder()
+	request = httptest.NewRequest(http.MethodPost, testIssuer+"/agentauth/token", strings.NewReader(url.Values{
+		"grant_type": {grantTypeJWTBearer},
+		"assertion":  {assertion},
+	}.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	p.handleToken(token, request)
+	if token.Code != http.StatusOK {
+		t.Fatalf("token status = %d", token.Code)
+	}
+
+	for name, response := range map[string]*httptest.ResponseRecorder{"identity": identity, "token": token} {
+		if got := response.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("%s response Cache-Control = %q, want no-store", name, got)
+		}
+		if got := response.Header().Get("Pragma"); got != "no-cache" {
+			t.Errorf("%s response Pragma = %q, want no-cache", name, got)
+		}
+	}
+}
+
+// TestMetadataStatesOnlyTheClientAuthenticationInUse covers two entries of
+// RFC 8414 Section 2. revocation_endpoint_auth_methods_supported: "If
+// omitted, the default is "client_secret_basic"", which the revocation
+// endpoint does not implement, so the entry has to be there and say "none".
+// token_endpoint_auth_signing_alg_values_supported lists algorithms for "the
+// JWT [JWT] used to authenticate the client at the token endpoint for the
+// "private_key_jwt" and "client_secret_jwt" authentication methods", and the
+// token endpoint supports neither.
+func TestMetadataStatesOnlyTheClientAuthenticationInUse(t *testing.T) {
+	p := newTestPlugin(t)
+	metadata := p.AuthorizationServerMetadata()
+
+	for _, entry := range []string{"token_endpoint_auth_methods_supported", "revocation_endpoint_auth_methods_supported"} {
+		methods, _ := metadata[entry].([]string)
+		if len(methods) != 1 || methods[0] != "none" {
+			t.Errorf("%s = %v, want [none]", entry, metadata[entry])
+		}
+	}
+	if algs, present := metadata["token_endpoint_auth_signing_alg_values_supported"]; present {
+		t.Errorf("token_endpoint_auth_signing_alg_values_supported = %v, but no client authenticates with a JWT here", algs)
+	}
+
+	// The revocation endpoint acts on a request that carries no client
+	// authentication, which is what "none" says.
+	_, claimToken := registerAnonymously(t, p)
+	request := httptest.NewRequest(http.MethodPost, testIssuer+"/agentauth/revoke",
+		strings.NewReader(url.Values{"token": {claimToken}}.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	p.handleRevoke(response, request)
+	if response.Code != http.StatusOK {
+		t.Errorf("revocation with no client authentication = %d, want 200", response.Code)
+	}
+}
+
+// TestMetadataIsServedOnlyAtItsOwnLocations covers RFC 8414 Section 3: the
+// document is "at a path formed by inserting a well-known URI string into
+// the authorization server's issuer identifier between the host component
+// and the path component, if any". A path with any other suffix would be
+// the location of a different issuer's metadata.
+func TestMetadataIsServedOnlyAtItsOwnLocations(t *testing.T) {
+	p := newTestPlugin(t)
+	for path, want := range map[string]int{
+		"/.well-known/oauth-authorization-server/agentauth":       http.StatusOK,
+		"/agentauth/.well-known/oauth-authorization-server":       http.StatusOK,
+		"/agentauth/.well-known/oauth-authorization-server/other": http.StatusNotFound,
+		"/.well-known/oauth-authorization-server/agentauth/other": http.StatusNotFound,
+	} {
+		response := httptest.NewRecorder()
+		p.handleAuthorizationServerMetadata(response, httptest.NewRequest(http.MethodGet, testIssuer+path, nil))
+		if response.Code != want {
+			t.Errorf("GET %s = %d, want %d", path, response.Code, want)
+		}
+	}
+}

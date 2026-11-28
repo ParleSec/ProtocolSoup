@@ -1484,7 +1484,19 @@ paths:
               schema:
                 $ref: "#/components/schemas/OAuthError"
         "401":
-          description: Invalid, untrusted, or replayed client attestation, or unknown/mismatched client.
+          description: >-
+            Failed client authentication (invalid_client): an invalid,
+            untrusted or replayed client attestation, an unknown client, or
+            a wrong client secret.
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: >-
+                Basic realm="oid4vci". A client that sent another scheme in
+                the Authorization header gets a second field matching that
+                scheme (RFC 6749 Section 5.2), for example Bearer
+                realm="oid4vci".
           content:
             application/json:
               schema:

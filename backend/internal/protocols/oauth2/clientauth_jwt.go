@@ -838,8 +838,14 @@ func (p *Plugin) handleAuthorizationServerMetadata(w http.ResponseWriter, r *htt
 			"client_credentials",
 			mockidp.DeviceCodeGrantType,
 		},
-		"device_authorization_endpoint":                    issuer + "/device/authorize",
-		"token_endpoint_auth_methods_supported":            []string{"client_secret_basic", "client_secret_post", "private_key_jwt"},
+		"device_authorization_endpoint": issuer + "/device/authorize",
+		// RFC 8414 Section 2: "JSON array containing a list of client
+		// authentication methods supported by this token endpoint." "none"
+		// is one of them: a public client redeems an authorization code, a
+		// refresh token or a device code here with no authentication (RFC
+		// 7591 Section 2: "The client is a public client as defined in OAuth
+		// 2.0, Section 2.1, and does not have a client secret.").
+		"token_endpoint_auth_methods_supported":            []string{"client_secret_basic", "client_secret_post", "private_key_jwt", "none"},
 		"token_endpoint_auth_signing_alg_values_supported": []string{"RS256", "ES256", "EdDSA"},
 		"revocation_endpoint":                              issuer + "/revoke",
 		"revocation_endpoint_auth_methods_supported":       []string{"client_secret_basic", "client_secret_post", "private_key_jwt", "none"},

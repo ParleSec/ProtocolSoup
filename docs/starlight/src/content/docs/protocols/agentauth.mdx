@@ -84,6 +84,16 @@ distinguish a bad signature from an unknown agent.
 
 An unclaimed agent receives the scope `agent:read`.
 
+The access token is a JWT that follows RFC 9068. Its `typ` header is `at+jwt`
+(Section 2.1), which is also what tells it from an identity assertion signed
+by the same key. `iss` is `https://protocolsoup.com/agentauth`, the `issuer` of
+this server's RFC 8414 metadata; `aud` is `https://protocolsoup.com`, the
+protected resource whose RFC 9728 metadata names this authorization server;
+`sub` and `client_id` are both the `agent_id`, because the agent is the OAuth
+client and no resource owner takes part in the grant (Section 2.2). `scope`,
+`claimed` and `agent_id` are carried as claims. The token response is sent
+with `Cache-Control: no-store` and `Pragma: no-cache` (RFC 6749 Section 5.1).
+
 ## The claim ceremony
 
 Widening an agent's scope requires a person, and the ceremony is built so the
@@ -129,7 +139,10 @@ curl -X POST https://protocolsoup.com/agentauth/revoke -d 'token=<claim_token>'
 RFC 7009 Section 2.2 requires a `200` whether or not the token was recognised,
 so the endpoint cannot be used to probe which tokens exist. Revocation stops
 further assertions being redeemed. Access tokens already issued remain valid
-until they expire, which is why their lifetime is one hour.
+until they expire, which is why their lifetime is one hour. The endpoint
+authenticates no client, since the `claim_token` is the only credential an
+agent holds, and the metadata says so:
+`revocation_endpoint_auth_methods_supported` is `["none"]`.
 
 The event identifier published in `events_supported` is
 `https://schemas.workos.com/events/agent/auth/identity/assertion/revoked`.

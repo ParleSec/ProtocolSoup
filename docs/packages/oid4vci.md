@@ -218,7 +218,10 @@ The default and lead `credential_configurations_supported` entry is the ISO/IEC 
 - Missing or wrong `tx_code` when required: `invalid_grant`
 - Stale or mismatched nonce-bound proof: `invalid_nonce`
 - Deferred issuance not ready: `issuance_pending`
-- Client attestation presented but invalid, missing trust anchor, or replayed PoP `jti`: `invalid_client` (401, `WWW-Authenticate: Bearer`)
+- Client attestation presented but invalid, missing trust anchor, or replayed PoP `jti`: `invalid_client` (401, `WWW-Authenticate: Basic realm="oid4vci"`)
+- Failed client authentication at `/oid4vci/token`: `invalid_client` with 401 and `WWW-Authenticate: Basic realm="oid4vci"`. A client that sent another scheme in the `Authorization` header gets a second field "matching the authentication scheme used by the client" (RFC 6749 §5.2): `Bearer realm="oid4vci"` for Bearer
+- Access token whose `iss` is not `{base}/oid4vci`, or whose `aud` does not name the Credential Issuer, at the credential, nonce, deferred credential or notification endpoint: `invalid_token` (401; RFC 8725 §3.8, RFC 7519 §4.1.3)
+- Every refusal at `/oid4vci/token` emits a `Token Request Refused` Looking Glass event carrying the `error` and `error_description` of the response
 - Key attestation required but missing, invalid, or insufficient `key_storage`/`user_authentication`: `invalid_proof`
 - Unsupported `credential_response_encryption.jwk.alg` / `.enc`, or `credential_response_encryption` in a plaintext `application/json` request (OID4VCI 1.0 §8.2 / §9.1): `invalid_encryption_parameters`
 - Proof `iss` on an access token from anonymous pre-authorized access, or an `iss` that is not the token's `client_id` (Appendix F.1): `invalid_proof`
