@@ -130,7 +130,8 @@ curl -sX POST https://protocolsoup.com/mcp \
 
 Every tool is read-only and reads live state: the plugin registry that serves
 the site's own catalog, the key set that signs the sandbox's tokens, or the
-messages captured from the running build.
+messages captured from the running build. Each one declares
+`annotations.readOnlyHint: true` in `tools/list`.
 
 | Tool | Returns |
 |------|---------|
@@ -138,7 +139,7 @@ messages captured from the running build.
 | `list_protocol_flows` | The flows a protocol defines, and whether each can be executed interactively |
 | `describe_protocol_flow` | One flow in full: ordered steps, actors, parameters, security considerations |
 | `decode_jwt` | A token's header and payload, plus whether its signature verifies against this sandbox's key set |
-| `fetch_artefact` | One real protocol message as the wire carried it, with its field annotations, the key material that verified it, a permalink, and a one-line citation |
+| `fetch_artefact` | One real protocol message as the wire carried it, with its field annotations, the key material that verified it, a permalink, and a one-line citation; the definition alone when no capture is available |
 
 `decode_jwt` never requires a valid signature to decode, because an
 unverifiable token is exactly the one worth reading. It reports the
@@ -179,9 +180,10 @@ The result's text content is one JSON object:
 
 | Member | Holds |
 |--------|-------|
+| `notice` | Present only when no captured message is available, and says why |
 | `permalink` | The URL of the example's page on this deployment |
 | `citation` | One line: the specification section that defines the message, then that section's own sentence for it |
-| `key_material` | The key that verified the message when it was captured |
+| `key_material` | The key that verified the message when it was captured, when there is one |
 | `example` | The body of `GET /api/conformance/examples/{id}`, unchanged |
 
 Inside `example`, `value` is the message exactly as the source exchange
@@ -207,24 +209,31 @@ themselves, not as JSON Unicode escapes.
 Keys rotate, so check a message against `key_material`, not against the key
 set the deployment serves today.
 
-The tool returns a captured message or says why it cannot. It never fills the
-gap with another value. It answers with `isError: true` and no artefact in
-three cases:
+The tool never fills a gap with a value from anywhere else. The registry holds
+what a message is and what each member means whether or not a capture exists,
+so when it defines the example but no captured message is available, the
+result is not an error. It carries a `notice`, the `permalink`, the
+`citation`, and `example` with the message's definition and each member's
+specification text. It carries no `value`, `issued_at`, `parts`, `source`,
+`verification`, `exchanges`, or `key_material`. That happens in two cases:
 
-- The registry defines no example with that id. The error lists the ids it
-  does define:
+- No artefact set captured from the running build holds the message.
+  `example.status` is `not_captured`, and the notice reads:
 
   ```txt
-  no example is defined for message type "mdoc-device-response"; the registry defines dpop-proof, dpop-bound-access-token, oidc-id-token, openid-configuration, oauth-authorization-server, openid-credential-issuer, sd-jwt-vc, security-event-token, saml-response, scim-user
+  No captured dpop-proof is available: none has been captured from the build this server is running. This result carries the message's definition and the specification text for each of its members. It carries no value, and none is substituted.
   ```
 
-- No artefact set captured from the running build holds the message. The API
-  reports this as `status: "not_captured"`.
 - The message was captured but is withheld, because a token, code, or nonce in
-  its exchanges could still be used. The API reports this as
-  `status: "pending"`, and the error names the time the message is published.
+  its exchanges could still be used. `example.status` is `pending`, and the
+  notice names the time the message is published.
 
-In `tools/list`, `fetch_artefact` declares `annotations.readOnlyHint: true`.
+A request the tool cannot answer is a tool error, with `isError: true`. An id
+the registry does not define is answered with the ids it does define:
+
+```txt
+no example is defined for message type "mdoc-device-response"; the registry defines dpop-proof, dpop-bound-access-token, oidc-id-token, openid-configuration, oauth-authorization-server, openid-credential-issuer, sd-jwt-vc, security-event-token, saml-response, scim-user
+```
 
 ## Discovery
 

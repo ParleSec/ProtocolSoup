@@ -1272,7 +1272,7 @@ func callFetchArtefact(t *testing.T, p *Plugin, arguments map[string]interface{}
 
 // Every tool declares whether it changes anything, and a client caching the
 // list relies on the order it was given.
-func TestFetchArtefactIsListedInOrderAndReadOnly(t *testing.T) {
+func TestEveryToolIsListedInOrderAndReadOnly(t *testing.T) {
 	p := newTestPlugin(t)
 
 	_, document := rpc(t, p, "tools/list", nil, nil)
@@ -1284,6 +1284,10 @@ func TestFetchArtefactIsListedInOrderAndReadOnly(t *testing.T) {
 	for _, entry := range listed {
 		tool, _ := entry.(map[string]interface{})
 		names = append(names, fmt.Sprint(tool["name"]))
+		annotations, ok := tool["annotations"].(map[string]interface{})
+		if !ok || annotations["readOnlyHint"] != true {
+			t.Fatalf("%v must declare readOnlyHint true, got %v", tool["name"], tool["annotations"])
+		}
 		if tool["name"] == "fetch_artefact" {
 			fetch = tool
 		}
@@ -1293,10 +1297,6 @@ func TestFetchArtefactIsListedInOrderAndReadOnly(t *testing.T) {
 		t.Fatalf("tools were listed as %v, want %v", names, want)
 	}
 
-	annotations, ok := fetch["annotations"].(map[string]interface{})
-	if !ok || annotations["readOnlyHint"] != true {
-		t.Fatalf("fetch_artefact must declare readOnlyHint true, got %v", fetch["annotations"])
-	}
 	schema, _ := fetch["inputSchema"].(map[string]interface{})
 	if !reflect.DeepEqual(schema["required"], []interface{}{"messageType"}) || schema["additionalProperties"] != false {
 		t.Fatalf("fetch_artefact must require messageType and nothing else, got %v", schema)
@@ -1325,6 +1325,9 @@ func TestFetchArtefactReturnsTheCaptureUnchanged(t *testing.T) {
 	}
 	if payload["citation"] != "Alpha Section 5: A sample proof is a signed JWT." {
 		t.Fatalf("citation = %v", payload["citation"])
+	}
+	if _, present := payload["notice"]; present {
+		t.Fatalf("a published capture needs no notice: %v", payload["notice"])
 	}
 
 	example, ok := payload["example"].(map[string]interface{})
@@ -1437,8 +1440,96 @@ func TestFetchArtefactReportsTheKeyThatVerifiedIt(t *testing.T) {
 	})
 }
 
-// When there is no published capture the tool says so. It never answers with
-// a value from anywhere else.
+// The registry holds what a message is and what each member means whether or
+// not a capture exists. Without a published capture the tool returns that
+// definition under a notice, and nothing that could be taken for a captured
+// value.
+func TestFetchArtefactReturnsTheDefinitionWhenThereIsNoCapture(t *testing.T) {
+	definition := func(t *testing.T, set *conformance.ArtefactSet, status conformance.ArtefactStatus, want ...string) map[string]interface{} {
+		t.Helper()
+		result, text := callFetchArtefact(t, newArtefactPlugin(t, set), map[string]interface{}{"messageType": "sample-proof"})
+		if isError, _ := result["isError"].(bool); isError {
+			t.Fatalf("a defined example without a capture is not an error: %s", text)
+		}
+		if strings.Contains(text, artefactValue()) || strings.Contains(text, artefactJWKS) {
+			t.Fatalf("a result without a published capture carried captured material: %s", text)
+		}
+
+		var payload map[string]interface{}
+		if err := json.Unmarshal([]byte(text), &payload); err != nil {
+			t.Fatalf("the tool did not return JSON: %v (%s)", err, text)
+		}
+		notice := fmt.Sprint(payload["notice"])
+		for _, fragment := range append(want, "It carries no value, and none is substituted.") {
+			if !strings.Contains(notice, fragment) {
+				t.Fatalf("the notice does not say %q: %s", fragment, notice)
+			}
+		}
+		if payload["permalink"] != testIssuer+"/example/sample-proof" ||
+			payload["citation"] != "Alpha Section 5: A sample proof is a signed JWT." {
+			t.Fatalf("the definition lost its permalink or citation: %v", payload)
+		}
+		if _, present := payload["key_material"]; present {
+			t.Fatalf("there is no capture, so no key verified one: %v", payload["key_material"])
+		}
+
+		example, _ := payload["example"].(map[string]interface{})
+		if example["status"] != string(status) || example["summary"] != "A sample proof is a JWT a client signs." {
+			t.Fatalf("example = %v", example)
+		}
+		for _, member := range []string{"value", "issued_at", "parts", "source", "verification", "exchanges"} {
+			if _, present := example[member]; present {
+				t.Fatalf("a definition carried %q: %v", member, example[member])
+			}
+		}
+		fields, _ := example["fields"].([]interface{})
+		if len(fields) != 6 {
+			t.Fatalf("expected 6 annotated fields, got %d", len(fields))
+		}
+		for _, entry := range fields {
+			field, _ := entry.(map[string]interface{})
+			if field["statement"] != "The member MUST be present." || !strings.HasPrefix(fmt.Sprint(field["reference"]), "Alpha Section 5.") {
+				t.Fatalf("a field lost its specification text: %v", field)
+			}
+		}
+		return example
+	}
+
+	t.Run("an example with no capture", func(t *testing.T) {
+		definition(t, nil, conformance.ArtefactsNotCaptured,
+			"No captured sample-proof is available: none has been captured from the build this server is running.")
+	})
+
+	t.Run("an example captured from another build", func(t *testing.T) {
+		set := artefactSet(published())
+		set.Commit = "another-build"
+		example := definition(t, set, conformance.ArtefactsNotCaptured,
+			"none has been captured from the build this server is running")
+		if _, present := example["commit"]; present {
+			t.Fatalf("another build's capture was attributed to this one: %v", example["commit"])
+		}
+	})
+
+	t.Run("an example not yet published", func(t *testing.T) {
+		publishAfter := pending()
+		definition(t, artefactSet(publishAfter), conformance.ArtefactsPending,
+			"No captured sample-proof is available yet",
+			"one was captured at 2026-11-22T03:44:37Z",
+			"withheld until "+publishAfter.UTC().Format(time.RFC3339))
+	})
+
+	t.Run("a value that outlives the rest of its capture", func(t *testing.T) {
+		expires := pending()
+		set := artefactSet(published())
+		set.Examples[0].PublishAfter = expires
+		definition(t, set, conformance.ArtefactsPending,
+			"withheld until "+expires.UTC().Format(time.RFC3339))
+	})
+}
+
+// A request the tool cannot answer truthfully is a tool error: an id the
+// registry does not define, a missing argument, a server with no catalogue,
+// or a capture that contradicts itself.
 func TestFetchArtefactRefusesRatherThanSubstitutes(t *testing.T) {
 	refused := func(t *testing.T, p *Plugin, arguments map[string]interface{}, want ...string) {
 		t.Helper()
@@ -1456,43 +1547,11 @@ func TestFetchArtefactRefusesRatherThanSubstitutes(t *testing.T) {
 		}
 	}
 	sample := map[string]interface{}{"messageType": "sample-proof"}
-	permalink := testIssuer + "/example/sample-proof"
 
 	t.Run("an unknown message type", func(t *testing.T) {
 		refused(t, newArtefactPlugin(t, artefactSet(published())),
 			map[string]interface{}{"messageType": "mdoc-device-response"},
 			`no example is defined for message type "mdoc-device-response"`, "the registry defines sample-proof")
-	})
-
-	t.Run("an example with no capture", func(t *testing.T) {
-		refused(t, newArtefactPlugin(t, nil), sample,
-			"the sample-proof example has not been captured from the build this server is running",
-			"Nothing is substituted for it", permalink)
-	})
-
-	t.Run("an example captured from another build", func(t *testing.T) {
-		set := artefactSet(published())
-		set.Commit = "another-build"
-		refused(t, newArtefactPlugin(t, set), sample,
-			"the sample-proof example has not been captured from the build this server is running", permalink)
-	})
-
-	t.Run("an example not yet published", func(t *testing.T) {
-		publishAfter := pending()
-		refused(t, newArtefactPlugin(t, artefactSet(publishAfter)), sample,
-			"the sample-proof example is not yet published",
-			"captured at 2026-11-22T03:44:37Z",
-			"withheld until "+publishAfter.UTC().Format(time.RFC3339),
-			"Nothing is substituted for it", permalink)
-	})
-
-	t.Run("a value that outlives the rest of its capture", func(t *testing.T) {
-		expires := pending()
-		set := artefactSet(published())
-		set.Examples[0].PublishAfter = expires
-		refused(t, newArtefactPlugin(t, set), sample,
-			"the sample-proof example is not yet published",
-			"withheld until "+expires.UTC().Format(time.RFC3339))
 	})
 
 	t.Run("a server with no catalogue", func(t *testing.T) {

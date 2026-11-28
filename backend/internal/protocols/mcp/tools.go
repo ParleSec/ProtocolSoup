@@ -83,7 +83,8 @@ var tools = []toolDescriptor{
 			},
 			"additionalProperties": false,
 		},
-		execute: (*Plugin).listProtocols,
+		Annotations: &toolAnnotations{ReadOnlyHint: true},
+		execute:     (*Plugin).listProtocols,
 	},
 	{
 		Name:        "list_protocol_flows",
@@ -100,7 +101,8 @@ var tools = []toolDescriptor{
 			"required":             []string{"protocolId"},
 			"additionalProperties": false,
 		},
-		execute: (*Plugin).listProtocolFlows,
+		Annotations: &toolAnnotations{ReadOnlyHint: true},
+		execute:     (*Plugin).listProtocolFlows,
 	},
 	{
 		Name:        "describe_protocol_flow",
@@ -121,7 +123,8 @@ var tools = []toolDescriptor{
 			"required":             []string{"protocolId", "flowId"},
 			"additionalProperties": false,
 		},
-		execute: (*Plugin).describeProtocolFlow,
+		Annotations: &toolAnnotations{ReadOnlyHint: true},
+		execute:     (*Plugin).describeProtocolFlow,
 	},
 	{
 		Name:        "decode_jwt",
@@ -138,12 +141,13 @@ var tools = []toolDescriptor{
 			"required":             []string{"token"},
 			"additionalProperties": false,
 		},
-		execute: (*Plugin).decodeJWT,
+		Annotations: &toolAnnotations{ReadOnlyHint: true},
+		execute:     (*Plugin).decodeJWT,
 	},
 	{
 		Name:        "fetch_artefact",
 		Title:       "Fetch an example artefact",
-		Description: "Return one real protocol message, such as a DPoP proof or an ID Token, exactly as this sandbox issued or accepted it: the value as the wire carried it, when it was issued, the key material that verified it at that time, every member annotated with the specification text that defines it, the exchanges that carried it, a permalink to its page, and a one-line citation. The message is never synthesized: when none has been captured from the running build, or one is withheld because a token in its exchanges could still be used, the tool says so instead.",
+		Description: "Return one real protocol message, such as a DPoP proof or an ID Token, exactly as this sandbox issued or accepted it: the value as the wire carried it, when it was issued, the key material that verified it at that time, every member annotated with the specification text that defines it, the exchanges that carried it, a permalink to its page, and a one-line citation. The message is never synthesized: when none has been captured from the running build, or one is withheld because a token in its exchanges could still be used, the result carries the message's definition and each member's specification text, under a notice that it holds no captured value.",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -194,7 +198,7 @@ func (p *Plugin) discoverResult() map[string]interface{} {
 		"capabilities": map[string]interface{}{
 			"tools": map[string]interface{}{},
 		},
-		"instructions": "ProtocolSoup is a sandbox that runs real authentication and identity protocols so their traffic can be inspected. Start with list_protocols to see what is implemented, then list_protocol_flows and describe_protocol_flow to read how a given exchange proceeds step by step. decode_jwt inspects any token, including one you obtained from the sandbox's own OAuth and OIDC endpoints. fetch_artefact returns a real protocol message this deployment issued or accepted, such as a DPoP proof, an ID Token or a SAML Response, exactly as the wire carried it, with the specification text for each member, the key material that verified it when it was captured, a permalink to cite and a one-line citation; when no such message has been captured or published it says so and returns nothing in its place. Every tool is read-only.",
+		"instructions": "ProtocolSoup is a sandbox that runs real authentication and identity protocols so their traffic can be inspected. Start with list_protocols to see what is implemented, then list_protocol_flows and describe_protocol_flow to read how a given exchange proceeds step by step. decode_jwt inspects any token, including one you obtained from the sandbox's own OAuth and OIDC endpoints. fetch_artefact returns a real protocol message this deployment issued or accepted, such as a DPoP proof, an ID Token or a SAML Response, exactly as the wire carried it, with the specification text for each member, the key material that verified it when it was captured, a permalink to cite and a one-line citation; when no such message has been captured or published it returns the message's definition and each member's specification text under a notice saying so, and no value in its place. Every tool is read-only.",
 		"ttlMs":        toolsListTTLMs,
 		"cacheScope":   "public",
 	}
@@ -352,8 +356,10 @@ func (p *Plugin) decodeJWT(args map[string]interface{}) (*toolResult, error) {
 // artefactResult is what fetch_artefact returns: the document the
 // /example/{id} page is rendered from, unchanged, with the permalink and the
 // one line of normative citation every tool result carries, and the key that
-// verified the artefact lifted out from among its exchanges.
+// verified the artefact lifted out from among its exchanges. Notice is set
+// when the document is a definition with no captured value, and says why.
 type artefactResult struct {
+	Notice      string                      `json:"notice,omitempty"`
 	Permalink   string                      `json:"permalink"`
 	Citation    string                      `json:"citation"`
 	KeyMaterial *artefactKeyMaterial        `json:"key_material,omitempty"`
@@ -380,9 +386,14 @@ type artefactKeyMaterial struct {
 // Section 4.1.3), in the path form the example's decoded parts use.
 const embeddedJWKMember = "header.jwk"
 
-// fetchArtefact returns one example artefact from the catalogue that serves
-// the example pages. It returns the captured message or says why it cannot;
-// it never fills the gap with anything else.
+// definitionOnly ends the notice on a result that holds no captured value.
+const definitionOnly = "This result carries the message's definition and the specification text for each of its members. It carries no value, and none is substituted."
+
+// fetchArtefact returns one example from the catalogue that serves the
+// example pages. With a published capture that is the message itself. Without
+// one it is the message's definition and the specification text for each
+// member, which the registry holds whether or not a capture exists, under a
+// notice that there is no value. It never fills the gap with one.
 func (p *Plugin) fetchArtefact(args map[string]interface{}) (*toolResult, error) {
 	if p.catalogue == nil {
 		return nil, fmt.Errorf("this server has no example catalogue loaded, so it has no artefact to return")
@@ -407,28 +418,27 @@ func (p *Plugin) fetchArtefact(args map[string]interface{}) (*toolResult, error)
 		return nil, fmt.Errorf("the captured %s example could not be read: %w", document.ID, err)
 	}
 
-	permalink := p.origin() + conformance.ExamplePath(document.ID)
+	result := artefactResult{
+		Permalink: p.origin() + conformance.ExamplePath(document.ID),
+		Citation:  document.Citation.Reference + ": " + document.Citation.Statement,
+		Example:   document,
+	}
 	switch document.Status {
 	case conformance.ArtefactsPublished:
+		keys, err := artefactKeys(document)
+		if err != nil {
+			return nil, err
+		}
+		result.KeyMaterial = keys
 	case conformance.ArtefactsPending:
-		return nil, fmt.Errorf("the %s example is not yet published: it was captured at %s and is withheld until %s, while a token, code or nonce in its exchanges could still be used. Nothing is substituted for it. Its definition is at %s",
-			document.ID, document.CapturedAt, document.PublishAfter, permalink)
+		result.Notice = fmt.Sprintf("No captured %s is available yet: one was captured at %s and is withheld until %s, while a token, code or nonce in its exchanges could still be used. %s",
+			document.ID, document.CapturedAt, document.PublishAfter, definitionOnly)
 	default:
-		return nil, fmt.Errorf("the %s example has not been captured from the build this server is running, so there is no artefact to return. Nothing is substituted for it. Its definition is at %s",
-			document.ID, permalink)
+		result.Notice = fmt.Sprintf("No captured %s is available: none has been captured from the build this server is running. %s",
+			document.ID, definitionOnly)
 	}
 
-	keys, err := artefactKeys(document)
-	if err != nil {
-		return nil, err
-	}
-
-	return jsonResult(artefactResult{
-		Permalink:   permalink,
-		Citation:    document.Citation.Reference + ": " + document.Citation.Statement,
-		KeyMaterial: keys,
-		Example:     document,
-	})
+	return jsonResult(result)
 }
 
 // artefactKeys finds the key material the capture run verified a published
