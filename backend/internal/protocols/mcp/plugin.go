@@ -95,7 +95,7 @@ func NewPlugin() *Plugin {
 			ID:          "mcp",
 			Name:        "Model Context Protocol",
 			Version:     serverVersion,
-			Description: "A remote MCP server over Streamable HTTP. Exposes the protocol catalog, flow definitions, JWT decoding, and the captured example artefacts as tools an autonomous agent can call without a browser.",
+			Description: "A remote MCP server over Streamable HTTP. Exposes the protocol catalog, flow definitions, JWT decoding, the captured example artefacts, and the requirement registry as tools an autonomous agent can call without a browser.",
 			Tags:        []string{"agents", "mcp", "tools", "json-rpc"},
 			RFCs:        []string{"MCP " + protocolVersion, "SEP-2127", "JSON-RPC 2.0"},
 		}),

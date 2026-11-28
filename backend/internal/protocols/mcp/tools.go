@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -147,7 +148,7 @@ var tools = []toolDescriptor{
 	{
 		Name:        "fetch_artefact",
 		Title:       "Fetch an example artefact",
-		Description: "Return one real protocol message, such as a DPoP proof or an ID Token, exactly as this sandbox issued or accepted it: the value as the wire carried it, when it was issued, the key material that verified it at that time, every member annotated with the specification text that defines it, the exchanges that carried it, a permalink to its page, and a one-line citation. The message is never synthesized: when none has been captured from the running build, or one is withheld because a token in its exchanges could still be used, the result carries the message's definition and each member's specification text, under a notice that it holds no captured value.",
+		Description: "Return one real protocol message, such as a DPoP proof or an ID Token, exactly as this sandbox issued or accepted it: the value as the wire carried it, when it was issued, the key material that verified it at that time, every member annotated with the specification text that defines it, a permalink to its page, and a one-line citation. The HTTP exchanges that carried and verified it are returned in full when includeExchanges is true. The message is never synthesized: when none has been captured from the running build, or one is withheld because a token in its exchanges could still be used, the result carries the message's definition and each member's specification text, under a notice that it holds no captured value.",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -155,12 +156,48 @@ var tools = []toolDescriptor{
 					"type":        "string",
 					"description": `Message type id, the last path segment of an example page, for example "dpop-proof" or "oidc-id-token". An id this server does not define is answered with the ids it does.`,
 				},
+				"includeExchanges": map[string]interface{}{
+					"type":        "boolean",
+					"description": "Set true to include, in full, the HTTP exchanges that carried and verified the message. They are left out by default because together they are several times the size of the message.",
+				},
 			},
 			"required":             []string{"messageType"},
 			"additionalProperties": false,
 		},
 		Annotations: &toolAnnotations{ReadOnlyHint: true},
 		execute:     (*Plugin).fetchArtefact,
+	},
+	{
+		Name:        "list_artefacts",
+		Title:       "List example artefacts",
+		Description: "List the protocol message types this sandbox has an example of, such as a DPoP proof or a SAML Response. Each entry gives the id fetch_artefact takes, what the message is, whether a captured message is published for the running build, a permalink to its page, and a one-line citation.",
+		InputSchema: map[string]interface{}{
+			"type":                 "object",
+			"additionalProperties": false,
+		},
+		Annotations: &toolAnnotations{ReadOnlyHint: true},
+		execute:     (*Plugin).listArtefacts,
+	},
+	{
+		Name:        "list_requirements",
+		Title:       "List normative requirements",
+		Description: "Return the normative requirements this sandbox's registry holds, as a checklist for building or reviewing an implementation. With no arguments, list the specifications covered and the roles each one has requirements for. With a specification, return every requirement in section order; add a role to keep only that role's. Each requirement carries its level, its section, the specification's statement verbatim, the self-test verdict for the running build, and a permalink to its page. A specification or role the registry has no requirements for is reported as not covered, never as requiring nothing.",
+		InputSchema: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"specification": map[string]interface{}{
+					"type":        "string",
+					"description": `Specification id, for example "rfc9449" or "oid4vci". Omit it to list the specifications covered.`,
+				},
+				"role": map[string]interface{}{
+					"type":        "string",
+					"description": `Role to keep requirements for, for example "resource_server" or "wallet". It needs a specification.`,
+				},
+			},
+			"additionalProperties": false,
+		},
+		Annotations: &toolAnnotations{ReadOnlyHint: true},
+		execute:     (*Plugin).listRequirements,
 	},
 }
 
@@ -198,7 +235,7 @@ func (p *Plugin) discoverResult() map[string]interface{} {
 		"capabilities": map[string]interface{}{
 			"tools": map[string]interface{}{},
 		},
-		"instructions": "ProtocolSoup is a sandbox that runs real authentication and identity protocols so their traffic can be inspected. Start with list_protocols to see what is implemented, then list_protocol_flows and describe_protocol_flow to read how a given exchange proceeds step by step. decode_jwt inspects any token, including one you obtained from the sandbox's own OAuth and OIDC endpoints. fetch_artefact returns a real protocol message this deployment issued or accepted, such as a DPoP proof, an ID Token or a SAML Response, exactly as the wire carried it, with the specification text for each member, the key material that verified it when it was captured, a permalink to cite and a one-line citation; when no such message has been captured or published it returns the message's definition and each member's specification text under a notice saying so, and no value in its place. Every tool is read-only.",
+		"instructions": "ProtocolSoup is a sandbox that runs real authentication and identity protocols so their traffic can be inspected. Start with list_protocols to see what is implemented, then list_protocol_flows and describe_protocol_flow to read how a given exchange proceeds step by step. decode_jwt inspects any token, including one you obtained from the sandbox's own OAuth and OIDC endpoints. list_artefacts names the protocol messages this deployment has real examples of, and fetch_artefact returns one that it issued or accepted, such as a DPoP proof, an ID Token or a SAML Response, exactly as the wire carried it, with the specification text for each member, the key material that verified it when it was captured, a permalink to cite and a one-line citation; when no such message has been captured or published it returns the message's definition and each member's specification text under a notice saying so, and no value in its place. list_requirements returns the normative requirements the registry holds for a specification, or for one role of it, each with the specification's statement verbatim and this build's self-test verdict: use it as the checklist when building or reviewing an implementation, and treat a specification or role it reports as not covered as one this sandbox cannot vouch for. Every tool is read-only.",
 		"ttlMs":        toolsListTTLMs,
 		"cacheScope":   "public",
 	}
@@ -359,11 +396,14 @@ func (p *Plugin) decodeJWT(args map[string]interface{}) (*toolResult, error) {
 // verified the artefact lifted out from among its exchanges. Notice is set
 // when the document is a definition with no captured value, and says why.
 type artefactResult struct {
-	Notice      string                      `json:"notice,omitempty"`
-	Permalink   string                      `json:"permalink"`
-	Citation    string                      `json:"citation"`
-	KeyMaterial *artefactKeyMaterial        `json:"key_material,omitempty"`
-	Example     conformance.ExampleResponse `json:"example"`
+	Notice      string               `json:"notice,omitempty"`
+	Permalink   string               `json:"permalink"`
+	Citation    string               `json:"citation"`
+	KeyMaterial *artefactKeyMaterial `json:"key_material,omitempty"`
+	// ExchangesOmitted is set when example.exchanges was left out, and says
+	// how to get them.
+	ExchangesOmitted string                      `json:"exchanges_omitted,omitempty"`
+	Example          conformance.ExampleResponse `json:"example"`
 }
 
 // artefactKeyMaterial is the key an artefact's signature was verified with
@@ -396,7 +436,7 @@ const definitionOnly = "This result carries the message's definition and the spe
 // notice that there is no value. It never fills the gap with one.
 func (p *Plugin) fetchArtefact(args map[string]interface{}) (*toolResult, error) {
 	if p.catalogue == nil {
-		return nil, fmt.Errorf("this server has no example catalogue loaded, so it has no artefact to return")
+		return nil, errNoCatalogue
 	}
 
 	id := strings.TrimSpace(stringArg(args, "messageType"))
@@ -420,7 +460,7 @@ func (p *Plugin) fetchArtefact(args map[string]interface{}) (*toolResult, error)
 
 	result := artefactResult{
 		Permalink: p.origin() + conformance.ExamplePath(document.ID),
-		Citation:  document.Citation.Reference + ": " + document.Citation.Statement,
+		Citation:  citationLine(document.Citation),
 		Example:   document,
 	}
 	switch document.Status {
@@ -430,6 +470,12 @@ func (p *Plugin) fetchArtefact(args map[string]interface{}) (*toolResult, error)
 			return nil, err
 		}
 		result.KeyMaterial = keys
+		// The exchanges are the record of how the message travelled, not the
+		// message. They are returned whole or not at all, never shortened.
+		if !boolArg(args, "includeExchanges") {
+			result.ExchangesOmitted = fmt.Sprintf("Left out of this result: the HTTP exchanges that carried and verified this message (%d). Call again with includeExchanges set to true to get them in full.", len(document.Exchanges))
+			result.Example.Exchanges = nil
+		}
 	case conformance.ArtefactsPending:
 		result.Notice = fmt.Sprintf("No captured %s is available yet: one was captured at %s and is withheld until %s, while a token, code or nonce in its exchanges could still be used. %s",
 			document.ID, document.CapturedAt, document.PublishAfter, definitionOnly)
@@ -478,6 +524,245 @@ func artefactKeys(document conformance.ExampleResponse) (*artefactKeyMaterial, e
 	}, nil
 }
 
+// errNoCatalogue is what the conformance tools answer on a server that has no
+// catalogue to read.
+var errNoCatalogue = errors.New("this server has no conformance catalogue loaded, so it has no examples or requirements to return")
+
+// citationLine is an example's citation on one line: the specification
+// section, then that section's own text.
+func citationLine(citation conformance.ExampleCitation) string {
+	return citation.Reference + ": " + citation.Statement
+}
+
+// artefactSummary is one message type in list_artefacts.
+type artefactSummary struct {
+	ID        string                     `json:"id"`
+	Title     string                     `json:"title"`
+	Question  string                     `json:"question"`
+	Summary   string                     `json:"summary"`
+	Format    string                     `json:"format"`
+	Status    conformance.ArtefactStatus `json:"status"`
+	Permalink string                     `json:"permalink"`
+	Citation  string                     `json:"citation"`
+}
+
+// listArtefacts lists the examples fetch_artefact can be asked for, from the
+// same catalogue, so the listing never names one the fetch cannot answer.
+func (p *Plugin) listArtefacts(args map[string]interface{}) (*toolResult, error) {
+	if p.catalogue == nil {
+		return nil, errNoCatalogue
+	}
+
+	examples := p.catalogue.Registry().Examples
+	listed := make([]artefactSummary, 0, len(examples))
+	for _, example := range examples {
+		document, _, err := p.catalogue.ExampleDocument(example.ID)
+		if err != nil {
+			return nil, fmt.Errorf("the captured %s example could not be read: %w", example.ID, err)
+		}
+		listed = append(listed, artefactSummary{
+			ID:        document.ID,
+			Title:     document.Title,
+			Question:  document.Question,
+			Summary:   document.Summary,
+			Format:    document.Format,
+			Status:    document.Status,
+			Permalink: p.origin() + conformance.ExamplePath(document.ID),
+			Citation:  citationLine(document.Citation),
+		})
+	}
+
+	return jsonResult(struct {
+		Count     int               `json:"count"`
+		Artefacts []artefactSummary `json:"artefacts"`
+	}{len(listed), listed})
+}
+
+// notCovered is how the requirement tool describes anything the registry has
+// no rows for. Absence from the registry says nothing about the
+// specification, so it is never reported as an empty checklist.
+const notCovered = "It is not covered here, which is not a statement that it requires nothing."
+
+// specificationSummary is one specification in the list_requirements index.
+type specificationSummary struct {
+	ID               string         `json:"id"`
+	ShortTitle       string         `json:"short_title"`
+	Title            string         `json:"title"`
+	Version          string         `json:"version"`
+	URL              string         `json:"url"`
+	RequirementCount int            `json:"requirement_count"`
+	Roles            map[string]int `json:"roles"`
+	Permalink        string         `json:"permalink"`
+}
+
+// requirementRow is one requirement in a list_requirements checklist.
+type requirementRow struct {
+	ID         string `json:"id"`
+	Level      string `json:"level"`
+	Section    string `json:"section"`
+	SectionURL string `json:"section_url"`
+	Title      string `json:"title"`
+	Question   string `json:"question"`
+	// Statement is the specification's own text, as the registry holds it.
+	Statement     string   `json:"statement"`
+	Roles         []string `json:"roles"`
+	Applicability string   `json:"applicability"`
+	// Verdict is this build's self-test verdict, present only when the
+	// conformance report describes the running build.
+	Verdict   conformance.Verdict `json:"verdict,omitempty"`
+	Permalink string              `json:"permalink"`
+}
+
+// reportProvenance says which build the verdicts in a checklist describe.
+type reportProvenance struct {
+	Valid       bool   `json:"valid"`
+	Commit      string `json:"commit,omitempty"`
+	GeneratedAt string `json:"generated_at,omitempty"`
+}
+
+// listRequirements reads the requirement registry as a checklist: the
+// specifications covered, or one specification's requirements, optionally
+// for one role.
+func (p *Plugin) listRequirements(args map[string]interface{}) (*toolResult, error) {
+	if p.catalogue == nil {
+		return nil, errNoCatalogue
+	}
+
+	specID := strings.TrimSpace(stringArg(args, "specification"))
+	role := strings.ToLower(strings.TrimSpace(stringArg(args, "role")))
+	specifications := p.catalogue.Specifications()
+
+	if specID == "" {
+		if role != "" {
+			return nil, fmt.Errorf(`"role" needs a "specification"; call list_requirements with no arguments for the specifications covered and the roles each one has requirements for`)
+		}
+		summaries := make([]specificationSummary, 0, len(specifications))
+		for _, spec := range specifications {
+			requirements := p.catalogue.Requirements(spec.ID)
+			summaries = append(summaries, specificationSummary{
+				ID:               spec.ID,
+				ShortTitle:       spec.ShortTitle,
+				Title:            spec.Title,
+				Version:          spec.Version,
+				URL:              spec.URL,
+				RequirementCount: len(requirements),
+				Roles:            roleCounts(requirements),
+				Permalink:        p.origin() + "/spec/" + spec.ID,
+			})
+		}
+		return jsonResult(struct {
+			Notice         string                 `json:"notice"`
+			Count          int                    `json:"count"`
+			Specifications []specificationSummary `json:"specifications"`
+		}{
+			Notice:         "These are the specifications the registry holds requirements for, with the number of requirements on each role. A specification or role that is not listed is not covered here, which is not a statement that it requires nothing.",
+			Count:          len(summaries),
+			Specifications: summaries,
+		})
+	}
+
+	spec, ok := p.catalogue.Specification(specID)
+	if !ok {
+		covered := make([]string, 0, len(specifications))
+		for _, candidate := range specifications {
+			covered = append(covered, candidate.ID)
+		}
+		return nil, fmt.Errorf("the registry holds no requirements for specification %q. %s The registry covers %s",
+			specID, notCovered, strings.Join(covered, ", "))
+	}
+
+	requirements := p.catalogue.Requirements(spec.ID)
+	rows := make([]requirementRow, 0, len(requirements))
+	for _, requirement := range requirements {
+		if role != "" && !hasRole(requirement.Roles, role) {
+			continue
+		}
+		row := requirementRow{
+			ID:            requirement.ID,
+			Level:         requirement.Level,
+			Section:       requirement.Section,
+			SectionURL:    p.catalogue.Registry().SectionURL(requirement),
+			Title:         requirement.Title,
+			Question:      requirement.Question,
+			Statement:     requirement.Statement,
+			Roles:         requirement.Roles,
+			Applicability: requirement.Applicability,
+			Permalink:     p.origin() + conformance.RequirementPath(spec.ID, requirement.ID),
+		}
+		if result, evaluated := p.catalogue.Result(requirement.ID); evaluated {
+			row.Verdict = result.Verdict
+		}
+		rows = append(rows, row)
+	}
+	if len(rows) == 0 {
+		return nil, fmt.Errorf("the registry holds no %s requirement for role %q. %s The roles it has %s requirements for are %s",
+			spec.ShortTitle, role, notCovered, spec.ShortTitle, strings.Join(declaredRoles(roleCounts(requirements)), ", "))
+	}
+
+	provenance := reportProvenance{Valid: p.catalogue.ReportValid()}
+	notice := "No verdict is shown: no conformance report describes the build this server is running."
+	if provenance.Valid {
+		provenance.Commit = p.catalogue.Report().Commit
+		provenance.GeneratedAt = p.catalogue.Report().GeneratedAt
+		notice = ""
+	}
+
+	return jsonResult(struct {
+		Notice        string           `json:"notice,omitempty"`
+		Specification string           `json:"specification"`
+		Title         string           `json:"title"`
+		Version       string           `json:"version"`
+		URL           string           `json:"url"`
+		Role          string           `json:"role,omitempty"`
+		Permalink     string           `json:"permalink"`
+		Report        reportProvenance `json:"report"`
+		Count         int              `json:"count"`
+		Requirements  []requirementRow `json:"requirements"`
+	}{
+		Notice:        notice,
+		Specification: spec.ID,
+		Title:         spec.Title,
+		Version:       spec.Version,
+		URL:           spec.URL,
+		Role:          role,
+		Permalink:     p.origin() + "/spec/" + spec.ID,
+		Report:        provenance,
+		Count:         len(rows),
+		Requirements:  rows,
+	})
+}
+
+// roleCounts counts requirements per role.
+func roleCounts(requirements []conformance.Requirement) map[string]int {
+	counts := map[string]int{}
+	for _, requirement := range requirements {
+		for _, role := range requirement.Roles {
+			counts[role]++
+		}
+	}
+	return counts
+}
+
+// hasRole reports whether a requirement applies to a role.
+func hasRole(roles []string, want string) bool {
+	for _, role := range roles {
+		if strings.ToLower(role) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// declaredRoles lists the roles of a count map in a stable order.
+func declaredRoles(counts map[string]int) []string {
+	roles := make([]string, 0, len(counts))
+	for role := range counts {
+		roles = append(roles, role)
+	}
+	sort.Strings(roles)
+	return roles
+}
+
 // protocol resolves a protocol id against the registry.
 func (p *Plugin) protocol(id string) (plugin.ProtocolPlugin, error) {
 	if p.registry == nil {
@@ -502,6 +787,15 @@ func stringArg(args map[string]interface{}, key string) string {
 		return ""
 	}
 	value, _ := args[key].(string)
+	return value
+}
+
+// boolArg reads a boolean argument, tolerating a missing one.
+func boolArg(args map[string]interface{}, key string) bool {
+	if args == nil {
+		return false
+	}
+	value, _ := args[key].(bool)
 	return value
 }
 
@@ -560,9 +854,14 @@ func validateArguments(schema map[string]interface{}, args map[string]interface{
 		if !ok {
 			continue
 		}
-		if expected, _ := declared["type"].(string); expected == "string" {
+		switch expected, _ := declared["type"].(string); expected {
+		case "string":
 			if _, isString := value.(string); !isString {
 				return fmt.Errorf("%q must be a string", key)
+			}
+		case "boolean":
+			if _, isBoolean := value.(bool); !isBoolean {
+				return fmt.Errorf("%q must be a boolean", key)
 			}
 		}
 	}

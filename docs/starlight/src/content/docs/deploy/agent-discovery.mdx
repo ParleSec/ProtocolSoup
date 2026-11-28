@@ -234,8 +234,8 @@ The definitions live beside the requirements in
 citations come from one registry.
 
 Each example also has a `citation` in the registry: the specification section
-that defines the message and that section's own sentence for it. The API
-returns it, and the MCP tool
+that defines the message and that section's own sentence for it. The page
+shows it under its opening sentence, the API returns it, and the MCP tool
 [`fetch_artefact`](/protocols/mcp/#fetching-an-example-artefact) returns the
 same example with that citation on one line and a permalink to the page.
 
@@ -352,8 +352,8 @@ an `X-Wallet-Session`, call issue/import or resolve/present, then `GET /api/sess
 for the store.
 
 This host is not an MCP server; `/mcp` remains on `protocolsoup.com`. Apex MCP
-tools are read-only catalog, flow description, JWT decode, and example
-artefact fetch. They do not
+tools are read-only: catalog, flow description, JWT decode, example
+artefacts, and requirement checklists. They do not
 proxy wallet issuance or presentation. Driving the wallet is an HTTP call to
 `wallet.protocolsoup.com`, not a tool call on `/mcp`.
 
