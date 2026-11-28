@@ -37,6 +37,7 @@ None of the endpoints below needs authentication.
 - To read the passing and failing exchanges captured from production for one requirement, `GET https://protocolsoup.com/api/conformance/requirements/{requirementId}/artefacts`.
 - To list the protocol message types that have a real captured example, `GET https://protocolsoup.com/api/conformance/examples`.
 - To read one real message with every field decoded and the specification text that defines each field, `GET https://protocolsoup.com/api/conformance/examples/{exampleId}`, for example `https://protocolsoup.com/api/conformance/examples/dpop-proof`.
+- To fetch the same message through MCP, with a permalink, a one-line citation and the key material that verified it, call the MCP tool `fetch_artefact` with the argument `messageType`, for example `dpop-proof`.
 
 ## Drive the wallet
 

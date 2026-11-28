@@ -66,11 +66,25 @@ type Example struct {
 	Question string `yaml:"question" json:"question"`
 	// Summary says what the message is. It is the first sentence on the page.
 	Summary string `yaml:"summary" json:"summary"`
-	Format  string `yaml:"format" json:"format"`
+	// Citation is the specification's own sentence for what the message is.
+	Citation ExampleCitation `yaml:"citation" json:"citation"`
+	Format   string          `yaml:"format" json:"format"`
 	// LookingGlass names the flow that produces this message live.
 	LookingGlass ExampleFlow `yaml:"looking_glass" json:"looking_glass"`
 	// Fields annotates every member of the message's decoded parts.
 	Fields []ExampleField `yaml:"fields" json:"fields"`
+}
+
+// ExampleCitation is the statement, in the specification's own words, that
+// says what a message is. It is the one line a reader quotes beside the
+// example's permalink.
+type ExampleCitation struct {
+	// Reference names the specification section, such as
+	// "RFC 9449 Section 4.2".
+	Reference string `yaml:"reference" json:"reference"`
+	URL       string `yaml:"url" json:"url"`
+	// Statement is the specification's text, verbatim.
+	Statement string `yaml:"statement" json:"statement"`
 }
 
 // ExampleFlow identifies a Looking Glass flow by backend plugin and flow ID.
@@ -152,6 +166,12 @@ func validateExamples(registry Registry, requirementIDs map[string]struct{}) []s
 		}
 		if strings.TrimSpace(example.Summary) == "" {
 			issues = append(issues, prefix+": summary is required")
+		}
+		if strings.TrimSpace(example.Citation.Reference) == "" || strings.TrimSpace(example.Citation.Statement) == "" {
+			issues = append(issues, prefix+": citation reference and statement are required")
+		}
+		if !strings.HasPrefix(example.Citation.URL, "https://") {
+			issues = append(issues, prefix+": citation url must be an https URL")
 		}
 		parts, knownFormat := exampleParts[example.Format]
 		if !knownFormat {
@@ -563,6 +583,7 @@ type ExampleFieldResponse struct {
 // published.
 type ExampleResponse struct {
 	ExampleSummary
+	Citation ExampleCitation `json:"citation"`
 	// RunURL opens the Looking Glass flow that produces this message live.
 	// It is absent for a message no flow produces.
 	RunURL string                 `json:"run_url,omitempty"`
@@ -600,6 +621,7 @@ func (c *Catalogue) exampleSummary(example Example) ExampleSummary {
 func (c *Catalogue) exampleResponse(example Example, now time.Time) (ExampleResponse, error) {
 	response := ExampleResponse{
 		ExampleSummary: c.exampleSummary(example),
+		Citation:       example.Citation,
 		RunURL:         example.LookingGlass.RunURL(),
 		Fields:         make([]ExampleFieldResponse, 0, len(example.Fields)),
 		Status:         ArtefactsNotCaptured,
@@ -676,17 +698,29 @@ func (c *Catalogue) handleExamples(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
-func (c *Catalogue) handleExample(w http.ResponseWriter, r *http.Request) {
-	example, ok := c.Example(chi.URLParam(r, "id"))
+// ExampleDocument builds the response for one example as of now: its
+// definition always, and its captured value only once that is published.
+// Everything that returns an example, the page's API and the MCP tool alike,
+// reads it here. known is false when no example has the ID.
+func (c *Catalogue) ExampleDocument(id string) (document ExampleResponse, known bool, err error) {
+	example, ok := c.Example(id)
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "example not found"})
-		return
+		return ExampleResponse{}, false, nil
 	}
 	now := time.Now
 	if c.now != nil {
 		now = c.now
 	}
-	response, err := c.exampleResponse(example, now())
+	document, err = c.exampleResponse(example, now())
+	return document, true, err
+}
+
+func (c *Catalogue) handleExample(w http.ResponseWriter, r *http.Request) {
+	response, known, err := c.ExampleDocument(chi.URLParam(r, "id"))
+	if !known {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "example not found"})
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

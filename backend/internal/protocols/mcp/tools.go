@@ -1,12 +1,15 @@
 package mcp
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
 
+	"github.com/ParleSec/ProtocolSoup/internal/conformance"
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
+	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/plugin"
 )
 
@@ -51,13 +54,20 @@ type toolDescriptor struct {
 	Title       string                 `json:"title,omitempty"`
 	Description string                 `json:"description"`
 	InputSchema map[string]interface{} `json:"inputSchema"`
+	Annotations *toolAnnotations       `json:"annotations,omitempty"`
 
 	execute func(p *Plugin, args map[string]interface{}) (*toolResult, error)
 }
 
+// toolAnnotations are the behaviour hints a tool declares. The schema reads
+// an absent readOnlyHint as false, so a tool that changes nothing says so.
+type toolAnnotations struct {
+	ReadOnlyHint bool `json:"readOnlyHint"`
+}
+
 // tools is the server's tool set. Every one reads live state: the protocol
-// registry that serves the site's own catalog, or the sandbox key set that
-// signs its tokens.
+// registry that serves the site's own catalog, the sandbox key set that
+// signs its tokens, or the artefacts captured from the running build.
 var tools = []toolDescriptor{
 	{
 		Name:        "list_protocols",
@@ -130,6 +140,24 @@ var tools = []toolDescriptor{
 		},
 		execute: (*Plugin).decodeJWT,
 	},
+	{
+		Name:        "fetch_artefact",
+		Title:       "Fetch an example artefact",
+		Description: "Return one real protocol message, such as a DPoP proof or an ID Token, exactly as this sandbox issued or accepted it: the value as the wire carried it, when it was issued, the key material that verified it at that time, every member annotated with the specification text that defines it, the exchanges that carried it, a permalink to its page, and a one-line citation. The message is never synthesized: when none has been captured from the running build, or one is withheld because a token in its exchanges could still be used, the tool says so instead.",
+		InputSchema: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"messageType": map[string]interface{}{
+					"type":        "string",
+					"description": `Message type id, the last path segment of an example page, for example "dpop-proof" or "oidc-id-token". An id this server does not define is answered with the ids it does.`,
+				},
+			},
+			"required":             []string{"messageType"},
+			"additionalProperties": false,
+		},
+		Annotations: &toolAnnotations{ReadOnlyHint: true},
+		execute:     (*Plugin).fetchArtefact,
+	},
 }
 
 // tool looks up a tool by name.
@@ -166,7 +194,7 @@ func (p *Plugin) discoverResult() map[string]interface{} {
 		"capabilities": map[string]interface{}{
 			"tools": map[string]interface{}{},
 		},
-		"instructions": "ProtocolSoup is a sandbox that runs real authentication and identity protocols so their traffic can be inspected. Start with list_protocols to see what is implemented, then list_protocol_flows and describe_protocol_flow to read how a given exchange proceeds step by step. decode_jwt inspects any token, including one you obtained from the sandbox's own OAuth and OIDC endpoints. Every tool is read-only.",
+		"instructions": "ProtocolSoup is a sandbox that runs real authentication and identity protocols so their traffic can be inspected. Start with list_protocols to see what is implemented, then list_protocol_flows and describe_protocol_flow to read how a given exchange proceeds step by step. decode_jwt inspects any token, including one you obtained from the sandbox's own OAuth and OIDC endpoints. fetch_artefact returns a real protocol message this deployment issued or accepted, such as a DPoP proof, an ID Token or a SAML Response, exactly as the wire carried it, with the specification text for each member, the key material that verified it when it was captured, a permalink to cite and a one-line citation; when no such message has been captured or published it says so and returns nothing in its place. Every tool is read-only.",
 		"ttlMs":        toolsListTTLMs,
 		"cacheScope":   "public",
 	}
@@ -321,6 +349,125 @@ func (p *Plugin) decodeJWT(args map[string]interface{}) (*toolResult, error) {
 	})
 }
 
+// artefactResult is what fetch_artefact returns: the document the
+// /example/{id} page is rendered from, unchanged, with the permalink and the
+// one line of normative citation every tool result carries, and the key that
+// verified the artefact lifted out from among its exchanges.
+type artefactResult struct {
+	Permalink   string                      `json:"permalink"`
+	Citation    string                      `json:"citation"`
+	KeyMaterial *artefactKeyMaterial        `json:"key_material,omitempty"`
+	Example     conformance.ExampleResponse `json:"example"`
+}
+
+// artefactKeyMaterial is the key an artefact's signature was verified with
+// when it was captured, as the capture run obtained it. Keys rotate, so this
+// and not the deployment's current key set is what the artefact checks
+// against. An artefact that carries its own key names the member that holds
+// it; any other names the exchange that fetched the keys and carries that
+// exchange's response body as it was recorded.
+type artefactKeyMaterial struct {
+	Member string `json:"member,omitempty"`
+	Value  string `json:"value,omitempty"`
+
+	// Exchange indexes example.exchanges.
+	Exchange *int                          `json:"exchange,omitempty"`
+	Request  string                        `json:"request,omitempty"`
+	Body     *lookingglass.CapturedPayload `json:"body,omitempty"`
+}
+
+// embeddedJWKMember is where a JWS carries its own verification key (RFC 7515
+// Section 4.1.3), in the path form the example's decoded parts use.
+const embeddedJWKMember = "header.jwk"
+
+// fetchArtefact returns one example artefact from the catalogue that serves
+// the example pages. It returns the captured message or says why it cannot;
+// it never fills the gap with anything else.
+func (p *Plugin) fetchArtefact(args map[string]interface{}) (*toolResult, error) {
+	if p.catalogue == nil {
+		return nil, fmt.Errorf("this server has no example catalogue loaded, so it has no artefact to return")
+	}
+
+	id := strings.TrimSpace(stringArg(args, "messageType"))
+	if id == "" {
+		return nil, fmt.Errorf(`"messageType" is required`)
+	}
+
+	document, known, err := p.catalogue.ExampleDocument(id)
+	if !known {
+		examples := p.catalogue.Registry().Examples
+		defined := make([]string, 0, len(examples))
+		for _, example := range examples {
+			defined = append(defined, example.ID)
+		}
+		return nil, fmt.Errorf("no example is defined for message type %q; the registry defines %s",
+			id, strings.Join(defined, ", "))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the captured %s example could not be read: %w", document.ID, err)
+	}
+
+	permalink := p.origin() + conformance.ExamplePath(document.ID)
+	switch document.Status {
+	case conformance.ArtefactsPublished:
+	case conformance.ArtefactsPending:
+		return nil, fmt.Errorf("the %s example is not yet published: it was captured at %s and is withheld until %s, while a token, code or nonce in its exchanges could still be used. Nothing is substituted for it. Its definition is at %s",
+			document.ID, document.CapturedAt, document.PublishAfter, permalink)
+	default:
+		return nil, fmt.Errorf("the %s example has not been captured from the build this server is running, so there is no artefact to return. Nothing is substituted for it. Its definition is at %s",
+			document.ID, permalink)
+	}
+
+	keys, err := artefactKeys(document)
+	if err != nil {
+		return nil, err
+	}
+
+	return jsonResult(artefactResult{
+		Permalink:   permalink,
+		Citation:    document.Citation.Reference + ": " + document.Citation.Statement,
+		KeyMaterial: keys,
+		Example:     document,
+	})
+}
+
+// artefactKeys finds the key material the capture run verified a published
+// example with. It is nil for a message that carries no signature, whose
+// verification names what was checked instead. A verification that points at
+// a member or an exchange the example does not have is an error, not a guess.
+func artefactKeys(document conformance.ExampleResponse) (*artefactKeyMaterial, error) {
+	verification := document.Verification
+	if verification == nil {
+		return nil, nil
+	}
+
+	if verification.Method == conformance.VerifiedByEmbeddedJWK {
+		for _, part := range document.Parts {
+			for _, member := range part.Members {
+				if member.Path == embeddedJWKMember {
+					return &artefactKeyMaterial{Member: member.Path, Value: member.Value}, nil
+				}
+			}
+		}
+		return nil, fmt.Errorf("the captured %s example records that its own jwk header parameter verified it, but the value carries none", document.ID)
+	}
+
+	if verification.JWKSExchange == nil {
+		return nil, nil
+	}
+	index := *verification.JWKSExchange
+	if index < 0 || index >= len(document.Exchanges) {
+		return nil, fmt.Errorf("the captured %s example records that exchange %d fetched its keys, which is not one of its %d exchanges",
+			document.ID, index, len(document.Exchanges))
+	}
+	exchange := document.Exchanges[index]
+	return &artefactKeyMaterial{
+		Exchange: &index,
+		Request:  exchange.Request.Method + " " + exchange.Request.URL,
+		Body:     exchange.Response.Body,
+	}, nil
+}
+
 // protocol resolves a protocol id against the registry.
 func (p *Plugin) protocol(id string) (plugin.ProtocolPlugin, error) {
 	if p.registry == nil {
@@ -348,15 +495,20 @@ func stringArg(args map[string]interface{}, key string) string {
 	return value
 }
 
-// jsonResult renders a value as the text content of a tool result.
+// jsonResult renders a value as the text content of a tool result. The text
+// is read by a model, not placed in a web page, so the characters <, > and &
+// are written as themselves: a URL or an XML message stays legible.
 func jsonResult(value interface{}) (*toolResult, error) {
-	encoded, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(value); err != nil {
 		return nil, fmt.Errorf("could not encode the result: %w", err)
 	}
 	return &toolResult{
 		ResultType: resultTypeComplete,
-		Content:    []toolContent{{Type: "text", Text: string(encoded)}},
+		Content:    []toolContent{{Type: "text", Text: strings.TrimSuffix(encoded.String(), "\n")}},
 	}, nil
 }
 

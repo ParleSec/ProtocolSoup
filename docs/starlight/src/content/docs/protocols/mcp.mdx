@@ -9,7 +9,9 @@ ProtocolSoup runs a remote MCP server at `/mcp`. It speaks revision
 **2026-07-28** over the Streamable HTTP transport and exposes read-only tools
 over the protocol catalog this sandbox already publishes, so an agent that is
 not running inside a browser tab can reach the same data the
-[WebMCP tools](/deploy/agent-discovery/#webmcp) expose to one that is.
+[WebMCP tools](/deploy/agent-discovery/#webmcp) expose to one that is. One
+tool, `fetch_artefact`, returns the real protocol messages shown on the
+[example pages](/deploy/agent-discovery/#example-pages).
 
 ## Standards
 
@@ -127,7 +129,8 @@ curl -sX POST https://protocolsoup.com/mcp \
 ## Tools
 
 Every tool is read-only and reads live state: the plugin registry that serves
-the site's own catalog, or the key set that signs the sandbox's tokens.
+the site's own catalog, the key set that signs the sandbox's tokens, or the
+messages captured from the running build.
 
 | Tool | Returns |
 |------|---------|
@@ -135,6 +138,7 @@ the site's own catalog, or the key set that signs the sandbox's tokens.
 | `list_protocol_flows` | The flows a protocol defines, and whether each can be executed interactively |
 | `describe_protocol_flow` | One flow in full: ordered steps, actors, parameters, security considerations |
 | `decode_jwt` | A token's header and payload, plus whether its signature verifies against this sandbox's key set |
+| `fetch_artefact` | One real protocol message as the wire carried it, with its field annotations, the key material that verified it, a permalink, and a one-line citation |
 
 `decode_jwt` never requires a valid signature to decode, because an
 unverifiable token is exactly the one worth reading. It reports the
@@ -161,6 +165,66 @@ one page, so no `nextCursor` is issued. A `cursor` presented to this server is
 therefore one it cannot have minted, and it answers `-32602` rather than
 silently returning the first page again. An empty string is a valid cursor, so
 presence rather than emptiness is what decides.
+
+### Fetching an example artefact
+
+`fetch_artefact` takes one argument, `messageType`: the id of an example
+page, which is the last segment of its URL. `dpop-proof` names the message at
+[`/example/dpop-proof`](https://protocolsoup.com/example/dpop-proof). The tool
+reads the conformance catalogue that serves
+`GET /api/conformance/examples/{id}`, so the tool, the API, and the page
+return the same message.
+
+The result's text content is one JSON object:
+
+| Member | Holds |
+|--------|-------|
+| `permalink` | The URL of the example's page on this deployment |
+| `citation` | One line: the specification section that defines the message, then that section's own sentence for it |
+| `key_material` | The key that verified the message when it was captured |
+| `example` | The body of `GET /api/conformance/examples/{id}`, unchanged |
+
+Inside `example`, `value` is the message exactly as the source exchange
+carried it and `issued_at` is when that exchange began. `parts` holds the
+decoded parts in the sender's bytes and member order. `fields` gives each
+member's specification section, a link to it, and that section's own text.
+`verification` says how the capture run checked the message, and `exchanges`
+holds the HTTP exchanges that carried and verified it. Nothing is truncated,
+redacted, or re-ordered, and the characters `<`, `>` and `&` are written as
+themselves, not as JSON Unicode escapes.
+
+`key_material` depends on how the message was verified:
+
+- A message verified with fetched keys, such as an access token checked
+  against a JWK Set, gets `exchange`, the zero-based index of the exchange in
+  `example.exchanges` that fetched the keys; `request`, that exchange's method
+  and URL; and `body`, its response body as recorded.
+- A message that carries its own key, such as a DPoP proof, gets `member`
+  (`header.jwk`) and `value`, the key as the sender wrote it.
+- A message with no signature, such as a metadata document, has no
+  `key_material`. `example.verification` says what was checked instead.
+
+Keys rotate, so check a message against `key_material`, not against the key
+set the deployment serves today.
+
+The tool returns a captured message or says why it cannot. It never fills the
+gap with another value. It answers with `isError: true` and no artefact in
+three cases:
+
+- The registry defines no example with that id. The error lists the ids it
+  does define:
+
+  ```txt
+  no example is defined for message type "mdoc-device-response"; the registry defines dpop-proof, dpop-bound-access-token, oidc-id-token, openid-configuration, oauth-authorization-server, openid-credential-issuer, sd-jwt-vc, security-event-token, saml-response, scim-user
+  ```
+
+- No artefact set captured from the running build holds the message. The API
+  reports this as `status: "not_captured"`.
+- The message was captured but is withheld, because a token, code, or nonce in
+  its exchanges could still be used. The API reports this as
+  `status: "pending"`, and the error names the time the message is published.
+
+In `tools/list`, `fetch_artefact` declares `annotations.readOnlyHint: true`.
 
 ## Discovery
 
