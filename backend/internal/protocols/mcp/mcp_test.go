@@ -1958,3 +1958,80 @@ func decodeToolPayload(t *testing.T, document map[string]interface{}) map[string
 	}
 	return payload
 }
+
+// While the running build's own capture is not published, the tool returns
+// the last message an earlier build published, whole, and says under a notice
+// which build it came from and where the running build's capture stands.
+func TestFetchArtefactNamesTheBuildAnEarlierCaptureCameFrom(t *testing.T) {
+	const earlierBuild = "fedcba9876543210fedcba9876543210fedcba98"
+	earlier := func() *conformance.PublishedExampleSet {
+		set := artefactSet(published())
+		example := set.Examples[0]
+		example.PublishAfter = set.PublishAfter
+		return &conformance.PublishedExampleSet{
+			SchemaVersion: conformance.ArtefactSchemaVersion,
+			Source:        testIssuer,
+			ReadAt:        time.Now().UTC(),
+			Examples:      []conformance.PublishedExample{{Commit: earlierBuild, CapturedAt: set.CapturedAt, CapturedExample: example}},
+		}
+	}
+	fetch := func(t *testing.T, own *conformance.ArtefactSet) (map[string]interface{}, string) {
+		t.Helper()
+		p := newTestPlugin(t)
+		catalogue := conformance.NewCatalogue(artefactRegistry(), nil, artefactBuild, nil)
+		if own != nil {
+			catalogue.SetArtefacts(own)
+		}
+		if leftOut := catalogue.SetPublishedExamples(earlier()); len(leftOut) != 0 {
+			t.Fatalf("left out: %v", leftOut)
+		}
+		p.SetCatalogue(catalogue)
+
+		result, text := callFetchArtefact(t, p, map[string]interface{}{"messageType": "sample-proof"})
+		if isError, _ := result["isError"].(bool); isError {
+			t.Fatalf("expected the artefact, got the error %s", text)
+		}
+		var payload map[string]interface{}
+		if err := json.Unmarshal([]byte(text), &payload); err != nil {
+			t.Fatalf("the tool did not return JSON: %v (%s)", err, text)
+		}
+		example, _ := payload["example"].(map[string]interface{})
+		if example["status"] != string(conformance.ArtefactsPublished) || example["commit"] != earlierBuild || example["value"] != artefactValue() {
+			t.Fatalf("example = %v, want the earlier capture under its own commit", example)
+		}
+		if _, present := payload["key_material"]; !present {
+			t.Fatal("the earlier capture lost the key material that verified it")
+		}
+		return example, fmt.Sprint(payload["notice"])
+	}
+
+	t.Run("while the running build's capture is withheld", func(t *testing.T) {
+		publishAfter := pending()
+		_, notice := fetch(t, artefactSet(publishAfter))
+		for _, fragment := range []string{
+			"This sample-proof was captured from commit " + earlierBuild + " at 2026-11-22T03:44:37Z.",
+			"A newer capture, from commit " + artefactBuild + ", is withheld until " + publishAfter.UTC().Format(time.RFC3339),
+			"Until then this is the last capture published.",
+		} {
+			if !strings.Contains(notice, fragment) {
+				t.Fatalf("the notice does not say %q: %s", fragment, notice)
+			}
+		}
+	})
+
+	t.Run("while the running build has no capture", func(t *testing.T) {
+		example, notice := fetch(t, nil)
+		for _, fragment := range []string{
+			"This sample-proof was captured from commit " + earlierBuild,
+			"This server now runs commit " + artefactBuild + ", from which no sample-proof has been captured yet.",
+		} {
+			if !strings.Contains(notice, fragment) {
+				t.Fatalf("the notice does not say %q: %s", fragment, notice)
+			}
+		}
+		build, _ := example["running_build"].(map[string]interface{})
+		if build["status"] != string(conformance.ArtefactsNotCaptured) || build["commit"] != artefactBuild {
+			t.Fatalf("running_build = %v", build)
+		}
+	})
+}

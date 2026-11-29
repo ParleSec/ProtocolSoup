@@ -68,7 +68,7 @@ type toolAnnotations struct {
 
 // tools is the server's tool set. Every one reads live state: the protocol
 // registry that serves the site's own catalog, the sandbox key set that
-// signs its tokens, or the artefacts captured from the running build.
+// signs its tokens, or the captured artefacts the conformance catalogue holds.
 var tools = []toolDescriptor{
 	{
 		Name:        "list_protocols",
@@ -148,7 +148,7 @@ var tools = []toolDescriptor{
 	{
 		Name:        "fetch_artefact",
 		Title:       "Fetch an example artefact",
-		Description: "Return one real protocol message, such as a DPoP proof or an ID Token, exactly as this sandbox issued or accepted it: the value as the wire carried it, when it was issued, the key material that verified it at that time, every member annotated with the specification text that defines it, a permalink to its page, and a one-line citation. The HTTP exchanges that carried and verified it are returned in full when includeExchanges is true. The message is never synthesized: when none has been captured from the running build, or one is withheld because a token in its exchanges could still be used, the result carries the message's definition and each member's specification text, under a notice that it holds no captured value.",
+		Description: "Return one real protocol message, such as a DPoP proof or an ID Token, exactly as this sandbox issued or accepted it: the value as the wire carried it, when it was issued, the key material that verified it at that time, every member annotated with the specification text that defines it, a permalink to its page, and a one-line citation. The HTTP exchanges that carried and verified it are returned in full when includeExchanges is true. The message is never synthesized. While the running build's own capture is not published yet, the result carries the last message an earlier build published, under a notice naming the commit it came from. When there is none, the result carries the message's definition and each member's specification text, under a notice that it holds no captured value.",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -170,7 +170,7 @@ var tools = []toolDescriptor{
 	{
 		Name:        "list_artefacts",
 		Title:       "List example artefacts",
-		Description: "List the protocol message types this sandbox has an example of, such as a DPoP proof or a SAML Response. Each entry gives the id fetch_artefact takes, what the message is, whether a captured message is published for the running build, a permalink to its page, and a one-line citation.",
+		Description: "List the protocol message types this sandbox has an example of, such as a DPoP proof or a SAML Response. Each entry gives the id fetch_artefact takes, what the message is, whether a captured message is published, a permalink to its page, and a one-line citation.",
 		InputSchema: map[string]interface{}{
 			"type":                 "object",
 			"additionalProperties": false,
@@ -394,7 +394,9 @@ func (p *Plugin) decodeJWT(args map[string]interface{}) (*toolResult, error) {
 // /example/{id} page is rendered from, unchanged, with the permalink and the
 // one line of normative citation every tool result carries, and the key that
 // verified the artefact lifted out from among its exchanges. Notice is set
-// when the document is a definition with no captured value, and says why.
+// when the document is a definition with no captured value, and says why,
+// and when the value comes from an earlier capture than the running build's
+// own, and says which.
 type artefactResult struct {
 	Notice      string               `json:"notice,omitempty"`
 	Permalink   string               `json:"permalink"`
@@ -470,6 +472,7 @@ func (p *Plugin) fetchArtefact(args map[string]interface{}) (*toolResult, error)
 			return nil, err
 		}
 		result.KeyMaterial = keys
+		result.Notice = earlierCaptureNotice(document)
 		// The exchanges are the record of how the message travelled, not the
 		// message. They are returned whole or not at all, never shortened.
 		if !boolArg(args, "includeExchanges") {
@@ -485,6 +488,24 @@ func (p *Plugin) fetchArtefact(args map[string]interface{}) (*toolResult, error)
 	}
 
 	return jsonResult(result)
+}
+
+// earlierCaptureNotice says, for a published message the running build's own
+// capture has not replaced yet, which build the message came from and where
+// the running build's capture stands. It is empty when the message is the
+// running build's own.
+func earlierCaptureNotice(document conformance.ExampleResponse) string {
+	build := document.RunningBuild
+	if build == nil {
+		return ""
+	}
+	from := fmt.Sprintf("This %s was captured from commit %s at %s.", document.ID, document.Commit, document.CapturedAt)
+	if build.Status == conformance.ArtefactsPending {
+		return fmt.Sprintf("%s A newer capture, from commit %s, is withheld until %s, while a token, code or nonce in its exchanges could still be used. Until then this is the last capture published.",
+			from, build.Commit, build.PublishAfter)
+	}
+	return fmt.Sprintf("%s This server now runs commit %s, from which no %s has been captured yet. Until one is published this is the last capture published.",
+		from, build.Commit, document.ID)
 }
 
 // artefactKeys finds the key material the capture run verified a published

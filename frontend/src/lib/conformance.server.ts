@@ -175,6 +175,15 @@ export interface ConformanceExampleCitation {
   statement: string
 }
 
+/** Where the running build's own capture of an example stands. */
+export interface ConformanceExampleBuildCapture {
+  /** The build the server is running. */
+  commit?: string
+  status: 'pending' | 'not_captured'
+  captured_at?: string
+  publish_after?: string
+}
+
 /**
  * GET /api/conformance/examples/{id}. The definition is always present; the
  * value and everything derived from it only when status is published.
@@ -185,9 +194,15 @@ export interface ConformanceExampleResponse extends ConformanceExampleSummary {
   run_url?: string
   fields: ConformanceExampleField[]
   status: 'published' | 'pending' | 'not_captured'
+  /** The build the value was captured from, and when. */
   commit?: string
   captured_at?: string
   publish_after?: string
+  /**
+   * Present when the value is the last one an earlier deployment published,
+   * shown until the running build's own capture publishes.
+   */
+  running_build?: ConformanceExampleBuildCapture
   actor?: ConformanceArtefactActor
   description?: string
   value?: string

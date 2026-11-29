@@ -548,8 +548,9 @@ paths:
       description: >-
         Returns every example in the registry: one protocol message type
         each, such as a DPoP proof. `indexable` is true once the launch gate
-        is open and the artefact set for the running build holds the
-        example's value.
+        is open and the server holds a capture of the example's value: the
+        running build's own, or the last one an earlier deployment
+        published.
       operationId: listConformanceExamples
       responses:
         "200":
@@ -579,9 +580,14 @@ paths:
         verified when it was captured. `cmd/conformance-capture` records a
         value only when it is present in the exchange it is attributed to,
         every member of it is annotated, and its signature verifies. `status`
-        is `not_captured` when no artefact set for the running build holds
-        the value, and `pending` while some token, code or nonce in the
-        exchanges could still be used. The lookup is case-insensitive.
+        is `not_captured` when the server holds no capture of the value, and
+        `pending` while some token, code or nonce in the exchanges could
+        still be used. Until the running build's own capture publishes, a
+        server that carries the examples an earlier deployment published
+        answers with that value instead, `status` `published`, with the
+        commit it was captured from in `commit` and the state of the running
+        build's own capture in `running_build`. The lookup is
+        case-insensitive.
       operationId: getConformanceExample
       parameters:
         - in: path
@@ -618,9 +624,9 @@ paths:
         report, no MUST-family FAIL, MISSING_TEST or CHECK), the
         requirement's verdict is PASS, DEVIATION or N/A, and a human-authored
         explainer exists; its `lastmod` is the report's `generated_at`. An
-        example page is listed when the launch gate is open and the artefact
-        set for the running build holds its value; its `lastmod` is the
-        capture time. The array is empty when nothing is indexable.
+        example page is listed when the launch gate is open and the server
+        holds a capture of its value; its `lastmod` is the capture time of
+        the value the page shows. The array is empty when nothing is indexable.
       operationId: getConformanceSitemap
       responses:
         "200":
@@ -1644,7 +1650,9 @@ components:
               enum: [published, pending, not_captured]
             commit:
               type: string
-              description: Commit the value was captured from, equal to the serving build.
+              description: >-
+                Commit of the build the value was captured from. It is the
+                serving build unless `running_build` is present.
             captured_at:
               type: string
               format: date-time
@@ -1655,6 +1663,33 @@ components:
                 When the example is published: the artefact set's publish
                 time, or the expiry of the value itself when the value cannot
                 be revoked and expires later, as an ID Token does.
+            running_build:
+              type: object
+              description: >-
+                Present when `status` is `published` and the value does not
+                come from the serving build's own capture: the value is the
+                last one an earlier deployment published, and `commit`,
+                `captured_at` and `publish_after` describe that capture. This
+                object says where the serving build's own capture stands.
+              required: [status]
+              properties:
+                commit:
+                  type: string
+                  description: Commit of the serving build.
+                status:
+                  type: string
+                  enum: [pending, not_captured]
+                  description: >-
+                    `pending` when the serving build's capture is withheld
+                    until `publish_after`; `not_captured` when none has been
+                    taken from it yet.
+                captured_at:
+                  type: string
+                  format: date-time
+                publish_after:
+                  type: string
+                  format: date-time
+                  description: When the serving build's own capture replaces the value shown.
             actor:
               type: string
               enum: [conformance_client, hosted_wallet, counterparty]

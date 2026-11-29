@@ -201,11 +201,7 @@ func (c *Catalogue) handleRequirementArtefacts(w http.ResponseWriter, r *http.Re
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "requirement not found"})
 		return
 	}
-	now := time.Now
-	if c.now != nil {
-		now = c.now
-	}
-	writeJSON(w, http.StatusOK, c.requirementArtefacts(req, now()))
+	writeJSON(w, http.StatusOK, c.requirementArtefacts(req, c.clock()))
 }
 
 func (c *Catalogue) handleRequirement(w http.ResponseWriter, r *http.Request) {
@@ -280,8 +276,9 @@ func (c *Catalogue) handleSitemap(w http.ResponseWriter, _ *http.Request) {
 }
 
 // Sitemap lists indexable specification, requirement and example pages.
-// lastmod is the report generation time for the first two and the capture
-// time for an example (sitemaps.org 0.9 W3C Datetime). It returns an empty,
+// lastmod is the report generation time for the first two and, for an
+// example, the capture time of the value its page shows (sitemaps.org 0.9
+// W3C Datetime). It returns an empty,
 // non-nil slice when nothing is indexable.
 func (c *Catalogue) Sitemap() []SitemapEntry {
 	entries := []SitemapEntry{}
@@ -300,11 +297,12 @@ func (c *Catalogue) Sitemap() []SitemapEntry {
 			}
 		}
 	}
+	now := c.clock()
 	for _, example := range c.registry.Examples {
-		if c.ExampleIndexable(example.ID) {
+		if captured, ok := c.exampleLastMod(example.ID, now); ok {
 			entries = append(entries, SitemapEntry{
 				Path:    ExamplePath(example.ID),
-				LastMod: c.artefacts.CapturedAt.UTC().Format(time.RFC3339),
+				LastMod: captured.UTC().Format(time.RFC3339),
 			})
 		}
 	}

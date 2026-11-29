@@ -35,6 +35,18 @@ type Catalogue struct {
 	artefacts     *ArtefactSet                    // captured production exchanges, if loaded
 	artefactsByID map[string]RequirementArtefacts // uppercase requirement ID -> artefacts
 	now           func() time.Time                // clock for publish_after; time.Now outside tests
+
+	// publishedExamples holds, by example ID, the value an earlier deployment
+	// published. It is shown until this build's own capture publishes.
+	publishedExamples map[string]PublishedExample
+}
+
+// clock returns the time publish_after is compared with.
+func (c *Catalogue) clock() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
 }
 
 // LoadReport reads a conformance report written by cmd/conformance-report.

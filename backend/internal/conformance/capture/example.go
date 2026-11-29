@@ -93,13 +93,35 @@ func captureExample(ctx context.Context, env *Env, recorder *Recorder, definitio
 	if err != nil {
 		return nil, err
 	}
-	if err := onTheWire(exchanges, result.Source, result.Value); err != nil {
+	verification, err := checkExample(definition, result, exchanges)
+	if err != nil {
 		return nil, err
+	}
+	return &conformance.CapturedExample{
+		ID:           definition.ID,
+		Actor:        scenario.Actor,
+		Description:  scenario.Description,
+		Value:        result.Value,
+		Source:       result.Source,
+		Verification: verification,
+		Exchanges:    exchanges,
+		PublishAfter: result.ValueExpires.UTC(),
+	}, nil
+}
+
+// checkExample makes the three checks a value must pass to be an example: it
+// sits in the exchange result names, the registry definition annotates every
+// member of it, and it passes the check its format allows, against the
+// exchanges alone.
+func checkExample(definition conformance.Example, result ExampleResult, exchanges []lookingglass.CapturedExchange) (conformance.ExampleVerification, error) {
+	var verification conformance.ExampleVerification
+	if err := onTheWire(exchanges, result.Source, result.Value); err != nil {
+		return verification, err
 	}
 	if err := definition.CheckExample(result.Value); err != nil {
-		return nil, err
+		return verification, err
 	}
-	var verification conformance.ExampleVerification
+	var err error
 	switch definition.Format {
 	case conformance.ExampleFormatJSON:
 		if result.CreatedExchange != nil {
@@ -114,19 +136,7 @@ func captureExample(ctx context.Context, env *Env, recorder *Recorder, definitio
 	default:
 		verification, err = verifyExample(result.Value, exchanges, result.JWKSExchange)
 	}
-	if err != nil {
-		return nil, err
-	}
-	return &conformance.CapturedExample{
-		ID:           definition.ID,
-		Actor:        scenario.Actor,
-		Description:  scenario.Description,
-		Value:        result.Value,
-		Source:       result.Source,
-		Verification: verification,
-		Exchanges:    exchanges,
-		PublishAfter: result.ValueExpires.UTC(),
-	}, nil
+	return verification, err
 }
 
 // onTheWire confirms value appears in the message source names.

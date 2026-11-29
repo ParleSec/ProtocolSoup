@@ -181,7 +181,7 @@ entry for each message type in the registry's `examples` list:
 | `id` | The value `fetch_artefact` takes as `messageType` |
 | `title`, `question`, `summary` | What the message is, as its example page says it |
 | `format` | `jwt`, `json`, `sd-jwt`, or `saml` |
-| `status` | `published` when a captured message is available for the running build, `pending` while one is withheld, `not_captured` when there is none |
+| `status` | `published` when a captured message is available, `pending` while one is withheld and no earlier one is carried, `not_captured` when there is none |
 | `permalink` | The URL of the example's page on this deployment |
 | `citation` | One line: the specification section that defines the message, then that section's own sentence for it |
 
@@ -201,7 +201,7 @@ The result's text content is one JSON object:
 
 | Member | Holds |
 |--------|-------|
-| `notice` | Present only when no captured message is available, and says why |
+| `notice` | Present when no captured message is available, and says why; and when the message comes from an earlier build than the one running, and says which |
 | `permalink` | The URL of the example's page on this deployment |
 | `citation` | One line: the specification section that defines the message, then that section's own sentence for it |
 | `key_material` | The key that verified the message when it was captured, when there is one |
@@ -255,6 +255,17 @@ specification text. It carries no `value`, `issued_at`, `parts`, `source`,
 - The message was captured but is withheld, because a token, code, or nonce in
   its exchanges could still be used. `example.status` is `pending`, and the
   notice names the time the message is published.
+
+A deployment that carries the examples its predecessor published (see
+[Example pages](/deploy/agent-discovery/#example-pages)) answers both cases
+with that earlier message instead, until the running build's own capture
+publishes. The result is then complete, `value` and `key_material` included.
+`example.commit` is the build the message was captured from, and
+`example.running_build` gives the running build's commit and whether its own
+capture is `pending` or `not_captured`. The notice says the same in a
+sentence: the commit and time of the capture returned, and either the time
+the newer capture is published or that none has been taken from the running
+build yet.
 
 A request the tool cannot answer is a tool error, with `isError: true`. An id
 the registry does not define is answered with the ids it does define:
