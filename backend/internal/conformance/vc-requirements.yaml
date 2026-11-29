@@ -24,6 +24,18 @@ specifications:
     version: 1.0 Final
     url: https://openid.net/specs/openid4vc-high-assurance-interoperability-profile-1_0-final.html
     section_anchor: "#section-{section}"
+  - id: rfc6749
+    title: The OAuth 2.0 Authorization Framework
+    short_title: RFC 6749
+    version: RFC 6749
+    url: https://www.rfc-editor.org/rfc/rfc6749.html
+    section_anchor: "#section-{section}"
+  - id: rfc7636
+    title: Proof Key for Code Exchange by OAuth Public Clients
+    short_title: RFC 7636
+    version: RFC 7636
+    url: https://www.rfc-editor.org/rfc/rfc7636.html
+    section_anchor: "#section-{section}"
   - id: rfc9449
     title: OAuth 2.0 Demonstrating Proof of Possession
     short_title: RFC 9449
@@ -982,6 +994,1332 @@ requirements:
       - package: ./internal/dpop
         file: backend/internal/dpop/nonce_test.go
         name: TestNonceIssuerFailsClosedWhenEntropyUnavailable
+
+  - id: OA-001
+    specification: rfc6749
+    section: "2.3"
+    level: MUST NOT
+    title: No reliance on public client authentication to identify the client
+    question: "Can an authorization server rely on a public client's authentication to identify it?"
+    statement: >-
+      the authorization server MUST NOT rely on public client authentication for
+      the purpose of identifying the client.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestIntrospectionRequiresAnAuthenticatedConfidentialCaller
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestClientCredentialsGrantIsRefusedForPublicClients
+
+  - id: OA-002
+    specification: rfc6749
+    section: "2.3.1"
+    level: MUST NOT
+    title: Client credentials not included in the request URI
+    question: "Can client_id and client_secret be sent in the request URI?"
+    statement: >-
+      The parameters can only be transmitted in the request-body and MUST NOT be
+      included in the request URI.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestTokenEndpointDoesNotReadParametersFromTheRequestURI
+    notes: >-
+      The sentence binds the client that sends the parameters. This row records
+      the authorization server's side of it: the server does not read them from
+      the request URI.
+
+  - id: OA-003
+    specification: rfc6749
+    section: "3.1"
+    level: MUST
+    title: Resource owner identity verified first at the authorization endpoint
+    question: "Must the authorization server authenticate the resource owner before it grants authorization?"
+    statement: >-
+      The authorization server MUST first verify the identity of the resource
+      owner.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/mockidp/provider.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestAuthorizationCodeIsIssuedOnlyAfterResourceOwnerAuthentication
+
+  - id: OA-004
+    specification: rfc6749
+    section: "3.1"
+    level: MUST
+    title: HTTP GET supported at the authorization endpoint
+    question: "Which HTTP methods must the authorization endpoint support?"
+    statement: >-
+      The authorization server MUST support the use of the HTTP "GET" method
+      [RFC2616] for the authorization endpoint and MAY support the use of the
+      "POST" method as well.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/plugin.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestAuthorizationEndpointSupportsGET
+
+  - id: OA-005
+    specification: rfc6749
+    section: "3.1"
+    level: MUST
+    title: Authorization request parameters without a value treated as omitted
+    question: "How is an authorization request parameter sent without a value treated?"
+    statement: >-
+      Parameters sent without a value MUST be treated as if they were omitted
+      from the request.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestAuthorizationEndpointTreatsEmptyParametersAsOmitted
+
+  - id: OA-006
+    specification: rfc6749
+    section: "3.1"
+    level: MUST
+    title: Unrecognized authorization request parameters ignored
+    question: "What does the authorization endpoint do with a request parameter it does not recognize?"
+    statement: >-
+      The authorization server MUST ignore unrecognized request parameters.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestAuthorizationEndpointIgnoresUnrecognizedParameters
+
+  - id: OA-007
+    specification: rfc6749
+    section: "3.1"
+    level: MUST NOT
+    title: Authorization request and response parameters included at most once
+    question: "Can an authorization request or response include a parameter more than once?"
+    statement: >-
+      Request and response parameters MUST NOT be included more than once.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestAuthorizationEndpointRefusesRepeatedParameters
+
+  - id: OA-008
+    specification: rfc6749
+    section: "3.1.1"
+    level: MUST
+    title: Error response for a missing or unknown response_type
+    question: "What does the server return when response_type is missing or is one it does not understand?"
+    statement: >-
+      If an authorization request is missing the "response_type" parameter, or
+      if the response type is not understood, the authorization server MUST
+      return an error response as described in Section 4.1.2.1.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/implicit_grant_test.go
+        name: TestMissingOrUnknownResponseTypeIsAnErrorInTheQueryComponent
+
+  - id: OA-009
+    specification: rfc6749
+    section: "3.1.2.3"
+    level: MUST
+    title: Redirection URI in the request matched against a registered one
+    question: "How does the authorization server check the redirect_uri of an authorization request?"
+    statement: >-
+      When a redirection URI is included in an authorization request, the
+      authorization server MUST compare and match the value received against at
+      least one of the registered redirection URIs (or URI components) as
+      defined in [RFC3986] Section 6, if any redirection URIs were registered.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/mockidp/provider.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestRedirectURIIsMatchedByExactStringComparison
+
+  - id: OA-010
+    specification: rfc6749
+    section: "3.1.2.3"
+    level: MUST
+    title: Full redirection URIs compared by simple string comparison
+    question: "Is a redirect_uri compared with the registered URI exactly or after normalization?"
+    statement: >-
+      If the client registration included the full redirection URI, the
+      authorization server MUST compare the two URIs using simple string
+      comparison as defined in [RFC3986] Section 6.2.1.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/mockidp/provider.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestRedirectURIIsMatchedByExactStringComparison
+
+  - id: OA-011
+    specification: rfc6749
+    section: "3.1.2.4"
+    level: MUST NOT
+    title: No automatic redirect to an invalid redirection URI
+    question: "Does the authorization server redirect when the redirect_uri is missing, invalid or mismatching?"
+    statement: >-
+      If an authorization request fails validation due to a missing, invalid, or
+      mismatching redirection URI, the authorization server SHOULD inform the
+      resource owner of the error and MUST NOT automatically redirect the
+      user-agent to the invalid redirection URI.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestAuthorizationRequestWithBadClientOrRedirectURIIsNotRedirected
+
+  - id: OA-012
+    specification: rfc6749
+    section: "3.2"
+    level: MUST
+    title: Token request parameters without a value treated as omitted
+    question: "How is a token request parameter sent without a value treated?"
+    statement: >-
+      Parameters sent without a value MUST be treated as if they were omitted
+      from the request.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestTokenEndpointTreatsEmptyParametersAsOmitted
+
+  - id: OA-013
+    specification: rfc6749
+    section: "3.2"
+    level: MUST
+    title: Unrecognized token request parameters ignored
+    question: "What does the token endpoint do with a request parameter it does not recognize?"
+    statement: >-
+      The authorization server MUST ignore unrecognized request parameters.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestTokenEndpointIgnoresUnrecognizedParameters
+
+  - id: OA-014
+    specification: rfc6749
+    section: "3.2"
+    level: MUST NOT
+    title: Token request and response parameters included at most once
+    question: "Can a token request or response include a parameter more than once?"
+    statement: >-
+      Request and response parameters MUST NOT be included more than once.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestTokenEndpointRefusesRepeatedParameters
+
+  - id: OA-015
+    specification: rfc6749
+    section: "3.3"
+    level: MUST
+    title: scope in the response when the issued scope differs from the request
+    question: "When must a token response include the scope parameter?"
+    statement: >-
+      If the issued access token scope is different from the one requested by
+      the client, the authorization server MUST include the "scope" response
+      parameter to inform the client of the actual scope granted.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/protocols/oauth2/device.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestTokenResponseNamesTheScopeWhenItDiffersFromTheRequest
+
+  - id: OA-016
+    specification: rfc6749
+    section: "3.3"
+    level: MUST
+    title: Omitted scope processed with a default value or failed
+    question: "What does the authorization server do when the client omits the scope parameter?"
+    statement: >-
+      If the client omits the scope parameter when requesting authorization, the
+      authorization server MUST either process the request using a pre-defined
+      default value or fail the request indicating an invalid scope.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/protocols/oauth2/device.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestOmittedScopeIsProcessedWithTheClientsRegisteredScope
+
+  - id: OA-017
+    specification: rfc6749
+    section: "4.1.2"
+    level: MUST
+    title: Authorization code expires shortly after it is issued
+    question: "How long may an authorization code remain valid?"
+    statement: >-
+      The authorization code MUST expire shortly after it is issued to mitigate
+      the risk of leaks.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/mockidp/provider.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestExpiredAuthorizationCodeIsRefused
+      - package: ./internal/mockidp
+        file: backend/internal/mockidp/provider_test.go
+        name: TestAuthorizationCodeLifetimeIsAtMostSixtySeconds
+      - package: ./internal/mockidp
+        file: backend/internal/mockidp/provider_test.go
+        name: TestValidateAuthorizationCodeRejectsExpiredCode
+
+  - id: OA-018
+    specification: rfc6749
+    section: "4.1.2"
+    level: RECOMMENDED
+    title: Authorization code lifetime of at most 10 minutes
+    question: "What is the recommended maximum lifetime of an authorization code?"
+    statement: >-
+      A maximum authorization code lifetime of 10 minutes is RECOMMENDED.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/mockidp/provider.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestExpiredAuthorizationCodeIsRefused
+      - package: ./internal/mockidp
+        file: backend/internal/mockidp/provider_test.go
+        name: TestAuthorizationCodeLifetimeIsAtMostSixtySeconds
+
+  - id: OA-019
+    specification: rfc6749
+    section: "4.1.2"
+    level: MUST
+    title: Authorization code used more than once is denied, its tokens revoked
+    question: "What happens when an authorization code is used more than once?"
+    statement: >-
+      If an authorization code is used more than once, the authorization server
+      MUST deny the request and SHOULD revoke (when possible) all tokens
+      previously issued based on that authorization code.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/mockidp/provider.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestAuthorizationCodeReplayRevokesRefreshedTokens
+      - package: ./internal/mockidp
+        file: backend/internal/mockidp/provider_test.go
+        name: TestAuthorizationCodeReplayRevokesRefreshedTokens
+
+  - id: OA-020
+    specification: rfc6749
+    section: "4.1.2"
+    level: REQUIRED
+    title: state returned exactly in the authorization code response
+    question: "Must the authorization response return the state parameter the client sent?"
+    statement: >-
+      state REQUIRED if the "state" parameter was present in the client
+      authorization request. The exact value received from the client.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestAuthorizationResponseReturnsTheExactState
+
+  - id: OA-021
+    specification: rfc6749
+    section: "4.1.2.1"
+    level: MUST NOT
+    title: No redirect when the client identifier or redirection URI is invalid
+    question: "Is an authorization error redirected when the client_id or redirect_uri is invalid?"
+    statement: >-
+      If the request fails due to a missing, invalid, or mismatching redirection
+      URI, or if the client identifier is missing or invalid, the authorization
+      server SHOULD inform the resource owner of the error and MUST NOT
+      automatically redirect the user-agent to the invalid redirection URI.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestAuthorizationRequestWithBadClientOrRedirectURIIsNotRedirected
+
+  - id: OA-022
+    specification: rfc6749
+    section: "4.1.2.1"
+    level: MUST NOT
+    title: Authorization error code limited to the allowed characters
+    question: "Which characters may the error parameter of an authorization error response contain?"
+    statement: >-
+      Values for the "error" parameter MUST NOT include characters outside the
+      set %x20-21 / %x23-5B / %x5D-7E.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestAuthorizationErrorParametersUseTheAllowedCharacters
+
+  - id: OA-023
+    specification: rfc6749
+    section: "4.1.2.1"
+    level: MUST NOT
+    title: Authorization error_description limited to the allowed characters
+    question: "Which characters may error_description contain in an authorization error response?"
+    statement: >-
+      Values for the "error_description" parameter MUST NOT include characters
+      outside the set %x20-21 / %x23-5B / %x5D-7E.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/protocols/oauth2/resource.go
+      - backend/internal/mockidp/users.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestAuthorizationErrorParametersUseTheAllowedCharacters
+
+  - id: OA-024
+    specification: rfc6749
+    section: "4.1.2.1"
+    level: REQUIRED
+    title: state returned exactly in the authorization error response
+    question: "Does an authorization error response return the state parameter the client sent?"
+    statement: >-
+      state REQUIRED if a "state" parameter was present in the client
+      authorization request. The exact value received from the client.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestAuthorizationResponseReturnsTheExactState
+
+  - id: OA-025
+    specification: rfc6749
+    section: "4.1.3"
+    level: MUST
+    title: Client authentication required to redeem an authorization code
+    question: "Must a confidential client authenticate when it redeems an authorization code?"
+    statement: >-
+      require client authentication for confidential clients or for any client
+      that was issued client credentials (or with other authentication
+      requirements),
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/mockidp/provider.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestAuthorizationCodeGrantRequiresConfidentialClientAuthentication
+
+  - id: OA-026
+    specification: rfc6749
+    section: "4.1.3"
+    level: MUST
+    title: Included client authentication is checked on a code exchange
+    question: "Is client authentication checked when a client that need not authenticate includes it?"
+    statement: >-
+      authenticate the client if client authentication is included,
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestAuthorizationCodeGrantAuthenticatesIncludedClientAuthentication
+
+  - id: OA-027
+    specification: rfc6749
+    section: "4.1.3"
+    level: MUST
+    title: Authorization code redeemed only by the client it was issued to
+    question: "Can a client redeem an authorization code that was issued to another client?"
+    statement: >-
+      ensure that the authorization code was issued to the authenticated
+      confidential client, or if the client is public, ensure that the code was
+      issued to "client_id" in the request,
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/mockidp/provider.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestAuthorizationCodeIsBoundToTheClientItWasIssuedTo
+
+  - id: OA-028
+    specification: rfc6749
+    section: "4.1.3"
+    level: MUST
+    title: Authorization code verified as valid before tokens are issued
+    question: "What does the token endpoint check about the authorization code itself?"
+    statement: >-
+      verify that the authorization code is valid, and
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/mockidp/provider.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestAuthorizationCodeGrantVerifiesTheCode
+
+  - id: OA-029
+    specification: rfc6749
+    section: "4.1.3"
+    level: MUST
+    title: Token request redirect_uri identical to the authorization request's
+    question: "Must the redirect_uri in a token request match the one in the authorization request?"
+    statement: >-
+      ensure that the "redirect_uri" parameter is present if the "redirect_uri"
+      parameter was included in the initial authorization request as described
+      in Section 4.1.1, and if included ensure that their values are identical.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/mockidp/provider.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestAuthorizationCodeGrantRequiresTheSameRedirectURI
+
+  - id: OA-030
+    specification: rfc6749
+    section: "4.2.1"
+    level: MUST
+    title: Implicit grant redirection URI matches a registered redirection URI
+    question: "Which redirect_uri can receive the access token of an implicit grant?"
+    statement: >-
+      The authorization server MUST verify that the redirection URI to which it
+      will redirect the access token matches a redirection URI registered by the
+      client as described in Section 3.1.2.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/mockidp/provider.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/implicit_grant_test.go
+        name: TestImplicitGrantDoesNotRedirectInvalidClientOrRedirectURI
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestRedirectURIIsMatchedByExactStringComparison
+
+  - id: OA-031
+    specification: rfc6749
+    section: "4.2.2"
+    level: REQUIRED
+    title: state returned exactly in the implicit grant response
+    question: "Does the implicit grant response return the state parameter the client sent?"
+    statement: >-
+      state REQUIRED if the "state" parameter was present in the client
+      authorization request. The exact value received from the client.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestAuthorizationResponseReturnsTheExactState
+
+  - id: OA-032
+    specification: rfc6749
+    section: "4.2.2"
+    level: MUST NOT
+    title: No refresh token issued by the implicit grant
+    question: "Does the implicit grant issue a refresh token?"
+    statement: >-
+      The authorization server MUST NOT issue a refresh token.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/implicit_grant_test.go
+        name: TestImplicitGrantReturnsAccessTokenInFragment
+
+  - id: OA-033
+    specification: rfc6749
+    section: "4.2.2.1"
+    level: MUST NOT
+    title: No redirect of an implicit grant error to an invalid redirection URI
+    question: "Is an implicit grant error redirected when the client_id or redirect_uri is invalid?"
+    statement: >-
+      If the request fails due to a missing, invalid, or mismatching redirection
+      URI, or if the client identifier is missing or invalid, the authorization
+      server SHOULD inform the resource owner of the error and MUST NOT
+      automatically redirect the user-agent to the invalid redirection URI.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/implicit_grant_test.go
+        name: TestImplicitGrantDoesNotRedirectInvalidClientOrRedirectURI
+
+  - id: OA-034
+    specification: rfc6749
+    section: "4.4"
+    level: MUST
+    title: Client credentials grant used only by confidential clients
+    question: "Can a public client use the client credentials grant?"
+    statement: >-
+      The client credentials grant type MUST only be used by confidential
+      clients.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestClientCredentialsGrantIsRefusedForPublicClients
+
+  - id: OA-035
+    specification: rfc6749
+    section: "4.4.2"
+    level: MUST
+    title: Client authenticated for the client credentials grant
+    question: "Must the authorization server authenticate the client of a client credentials request?"
+    statement: >-
+      The authorization server MUST authenticate the client.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/mockidp/provider.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestClientCredentialsGrantAuthenticatesTheClient
+
+  - id: OA-036
+    specification: rfc6749
+    section: "4.4.3"
+    level: SHOULD NOT
+    title: No refresh token in a client credentials response
+    question: "Does a client credentials token response include a refresh token?"
+    statement: >-
+      A refresh token SHOULD NOT be included.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestClientCredentialsGrantIssuesNoRefreshToken
+
+  - id: OA-037
+    specification: rfc6749
+    section: "5.1"
+    level: REQUIRED
+    title: access_token in a successful token response
+    question: "Is access_token required in a successful token response?"
+    statement: >-
+      access_token REQUIRED. The access token issued by the authorization
+      server.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestSuccessfulTokenResponseCarriesTheTokenItsTypeAndItsLifetime
+
+  - id: OA-038
+    specification: rfc6749
+    section: "5.1"
+    level: REQUIRED
+    title: token_type in a successful token response
+    question: "Is token_type required in a successful token response?"
+    statement: >-
+      token_type REQUIRED. The type of the token issued as described in Section
+      7.1. Value is case insensitive.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestSuccessfulTokenResponseCarriesTheTokenItsTypeAndItsLifetime
+
+  - id: OA-039
+    specification: rfc6749
+    section: "5.1"
+    level: RECOMMENDED
+    title: expires_in in a successful token response
+    question: "Should a token response say how long the access token lives?"
+    statement: >-
+      expires_in RECOMMENDED. The lifetime in seconds of the access token.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestSuccessfulTokenResponseCarriesTheTokenItsTypeAndItsLifetime
+
+  - id: OA-040
+    specification: rfc6749
+    section: "5.1"
+    level: MUST
+    title: Cache-Control no-store and Pragma no-cache on responses with tokens
+    question: "Which cache headers must a response that contains tokens carry?"
+    statement: >-
+      The authorization server MUST include the HTTP "Cache-Control" response
+      header field [RFC2616] with a value of "no-store" in any response
+      containing tokens, credentials, or other sensitive information, as well as
+      the "Pragma" response header field [RFC2616] with a value of "no-cache".
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestTokenResponsesAreMarkedNoStore
+
+  - id: OA-041
+    specification: rfc6749
+    section: "5.2"
+    level: MUST
+    title: 401 and WWW-Authenticate when Authorization header credentials fail
+    question: "What status does a failed client authentication over the Authorization header get?"
+    statement: >-
+      If the client attempted to authenticate via the "Authorization" request
+      header field, the authorization server MUST respond with an HTTP 401
+      (Unauthorized) status code and include the "WWW-Authenticate" response
+      header field matching the authentication scheme used by the client.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestFailedClientAuthenticationOverBasicIsChallenged
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestFailedClientAuthenticationChallengesTheSchemeTheClientUsed
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestAuthorizationCodeGrantRequiresConfidentialClientAuthentication
+
+  - id: OA-042
+    specification: rfc6749
+    section: "5.2"
+    level: MUST NOT
+    title: Token error code limited to the allowed characters
+    question: "Which characters may the error parameter of a token error response contain?"
+    statement: >-
+      Values for the "error" parameter MUST NOT include characters outside the
+      set %x20-21 / %x23-5B / %x5D-7E.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestTokenErrorParametersUseTheAllowedCharacters
+
+  - id: OA-043
+    specification: rfc6749
+    section: "5.2"
+    level: MUST NOT
+    title: Token error_description limited to the allowed characters
+    question: "Which characters may error_description contain in a token error response?"
+    statement: >-
+      Values for the "error_description" parameter MUST NOT include characters
+      outside the set %x20-21 / %x23-5B / %x5D-7E.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/protocols/oauth2/resource.go
+      - backend/internal/mockidp/users.go
+      - backend/internal/mockidp/provider.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestTokenErrorParametersUseTheAllowedCharacters
+
+  - id: OA-044
+    specification: rfc6749
+    section: "5.2"
+    level: MUST
+    title: Token error_uri conforms to the URI-reference syntax
+    question: "What form must the error_uri of a token error response have?"
+    statement: >-
+      Values for the "error_uri" parameter MUST conform to the URI-reference
+      syntax and thus MUST NOT include characters outside the set %x21 / %x23-5B
+      / %x5D-7E.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestTokenErrorParametersUseTheAllowedCharacters
+
+  - id: OA-045
+    specification: rfc6749
+    section: "6"
+    level: MUST NOT
+    title: Refresh scope within the scope originally granted
+    question: "Can a refresh request ask for more scope than the resource owner granted?"
+    statement: >-
+      The requested scope MUST NOT include any scope not originally granted by
+      the resource owner, and if omitted is treated as equal to the scope
+      originally granted by the resource owner.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestRefreshCannotWidenTheScope
+    notes: >-
+      The sentence binds the client that makes the request. This row records the
+      authorization server's side of it: a request that exceeds the granted
+      scope is refused with invalid_scope, and an omitted scope is the scope
+      originally granted.
+
+  - id: OA-046
+    specification: rfc6749
+    section: "6"
+    level: MUST
+    title: Client authentication required to redeem a refresh token
+    question: "Must a confidential client authenticate when it uses a refresh token?"
+    statement: >-
+      require client authentication for confidential clients or for any client
+      that was issued client credentials (or with other authentication
+      requirements),
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/mockidp/provider.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestRefreshGrantRequiresConfidentialClientAuthentication
+
+  - id: OA-047
+    specification: rfc6749
+    section: "6"
+    level: MUST
+    title: Refresh token redeemed only by the client it was issued to
+    question: "Can a client use a refresh token that was issued to another client?"
+    statement: >-
+      authenticate the client if client authentication is included and ensure
+      that the refresh token was issued to the authenticated client, and
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/mockidp/provider.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestRefreshTokenIsBoundToTheClientItWasIssuedTo
+
+  - id: OA-048
+    specification: rfc6749
+    section: "6"
+    level: MUST
+    title: Refresh token validated before tokens are issued
+    question: "What does the token endpoint check about a refresh token?"
+    statement: >-
+      validate the refresh token.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/mockidp/provider.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestRefreshGrantValidatesTheRefreshToken
+
+  - id: OA-049
+    specification: rfc6749
+    section: "6"
+    level: MUST
+    title: New refresh token scope identical to the one it replaces
+    question: "What scope does a refresh token issued on refresh have?"
+    statement: >-
+      If a new refresh token is issued, the refresh token scope MUST be
+      identical to that of the refresh token included by the client in the
+      request.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestNewRefreshTokenKeepsTheScopeOfTheOneItReplaces
+
+  - id: OA-050
+    specification: rfc6749
+    section: "7"
+    level: MUST
+    title: Access token validated for expiry and scope by the resource server
+    question: "What must a resource server check before it serves a request with an access token?"
+    statement: >-
+      The resource server MUST validate the access token and ensure that it has
+      not expired and that its scope covers the requested resource.
+    roles: [resource_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/resource.go
+      - backend/internal/crypto/jwt.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestProtectedResourceChecksValidityExpiryAndScope
+
+  - id: OA-051
+    specification: rfc6749
+    section: "10.4"
+    level: MUST
+    title: Binding kept between a refresh token and the client it was issued to
+    question: "Is a refresh token bound to the client it was issued to?"
+    statement: >-
+      The authorization server MUST maintain the binding between a refresh token
+      and the client to whom it was issued.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/mockidp/provider.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestRefreshTokenIsBoundToTheClientItWasIssuedTo
+
+  - id: OA-052
+    specification: rfc6749
+    section: "10.4"
+    level: MUST
+    title: Refresh token binding verified when the client is authenticated
+    question: "When must the authorization server check which client a refresh token belongs to?"
+    statement: >-
+      The authorization server MUST verify the binding between the refresh token
+      and client identity whenever the client identity can be authenticated.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/mockidp/provider.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestRefreshTokenIsBoundToTheClientItWasIssuedTo
+
+  - id: OA-053
+    specification: rfc6749
+    section: "10.5"
+    level: MUST
+    title: Authorization codes are short lived and single-use
+    question: "Can an authorization code be used twice or kept for later?"
+    statement: >-
+      Authorization codes MUST be short lived and single-use.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/mockidp/provider.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestExpiredAuthorizationCodeIsRefused
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestAuthorizationCodeReplayRevokesRefreshedTokens
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc7636_test.go
+        name: TestS256CodeChallengeIsVerifiedAndTheTokenRequestContinues
+
+  - id: OA-054
+    specification: rfc6749
+    section: "10.5"
+    level: MUST
+    title: Client authenticated and matched to its authorization code
+    question: "Must the authorization server check that a code was issued to the client redeeming it?"
+    statement: >-
+      If the client can be authenticated, the authorization servers MUST
+      authenticate the client and ensure that the authorization code was issued
+      to the same client.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/mockidp/provider.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestAuthorizationCodeIsBoundToTheClientItWasIssuedTo
+
+  - id: OA-055
+    specification: rfc6749
+    section: "10.6"
+    level: MUST
+    title: Same redirection URI to obtain and to exchange an authorization code
+    question: "Why must the token request repeat the redirect_uri of the authorization request?"
+    statement: >-
+      the authorization server MUST ensure that the redirection URI used to
+      obtain the authorization code is identical to the redirection URI provided
+      when exchanging the authorization code for an access token.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/mockidp/provider.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestAuthorizationCodeGrantRequiresTheSameRedirectURI
+
+  - id: OA-056
+    specification: rfc6749
+    section: "10.6"
+    level: MUST
+    title: Public clients required to register their redirection URIs
+    question: "Which clients must register their redirection URIs?"
+    statement: >-
+      The authorization server MUST require public clients and SHOULD require
+      confidential clients to register their redirection URIs.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/mockidp/provider.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestClientsWithoutARegisteredRedirectionURIAreNotRedirected
+
+  - id: OA-057
+    specification: rfc6749
+    section: "10.6"
+    level: MUST
+    title: Redirection URI in the request validated against the registered value
+    question: "Is a redirect_uri sent in a request checked against the client's registration?"
+    statement: >-
+      If a redirection URI is provided in the request, the authorization server
+      MUST validate it against the registered value.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/mockidp/provider.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestRedirectURIIsMatchedByExactStringComparison
+
+  - id: OA-058
+    specification: rfc6749
+    section: "10.14"
+    level: MUST
+    title: Received values sanitized and validated by the authorization server
+    question: "Must an authorization server sanitize the values it receives, such as state and redirect_uri?"
+    statement: >-
+      The authorization server and client MUST sanitize (and validate when
+      possible) any value received -- in particular, the value of the "state"
+      and "redirect_uri" parameters.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/mockidp/provider.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestSignInPageEscapesReceivedValues
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestRedirectURIIsMatchedByExactStringComparison
+    notes: >-
+      The sentence binds the authorization server and the client. This row is
+      the authorization server's half.
+
+  - id: OA-059
+    specification: rfc6749
+    section: "2.3.1"
+    level: MUST
+    title: HTTP Basic supported for clients issued a client password
+    question: "Which client authentication scheme must an authorization server support for client passwords?"
+    statement: >-
+      The authorization server MUST support the HTTP Basic authentication
+      scheme for authenticating clients that were issued a client password.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/crypto/clientbasicauth.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestHTTPBasicClientAuthenticationUsesFormEncodedCredentials
+      - package: ./internal/crypto
+        file: backend/internal/crypto/clientbasicauth_test.go
+        name: TestClientBasicAuthFormEncodesBothCredentials
+    notes: >-
+      The sentence before this one in Section 2.3.1 defines the credentials
+      of the scheme: the client identifier and the client password, each
+      encoded with the "application/x-www-form-urlencoded" encoding algorithm
+      per Appendix B. The tests authenticate a client whose identifier and
+      password contain characters that encoding changes.
+
+  - id: PKCE-001
+    specification: rfc7636
+    section: "4.2"
+    level: MUST
+    title: S256 is Mandatory To Implement on the server
+    question: "Which PKCE code challenge method must an authorization server support?"
+    statement: >-
+      If the client is capable of using "S256", it MUST use "S256", as "S256" is
+      Mandatory To Implement (MTI) on the server.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/mockidp/users.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc7636_test.go
+        name: TestS256CodeChallengeIsVerifiedAndTheTokenRequestContinues
+      - package: ./internal/mockidp
+        file: backend/internal/mockidp/provider_test.go
+        name: TestPKCEVerifiesS256AndNothingElse
+    notes: >-
+      The MUST binds the client. This row records what the same sentence says of
+      the server: S256 is Mandatory To Implement. It is the one transformation
+      this server supports.
+
+  - id: PKCE-002
+    specification: rfc7636
+    section: "4.4"
+    level: MUST
+    title: code_challenge and its method associated with the authorization code
+    question: "What must the server keep with an authorization code issued for a PKCE request?"
+    statement: >-
+      When the server issues the authorization code in the authorization
+      response, it MUST associate the "code_challenge" and
+      "code_challenge_method" values with the authorization code so it can be
+      verified later.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/mockidp/provider.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc7636_test.go
+        name: TestCodeChallengeIsAssociatedWithTheAuthorizationCode
+
+  - id: PKCE-003
+    specification: rfc7636
+    section: "4.4"
+    level: MUST NOT
+    title: code_challenge not included where other entities can extract it
+    question: "Can the authorization server expose the code_challenge in what it returns to the client?"
+    statement: >-
+      The server MUST NOT include the "code_challenge" value in client requests
+      in a form that other entities can extract.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/mockidp/provider.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc7636_test.go
+        name: TestCodeChallengeIsNotExposedInTheAuthorizationResponse
+
+  - id: PKCE-004
+    specification: rfc7636
+    section: "4.4.1"
+    level: MUST
+    title: invalid_request for an unsupported code challenge transformation
+    question: "What does the authorization endpoint return for a code_challenge_method it does not support?"
+    statement: >-
+      If the server supporting PKCE does not support the requested
+      transformation, the authorization endpoint MUST return the authorization
+      error response with "error" value set to "invalid_request".
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/mockidp/users.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/implicit_grant_test.go
+        name: TestAuthorizationCodeRequestRefusesEveryPKCETransformationButS256
+
+  - id: PKCE-005
+    specification: rfc7636
+    section: "4.4.1"
+    level: SHOULD
+    title: Error description explains the unsupported transformation
+    question: "Should the error for an unsupported code_challenge_method say what is wrong?"
+    statement: >-
+      The "error_description" or the response of "error_uri" SHOULD explain the
+      nature of error, e.g., transform algorithm not supported.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/mockidp/users.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc7636_test.go
+        name: TestUnsupportedCodeChallengeMethodErrorExplainsItself
+
+  - id: PKCE-006
+    specification: rfc7636
+    section: "4.5"
+    level: MUST
+    title: code_verifier verified with the method bound to the authorization code
+    question: "Which code challenge method does the token endpoint use to verify the code_verifier?"
+    statement: >-
+      That is the method that the token endpoint MUST use to verify the
+      "code_verifier".
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/mockidp/users.go
+      - backend/internal/mockidp/provider.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc7636_test.go
+        name: TestCodeVerifierIsVerifiedWithTheMethodBoundToTheCode
+      - package: ./internal/mockidp
+        file: backend/internal/mockidp/provider_test.go
+        name: TestPKCEVerifiesS256AndNothingElse
+
+  - id: PKCE-007
+    specification: rfc7636
+    section: "4.6"
+    level: MUST
+    title: Token request continues as normal when the code_verifier matches
+    question: "What happens at the token endpoint when the code_verifier matches the code_challenge?"
+    statement: >-
+      If the values are equal, the token endpoint MUST continue processing as
+      normal (as defined by OAuth 2.0 [RFC6749]).
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/mockidp/users.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc7636_test.go
+        name: TestS256CodeChallengeIsVerifiedAndTheTokenRequestContinues
+
+  - id: PKCE-008
+    specification: rfc7636
+    section: "4.6"
+    level: MUST
+    title: invalid_grant when the code_verifier does not match
+    question: "What error does the token endpoint return when the code_verifier does not match?"
+    statement: >-
+      If the values are not equal, an error response indicating "invalid_grant"
+      as described in Section 5.2 of [RFC6749] MUST be returned.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/mockidp/users.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc7636_test.go
+        name: TestCodeVerifierMismatchIsInvalidGrant
 
   - id: MDOC-001
     specification: iso18013-5

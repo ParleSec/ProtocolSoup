@@ -152,24 +152,45 @@ func TestImplicitGrantInvalidScopeUsesFragment(t *testing.T) {
 	}
 }
 
-func TestUnsupportedResponseTypeUsesFragmentOnlyWhenRedirectIsRegistered(t *testing.T) {
+// RFC 6749 Section 3.1.1: "If an authorization request is missing the
+// "response_type" parameter, or if the response type is not understood, the
+// authorization server MUST return an error response as described in Section
+// 4.1.2.1." Section 4.1.2.1 adds the error "to the query component of the
+// redirection URI", and forbids the redirect when the redirection URI is
+// "missing, invalid, or mismatching".
+func TestMissingOrUnknownResponseTypeIsAnErrorInTheQueryComponent(t *testing.T) {
 	server := newOAuthAssertionTestServer(t)
 	redirectURI := "http://localhost:3000/callback"
-	status, location, _ := getAuthorize(t, server.server.URL, url.Values{
-		"response_type": {"id_token"},
-		"client_id":     {"public-app"},
-		"redirect_uri":  {redirectURI},
-		"state":         {"csrf-state"},
-	})
-	if status != http.StatusFound {
-		t.Fatalf("status = %d", status)
-	}
-	fragment, err := url.ParseQuery(strings.SplitN(location, "#", 2)[1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fragment.Get("error") != "unsupported_response_type" || fragment.Get("state") != "csrf-state" {
-		t.Fatalf("fragment = %#v", fragment)
+	for name, tc := range map[string]struct {
+		responseType []string
+		wantError    string
+	}{
+		"not understood": {responseType: []string{"id_token"}, wantError: "unsupported_response_type"},
+		"missing":        {responseType: nil, wantError: "invalid_request"},
+		"sent empty":     {responseType: []string{""}, wantError: "invalid_request"},
+	} {
+		query := url.Values{
+			"client_id":    {"public-app"},
+			"redirect_uri": {redirectURI},
+			"state":        {"csrf-state"},
+		}
+		if tc.responseType != nil {
+			query["response_type"] = tc.responseType
+		}
+		status, location, _ := getAuthorize(t, server.server.URL, query)
+		if status != http.StatusFound {
+			t.Fatalf("%s: status = %d", name, status)
+		}
+		parsed, err := url.Parse(location)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(location, redirectURI+"?") || parsed.Fragment != "" {
+			t.Fatalf("%s: Location = %s, want the error in the query component of %s", name, location, redirectURI)
+		}
+		if got := parsed.Query(); got.Get("error") != tc.wantError || got.Get("state") != "csrf-state" {
+			t.Fatalf("%s: query = %#v, want error=%s with state", name, got, tc.wantError)
+		}
 	}
 
 	status, location, body := getAuthorize(t, server.server.URL, url.Values{
@@ -180,7 +201,7 @@ func TestUnsupportedResponseTypeUsesFragmentOnlyWhenRedirectIsRegistered(t *test
 	if status == http.StatusFound || location != "" {
 		t.Fatalf("unregistered redirect was followed: %s", location)
 	}
-	if !strings.Contains(body, "unsupported_response_type") {
+	if !strings.Contains(body, "invalid_request") {
 		t.Fatalf("body = %s", body)
 	}
 }

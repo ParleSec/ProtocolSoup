@@ -20,6 +20,18 @@ description: "Delegated authorization flows with PKCE, private_key_jwt, introspe
 - RFC 9449 -- OAuth 2.0 Demonstrating Proof of Possession (DPoP), opt-in
 - RFC 9700 -- OAuth 2.0 Security Best Current Practice
 
+### Normative requirements
+
+Every RFC 6749 and RFC 7636 requirement ProtocolSoup tracks has its own page at
+[protocolsoup.com/spec/rfc6749](https://protocolsoup.com/spec/rfc6749) (and
+`/spec/rfc7636`; the RFC 9449 DPoP requirements are at `/spec/rfc9449`). Each
+page quotes the requirement, links the RFC section, and shows ProtocolSoup's
+self-test verdict for the build serving the page with links to the tests
+behind it. The rows cover the roles this sandbox plays, authorization server
+and resource server; requirements that bind only the client are not tracked.
+See [Agent Discovery](/deploy/agent-discovery/#normative-requirement-pages)
+for how the pages are published.
+
 ## Available Flows
 
 | Flow ID | Name | Description |
@@ -208,10 +220,52 @@ issue tokens for, or does not fit the requested scope. A scope that mixes
 header, `iss` equal to `{base}/oauth2`, `aud` containing its own URL, the
 signature and `exp`. Any failure answers `401` with `invalid_token`. An ID
 Token, a refresh token, a token from the OpenID Provider or a token issued for
-another resource is therefore refused.
+another resource is therefore refused. A token that passes those checks and
+whose scope does not cover the resource answers `403` with
+`insufficient_scope` (RFC 6749 §7, RFC 6750 §3.1).
 
 ## What To Validate
 
+- Request parameters (RFC 6749 §3.1, §3.2): a parameter sent without a value
+  is treated as omitted, an unrecognized parameter is ignored, and a
+  recognized parameter sent more than once is refused with `invalid_request`
+  (`resource` may repeat, RFC 8707 §2). `/oauth2/token` reads its parameters
+  from the request body only; `client_id` and `client_secret` in the request
+  URI are not client authentication (RFC 6749 §2.3.1), and a request with no
+  `grant_type` in the body is `invalid_request`.
+- Authorization endpoint errors: a missing, unknown, repeated or mismatching
+  `client_id` or `redirect_uri` answers `400` with no redirect (RFC 6749
+  §4.1.2.1). `redirect_uri` is compared with the registered values by simple
+  string comparison (§3.1.2.3). Every other error goes back to the registered
+  `redirect_uri` with `state`: in the query component for `response_type=code`
+  and for a missing or unknown `response_type` (§3.1.1, §4.1.2.1), in the
+  fragment for `response_type=token` (§4.2.2.1).
+- Scope (RFC 6749 §3.3): the scope granted is the requested scope limited to
+  the client's registered scope, and an omitted scope is the registered scope.
+  A request whose scope has no registered value is `invalid_scope`. The token
+  response names the scope granted in `scope`.
+- Client authentication on the `authorization_code`, `refresh_token` and
+  device code grants (RFC 6749 §4.1.3, §6): a confidential client
+  authenticates with HTTP Basic, or `client_id` and `client_secret` in the
+  body, not both. `client_id` may accompany HTTP Basic when it names the same
+  client (§3.2.1). The Basic username and password are the client identifier
+  and client password after `application/x-www-form-urlencoded` encoding
+  (§2.3.1, Appendix B): `/oauth2/token`, `/oauth2/introspect`,
+  `/oauth2/revoke` and `/oauth2/device/authorize` decode them before
+  comparing, so a `:`, `+`, `%`, space or non-ASCII character in either value
+  has to be sent encoded. Credentials that are not validly encoded are a
+  failed authentication: `401 invalid_client`. The seeded client identifiers
+  and generated secrets use only letters, digits, `-` and `_`, which the
+  encoding leaves unchanged. A public client that presents a client password gets
+  `invalid_client`: included client authentication is checked, not ignored.
+  The `client_credentials` grant refuses a public client (§4.4).
+- Refresh (RFC 6749 §6): a `scope` that includes a value the resource owner
+  did not grant is refused with `invalid_scope` and the refresh token stays
+  valid. A narrower `scope` narrows the access token only; the new refresh
+  token keeps the scope of the one it replaces.
+- `/oauth2/resource` scope (RFC 6749 §7): a valid token none of whose scope
+  values has meaning at the resource answers `403` with `insufficient_scope`
+  (RFC 6750 §3.1).
 - PKCE code_challenge and code_verifier alignment
 - Token header and claims: `typ` is `at+jwt`; `iss`, `sub`, `aud`,
   `client_id`, `exp`, `iat`, `jti`, `scope`

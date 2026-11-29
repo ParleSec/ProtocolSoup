@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/ParleSec/ProtocolSoup/pkg/models"
 )
 
@@ -16,8 +17,13 @@ func (p *Plugin) authenticateOIDCClient(r *http.Request) (*models.Client, string
 	clientSecret := r.FormValue("client_secret")
 	assertionType := r.FormValue("client_assertion_type")
 	assertion := r.FormValue("client_assertion")
-	basicID, basicSecret, hasBasic := r.BasicAuth()
-	if clientID == "" && hasBasic {
+	// RFC 6749 Section 2.3.1: the HTTP Basic username and password are the
+	// form-encoded client identifier and client password. Section 3.2.1 lets
+	// a client also send client_id in the body to identify itself, so a
+	// client_id that names the same client does not replace the credentials
+	// of the Authorization header.
+	basicID, basicSecret, hasBasic := crypto.ClientBasicAuth(r)
+	if hasBasic && (clientID == "" || clientID == basicID) {
 		clientID = basicID
 		clientSecret = basicSecret
 	}

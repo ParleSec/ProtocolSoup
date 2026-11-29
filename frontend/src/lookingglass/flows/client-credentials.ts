@@ -13,7 +13,7 @@
  * NO user interaction required.
  */
 
-import { FlowExecutorBase, type DecodedToken, type FlowExecutorConfig } from './base'
+import { FlowExecutorBase, basicClientAuthorization, type DecodedToken, type FlowExecutorConfig } from './base'
 import {
   generateRS256SigningMaterial,
   signRS256JWT,
@@ -252,7 +252,7 @@ export class ClientCredentialsExecutor extends FlowExecutorBase {
     } else {
       // RFC 6749 Section 2.3.1: clients with a password can authenticate with
       // HTTP Basic; request-body password authentication is NOT RECOMMENDED.
-      headers.Authorization = `Basic ${btoa(`${this.config.clientId}:${this.flowConfig.clientSecret}`)}`
+      headers.Authorization = basicClientAuthorization(this.config.clientId, this.flowConfig.clientSecret ?? '')
       this.addEvent({
         type: 'security',
         title: 'Client Authentication',

@@ -16,7 +16,9 @@ const SCIM_BASE = '/scim/v2';
 const { access_token: accessToken } = await fetch('/oauth2/token', {
   method: 'POST',
   headers: {
-    'Authorization': 'Basic ' + btoa('scim-client:' + SCIM_CLIENT_SECRET),
+    // RFC 6749 §2.3.1: client_id and client_secret are form-encoded, then Base64.
+    // formEncode = (v) => new URLSearchParams({ v }).toString().slice(2)
+    'Authorization': 'Basic ' + btoa(formEncode('scim-client') + ':' + formEncode(SCIM_CLIENT_SECRET)),
     'Content-Type': 'application/x-www-form-urlencoded',
   },
   body: new URLSearchParams({

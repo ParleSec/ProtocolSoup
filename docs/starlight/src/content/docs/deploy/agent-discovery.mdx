@@ -190,7 +190,13 @@ a row needs the wallet's authorization_code issuance, the conformance client
 also plays the End-User: it signs in at the Mock IdP as a demo user and
 delivers the Authorization Response to the wallet's callback. The login
 itself is not recorded; the callback request and the wallet's Token and
-Credential Requests are. Where the wallet encrypted a Credential Request or
+Credential Requests are. For the RFC 6749 and RFC 7636 rows the conformance
+client acts as the seeded clients `public-app`, `demo-app` and
+`machine-client` and as the End-User's user agent at `/oauth2/authorize`.
+The sign-in is not recorded there either, so a row that only the
+authorization response can show says so; the one recorded sign-in is a
+deliberately wrong password, which shows the authorization endpoint issuing
+nothing until the resource owner is identified. Where the wallet encrypted a Credential Request or
 decrypted a Credential Response, the exchange shows the JWE as sent and,
 beside it, the plaintext the wallet encrypted or decrypted. A set is only shown for the build that
 captured it, and only once every token, code and nonce in it has expired;

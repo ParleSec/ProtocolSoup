@@ -805,8 +805,10 @@ func postWithClientAuth(t *testing.T, endpoint string, form url.Values, configur
 	return response.StatusCode, body, response.Header
 }
 
+// basicAuth authenticates a request with HTTP Basic the way RFC 6749 Section
+// 2.3.1 defines it: the client identifier and client password form-encoded.
 func basicAuth(clientID, secret string) func(*http.Request) {
-	return func(request *http.Request) { request.SetBasicAuth(clientID, secret) }
+	return func(request *http.Request) { internalcrypto.SetClientBasicAuth(request, clientID, secret) }
 }
 
 func authorization(value string) func(*http.Request) {

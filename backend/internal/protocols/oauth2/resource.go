@@ -79,6 +79,17 @@ func (p *Plugin) scopeResource(scope string) string {
 	}
 }
 
+// scopeCoversResource reports whether an access token's scope covers
+// /oauth2/resource: at least one of its scope values has meaning there.
+func (p *Plugin) scopeCoversResource(scope string) bool {
+	for _, item := range strings.Fields(scope) {
+		if p.scopeResource(item) == p.resourceURL() {
+			return true
+		}
+	}
+	return false
+}
+
 // tokenAudience decides the "aud" of an access token from the request's
 // "resource" parameter values (RFC 8707 Section 2) and the granted scope.
 // This server issues each access token for exactly one resource, because RFC
@@ -266,6 +277,34 @@ func (p *Plugin) handleProtectedResource(w http.ResponseWriter, r *http.Request)
 
 	jkt := accessTokenJKT(claims)
 	dpopBound := jkt != ""
+
+	// RFC 6749 Section 7: "The resource server MUST validate the access token
+	// and ensure that it has not expired and that its scope covers the
+	// requested resource." RFC 6750 Section 3.1, insufficient_scope: "The
+	// request requires higher privileges than provided by the access token.
+	// The resource server SHOULD respond with the HTTP 403 (Forbidden) status
+	// code".
+	tokenScope, _ := claims["scope"].(string)
+	if !p.scopeCoversResource(tokenScope) {
+		challenge := "Bearer"
+		if dpopBound {
+			challenge = dpop.HeaderName
+		}
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Protected Resource Access Denied", map[string]interface{}{
+			"endpoint": "/oauth2/resource",
+			"error":    "insufficient_scope",
+			"scope":    tokenScope,
+			"scopes":   strings.Fields(tokenScope),
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeSecurityHint,
+			Title:       "The Token's Scope Does Not Cover This Resource",
+			Description: `"The resource server MUST validate the access token and ensure that it has not expired and that its scope covers the requested resource." The token is valid and names this resource in aud, but none of its scope values has meaning here.`,
+			Severity:    "warning",
+			Reference:   "RFC 6749 Section 7",
+		})
+		writeResourceAuthError(w, http.StatusForbidden, challenge, "insufficient_scope", "the access token's scope does not cover this resource", "")
+		return
+	}
 
 	if !dpopBound {
 		p.respondProtectedResource(w, sessionID, claims, "", false)

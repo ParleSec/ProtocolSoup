@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 )
 
 // Helpers shared by the scenario packages. They only prepare or tidy up
@@ -68,7 +70,7 @@ func RevokeAccessToken(ctx context.Context, env *Env, clientID, secret, token st
 	if err != nil {
 		return err
 	}
-	req.SetBasicAuth(clientID, secret)
+	crypto.SetClientBasicAuth(req, clientID, secret)
 	resp, err := env.Setup(ctx, req)
 	if err != nil {
 		return err

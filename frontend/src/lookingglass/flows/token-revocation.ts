@@ -6,7 +6,7 @@
  * Makes live requests to the revocation endpoint and captures responses.
  */
 
-import { FlowExecutorBase, type FlowExecutorConfig } from './base'
+import { FlowExecutorBase, basicClientAuthorization, type FlowExecutorConfig } from './base'
 import { getRegisteredPrivateKeyJWTClient } from './client-credentials'
 import { signRS256JWT } from '../../utils/crypto'
 
@@ -141,7 +141,7 @@ export class TokenRevocationExecutor extends FlowExecutorBase {
       body.client_assertion = assertion
       signedAssertion = { raw: assertion, claims, clientId: registered.clientId, kid: registered.signingMaterial.kid }
     } else if (this.flowConfig.clientSecret) {
-      headers.Authorization = `Basic ${btoa(`${this.config.clientId}:${this.flowConfig.clientSecret}`)}`
+      headers.Authorization = basicClientAuthorization(this.config.clientId, this.flowConfig.clientSecret)
       this.addEvent({
         type: 'security',
         title: 'Client Authentication',

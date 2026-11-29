@@ -13,6 +13,7 @@ import (
 
 	"github.com/ParleSec/ProtocolSoup/internal/conformance"
 	"github.com/ParleSec/ProtocolSoup/internal/conformance/capture"
+	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/golang-jwt/jwt/v5"
 )
 
@@ -228,7 +229,7 @@ func (c *tokenClient) request(proofs ...string) (*http.Request, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.SetBasicAuth(c.id, c.secret)
+	crypto.SetClientBasicAuth(req, c.id, c.secret)
 	if len(proofs) > 0 {
 		req.Header["DPoP"] = proofs
 	}

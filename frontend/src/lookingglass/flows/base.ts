@@ -548,6 +548,20 @@ export async function generateCodeChallenge(verifier: string): Promise<string> {
   return base64UrlEncode(new Uint8Array(hash))
 }
 
+/**
+ * The Authorization header value for HTTP Basic client authentication. RFC
+ * 6749 Section 2.3.1: "The client identifier is encoded using the
+ * "application/x-www-form-urlencoded" encoding algorithm per Appendix B, and
+ * the encoded value is used as the username; the client password is encoded
+ * using the same algorithm and used as the password." URLSearchParams
+ * serializes with that algorithm, UTF-8 first, so a colon, "+" or "%" in
+ * either value survives the trip.
+ */
+export function basicClientAuthorization(clientId: string, clientSecret: string): string {
+  const formEncode = (value: string) => new URLSearchParams({ value }).toString().slice('value='.length)
+  return `Basic ${btoa(`${formEncode(clientId)}:${formEncode(clientSecret)}`)}`
+}
+
 /** Base64 URL encode */
 function base64UrlEncode(buffer: Uint8Array): string {
   let binary = ''
