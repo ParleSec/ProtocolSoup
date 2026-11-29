@@ -24,7 +24,7 @@
     "@fontsource/jetbrains-mono": "^5.3.0",
     "framer-motion": "^12.42.2",
     "lucide-react": "^1.26.0",
-    "next": "^16.4.3",
+    "next": "^16.4.6",
     "qrcode": "^1.5.4",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
@@ -39,23 +39,20 @@
     "@types/react-dom": "^19.2.3",
     "@types/turndown": "^5.0.6",
     "autoprefixer": "^10.5.4",
-    "eslint": "^10.7.0",
+    "eslint": "^10.16.0",
     "eslint-plugin-react-hooks": "7.1.1",
     "globals": "^17.7.0",
     "postcss": "^8.5.23",
     "sharp": "^0.35.5",
     "tailwindcss": "^4.3.3",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.65.0"
+    "typescript-eslint": "^8.74.0"
   },
   "overrides": {
     "@emnapi/core": "1.11.3",
     "@emnapi/runtime": "1.11.3",
     "@emnapi/wasi-threads": "1.2.3",
     "@humanfs/node": "^0.16.8",
-    "@typescript-eslint/typescript-estree": {
-      "minimatch": "^10.2.6"
-    },
     "brace-expansion": "^5.0.9",
     "flatted": "^3.4.0",
     "nanoid": "^3.3.18",
