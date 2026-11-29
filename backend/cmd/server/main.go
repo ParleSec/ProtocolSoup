@@ -211,5 +211,14 @@ func loadConformanceCatalogue(cfg *core.Config, explainers *palette.Service) *co
 			}
 		}
 	}
+	if cfg.ConformancePublishedExamplesPath != "" {
+		if set, err := conformance.LoadPublishedExamples(cfg.ConformancePublishedExamplesPath); err != nil {
+			log.Printf("Published examples unavailable at %s: %v; an example page will show no value until this build's own capture publishes", cfg.ConformancePublishedExamplesPath, err)
+		} else {
+			for _, reason := range catalogue.SetPublishedExamples(set) {
+				log.Printf("Published example from %s left out: %s", set.Source, reason)
+			}
+		}
+	}
 	return catalogue
 }

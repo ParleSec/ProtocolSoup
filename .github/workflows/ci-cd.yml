@@ -501,7 +501,15 @@ jobs:
         working-directory: backend
         run: go run ./cmd/conformance-report
         continue-on-error: true
-      
+
+      # Example pages show the last capture production published until this
+      # build's own is published. Only values production already publishes are
+      # read. Without the file the pages have no value in the meantime.
+      - name: Read the examples production publishes now
+        working-directory: backend
+        run: go run ./cmd/conformance-capture -target production -published-examples
+        continue-on-error: true
+
       - name: Set up Fly.io CLI
         uses: superfly/flyctl-actions/setup-flyctl@1.6
 
@@ -853,6 +861,12 @@ jobs:
       - name: Generate VC conformance report
         working-directory: backend
         run: go run ./cmd/conformance-report
+        continue-on-error: true
+
+      # The rebuilt image replaces the first, so it carries these again.
+      - name: Read the examples production publishes now
+        working-directory: backend
+        run: go run ./cmd/conformance-capture -target production -published-examples
         continue-on-error: true
 
       # Writes artifacts/vc-conformance/artefacts.json even when a scenario

@@ -2,6 +2,7 @@ import Link from 'next/link'
 import { CheckCircle2, Circle, ExternalLink, Play } from 'lucide-react'
 import type {
   ConformanceArtefactActor,
+  ConformanceExampleBuildCapture,
   ConformanceExampleField,
   ConformanceExamplePart,
   ConformanceExampleResponse,
@@ -243,6 +244,46 @@ function VerificationView({ verification }: { verification: ConformanceExampleVe
   )
 }
 
+/** A commit, linked to its page on GitHub. */
+function CommitLink({ commit }: { commit: string }) {
+  return (
+    <a
+      href={`https://github.com/ParleSec/ProtocolSoup/commit/${commit}`}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="font-mono text-amber-300 underline-offset-2 hover:underline"
+    >
+      {commit.slice(0, 7)}
+    </a>
+  )
+}
+
+/**
+ * Shown when the message comes from an earlier capture than the running
+ * build's own: which build the server runs now, and when its own capture
+ * replaces the one shown. Waiting is a neutral status, icon + label.
+ */
+function RunningBuildNote({ build }: { build: ConformanceExampleBuildCapture }) {
+  return (
+    <p className="flex items-start gap-2 text-sm text-surface-200">
+      <Circle className="mt-0.5 w-4 h-4 shrink-0 text-surface-400 animate-pulse-slow" aria-hidden="true" />
+      {build.status === 'pending' ? (
+        <span>
+          A newer capture{build.commit && <>, from commit <CommitLink commit={build.commit} />,</>} is published at{' '}
+          <time dateTime={build.publish_after}>{formatUTC(build.publish_after)}</time>, once every token, code and
+          nonce in its exchanges has expired. Until then this page shows the last one published.
+        </span>
+      ) : (
+        <span>
+          The server now runs{' '}
+          {build.commit ? <>commit <CommitLink commit={build.commit} /></> : 'a newer build'}, from which this message
+          has not been captured yet. Until one is published, this page shows the last one published.
+        </span>
+      )}
+    </p>
+  )
+}
+
 export function ExamplePage({ example }: { example: ConformanceExampleResponse }) {
   const commit = example.commit
   const fields = new Map(example.fields.map((field) => [field.path, field]))
@@ -287,20 +328,13 @@ export function ExamplePage({ example }: { example: ConformanceExampleResponse }
                 <>
                   <span aria-hidden="true">{' · '}</span>
                   <span>
-                    Commit{' '}
-                    <a
-                      href={`https://github.com/ParleSec/ProtocolSoup/commit/${commit}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="font-mono text-amber-300 underline-offset-2 hover:underline"
-                    >
-                      {commit.slice(0, 7)}
-                    </a>
+                    Commit <CommitLink commit={commit} />
                   </span>
                 </>
               )}
             </p>
             <p className="text-xs sm:text-sm text-surface-400">{EXAMPLE_SENTENCE}</p>
+            {example.running_build && <RunningBuildNote build={example.running_build} />}
             <pre className="rounded-lg border border-white/10 bg-surface-950 p-3 text-xs leading-relaxed text-surface-100 overflow-x-auto whitespace-pre">
               {example.value}
             </pre>

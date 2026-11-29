@@ -3,6 +3,12 @@
 // example's value from a real exchange, and writes the recorded exchanges to
 // artifacts/vc-conformance/artefacts.json, which the next image of the same
 // commit serves on the requirement and example pages. Run it from backend/.
+//
+// With -published-examples it captures nothing. It reads the examples the
+// target publishes now and writes them to
+// artifacts/vc-conformance/published-examples.json, which the image of the
+// next build carries so an example page keeps a value until that build's own
+// capture publishes.
 package main
 
 import (
@@ -17,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ParleSec/ProtocolSoup/internal/conformance"
 	"github.com/ParleSec/ProtocolSoup/internal/conformance/capture"
 	_ "github.com/ParleSec/ProtocolSoup/internal/conformance/capture/scenarios"
 )
@@ -38,6 +45,7 @@ func run(ctx context.Context, args []string) error {
 	commit := flags.String("commit", "", "commit the deployed apps must report on /health; defaults to what the main app reports")
 	only := flags.String("only", "", "comma-separated requirement and example IDs to capture; all registered when empty")
 	rpm := flags.Int("rpm", capture.DefaultRequestsPerMinute, "requests per minute against the deployed apps")
+	publishedExamples := flags.Bool("published-examples", false, "capture nothing: read the examples the main app publishes now, for the image of the next build to carry")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -60,7 +68,12 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return fmt.Errorf("resolve backend directory: %w", err)
 	}
-	outputPath := filepath.Join(filepath.Dir(backendDir), "artifacts", "vc-conformance", "artefacts.json")
+	outputDir := filepath.Join(filepath.Dir(backendDir), "artifacts", "vc-conformance")
+	outputPath := filepath.Join(outputDir, "artefacts.json")
+
+	if *publishedExamples {
+		return readPublishedExamples(ctx, baseURL, filepath.Join(outputDir, "published-examples.json"))
+	}
 
 	// Artefacts are only meaningful for the build that produced them, so the
 	// run refuses to start unless every app it talks to serves that build.
@@ -112,15 +125,7 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 
-	encoded, err := json.MarshalIndent(set, "", "  ")
-	if err != nil {
-		return err
-	}
-	encoded = append(encoded, '\n')
-	if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(outputPath, encoded, 0o644); err != nil {
+	if err := writeJSONFile(outputPath, set); err != nil {
 		return err
 	}
 	fmt.Printf("conformance-capture: wrote %d requirements and %d examples for commit %s to %s (publish after %s)\n",
@@ -133,6 +138,46 @@ func run(ctx context.Context, args []string) error {
 		return fmt.Errorf("%d scenario(s) did not behave as a conformant server would", len(mismatches))
 	}
 	return nil
+}
+
+// readPublishedExamples writes the examples the app at baseURL publishes now
+// to outputPath. An example it does not publish, or whose value this build's
+// registry no longer describes, is named and left out.
+func readPublishedExamples(ctx context.Context, baseURL, outputPath string) error {
+	registry, err := conformance.Embedded()
+	if err != nil {
+		return fmt.Errorf("embedded registry: %w", err)
+	}
+	set, skipped, err := capture.ReadPublished(ctx, baseURL, registry)
+	if err != nil {
+		return err
+	}
+	for _, reason := range skipped {
+		fmt.Println("conformance-capture: left out:", reason)
+	}
+	if err := writeJSONFile(outputPath, set); err != nil {
+		return err
+	}
+	fmt.Printf("conformance-capture: wrote %d of %d examples published by %s to %s\n",
+		len(set.Examples), len(registry.Examples), baseURL, outputPath)
+	for _, example := range set.Examples {
+		fmt.Printf("conformance-capture:   %s from commit %s, captured %s\n",
+			example.ID, example.Commit, example.CapturedAt.Format(time.RFC3339))
+	}
+	return nil
+}
+
+// writeJSONFile writes value to path as indented JSON, creating its directory.
+func writeJSONFile(path string, value any) error {
+	encoded, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, encoded, 0o644)
 }
 
 // resolveOrigins picks the apps a run talks to. The run never takes an

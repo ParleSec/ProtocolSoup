@@ -215,7 +215,7 @@ server-rendered page at `/example/{example}` (for example
 `/example/dpop-proof`). A page is titled with the question it answers ("What
 does a valid DPoP proof look like?") and opens by saying what the message is.
 It then shows a real one: a message the deployed server issued or accepted in
-an exchange CI captured after the deploy, exactly as it was sent.
+an exchange CI captured after a deploy, exactly as it was sent.
 
 A page shows one of four formats. A SAML message, at `/example/saml-response`,
 is shown as the base64 text the HTTP POST binding carried and as the decoded
@@ -289,14 +289,32 @@ links to the Looking Glass flow that produces the message live when there is
 one.
 
 Example values are part of the same artefact set as the requirement exchanges
-(`CONFORMANCE_ARTEFACTS`), so the same rules hold: a value is only shown for
-the build that captured it, and only once every token, code and nonce in its
-exchanges has expired or been revoked. A value that cannot be revoked waits
-for its own expiry: the ID Token page publishes one hour after the capture,
-when the token's `exp` has passed, while the other pages publish with the
-rest of the set. A page is indexable, and listed in
-`/sitemap.xml` and `/llms.txt`, once the launch gate is open and the build's
-artefact set holds its value.
+(`CONFORMANCE_ARTEFACTS`), so the same rules hold for a build's own capture:
+it is only used by the build it was captured from, and only once every token,
+code and nonce in its exchanges has expired or been revoked. A value that
+cannot be revoked waits for its own expiry: the ID Token page publishes one
+hour after the capture, when the token's `exp` has passed, while the other
+pages publish with the rest of the set.
+
+A deploy replaces the image and the artefact set in it, and the new build's
+capture then waits for its tokens to expire. So that a page is not left
+without a message in between, CI reads the examples production is publishing
+before each image build (`cmd/conformance-capture -published-examples`) and
+the new image carries them (`CONFORMANCE_PUBLISHED_EXAMPLES`). Only values
+production already publishes are read; one it still withholds is not returned
+by the API. The read runs the three checks above again on each value, against
+the exchanges that came with it, and the server keeps one only when its
+registry still has a field for every member. Until the new build's own
+capture publishes, the page shows that earlier message with the time it was
+issued and the commit that issued it, and says which commit the server runs
+now and when its own capture replaces the one shown. The API says the same in
+`running_build`. Requirement pages do not do this: their exchanges are the
+evidence for the running build's verdict, so they are only shown for that
+build.
+
+A page is indexable, and listed in `/sitemap.xml` and `/llms.txt`, once the
+launch gate is open and the server holds a capture of its value: the build's
+own, or the earlier one it carries.
 
 ```bash
 curl -s https://protocolsoup.com/api/conformance/examples | jq '.examples[] | {id, question, indexable}'

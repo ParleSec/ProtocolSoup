@@ -122,3 +122,24 @@ func TestRequirementArtefactsRoute(t *testing.T) {
 		}
 	})
 }
+
+func TestLoadPublishedExamplesRejectsUnknownSchema(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "published-examples.json")
+	set := publishedExamplesFixture("abc", time.Date(2026, 11, 21, 9, 0, 0, 0, time.UTC))
+	if err := writeJSONFile(path, set); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadPublishedExamples(path)
+	if err != nil || len(loaded.Examples) != 1 || loaded.Examples[0].Commit != "abc" ||
+		loaded.Examples[0].Value != set.Examples[0].Value || len(loaded.Examples[0].Exchanges) != 2 {
+		t.Fatalf("LoadPublishedExamples = %+v, %v", loaded, err)
+	}
+
+	set.SchemaVersion = ArtefactSchemaVersion + 1
+	if err := writeJSONFile(path, set); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadPublishedExamples(path); err == nil {
+		t.Fatal("an unknown schema_version must be refused")
+	}
+}

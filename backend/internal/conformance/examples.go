@@ -490,28 +490,76 @@ func (c *Catalogue) Example(id string) (Example, bool) {
 	return Example{}, false
 }
 
-// capturedExample returns the captured value for an example when the loaded
-// artefact set describes the running build.
-func (c *Catalogue) capturedExample(id string) (CapturedExample, bool) {
+// exampleCapture is one captured value of an example, with the build it was
+// captured from and the time it may be shown.
+type exampleCapture struct {
+	example      CapturedExample
+	commit       string
+	capturedAt   time.Time
+	publishAfter time.Time
+}
+
+// buildCapture returns the running build's own capture of an example: the
+// one in the loaded artefact set, when that set describes this build.
+func (c *Catalogue) buildCapture(id string) (exampleCapture, bool) {
 	if !c.ArtefactsValid() {
-		return CapturedExample{}, false
+		return exampleCapture{}, false
 	}
-	for _, captured := range c.artefacts.Examples {
-		if captured.ID == id {
-			return captured, true
+	set := c.artefacts
+	for _, captured := range set.Examples {
+		if captured.ID != id {
+			continue
 		}
+		// A value that cannot be revoked is published only once it has
+		// expired, which can be later than the rest of the set.
+		publishAfter := set.PublishAfter
+		if captured.PublishAfter.After(publishAfter) {
+			publishAfter = captured.PublishAfter
+		}
+		return exampleCapture{example: captured, commit: set.Commit, capturedAt: set.CapturedAt, publishAfter: publishAfter}, true
 	}
-	return CapturedExample{}, false
+	return exampleCapture{}, false
+}
+
+// earlierCapture returns the value an earlier deployment published for an
+// example, once the publish time that deployment gave it has passed here too.
+func (c *Catalogue) earlierCapture(id string, now time.Time) (exampleCapture, bool) {
+	published, ok := c.publishedExamples[id]
+	if !ok || now.Before(published.PublishAfter) {
+		return exampleCapture{}, false
+	}
+	return exampleCapture{
+		example:      published.CapturedExample,
+		commit:       published.Commit,
+		capturedAt:   published.CapturedAt,
+		publishAfter: published.PublishAfter,
+	}, true
+}
+
+// exampleLastMod is the capture time of the value an example page shows at
+// now, or of the build's own capture while that waits to publish and there
+// is no earlier one to show. ok is false when the catalogue holds no capture
+// of the example.
+func (c *Catalogue) exampleLastMod(id string, now time.Time) (lastmod time.Time, ok bool) {
+	own, captured := c.buildCapture(id)
+	if captured && !now.Before(own.publishAfter) {
+		return own.capturedAt, true
+	}
+	if earlier, ok := c.earlierCapture(id, now); ok {
+		return earlier.capturedAt, true
+	}
+	return own.capturedAt, captured
 }
 
 // ExampleIndexable reports whether an example page may be indexed: the
-// launch gate is open and the build's artefact set holds its value. The
-// value is the page, so a page without one is never indexed.
+// launch gate is open and the catalogue holds a capture of its value, the
+// build's own or the one an earlier deployment published. The value is the
+// page, so a page with no capture behind it is never indexed.
 func (c *Catalogue) ExampleIndexable(id string) bool {
 	if !c.LaunchGateOpen() {
 		return false
 	}
-	_, ok := c.capturedExample(id)
+	_, ok := c.exampleLastMod(id, c.clock())
 	return ok
 }
 
@@ -577,6 +625,18 @@ type ExampleFieldResponse struct {
 	Requirements []ExampleRequirementLink `json:"requirements"`
 }
 
+// ExampleBuildCapture says where the running build's own capture of an
+// example stands while the value shown comes from an earlier one.
+type ExampleBuildCapture struct {
+	// Commit is the build this server is running.
+	Commit string `json:"commit,omitempty"`
+	// Status is pending when the build's capture is withheld until
+	// PublishAfter, and not_captured when none has been taken from it.
+	Status       ArtefactStatus `json:"status"`
+	CapturedAt   string         `json:"captured_at,omitempty"`
+	PublishAfter string         `json:"publish_after,omitempty"`
+}
+
 // ExampleResponse is the body of GET /api/conformance/examples/{id}. The
 // definition is always present. The value, its decoded parts, the exchanges
 // that carried it and how it was verified are present only when status is
@@ -589,10 +649,17 @@ type ExampleResponse struct {
 	RunURL string                 `json:"run_url,omitempty"`
 	Fields []ExampleFieldResponse `json:"fields"`
 
+	// Commit, CapturedAt and PublishAfter describe the capture the value
+	// comes from: the build that issued or accepted it, when, and when it
+	// could be shown.
 	Status       ArtefactStatus `json:"status"`
 	Commit       string         `json:"commit,omitempty"`
 	CapturedAt   string         `json:"captured_at,omitempty"`
 	PublishAfter string         `json:"publish_after,omitempty"`
+	// RunningBuild is set when the value was not captured from the build
+	// this server is running, or was but by an earlier capture than the one
+	// now waiting to publish.
+	RunningBuild *ExampleBuildCapture `json:"running_build,omitempty"`
 
 	Actor       ArtefactActor `json:"actor,omitempty"`
 	Description string        `json:"description,omitempty"`
@@ -650,24 +717,38 @@ func (c *Catalogue) exampleResponse(example Example, now time.Time) (ExampleResp
 		response.Fields = append(response.Fields, entry)
 	}
 
-	captured, ok := c.capturedExample(example.ID)
-	if !ok {
-		return response, nil
+	// The build's own capture is shown once it publishes. Until then the page
+	// keeps the value an earlier deployment published, under the commit that
+	// issued it, and says where the build's own capture stands.
+	own, ownCaptured := c.buildCapture(example.ID)
+	shown := own
+	if !ownCaptured || now.Before(own.publishAfter) {
+		earlier, ok := c.earlierCapture(example.ID, now)
+		switch {
+		case ok && ownCaptured:
+			response.RunningBuild = &ExampleBuildCapture{
+				Commit:       own.commit,
+				Status:       ArtefactsPending,
+				CapturedAt:   own.capturedAt.UTC().Format(time.RFC3339),
+				PublishAfter: own.publishAfter.UTC().Format(time.RFC3339),
+			}
+		case ok && earlier.commit != c.buildCommit:
+			response.RunningBuild = &ExampleBuildCapture{Commit: c.buildCommit, Status: ArtefactsNotCaptured}
+		case !ok && !ownCaptured:
+			return response, nil
+		}
+		if ok {
+			shown = earlier
+		}
 	}
-	set := c.artefacts
-	// A value that cannot be revoked is published only once it has expired,
-	// which can be later than the rest of the set.
-	publishAfter := set.PublishAfter
-	if captured.PublishAfter.After(publishAfter) {
-		publishAfter = captured.PublishAfter
-	}
-	response.Commit = set.Commit
-	response.CapturedAt = set.CapturedAt.UTC().Format(time.RFC3339)
-	response.PublishAfter = publishAfter.UTC().Format(time.RFC3339)
-	if now.Before(publishAfter) {
+	response.Commit = shown.commit
+	response.CapturedAt = shown.capturedAt.UTC().Format(time.RFC3339)
+	response.PublishAfter = shown.publishAfter.UTC().Format(time.RFC3339)
+	if now.Before(shown.publishAfter) {
 		response.Status = ArtefactsPending
 		return response, nil
 	}
+	captured := shown.example
 	parts, err := example.DecodeExample(captured.Value)
 	if err != nil {
 		return response, err
@@ -707,11 +788,7 @@ func (c *Catalogue) ExampleDocument(id string) (document ExampleResponse, known 
 	if !ok {
 		return ExampleResponse{}, false, nil
 	}
-	now := time.Now
-	if c.now != nil {
-		now = c.now
-	}
-	document, err = c.exampleResponse(example, now())
+	document, err = c.exampleResponse(example, c.clock())
 	return document, true, err
 }
 

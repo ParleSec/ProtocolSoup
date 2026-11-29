@@ -584,3 +584,141 @@ func TestExamplesInSitemapAndOnRequirements(t *testing.T) {
 		t.Fatalf("AL-001 examples = %+v, want an empty list", body["examples"])
 	}
 }
+
+// earlierBuildCommit is the build an earlier deployment's examples came from.
+const earlierBuildCommit = "fedcba9876543210fedcba9876543210fedcba98"
+
+// publishedExamplesFixture is the sample proof as an earlier deployment
+// published it: captured from commit at capturedAt.
+func publishedExamplesFixture(commit string, capturedAt time.Time) *PublishedExampleSet {
+	example := capturedExampleFixture(commit, capturedAt.Add(5*time.Minute)).Examples[0]
+	example.PublishAfter = capturedAt.Add(5 * time.Minute)
+	return &PublishedExampleSet{
+		SchemaVersion: ArtefactSchemaVersion,
+		Source:        "https://protocolsoup.test",
+		ReadAt:        capturedAt.Add(time.Hour),
+		Examples:      []PublishedExample{{Commit: commit, CapturedAt: capturedAt, CapturedExample: example}},
+	}
+}
+
+// A deploy must not leave an example page without a value: until the build's
+// own capture publishes, the page shows the one an earlier deployment
+// published, under the commit that issued it.
+func TestExampleKeepsAnEarlierCaptureUntilTheBuildsOwnPublishes(t *testing.T) {
+	publishAfter := time.Date(2026, 11, 22, 4, 0, 0, 0, time.UTC)
+	earlierCaptured := time.Date(2026, 11, 21, 9, 0, 0, 0, time.UTC)
+
+	earlierShown := func(t *testing.T, body map[string]any) map[string]any {
+		t.Helper()
+		if body["status"] != string(ArtefactsPublished) || body["commit"] != earlierBuildCommit ||
+			body["captured_at"] != "2026-11-21T09:00:00Z" || body["indexable"] != true {
+			t.Fatalf("body = %+v, want the earlier capture under its own commit", body)
+		}
+		if body["value"] != exampleJWS(exampleHeaderJSON, examplePayloadJSON) || len(body["exchanges"].([]any)) != 2 {
+			t.Fatalf("the earlier capture was not returned in full: %+v", body)
+		}
+		build, _ := body["running_build"].(map[string]any)
+		return build
+	}
+
+	t.Run("while the build's own capture waits to publish", func(t *testing.T) {
+		c := exampleCatalogue(true, capturedExampleFixture(testBuildCommit, publishAfter))
+		if leftOut := c.SetPublishedExamples(publishedExamplesFixture(earlierBuildCommit, earlierCaptured)); len(leftOut) != 0 {
+			t.Fatalf("left out: %v", leftOut)
+		}
+		c.now = func() time.Time { return publishAfter.Add(-time.Second) }
+		_, body := serve(t, c, "/examples/sample-proof")
+		build := earlierShown(t, body)
+		if build["commit"] != testBuildCommit || build["status"] != string(ArtefactsPending) ||
+			build["captured_at"] != "2026-11-22T03:55:00Z" || build["publish_after"] != "2026-11-22T04:00:00Z" {
+			t.Fatalf("running_build = %+v", build)
+		}
+
+		c.now = func() time.Time { return publishAfter }
+		_, body = serve(t, c, "/examples/sample-proof")
+		if body["status"] != string(ArtefactsPublished) || body["commit"] != testBuildCommit || body["captured_at"] != "2026-11-22T03:55:00Z" {
+			t.Fatalf("body = %+v, want the build's own capture once it publishes", body)
+		}
+		if _, present := body["running_build"]; present {
+			t.Fatalf("the build's own capture needs no running_build: %+v", body["running_build"])
+		}
+	})
+
+	t.Run("while the build has no capture of its own", func(t *testing.T) {
+		c := exampleCatalogue(true, nil)
+		c.SetPublishedExamples(publishedExamplesFixture(earlierBuildCommit, earlierCaptured))
+		_, body := serve(t, c, "/examples/sample-proof")
+		build := earlierShown(t, body)
+		if build["commit"] != testBuildCommit || build["status"] != string(ArtefactsNotCaptured) {
+			t.Fatalf("running_build = %+v", build)
+		}
+		if _, present := build["publish_after"]; present {
+			t.Fatalf("no capture of this build exists to publish: %+v", build)
+		}
+	})
+
+	t.Run("an earlier capture of the same build is simply that build's", func(t *testing.T) {
+		c := exampleCatalogue(true, nil)
+		c.SetPublishedExamples(publishedExamplesFixture(testBuildCommit, earlierCaptured))
+		_, body := serve(t, c, "/examples/sample-proof")
+		if body["status"] != string(ArtefactsPublished) || body["commit"] != testBuildCommit {
+			t.Fatalf("body = %+v", body)
+		}
+		if _, present := body["running_build"]; present {
+			t.Fatalf("the value was captured from the running build: %+v", body["running_build"])
+		}
+	})
+
+	t.Run("not before the publish time it was given", func(t *testing.T) {
+		c := exampleCatalogue(true, nil)
+		c.SetPublishedExamples(publishedExamplesFixture(earlierBuildCommit, earlierCaptured))
+		c.now = func() time.Time { return earlierCaptured }
+		_, body := serve(t, c, "/examples/sample-proof")
+		if body["status"] != string(ArtefactsNotCaptured) || body["value"] != nil || body["indexable"] != false {
+			t.Fatalf("body = %+v", body)
+		}
+	})
+
+	t.Run("left out when the registry no longer describes it", func(t *testing.T) {
+		for name, alter := range map[string]func(*PublishedExample){
+			"a member the registry does not annotate": func(p *PublishedExample) {
+				p.Value = exampleJWS(exampleHeaderJSON, `{"zeta":1.0,"cnf":{"jkt":"thumb"},"iat":1,"added":true}`)
+			},
+			"an example the registry does not define": func(p *PublishedExample) { p.ID = "retired-example" },
+			"no commit":                      func(p *PublishedExample) { p.Commit = "" },
+			"a source outside its exchanges": func(p *PublishedExample) { p.Source.Exchange = 5 },
+		} {
+			set := publishedExamplesFixture(earlierBuildCommit, earlierCaptured)
+			alter(&set.Examples[0])
+			c := exampleCatalogue(true, nil)
+			if leftOut := c.SetPublishedExamples(set); len(leftOut) != 1 {
+				t.Fatalf("%s: left out %v, want one reason", name, leftOut)
+			}
+			_, body := serve(t, c, "/examples/sample-proof")
+			if body["status"] != string(ArtefactsNotCaptured) || body["value"] != nil {
+				t.Fatalf("%s: body = %+v", name, body)
+			}
+		}
+	})
+
+	t.Run("listed in the sitemap at the capture time of the value shown", func(t *testing.T) {
+		c := exampleCatalogue(true, capturedExampleFixture(testBuildCommit, publishAfter))
+		c.SetPublishedExamples(publishedExamplesFixture(earlierBuildCommit, earlierCaptured))
+		lastmod := func() string {
+			entries := c.Sitemap()
+			last := entries[len(entries)-1]
+			if last.Path != "/example/sample-proof" {
+				t.Fatalf("last sitemap entry = %+v", last)
+			}
+			return last.LastMod
+		}
+		c.now = func() time.Time { return publishAfter.Add(-time.Second) }
+		if got := lastmod(); got != "2026-11-21T09:00:00Z" {
+			t.Fatalf("lastmod = %s, want the earlier capture's time while it is the one shown", got)
+		}
+		c.now = func() time.Time { return publishAfter }
+		if got := lastmod(); got != "2026-11-22T03:55:00Z" {
+			t.Fatalf("lastmod = %s, want the build's own capture time once it publishes", got)
+		}
+	})
+}

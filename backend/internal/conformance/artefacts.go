@@ -167,6 +167,81 @@ type ArtefactSet struct {
 	Examples      []CapturedExample      `json:"examples,omitempty"`
 }
 
+// PublishedExample is an example value a deployment was publishing, with the
+// commit of the build it was captured from and when. PublishAfter is the
+// publish time that deployment reported for it.
+type PublishedExample struct {
+	Commit     string    `json:"commit"`
+	CapturedAt time.Time `json:"captured_at"`
+	CapturedExample
+}
+
+// PublishedExampleSet is the output of cmd/conformance-capture
+// -published-examples: every example the deployment at Source was publishing
+// at ReadAt. The image of the next build carries it, so an example page keeps
+// showing a real value, under the commit that issued it, while that build's
+// own capture is taken and waits to publish.
+type PublishedExampleSet struct {
+	SchemaVersion int                `json:"schema_version"`
+	Source        string             `json:"source"`
+	ReadAt        time.Time          `json:"read_at"`
+	Examples      []PublishedExample `json:"examples"`
+}
+
+// LoadPublishedExamples reads a published-examples.json file.
+func LoadPublishedExamples(path string) (*PublishedExampleSet, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var set PublishedExampleSet
+	if err := json.Unmarshal(data, &set); err != nil {
+		return nil, fmt.Errorf("parse published examples: %w", err)
+	}
+	if set.SchemaVersion != ArtefactSchemaVersion {
+		return nil, fmt.Errorf("published examples schema_version %d is not %d", set.SchemaVersion, ArtefactSchemaVersion)
+	}
+	return &set, nil
+}
+
+// SetPublishedExamples attaches the examples an earlier deployment published.
+// One is kept only when this build's registry still describes it: the example
+// is defined, every member of the value has a field and every field a member
+// (CheckExample), and its source is one of its exchanges. It returns why each
+// of the others was left out.
+func (c *Catalogue) SetPublishedExamples(set *PublishedExampleSet) []string {
+	c.publishedExamples = make(map[string]PublishedExample)
+	if set == nil {
+		return nil
+	}
+	var leftOut []string
+	for _, published := range set.Examples {
+		definition, ok := c.Example(published.ID)
+		switch {
+		case !ok:
+			leftOut = append(leftOut, fmt.Sprintf("example %s: the registry does not define it", published.ID))
+			continue
+		case strings.TrimSpace(published.Commit) == "" || published.CapturedAt.IsZero():
+			leftOut = append(leftOut, fmt.Sprintf("example %s: it does not name the commit and time of its capture", published.ID))
+			continue
+		case published.Source.Exchange < 0 || published.Source.Exchange >= len(published.Exchanges):
+			leftOut = append(leftOut, fmt.Sprintf("example %s: source exchange %d is not one of its %d exchanges",
+				published.ID, published.Source.Exchange, len(published.Exchanges)))
+			continue
+		}
+		if err := definition.CheckExample(published.Value); err != nil {
+			leftOut = append(leftOut, err.Error())
+			continue
+		}
+		if _, exists := c.publishedExamples[definition.ID]; exists {
+			leftOut = append(leftOut, fmt.Sprintf("example %s: listed more than once", published.ID))
+			continue
+		}
+		c.publishedExamples[definition.ID] = published
+	}
+	return leftOut
+}
+
 // LoadArtefacts reads an artefacts.json file.
 func LoadArtefacts(path string) (*ArtefactSet, error) {
 	data, err := os.ReadFile(path)
