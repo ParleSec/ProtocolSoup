@@ -82,22 +82,13 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		"code_challenge_method":  codeChallengeMethod,
 	}, authorizeRequestAnnotation(responseType))
 
-	// RFC 6749 §4.1.1 / §4.2.1: response_type is required. Anything other than
-	// "code" or "token" is unsupported. A valid client and redirect URI receive
-	// the error in the fragment (§4.2.2.1). A missing or invalid client_id or
-	// redirect_uri MUST NOT be redirected (§4.1.2.1 / §4.2.2.1).
-	if responseType != "code" && responseType != "token" {
-		errorCode := "unsupported_response_type"
-		description := "Only 'code' and 'token' response types are supported"
-		if responseType == "" {
-			errorCode = "invalid_request"
-			description = "response_type is required"
-		}
-		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Invalid Response Type", map[string]interface{}{
-			"error":         errorCode,
-			"response_type": responseType,
-		})
-		p.finishAuthorizeClientError(w, r, clientID, redirectURI, state, errorCode, description)
+	// RFC 6749 Section 3.1: "Request and response parameters MUST NOT be
+	// included more than once." A repeated client_id or redirect_uri leaves
+	// no single value to validate, so the request is refused without a
+	// redirect (Section 4.1.2.1).
+	if repeated := repeatedParameter(query, "client_id", "redirect_uri"); repeated != "" {
+		p.emitRepeatedParameter(sessionID, "/oauth2/authorize", repeated, "RFC 6749 Section 3.1")
+		writeOAuth2Error(w, "invalid_request", "The request includes the "+repeated+" parameter more than once (RFC 6749 Section 3.1)", "")
 		return
 	}
 
@@ -138,16 +129,62 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 	redirectURI = normalizedRedirectURI
 
+	// From here the client and its redirection URI are known, so errors go
+	// back to the client: in the fragment for the implicit grant (RFC 6749
+	// Section 4.2.2.1) and in the query component otherwise (Section 4.1.2.1).
+	redirectError := p.redirectAuthorizeQueryError
+	if len(query["response_type"]) == 1 && responseType == "token" {
+		redirectError = p.redirectAuthorizeFragmentError
+	}
+	// A repeated state has no "exact value received from the client" to
+	// return, so no response to this request carries one.
+	if len(query["state"]) > 1 {
+		state = ""
+	}
+
+	// RFC 6749 Section 3.1: "Request and response parameters MUST NOT be
+	// included more than once." Section 4.1.2.1 names the error for a request
+	// that "includes a parameter more than once": invalid_request. "resource"
+	// is not in the list: RFC 8707 Section 2 allows it more than once.
+	if repeated := repeatedParameter(query, "response_type", "scope", "state", "code_challenge", "code_challenge_method"); repeated != "" {
+		p.emitRepeatedParameter(sessionID, "/oauth2/authorize", repeated, "RFC 6749 Section 3.1")
+		redirectError(w, r, redirectURI, state, "invalid_request", "The request includes the "+repeated+" parameter more than once (RFC 6749 Section 3.1)")
+		return
+	}
+
+	// RFC 6749 Section 3.1.1: "If an authorization request is missing the
+	// "response_type" parameter, or if the response type is not understood,
+	// the authorization server MUST return an error response as described in
+	// Section 4.1.2.1." That section puts the error in the query component of
+	// the redirection URI.
+	if responseType != "code" && responseType != "token" {
+		errorCode := "unsupported_response_type"
+		description := "Only the code and token response types are supported"
+		if responseType == "" {
+			errorCode = "invalid_request"
+			description = "response_type is required"
+		}
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Invalid Response Type", map[string]interface{}{
+			"error":         errorCode,
+			"response_type": responseType,
+			"response_mode": "query",
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeSecurityHint,
+			Title:       "Missing Or Unknown response_type",
+			Description: `"If an authorization request is missing the "response_type" parameter, or if the response type is not understood, the authorization server MUST return an error response as described in Section 4.1.2.1." The error is returned in the query component of the redirection URI.`,
+			Severity:    "warning",
+			Reference:   "RFC 6749 Section 3.1.1",
+		})
+		p.redirectAuthorizeQueryError(w, r, redirectURI, state, errorCode, description)
+		return
+	}
+
 	// RFC 8707 Section 2.1: a "resource" parameter in the authorization
 	// request names the protected resource the grant is for. It is checked
 	// here so an unacceptable value is refused before the End-User signs in.
 	if _, rejected := p.tokenAudience(query["resource"], scope); rejected != nil {
 		p.emitTargetRejected(sessionID, "/oauth2/authorize", query["resource"], scope, rejected)
-		if responseType == "token" {
-			p.redirectAuthorizeFragmentError(w, r, redirectURI, state, rejected.code, rejected.description)
-		} else {
-			p.redirectAuthorizeQueryError(w, r, redirectURI, state, rejected.code, rejected.description)
-		}
+		redirectError(w, r, redirectURI, state, rejected.code, rejected.description)
 		return
 	}
 
@@ -155,6 +192,44 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		p.beginImplicitAuthorization(w, r, sessionID, client, redirectURI, scope, state)
 		return
 	}
+
+	// RFC 6749 Section 3.3: the scope granted is the requested scope limited
+	// to what the client is registered for. "If the client omits the scope
+	// parameter when requesting authorization, the authorization server MUST
+	// either process the request using a pre-defined default value or fail
+	// the request indicating an invalid scope." The pre-defined default is
+	// the client's registered scope.
+	granted, scopeOK := intersectClientScopes(client, scope)
+	if !scopeOK {
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Invalid Scope", map[string]interface{}{
+			"error":            "invalid_scope",
+			"requested_scopes": strings.Fields(scope),
+			"allowed_scopes":   client.Scopes,
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeSecurityHint,
+			Title:       "Requested Scope Not Registered For The Client",
+			Description: "invalid_scope: \"The requested scope is invalid, unknown, or malformed.\" None of the requested scope values is registered for this client.",
+			Severity:    "warning",
+			Reference:   "RFC 6749 Section 4.1.2.1",
+		})
+		p.redirectAuthorizeQueryError(w, r, redirectURI, state, "invalid_scope", "None of the requested scopes are permitted for this client")
+		return
+	}
+	if granted != scope {
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityInfo, "Scope Granted Differs From Scope Requested", map[string]interface{}{
+			"requested_scope":  scope,
+			"requested_scopes": strings.Fields(scope),
+			"granted_scope":    granted,
+			"granted_scopes":   strings.Fields(granted),
+			"default_applied":  strings.TrimSpace(scope) == "",
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeExplanation,
+			Title:       "The Token Response Will Name The Scope Granted",
+			Description: `"If the issued access token scope is different from the one requested by the client, the authorization server MUST include the "scope" response parameter to inform the client of the actual scope granted." An omitted scope is processed with the client's registered scope as the pre-defined default.`,
+			Reference:   "RFC 6749 Section 3.3",
+		})
+	}
+	scope = granted
 
 	// S256 is the only supported transformation. A code_challenge with any
 	// other code_challenge_method, or with none (which RFC 7636 Section 4.3
@@ -174,6 +249,26 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 				Reference:   "RFC 7636 Section 4.4.1",
 			})
 			p.redirectAuthorizeQueryError(w, r, redirectURI, state, "invalid_request", description)
+			return
+		}
+		// RFC 7636 Section 4.2: the S256 code_challenge is
+		// BASE64URL-ENCODE(SHA256(ASCII(code_verifier))), 43 characters. A
+		// value of another length matches no code_verifier, so the request
+		// "includes an invalid parameter value" (RFC 6749 Section 4.1.2.1).
+		if err := mockidp.ValidatePKCEChallenge(codeChallenge, codeChallengeMethod); err != nil {
+			p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Malformed PKCE Code Challenge", map[string]interface{}{
+				"error":                 "invalid_request",
+				"code_challenge":        codeChallenge,
+				"code_challenge_length": len(codeChallenge),
+				"code_challenge_method": codeChallengeMethod,
+			}, lookingglass.Annotation{
+				Type:        lookingglass.AnnotationTypeSecurityHint,
+				Title:       "code_challenge Is Not An S256 Challenge",
+				Description: "An S256 code_challenge is the base64url encoding of a SHA-256 hash: 43 characters. This value has another length, so no code_verifier can match it.",
+				Severity:    "warning",
+				Reference:   "RFC 7636 Section 4.2",
+			})
+			p.redirectAuthorizeQueryError(w, r, redirectURI, state, "invalid_request", err.Error())
 			return
 		}
 	}
@@ -434,14 +529,31 @@ func (p *Plugin) handleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	grantType := r.FormValue("grant_type")
-	clientID := r.FormValue("client_id")
-	scope := r.FormValue("scope")
-	code := r.FormValue("code")
-	refreshToken := r.FormValue("refresh_token")
-	tokenTypeHint := r.FormValue("token_type_hint")
-	assertionTypePresent := r.Form.Has("client_assertion_type")
-	assertionPresent := r.Form.Has("client_assertion")
+	// The token endpoint reads its parameters from the request entity-body
+	// only (RFC 6749 Section 4.1.3: "in the HTTP request entity-body").
+	// Section 2.3.1 says of client_id and client_secret: "The parameters can
+	// only be transmitted in the request-body and MUST NOT be included in the
+	// request URI." Nothing in the query component is treated as a parameter.
+	form := r.PostForm
+
+	// RFC 6749 Section 3.2: "Request and response parameters MUST NOT be
+	// included more than once." Section 5.2 names the error for a request
+	// that "repeats a parameter": invalid_request. "resource" is not in the
+	// list: RFC 8707 Section 2 allows it more than once.
+	if repeated := repeatedParameter(form, tokenEndpointParameters...); repeated != "" {
+		p.emitRepeatedParameter(sessionID, "/oauth2/token", repeated, "RFC 6749 Section 3.2")
+		writeOAuth2Error(w, "invalid_request", "The request includes the "+repeated+" parameter more than once (RFC 6749 Section 3.2)", "")
+		return
+	}
+
+	grantType := form.Get("grant_type")
+	clientID := form.Get("client_id")
+	scope := form.Get("scope")
+	code := form.Get("code")
+	refreshToken := form.Get("refresh_token")
+	tokenTypeHint := form.Get("token_type_hint")
+	assertionTypePresent := form.Has("client_assertion_type")
+	assertionPresent := form.Has("client_assertion")
 	if assertionTypePresent != assertionPresent {
 		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Incomplete Client Assertion Authentication", map[string]interface{}{
 			"reason":                        "client_assertion_parameter_pair_required",
@@ -457,12 +569,12 @@ func (p *Plugin) handleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if clientID == "" {
-		if basicClientID, _, ok := r.BasicAuth(); ok {
+		if basicClientID, _, ok := crypto.ClientBasicAuth(r); ok {
 			clientID = basicClientID
 		}
 	}
 	clientAuthMethod := "none"
-	if _, _, ok := r.BasicAuth(); ok {
+	if _, _, ok := crypto.ClientBasicAuth(r); ok {
 		clientAuthMethod = "basic"
 	} else if assertionTypePresent {
 		clientAuthMethod = "private_key_jwt"
@@ -569,6 +681,21 @@ func (p *Plugin) handleToken(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		p.handleDeviceCodeGrant(w, r, sessionID, dpopResult.JKT)
+	case "":
+		// RFC 6749 Section 5.2, invalid_request: "The request is missing a
+		// required parameter". grant_type is REQUIRED in every access token
+		// request.
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Missing Grant Type", map[string]interface{}{
+			"error":    "invalid_request",
+			"endpoint": "/oauth2/token",
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeSecurityHint,
+			Title:       "grant_type Is Required",
+			Description: `invalid_request: "The request is missing a required parameter, includes an unsupported parameter value (other than grant type), repeats a parameter, includes multiple credentials, utilizes more than one mechanism for authenticating the client, or is otherwise malformed." A grant_type in the query component is not read: the parameters travel in the request entity-body.`,
+			Severity:    "warning",
+			Reference:   "RFC 6749 Section 5.2",
+		})
+		writeOAuth2Error(w, "invalid_request", "grant_type is required in the request entity-body", "")
 	default:
 		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Unsupported Grant Type", map[string]interface{}{
 			"grant_type": grantType,
@@ -578,23 +705,126 @@ func (p *Plugin) handleToken(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (p *Plugin) handleAuthorizationCodeGrant(w http.ResponseWriter, r *http.Request, sessionID string, dpopJKT string) {
-	code := r.FormValue("code")
-	redirectURI := r.FormValue("redirect_uri")
-	clientID := r.FormValue("client_id")
-	clientSecret := r.FormValue("client_secret")
-	codeVerifier := r.FormValue("code_verifier")
+// tokenEndpointParameters are the request parameters the token endpoint
+// recognizes and reads once. "resource" (RFC 8707 Section 2) is read too and
+// may be repeated.
+var tokenEndpointParameters = []string{
+	"grant_type", "code", "redirect_uri", "code_verifier", "refresh_token", "scope", "device_code",
+	"client_id", "client_secret", "client_assertion_type", "client_assertion",
+}
 
-	// Try to get client credentials from Authorization header
-	if clientID == "" {
-		clientID, clientSecret, _ = r.BasicAuth()
+// authenticateTokenClient identifies the client of a request that carries a
+// client password or no client authentication, and authenticates it when it
+// is confidential. On failure it writes the response and reports false.
+//
+// RFC 6749 Sections 4.1.3 and 6: "The authorization server MUST: require
+// client authentication for confidential clients or for any client that was
+// issued client credentials (or with other authentication requirements),
+// authenticate the client if client authentication is included". A public
+// client was issued no client password, so one that presents a password
+// included client authentication that cannot succeed. Section 3.2.1 lets any
+// client send client_id to identify itself, so client_id in the body beside
+// HTTP Basic is not a second authentication method; it has to name the same
+// client.
+func (p *Plugin) authenticateTokenClient(w http.ResponseWriter, r *http.Request, sessionID string) (*models.Client, string, bool) {
+	clientID, clientSecret, clientAuthMethod, multipleAuthMethods := presentedClientPassword(r)
+	if multipleAuthMethods {
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Dual Authentication Methods Rejected", map[string]interface{}{
+			"error":                 "invalid_request",
+			"client_id":             clientID,
+			"basic_present":         true,
+			"client_secret_present": true,
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeSecurityHint,
+			Title:       "One Authentication Method Per Request",
+			Description: `"The client MUST NOT use more than one authentication method in each request." This request carried HTTP Basic credentials and a client_secret in the body.`,
+			Severity:    "warning",
+			Reference:   "RFC 6749 Section 2.3",
+		})
+		writeOAuth2Error(w, "invalid_request",
+			"A client MUST NOT use more than one authentication method in each request (RFC 6749 Section 2.3)", "")
+		return nil, "", false
 	}
-	clientAuthMethod := "none"
-	if _, _, ok := r.BasicAuth(); ok {
-		clientAuthMethod = "basic"
-	} else if clientSecret != "" {
-		clientAuthMethod = "post"
+	if bodyClientID := r.PostForm.Get("client_id"); clientAuthMethod == "basic" && bodyClientID != "" && bodyClientID != clientID {
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Two Different Client Identifiers", map[string]interface{}{
+			"error":            "invalid_request",
+			"basic_client_id":  clientID,
+			"body_client_id":   bodyClientID,
+			"client_auth_type": clientAuthMethod,
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeSecurityHint,
+			Title:       "client_id Must Name The Authenticating Client",
+			Description: `"A client MAY use the "client_id" request parameter to identify itself when sending requests to the token endpoint." Here it names a different client from the one in the Authorization header, so the request does not say which client is asking.`,
+			Severity:    "warning",
+			Reference:   "RFC 6749 Section 3.2.1",
+		})
+		writeOAuth2Error(w, "invalid_request", "client_id names a different client from the one in the Authorization header", "")
+		return nil, "", false
 	}
+
+	invalidClient := lookingglass.Annotation{
+		Type:        lookingglass.AnnotationTypeSecurityHint,
+		Title:       "Client Authentication Failed",
+		Description: `invalid_client: "Client authentication failed (e.g., unknown client, no client authentication included, or unsupported authentication method)." "If the client attempted to authenticate via the "Authorization" request header field, the authorization server MUST respond with an HTTP 401 (Unauthorized) status code and include the "WWW-Authenticate" response header field matching the authentication scheme used by the client."`,
+		Severity:    "warning",
+		Reference:   "RFC 6749 Section 5.2",
+	}
+	client, exists := p.mockIdP.GetClient(clientID)
+	if !exists {
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Unknown Client", map[string]interface{}{
+			"error":              "invalid_client",
+			"client_id":          clientID,
+			"client_auth_method": clientAuthMethod,
+		}, invalidClient)
+		writeInvalidClient(w, r, "Unknown client")
+		return nil, "", false
+	}
+
+	if client.Public {
+		if clientSecret != "" {
+			p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Client Authentication Failed", map[string]interface{}{
+				"error":              "invalid_client",
+				"client_id":          clientID,
+				"client_type":        "public",
+				"reason":             "public_client_presented_a_client_password",
+				"client_auth_method": clientAuthMethod,
+			}, invalidClient, lookingglass.Annotation{
+				Type:        lookingglass.AnnotationTypeSecurityHint,
+				Title:       "Included Client Authentication Is Checked",
+				Description: `The authorization server MUST "authenticate the client if client authentication is included". This public client was issued no client password, so the password it presented cannot be verified and is not ignored.`,
+				Severity:    "warning",
+				Reference:   "RFC 6749 Section 4.1.3",
+			})
+			writeInvalidClient(w, r, "Client authentication failed")
+			return nil, "", false
+		}
+		return client, clientAuthMethod, true
+	}
+
+	if _, err := p.mockIdP.ValidateClient(clientID, clientSecret); err != nil {
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Client Authentication Failed", map[string]interface{}{
+			"error":              "invalid_client",
+			"client_id":          clientID,
+			"client_type":        "confidential",
+			"reason":             "invalid_credentials",
+			"client_auth_method": clientAuthMethod,
+		}, invalidClient)
+		writeInvalidClient(w, r, "Client authentication failed")
+		return nil, "", false
+	}
+	p.emitEvent(sessionID, lookingglass.EventTypeSecurityInfo, "Client Authenticated", map[string]interface{}{
+		"client_id":          clientID,
+		"client_type":        "confidential",
+		"client_auth_method": clientAuthMethod,
+	})
+	return client, clientAuthMethod, true
+}
+
+func (p *Plugin) handleAuthorizationCodeGrant(w http.ResponseWriter, r *http.Request, sessionID string, dpopJKT string) {
+	code := r.PostForm.Get("code")
+	redirectURI := r.PostForm.Get("redirect_uri")
+	codeVerifier := r.PostForm.Get("code_verifier")
+	clientID, clientSecret, clientAuthMethod, _ := presentedClientPassword(r)
 
 	// Emit token exchange step
 	p.emitEvent(sessionID, lookingglass.EventTypeFlowStep, "Token Exchange Request", map[string]interface{}{
@@ -617,31 +847,28 @@ func (p *Plugin) handleAuthorizationCodeGrant(w http.ResponseWriter, r *http.Req
 		Reference:   "RFC 6749 Section 4.1.3",
 	})
 
-	// Validate client (if not public)
-	client, exists := p.mockIdP.GetClient(clientID)
-	if !exists {
-		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Unknown Client", map[string]interface{}{
-			"client_id": clientID,
-		})
-		writeInvalidClient(w, r, "Unknown client")
+	client, _, authenticated := p.authenticateTokenClient(w, r, sessionID)
+	if !authenticated {
 		return
 	}
+	clientID = client.ID
 
-	if !client.Public {
-		if _, err := p.mockIdP.ValidateClient(clientID, clientSecret); err != nil {
-			p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Client Authentication Failed", map[string]interface{}{
-				"client_id":          clientID,
-				"reason":             "invalid_credentials",
-				"client_auth_method": clientAuthMethod,
-			})
-			writeInvalidClient(w, r, "Client authentication failed")
-			return
-		}
-		p.emitEvent(sessionID, lookingglass.EventTypeSecurityInfo, "Client Authenticated", map[string]interface{}{
-			"client_id":          clientID,
-			"client_type":        "confidential",
-			"client_auth_method": clientAuthMethod,
+	// RFC 6749 Section 4.1.3: "code REQUIRED. The authorization code received
+	// from the authorization server." Section 5.2, invalid_request: "The
+	// request is missing a required parameter".
+	if code == "" {
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Missing Authorization Code", map[string]interface{}{
+			"error":     "invalid_request",
+			"client_id": clientID,
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeSecurityHint,
+			Title:       "code Is Required",
+			Description: `"code REQUIRED. The authorization code received from the authorization server." A request without it is missing a required parameter.`,
+			Severity:    "warning",
+			Reference:   "RFC 6749 Section 4.1.3",
 		})
+		writeOAuth2Error(w, "invalid_request", "code is required", "")
+		return
 	}
 
 	// Validate authorization code
@@ -694,7 +921,7 @@ func (p *Plugin) handleAuthorizationCodeGrant(w http.ResponseWriter, r *http.Req
 	// clients per RFC 9449 Section 5 -- a confidential client's refresh
 	// token is already sender-constrained via its authentication
 	// credentials, so it is not additionally bound to the proof key.
-	audience, audienceOK := p.tokenAudienceOrError(w, sessionID, r.Form["resource"], authCode.Scope)
+	audience, audienceOK := p.tokenAudienceOrError(w, sessionID, r.PostForm["resource"], authCode.Scope)
 	if !audienceOK {
 		return
 	}
@@ -752,21 +979,9 @@ func (p *Plugin) rejectClientAssertionForUnsupportedGrant(
 }
 
 func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request, sessionID string, dpopJKT string) {
-	refreshToken := r.FormValue("refresh_token")
-	clientID := r.FormValue("client_id")
-	clientSecret := r.FormValue("client_secret")
-	scope := r.FormValue("scope")
-
-	// Try to get client credentials from Authorization header
-	if clientID == "" {
-		clientID, clientSecret, _ = r.BasicAuth()
-	}
-	clientAuthMethod := "none"
-	if _, _, ok := r.BasicAuth(); ok {
-		clientAuthMethod = "basic"
-	} else if clientSecret != "" {
-		clientAuthMethod = "post"
-	}
+	refreshToken := r.PostForm.Get("refresh_token")
+	scope := r.PostForm.Get("scope")
+	clientID, _, clientAuthMethod, _ := presentedClientPassword(r)
 
 	// Emit refresh token request
 	p.emitEvent(sessionID, lookingglass.EventTypeFlowStep, "Refresh Token Request", map[string]interface{}{
@@ -785,42 +1000,88 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 		Reference:   "RFC 6749 Section 6",
 	})
 
-	// Validate client
-	client, exists := p.mockIdP.GetClient(clientID)
-	if !exists {
-		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Unknown Client", map[string]interface{}{
+	client, _, authenticated := p.authenticateTokenClient(w, r, sessionID)
+	if !authenticated {
+		return
+	}
+	clientID = client.ID
+
+	// RFC 6749 Section 6: "refresh_token REQUIRED. The refresh token issued
+	// to the client." Section 5.2, invalid_request: "The request is missing a
+	// required parameter".
+	if refreshToken == "" {
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Missing Refresh Token", map[string]interface{}{
+			"error":     "invalid_request",
 			"client_id": clientID,
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeSecurityHint,
+			Title:       "refresh_token Is Required",
+			Description: `"refresh_token REQUIRED. The refresh token issued to the client." A request without it is missing a required parameter.`,
+			Severity:    "warning",
+			Reference:   "RFC 6749 Section 6",
 		})
-		writeInvalidClient(w, r, "Unknown client")
+		writeOAuth2Error(w, "invalid_request", "refresh_token is required", "")
 		return
 	}
 
-	if !client.Public {
-		if _, err := p.mockIdP.ValidateClient(clientID, clientSecret); err != nil {
-			p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Client Authentication Failed", map[string]interface{}{
-				"client_id":          clientID,
-				"client_auth_method": clientAuthMethod,
-			})
-			writeInvalidClient(w, r, "Client authentication failed")
-			return
+	// The checks below read a snapshot of the refresh token. The token is
+	// consumed (rotated out) only once every check has passed, so a refused
+	// request does not cost the client its refresh token.
+	//
+	// RFC 6749 Section 6: the authorization server MUST "authenticate the
+	// client if client authentication is included and ensure that the refresh
+	// token was issued to the authenticated client" and "validate the refresh
+	// token." Section 5.2, invalid_grant: the "refresh token is invalid,
+	// expired, revoked, does not match the redirection URI used in the
+	// authorization request, or was issued to another client."
+	snapshot, live := p.mockIdP.GetRefreshToken(refreshToken)
+	if !live || snapshot.ClientID != clientID {
+		reason := "invalid refresh token"
+		if live {
+			reason = "client ID mismatch"
 		}
-	}
-
-	// Validate refresh token
-	rt, err := p.mockIdP.ValidateRefreshToken(refreshToken, clientID)
-	if err != nil {
 		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Refresh Token Invalid", map[string]interface{}{
-			"error":                err.Error(),
+			"error":                reason,
+			"reason":               "invalid_grant",
+			"client_id":            clientID,
 			"refresh_token":        refreshToken,
 			"refresh_token_length": len(refreshToken),
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeSecurityHint,
+			Title:       "The Refresh Token Is Bound To Its Client",
+			Description: `The authorization server MUST "authenticate the client if client authentication is included and ensure that the refresh token was issued to the authenticated client" and "validate the refresh token." The refusal is invalid_grant: the "refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client."`,
+			Severity:    "warning",
+			Reference:   "RFC 6749 Section 6",
 		})
-		writeOAuth2Error(w, "invalid_grant", err.Error(), "")
+		writeOAuth2Error(w, "invalid_grant", reason, "")
 		return
 	}
 
-	// Use original scope if not specified
+	// RFC 6749 Section 6: "The requested scope MUST NOT include any scope not
+	// originally granted by the resource owner, and if omitted is treated as
+	// equal to the scope originally granted by the resource owner." Section
+	// 5.2, invalid_scope: "The requested scope is invalid, unknown,
+	// malformed, or exceeds the scope granted by the resource owner."
 	if scope == "" {
-		scope = rt.Scope
+		scope = snapshot.Scope
+	} else if exceeding := scopeNotIn(scope, snapshot.Scope); len(exceeding) > 0 {
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Refresh Refused: Scope Exceeds The Grant", map[string]interface{}{
+			"error":            "invalid_scope",
+			"client_id":        clientID,
+			"requested_scope":  scope,
+			"requested_scopes": strings.Fields(scope),
+			"granted_scope":    snapshot.Scope,
+			"granted_scopes":   strings.Fields(snapshot.Scope),
+			"not_granted":      exceeding,
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeSecurityHint,
+			Title:       "A Refresh Cannot Widen The Scope",
+			Description: `"The requested scope MUST NOT include any scope not originally granted by the resource owner, and if omitted is treated as equal to the scope originally granted by the resource owner." The refresh token is not consumed by this refusal.`,
+			Severity:    "warning",
+			Reference:   "RFC 6749 Section 6",
+		})
+		writeOAuth2Error(w, "invalid_scope", "The requested scope exceeds the scope granted by the resource owner", "")
+		return
 	}
 
 	// RFC 9449 Section 5: a refresh token issued alongside a DPoP-bound
@@ -828,7 +1089,7 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 	// this refresh request must demonstrate possession of that same key --
 	// a missing proof or a proof for a different key is rejected exactly
 	// like any other invalid_grant, not silently downgraded to bearer.
-	boundJKT := rt.JKT
+	boundJKT := snapshot.JKT
 	if boundJKT != "" && dpopJKT != boundJKT {
 		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "DPoP Key Mismatch On Refresh", map[string]interface{}{
 			"error":  "invalid_grant",
@@ -849,8 +1110,24 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 	// public-client restriction applied there -- only happens for a
 	// public client; client.Public is re-checked here too so the
 	// invariant holds even if that upstream guarantee ever changes.
-	audience, audienceOK := p.tokenAudienceOrError(w, sessionID, r.Form["resource"], scope)
+	audience, audienceOK := p.tokenAudienceOrError(w, sessionID, r.PostForm["resource"], scope)
 	if !audienceOK {
+		return
+	}
+
+	// Every check has passed: consume the refresh token. ValidateRefreshToken
+	// repeats the validity and client checks atomically with the removal, so
+	// two concurrent requests cannot both redeem it.
+	rt, err := p.mockIdP.ValidateRefreshToken(refreshToken, clientID)
+	if err != nil {
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Refresh Token Invalid", map[string]interface{}{
+			"error":                err.Error(),
+			"reason":               "invalid_grant",
+			"client_id":            clientID,
+			"refresh_token":        refreshToken,
+			"refresh_token_length": len(refreshToken),
+		})
+		writeOAuth2Error(w, "invalid_grant", err.Error(), "")
 		return
 	}
 	tokenResponse, err := p.issueTokens(rt.UserID, clientID, scope, audience, boundJKT, client.Public, rt)
@@ -880,18 +1157,20 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 }
 
 func (p *Plugin) handleClientCredentialsGrant(w http.ResponseWriter, r *http.Request, sessionID string, dpopJKT string) {
-	scope := r.FormValue("scope")
+	scope := r.PostForm.Get("scope")
 
 	// Determine client authentication method
 	// RFC 6749 Section 2.3: "The client MUST NOT use more than one authentication method
-	// in each request."
-	postClientID := r.FormValue("client_id")
-	postClientSecret := r.FormValue("client_secret")
-	basicClientID, basicClientSecret, hasBasicAuth := r.BasicAuth()
-	hasPostAuth := r.Form.Has("client_secret")
-	hasAssertionAuth := r.Form.Has("client_assertion_type") && r.Form.Has("client_assertion")
-	assertionType := r.FormValue("client_assertion_type")
-	assertion := r.FormValue("client_assertion")
+	// in each request." Section 3.2: "Parameters sent without a value MUST be
+	// treated as if they were omitted from the request", so an empty
+	// client_secret is not a second method.
+	postClientID := r.PostForm.Get("client_id")
+	postClientSecret := r.PostForm.Get("client_secret")
+	basicClientID, basicClientSecret, hasBasicAuth := crypto.ClientBasicAuth(r)
+	hasPostAuth := postClientSecret != ""
+	hasAssertionAuth := r.PostForm.Has("client_assertion_type") && r.PostForm.Has("client_assertion")
+	assertionType := r.PostForm.Get("client_assertion_type")
+	assertion := r.PostForm.Get("client_assertion")
 
 	// Reject requests using multiple authentication methods (RFC 6749 Section 2.3).
 	authMethodCount := 0
@@ -1018,6 +1297,27 @@ func (p *Plugin) handleClientCredentialsGrant(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	// RFC 6749 Section 4.4: "The client credentials grant type MUST only be
+	// used by confidential clients." Section 4.4.2: "The authorization server
+	// MUST authenticate the client." A public client has no credentials to
+	// authenticate with, so naming one is not authentication.
+	if client.Public {
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Client Credentials Refused: Public Client", map[string]interface{}{
+			"client_id":          client.ID,
+			"client_type":        "public",
+			"error":              "invalid_client",
+			"client_auth_method": clientAuthMethod,
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeSecurityHint,
+			Title:       "Only Confidential Clients Use This Grant",
+			Description: `"The client credentials grant type MUST only be used by confidential clients." "The authorization server MUST authenticate the client." A public client cannot be authenticated, so no token is issued.`,
+			Severity:    "warning",
+			Reference:   "RFC 6749 Section 4.4",
+		})
+		writeInvalidClient(w, r, "The client credentials grant is for confidential clients; a public client cannot authenticate")
+		return
+	}
+
 	if assertionDetails != nil {
 		p.emitEvent(sessionID, lookingglass.EventTypeCryptoOperation, "Client Assertion Signature Verified", map[string]interface{}{
 			"client_id": clientID,
@@ -1118,7 +1418,7 @@ func (p *Plugin) handleClientCredentialsGrant(w http.ResponseWriter, r *http.Req
 	// MUST identify itself with a value in the audience claim." The
 	// principal that processes this access token is the protected resource,
 	// so the audience is the resource's own identifier and never the client.
-	audience, audienceOK := p.tokenAudienceOrError(w, sessionID, r.Form["resource"], scope)
+	audience, audienceOK := p.tokenAudienceOrError(w, sessionID, r.PostForm["resource"], scope)
 	if !audienceOK {
 		return
 	}
@@ -1545,7 +1845,7 @@ func (p *Plugin) handleRevoke(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if multipleAuthMethods {
-		_, _, basicPresent := r.BasicAuth()
+		_, _, basicPresent := crypto.ClientBasicAuth(r)
 		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Revocation Refused: More Than One Client Authentication Method", map[string]interface{}{
 			"error":                    "invalid_request",
 			"client_id":                clientID,
@@ -2118,33 +2418,33 @@ func (p *Plugin) issueImplicitAccessToken(userID, clientID, scope, audience stri
 	}, nil
 }
 
-// finishAuthorizeClientError reports an authorization-endpoint error. When the
-// client_id and redirect_uri are registered, the error is placed in the
-// fragment. Otherwise the response is JSON and is not a redirect.
-func (p *Plugin) finishAuthorizeClientError(
-	w http.ResponseWriter,
-	r *http.Request,
-	clientID, redirectURI, state, errorCode, description string,
-) {
-	if redirect, ok := p.registeredAuthorizeRedirect(clientID, redirectURI); ok {
-		p.redirectAuthorizeFragmentError(w, r, redirect, state, errorCode, description)
-		return
+// repeatedParameter returns the first of names that values holds more than
+// once, or "". RFC 6749 Sections 3.1 and 3.2: "Request and response
+// parameters MUST NOT be included more than once." Only the parameters an
+// endpoint recognizes are passed: the same sections say "The authorization
+// server MUST ignore unrecognized request parameters."
+func repeatedParameter(values url.Values, names ...string) string {
+	for _, name := range names {
+		if len(values[name]) > 1 {
+			return name
+		}
 	}
-	writeOAuth2Error(w, errorCode, description, "")
+	return ""
 }
 
-func (p *Plugin) registeredAuthorizeRedirect(clientID, redirectURI string) (string, bool) {
-	if strings.TrimSpace(clientID) == "" || strings.TrimSpace(redirectURI) == "" {
-		return "", false
-	}
-	if _, exists := p.mockIdP.GetClient(clientID); !exists {
-		return "", false
-	}
-	normalized, err := p.mockIdP.NormalizeRedirectURI(clientID, redirectURI)
-	if err != nil {
-		return "", false
-	}
-	return normalized, true
+// emitRepeatedParameter records a request refused for repeating a parameter.
+func (p *Plugin) emitRepeatedParameter(sessionID, endpoint, parameter, reference string) {
+	p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Repeated Request Parameter", map[string]interface{}{
+		"endpoint":  endpoint,
+		"error":     "invalid_request",
+		"parameter": parameter,
+	}, lookingglass.Annotation{
+		Type:        lookingglass.AnnotationTypeSecurityHint,
+		Title:       "A Parameter May Appear Once",
+		Description: `"Request and response parameters MUST NOT be included more than once." The server does not choose between the values: the request is refused with invalid_request.`,
+		Severity:    "warning",
+		Reference:   reference,
+	})
 }
 
 // redirectAuthorizeQueryError returns an authorization code flow error to the
@@ -2246,7 +2546,7 @@ func (p *Plugin) issueTokens(userID, clientID, scope, audience, dpopJKT string, 
 	jwtService := p.mockIdP.JWTService()
 
 	// Get user claims
-	scopes := strings.Split(scope, " ")
+	scopes := strings.Fields(scope)
 	userClaims := p.mockIdP.UserClaims(userID, scopes)
 	if dpopJKT != "" {
 		userClaims = dpop.WithCnfJKT(userClaims, dpopJKT)
@@ -2267,11 +2567,20 @@ func (p *Plugin) issueTokens(userID, clientID, scope, audience, dpopJKT string, 
 	}
 	p.mockIdP.TrackAccessToken(userID, accessToken)
 
+	// RFC 6749 Section 6: "If a new refresh token is issued, the refresh
+	// token scope MUST be identical to that of the refresh token included by
+	// the client in the request." A refresh that asked for a narrower access
+	// token leaves the grant's scope as it was.
+	refreshScope := scope
+	if rotatedOut != nil {
+		refreshScope = rotatedOut.Scope
+	}
+
 	// Create refresh token
 	refreshToken, err := jwtService.CreateRefreshToken(
 		userID,
 		clientID,
-		scope,
+		refreshScope,
 		7*24*time.Hour,
 	)
 	if err != nil {
@@ -2279,7 +2588,7 @@ func (p *Plugin) issueTokens(userID, clientID, scope, audience, dpopJKT string, 
 	}
 
 	// Store refresh token
-	p.mockIdP.StoreRefreshToken(refreshToken, clientID, userID, scope, time.Now(), time.Now().Add(7*24*time.Hour))
+	p.mockIdP.StoreRefreshToken(refreshToken, clientID, userID, refreshScope, time.Now(), time.Now().Add(7*24*time.Hour))
 	if dpopJKT != "" && bindRefreshToken {
 		p.mockIdP.BindRefreshTokenKey(refreshToken, dpopJKT)
 	}
@@ -2351,6 +2660,7 @@ var oauth2ErrorURIs = map[string]string{
 	"unsupported_grant_type":    "https://datatracker.ietf.org/doc/html/rfc6749#section-5.2",
 	"invalid_scope":             "https://datatracker.ietf.org/doc/html/rfc6749#section-5.2",
 	"invalid_target":            "https://datatracker.ietf.org/doc/html/rfc8707#section-2",
+	"insufficient_scope":        "https://datatracker.ietf.org/doc/html/rfc6750#section-3.1",
 	"unsupported_response_type": "https://datatracker.ietf.org/doc/html/rfc6749#section-4.1.2.1",
 	"access_denied":             "https://datatracker.ietf.org/doc/html/rfc8628#section-3.5",
 	"authorization_pending":     "https://datatracker.ietf.org/doc/html/rfc8628#section-3.5",
@@ -2480,16 +2790,35 @@ func isHTTPToken(value string) bool {
 	return true
 }
 
+// scopeNotIn returns the scope values of requested that granted does not
+// contain. Scope is a list of space-delimited, case-sensitive strings whose
+// order does not matter (RFC 6749 Section 3.3).
+func scopeNotIn(requested, granted string) []string {
+	has := make(map[string]bool)
+	for _, value := range strings.Fields(granted) {
+		has[value] = true
+	}
+	var missing []string
+	for _, value := range strings.Fields(requested) {
+		if !has[value] {
+			missing = append(missing, value)
+		}
+	}
+	return missing
+}
+
 // presentedClientPassword reads the client password a request carries (RFC
 // 6749 Section 2.3.1): HTTP Basic, or client_id and client_secret in the
 // request body. Those two parameters "can only be transmitted in the
 // request-body and MUST NOT be included in the request URI", so the query
 // string is not read. multiple reports a request that used both methods
 // (Section 2.3: "The client MUST NOT use more than one authentication method
-// in each request.").
+// in each request."). A client_secret sent without a value is not a method:
+// Section 3.2, "Parameters sent without a value MUST be treated as if they
+// were omitted from the request."
 func presentedClientPassword(r *http.Request) (clientID, clientSecret, method string, multiple bool) {
-	basicID, basicSecret, hasBasic := r.BasicAuth()
-	hasPost := r.PostForm.Has("client_secret")
+	basicID, basicSecret, hasBasic := crypto.ClientBasicAuth(r)
+	hasPost := r.PostForm.Get("client_secret") != ""
 	switch {
 	case hasBasic:
 		return basicID, basicSecret, "basic", hasPost
@@ -2682,17 +3011,17 @@ func (p *Plugin) generateLoginPage(clientID, scope, sessionID, clientName, login
     <div class="container">
         <div class="logo">
             <h1>Protocol Showcase</h1>
-            <p>` + pageSubtitle + `</p>
+            <p>` + html.EscapeString(pageSubtitle) + `</p>
         </div>
         
         <div class="client-info">
-            <span>Signing in to <strong>` + clientName + `</strong></span>
+            <span>Signing in to <strong>` + html.EscapeString(clientName) + `</strong></span>
         </div>
 
         <!-- ERROR -->
 
-        <form method="POST" action="` + formAction + `">
-            <input type="hidden" name="login_request_id" value="` + loginRequestID + `">
+        <form method="POST" action="` + html.EscapeString(formAction) + `">
+            <input type="hidden" name="login_request_id" value="` + html.EscapeString(loginRequestID) + `">
             
             <div class="form-group">
                 <label for="email">Email</label>
@@ -2813,14 +3142,17 @@ func newLoginRequestID() string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
+// formatScopes renders scope values for the sign-in page. Every value is
+// escaped: RFC 6749 Section 10.14, "The authorization server and client MUST
+// sanitize (and validate when possible) any value received".
 func formatScopes(scope string) string {
-	if scope == "" {
+	scopes := strings.Fields(scope)
+	if len(scopes) == 0 {
 		return "<span>none</span>"
 	}
-	scopes := strings.Split(scope, " ")
 	result := ""
 	for _, s := range scopes {
-		result += "<span>" + s + "</span>"
+		result += "<span>" + html.EscapeString(s) + "</span>"
 	}
 	return result
 }

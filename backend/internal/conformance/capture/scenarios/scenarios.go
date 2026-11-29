@@ -5,6 +5,7 @@ package scenarios
 import (
 	_ "github.com/ParleSec/ProtocolSoup/internal/conformance/capture/haipwallet"
 	_ "github.com/ParleSec/ProtocolSoup/internal/conformance/capture/iso18013"
+	_ "github.com/ParleSec/ProtocolSoup/internal/conformance/capture/oauth2"
 	_ "github.com/ParleSec/ProtocolSoup/internal/conformance/capture/oid4vci"
 	_ "github.com/ParleSec/ProtocolSoup/internal/conformance/capture/oid4vcihaip"
 	_ "github.com/ParleSec/ProtocolSoup/internal/conformance/capture/oid4vciwallet"

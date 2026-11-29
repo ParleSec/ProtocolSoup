@@ -921,12 +921,12 @@ func (p *Plugin) handleToken(w http.ResponseWriter, r *http.Request) {
 	codeVerifier := r.FormValue("code_verifier")
 	refreshToken := r.FormValue("refresh_token")
 	if clientID == "" {
-		if basicClientID, _, ok := r.BasicAuth(); ok {
+		if basicClientID, _, ok := crypto.ClientBasicAuth(r); ok {
 			clientID = basicClientID
 		}
 	}
 	clientAuthMethod := "none"
-	if _, _, ok := r.BasicAuth(); ok {
+	if _, _, ok := crypto.ClientBasicAuth(r); ok {
 		clientAuthMethod = "basic"
 	} else if r.FormValue("client_secret") != "" {
 		clientAuthMethod = "post"
@@ -997,7 +997,7 @@ func (p *Plugin) handleAuthorizationCodeGrant(w http.ResponseWriter, r *http.Req
 			status = http.StatusBadRequest
 		}
 		challenge := ""
-		if _, _, ok := r.BasicAuth(); ok {
+		if _, _, ok := crypto.ClientBasicAuth(r); ok {
 			challenge = basicChallenge("basic")
 		}
 		writeOIDCTokenError(w, status, errorCode, err.Error(), challenge)
@@ -1124,7 +1124,7 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 			status = http.StatusBadRequest
 		}
 		challenge := ""
-		if _, _, ok := r.BasicAuth(); ok {
+		if _, _, ok := crypto.ClientBasicAuth(r); ok {
 			challenge = basicChallenge("basic")
 		}
 		writeOIDCTokenError(w, status, errorCode, err.Error(), challenge)

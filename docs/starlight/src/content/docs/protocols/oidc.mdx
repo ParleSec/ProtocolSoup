@@ -102,6 +102,12 @@ description: "Identity layer on OAuth 2.0 with ID tokens, discovery, and UserInf
 - A token-endpoint client-authentication failure made over HTTP Basic returns
   `401` with a `WWW-Authenticate: Basic` challenge, and token-endpoint errors do
   not carry a Bearer challenge (RFC 6749 Section 5.2).
+- `client_secret_basic` follows RFC 6749 Section 2.3.1, as OIDC Core 1.0
+  Section 9 requires: the Basic username and password are the
+  `application/x-www-form-urlencoded` encoding of the `client_id` and
+  `client_secret`, and the token endpoint decodes them before comparing. A
+  `client_id` in the body that names the same client may accompany HTTP Basic
+  (RFC 6749 Section 3.2.1).
 - The authorization endpoint accepts requests by both `GET` and `POST`
   (OIDC Core 1.0 Section 3.1.2.1). A `POST` carrying authorization parameters is
   handled identically to `GET`; the interactive login form posts to the same

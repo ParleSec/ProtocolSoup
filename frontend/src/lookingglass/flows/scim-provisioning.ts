@@ -5,7 +5,7 @@
  * These are not simulations - they make actual SCIM API calls.
  */
 
-import { FlowExecutorBase, FlowExecutorConfig, generateSecureRandom } from './base'
+import { FlowExecutorBase, FlowExecutorConfig, basicClientAuthorization, generateSecureRandom } from './base'
 
 // ============================================================================
 // Types
@@ -161,7 +161,7 @@ abstract class SCIMExecutorBase extends FlowExecutorBase {
     const { response, data } = await this.makeRequest('POST', this.tokenEndpoint, {
       headers: {
         'Accept': 'application/json',
-        'Authorization': `Basic ${btoa(`${this.config.clientId}:${this.config.clientSecret}`)}`,
+        'Authorization': basicClientAuthorization(this.config.clientId, this.config.clientSecret ?? ''),
       },
       body: { grant_type: 'client_credentials', scope },
       step: 'Request an access token for the SCIM service provider',

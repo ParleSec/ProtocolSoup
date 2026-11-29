@@ -58,6 +58,14 @@ paths:
     get:
       tags: [OAuth2]
       summary: OAuth2 authorization endpoint
+      description: >-
+        RFC 6749 Section 3.1 authorization endpoint. A parameter sent without
+        a value is treated as omitted, an unrecognized parameter is ignored,
+        and response_type, scope, state, code_challenge or
+        code_challenge_method sent more than once is invalid_request. The
+        scope granted is the requested scope limited to the client's
+        registered scope; an omitted scope is the registered scope (Section
+        3.3).
       operationId: oauth2AuthorizeGet
       parameters:
         - in: query
@@ -95,8 +103,19 @@ paths:
             text/html:
               schema:
                 type: string
+        "302":
+          description: >-
+            Error returned to the client at its registered redirect_uri, with
+            state when the request had one. The parameters are in the query
+            component (RFC 6749 Section 4.1.2.1), which is also where a
+            missing or unknown response_type is reported (Section 3.1.1); for
+            response_type=token they are in the fragment (Section 4.2.2.1).
         "400":
-          description: Invalid request parameters.
+          description: >-
+            client_id or redirect_uri is missing, unknown, sent more than
+            once, or redirect_uri is not one of the client's registered
+            values by simple string comparison (RFC 6749 Section 3.1.2.3).
+            The user-agent is not redirected (Section 4.1.2.1).
           content:
             application/json:
               schema:
@@ -263,6 +282,22 @@ paths:
         deployment has DPoP nonce enforcement enabled for this endpoint, a
         proof lacking the current server nonce is rejected with
         use_dpop_nonce and a DPoP-Nonce response header instead.
+        Parameters are read from the request body only: client_id and
+        client_secret in the request URI are not client authentication (RFC
+        6749 Section 2.3.1). A parameter sent without a value is treated as
+        omitted, an unrecognized parameter is ignored, and a recognized
+        parameter other than resource sent more than once is invalid_request
+        (Section 3.2). A confidential client authenticates with HTTP Basic or
+        with client_id and client_secret in the body, not both. The HTTP
+        Basic username and password are the client identifier and client
+        password after application/x-www-form-urlencoded encoding (Section
+        2.3.1, Appendix B); the server decodes them before comparing. A public
+        client that presents a client password is invalid_client (Section
+        4.1.3), and client_credentials refuses a public client (Section 4.4).
+        A refresh_token request whose scope includes a value the resource
+        owner did not grant is invalid_scope and leaves the refresh token
+        valid; the new refresh token keeps the scope of the one it replaces
+        (Section 6).
       operationId: oauth2Token
       parameters:
         - in: header
@@ -539,6 +574,9 @@ paths:
         proof header. The token is validated as RFC 9068 Section 4 lists: the
         typ header is at+jwt, iss is {base}/oauth2, aud contains this
         resource's URL, the signature verifies and the token has not expired.
+        The token's scope must cover the resource (RFC 6749 Section 7): at
+        least one scope value has meaning here, which excludes ssf.* and
+        scim.* values.
       operationId: oauth2ProtectedResource
       security:
         - bearerAuth: []
@@ -574,6 +612,15 @@ paths:
             use_dpop_nonce when resource nonce enforcement is enabled. The
             WWW-Authenticate challenge uses the DPoP scheme for a DPoP-bound
             token and Bearer otherwise.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+        "403":
+          description: >-
+            insufficient_scope (RFC 6750 Section 3.1): the token is valid and
+            names this resource in aud, and none of its scope values covers
+            the resource.
           content:
             application/json:
               schema:
@@ -960,6 +1007,12 @@ paths:
     post:
       tags: [OIDC]
       summary: OIDC token endpoint
+      description: >-
+        Client authentication with client_secret_basic follows RFC 6749
+        Section 2.3.1 (OpenID Connect Core 1.0 Section 9): the HTTP Basic
+        username and password are the client_id and client_secret after
+        application/x-www-form-urlencoded encoding, and the server decodes
+        them before comparing.
       operationId: oidcToken
       requestBody:
         required: true

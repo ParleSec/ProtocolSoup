@@ -14,6 +14,7 @@ import (
 
 	"github.com/ParleSec/ProtocolSoup/internal/conformance"
 	"github.com/ParleSec/ProtocolSoup/internal/conformance/capture"
+	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 )
 
 func init() {
@@ -58,7 +59,7 @@ func userExample(ctx context.Context, env *capture.Env) (capture.ExampleResult, 
 	if err != nil {
 		return fail(err)
 	}
-	tokenRequest.SetBasicAuth(scimClientID, secret)
+	crypto.SetClientBasicAuth(tokenRequest, scimClientID, secret)
 	tokenResponse, err := env.Setup(ctx, tokenRequest)
 	if err != nil {
 		return fail(err)

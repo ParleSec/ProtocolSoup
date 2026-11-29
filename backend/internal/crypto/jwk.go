@@ -38,7 +38,7 @@ func IntrospectAccessToken(introspectURL, clientID, clientSecret, tokenString st
 		return err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.SetBasicAuth(clientID, clientSecret)
+	SetClientBasicAuth(req, clientID, clientSecret)
 	client := &http.Client{Timeout: 5 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {

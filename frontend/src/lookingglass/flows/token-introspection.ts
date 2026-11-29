@@ -6,7 +6,7 @@
  * Makes live requests to the introspection endpoint and captures responses.
  */
 
-import { FlowExecutorBase, type FlowExecutorConfig } from './base'
+import { FlowExecutorBase, basicClientAuthorization, type FlowExecutorConfig } from './base'
 
 export interface TokenIntrospectionConfig extends FlowExecutorConfig {
   /** The token to introspect */
@@ -111,7 +111,7 @@ export class TokenIntrospectionExecutor extends FlowExecutorBase {
     // the request goes out unauthenticated and the server's refusal is shown.
     const headers: Record<string, string> = {}
     if (this.flowConfig.clientSecret) {
-      headers.Authorization = `Basic ${btoa(`${this.config.clientId}:${this.flowConfig.clientSecret}`)}`
+      headers.Authorization = basicClientAuthorization(this.config.clientId, this.flowConfig.clientSecret)
       this.addEvent({
         type: 'security',
         title: 'Client Authentication',

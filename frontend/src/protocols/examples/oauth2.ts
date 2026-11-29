@@ -28,7 +28,9 @@ if (params.get('state') !== sessionStorage.getItem('oauth_state')) {
 const tokenResponse = await fetch('/oauth2/token', {
   method: 'POST',
   headers: {
-    'Authorization': 'Basic ' + btoa(CLIENT_ID + ':' + CLIENT_SECRET),
+    // RFC 6749 §2.3.1: client_id and client_secret are form-encoded, then Base64.
+    // formEncode = (v) => new URLSearchParams({ v }).toString().slice(2)
+    'Authorization': 'Basic ' + btoa(formEncode(CLIENT_ID) + ':' + formEncode(CLIENT_SECRET)),
     'Content-Type': 'application/x-www-form-urlencoded',
   },
   body: new URLSearchParams({
@@ -107,7 +109,9 @@ const tokenResponse = await fetch('/oauth2/token', {
   headers: {
     // Client authenticates via HTTP Basic (RFC 6749 §2.3.1)
     // The server rejects requests that use BOTH Basic and body credentials.
-    'Authorization': 'Basic ' + btoa(CLIENT_ID + ':' + CLIENT_SECRET),
+    // RFC 6749 §2.3.1: client_id and client_secret are form-encoded, then Base64.
+    // formEncode = (v) => new URLSearchParams({ v }).toString().slice(2)
+    'Authorization': 'Basic ' + btoa(formEncode(CLIENT_ID) + ':' + formEncode(CLIENT_SECRET)),
     'Content-Type': 'application/x-www-form-urlencoded',
   },
   body: new URLSearchParams({
@@ -143,7 +147,9 @@ const data = await fetch('/api/resource', {
 const refreshResponse = await fetch('/oauth2/token', {
   method: 'POST',
   headers: {
-    'Authorization': 'Basic ' + btoa(CLIENT_ID + ':' + CLIENT_SECRET),
+    // RFC 6749 §2.3.1: client_id and client_secret are form-encoded, then Base64.
+    // formEncode = (v) => new URLSearchParams({ v }).toString().slice(2)
+    'Authorization': 'Basic ' + btoa(formEncode(CLIENT_ID) + ':' + formEncode(CLIENT_SECRET)),
     'Content-Type': 'application/x-www-form-urlencoded',
   },
   body: new URLSearchParams({
@@ -183,7 +189,9 @@ const introspection = await fetch('/oauth2/introspect', {
   method: 'POST',
   headers: {
     // The resource server authenticates as an OAuth client
-    'Authorization': 'Basic ' + btoa(CLIENT_ID + ':' + CLIENT_SECRET),
+    // RFC 6749 §2.3.1: client_id and client_secret are form-encoded, then Base64.
+    // formEncode = (v) => new URLSearchParams({ v }).toString().slice(2)
+    'Authorization': 'Basic ' + btoa(formEncode(CLIENT_ID) + ':' + formEncode(CLIENT_SECRET)),
     'Content-Type': 'application/x-www-form-urlencoded',
   },
   body: new URLSearchParams({
@@ -263,7 +271,9 @@ history.replaceState(null, '', window.location.pathname);`,
 await fetch('/oauth2/revoke', {
   method: 'POST',
   headers: {
-    'Authorization': 'Basic ' + btoa(CLIENT_ID + ':' + CLIENT_SECRET),
+    // RFC 6749 §2.3.1: client_id and client_secret are form-encoded, then Base64.
+    // formEncode = (v) => new URLSearchParams({ v }).toString().slice(2)
+    'Authorization': 'Basic ' + btoa(formEncode(CLIENT_ID) + ':' + formEncode(CLIENT_SECRET)),
     'Content-Type': 'application/x-www-form-urlencoded',
   },
   body: new URLSearchParams({
@@ -280,7 +290,9 @@ await fetch('/oauth2/revoke', {
 await fetch('/oauth2/revoke', {
   method: 'POST',
   headers: {
-    'Authorization': 'Basic ' + btoa(CLIENT_ID + ':' + CLIENT_SECRET),
+    // RFC 6749 §2.3.1: client_id and client_secret are form-encoded, then Base64.
+    // formEncode = (v) => new URLSearchParams({ v }).toString().slice(2)
+    'Authorization': 'Basic ' + btoa(formEncode(CLIENT_ID) + ':' + formEncode(CLIENT_SECRET)),
     'Content-Type': 'application/x-www-form-urlencoded',
   },
   body: new URLSearchParams({

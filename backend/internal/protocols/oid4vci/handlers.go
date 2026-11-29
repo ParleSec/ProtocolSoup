@@ -1192,8 +1192,20 @@ func (p *Plugin) handleAuthorizationCodeTokenGrant(w http.ResponseWriter, r *htt
 		// so the grant check can return invalid_grant (HTTP 400) instead of
 		// treating a successfully attested client as unknown (HTTP 401).
 		p.ensureAttestedWalletClient(clientID, redirectURI)
-	} else if clientID == "" {
-		clientID, clientSecret, _ = r.BasicAuth()
+	} else if basicID, basicSecret, hasBasic := crypto.ClientBasicAuth(r); hasBasic {
+		// RFC 6749 Section 2.3.1: the HTTP Basic username and password are
+		// the form-encoded client identifier and client password. Basic
+		// credentials that name no client, or are not form-encoded, are a
+		// failed authentication attempt (Section 5.2), not a missing
+		// client_id. A client_id in the body that names the same client
+		// (Section 3.2.1) does not replace them.
+		if basicID == "" {
+			p.refuseTokenRequest(w, r, sessionID, http.StatusUnauthorized, "invalid_client", "client authentication failed")
+			return
+		}
+		if clientID == "" || clientID == basicID {
+			clientID, clientSecret = basicID, basicSecret
+		}
 	}
 
 	if code == "" || clientID == "" || redirectURI == "" {
@@ -1408,8 +1420,20 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		p.ensureAttestedWalletClient(clientID, "")
-	} else if clientID == "" {
-		clientID, clientSecret, _ = r.BasicAuth()
+	} else if basicID, basicSecret, hasBasic := crypto.ClientBasicAuth(r); hasBasic {
+		// RFC 6749 Section 2.3.1: the HTTP Basic username and password are
+		// the form-encoded client identifier and client password. Basic
+		// credentials that name no client, or are not form-encoded, are a
+		// failed authentication attempt (Section 5.2), not a missing
+		// client_id. A client_id in the body that names the same client
+		// (Section 3.2.1) does not replace them.
+		if basicID == "" {
+			p.refuseTokenRequest(w, r, sessionID, http.StatusUnauthorized, "invalid_client", "client authentication failed")
+			return
+		}
+		if clientID == "" || clientID == basicID {
+			clientID, clientSecret = basicID, basicSecret
+		}
 	}
 
 	if refreshToken == "" || clientID == "" {

@@ -23,7 +23,8 @@ func (p *Plugin) handleDeviceAuthorize(w http.ResponseWriter, r *http.Request) {
 		writeOAuth2Error(w, "invalid_request", "Invalid form data", "")
 		return
 	}
-	if formHasDuplicateParams(r, "client_id", "scope") {
+	if repeated := repeatedParameter(r.PostForm, "client_id", "client_secret", "scope"); repeated != "" {
+		p.emitRepeatedParameter(sessionID, "/oauth2/device/authorize", repeated, "RFC 8628 Section 3.1")
 		writeOAuth2Error(w, "invalid_request", "Request parameters MUST NOT be included more than once (RFC 8628 Section 3.1)", "")
 		return
 	}
@@ -41,14 +42,14 @@ func (p *Plugin) handleDeviceAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	scope, scopeOK := p.grantedScopeOrError(w, sessionID, client, r.FormValue("scope"))
+	scope, scopeOK := p.grantedScopeOrError(w, sessionID, client, r.PostForm.Get("scope"))
 	if !scopeOK {
 		return
 	}
 	// RFC 8707 Section 2: a "resource" parameter is checked when the
 	// authorization is requested, before the user is asked to approve it.
-	if _, rejected := p.tokenAudience(r.Form["resource"], scope); rejected != nil {
-		p.emitTargetRejected(sessionID, "/oauth2/device/authorize", r.Form["resource"], scope, rejected)
+	if _, rejected := p.tokenAudience(r.PostForm["resource"], scope); rejected != nil {
+		p.emitTargetRejected(sessionID, "/oauth2/device/authorize", r.PostForm["resource"], scope, rejected)
 		writeOAuth2Error(w, rejected.code, rejected.description, "")
 		return
 	}
@@ -222,12 +223,7 @@ func (p *Plugin) handleDeviceVerificationSubmit(w http.ResponseWriter, r *http.R
 }
 
 func (p *Plugin) handleDeviceCodeGrant(w http.ResponseWriter, r *http.Request, sessionID string, dpopJKT string) {
-	if formHasDuplicateParams(r, "grant_type", "device_code", "client_id") {
-		writeOAuth2Error(w, "invalid_request", "Request parameters MUST NOT be included more than once (RFC 8628 Section 3.4)", "")
-		return
-	}
-
-	deviceCode := r.FormValue("device_code")
+	deviceCode := r.PostForm.Get("device_code")
 	if deviceCode == "" {
 		writeOAuth2Error(w, "invalid_request", "device_code is required", "")
 		return
@@ -290,7 +286,7 @@ func (p *Plugin) handleDeviceCodeGrant(w http.ResponseWriter, r *http.Request, s
 		return
 	}
 
-	audience, audienceOK := p.tokenAudienceOrError(w, sessionID, r.Form["resource"], auth.Scope)
+	audience, audienceOK := p.tokenAudienceOrError(w, sessionID, r.PostForm["resource"], auth.Scope)
 	if !audienceOK {
 		return
 	}
@@ -552,15 +548,6 @@ func clientHasGrant(client *models.Client, grant string) bool {
 	return false
 }
 
-func formHasDuplicateParams(r *http.Request, names ...string) bool {
-	for _, name := range names {
-		if len(r.Form[name]) > 1 {
-			return true
-		}
-	}
-	return false
-}
-
 // authenticateDeviceClient authenticates the client for the device
 // authorization endpoint (RFC 8628 §3.1) and the device_code token grant.
 // Confidential clients MUST authenticate. private_key_jwt is rejected for
@@ -571,55 +558,11 @@ func (p *Plugin) authenticateDeviceClient(
 	sessionID string,
 	contextName string,
 ) (*models.Client, string, bool) {
-	if r.Form.Has("client_assertion_type") || r.Form.Has("client_assertion") {
+	if r.PostForm.Has("client_assertion_type") || r.PostForm.Has("client_assertion") {
 		p.rejectClientAssertionForUnsupportedGrant(w, r, sessionID, contextName)
 		return nil, "", false
 	}
-
-	basicID, basicSecret, hasBasic := r.BasicAuth()
-	hasPost := r.Form.Has("client_secret") && strings.TrimSpace(r.FormValue("client_secret")) != ""
-	if hasBasic && hasPost {
-		writeOAuth2Error(w, "invalid_request", "A client MUST NOT use more than one authentication method in each request (RFC 6749 Section 2.3)", "")
-		return nil, "", false
-	}
-
-	clientID := strings.TrimSpace(r.FormValue("client_id"))
-	clientSecret := strings.TrimSpace(r.FormValue("client_secret"))
-	clientAuthMethod := "none"
-	if hasBasic {
-		clientID = basicID
-		clientSecret = basicSecret
-		clientAuthMethod = "basic"
-	} else if hasPost {
-		clientAuthMethod = "post"
-	}
-
-	if clientID == "" {
-		writeInvalidClient(w, r, "client_id is required")
-		return nil, "", false
-	}
-
-	client, exists := p.mockIdP.GetClient(clientID)
-	if !exists {
-		writeInvalidClient(w, r, "Unknown client")
-		return nil, "", false
-	}
-
-	if !client.Public {
-		authenticated, err := p.mockIdP.ValidateClient(clientID, clientSecret)
-		if err != nil {
-			p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Client Authentication Failed", map[string]interface{}{
-				"client_id":          clientID,
-				"error":              "invalid_client",
-				"client_auth_method": clientAuthMethod,
-			})
-			writeInvalidClient(w, r, "Client authentication failed")
-			return nil, "", false
-		}
-		client = authenticated
-	}
-
-	return client, clientAuthMethod, true
+	return p.authenticateTokenClient(w, r, sessionID)
 }
 
 func intersectClientScopes(client *models.Client, scope string) (string, bool) {
