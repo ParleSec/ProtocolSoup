@@ -34,9 +34,11 @@ None of the endpoints below needs authentication.
 
 - To list the specifications in the conformance registry, `GET https://protocolsoup.com/api/conformance/specs`.
 - To read one specification or requirement, `GET https://protocolsoup.com/api/conformance/specs/{specId}` or `GET https://protocolsoup.com/api/conformance/requirements/{requirementId}`.
+- To get the requirements on one role of one specification as a checklist, call the MCP tool `list_requirements` with the arguments `specification` and `role`, for example `rfc9449` and `resource_server`. Call it with no arguments for the specifications and roles the registry covers.
 - To read the passing and failing exchanges captured from production for one requirement, `GET https://protocolsoup.com/api/conformance/requirements/{requirementId}/artefacts`.
-- To list the protocol message types that have a real captured example, `GET https://protocolsoup.com/api/conformance/examples`.
+- To list the protocol message types that have a real captured example, `GET https://protocolsoup.com/api/conformance/examples`, or call the MCP tool `list_artefacts`.
 - To read one real message with every field decoded and the specification text that defines each field, `GET https://protocolsoup.com/api/conformance/examples/{exampleId}`, for example `https://protocolsoup.com/api/conformance/examples/dpop-proof`.
+- To fetch the same message through MCP, with a permalink, a one-line citation and the key material that verified it, call the MCP tool `fetch_artefact` with the argument `messageType`, for example `dpop-proof`.
 
 ## Drive the wallet
 

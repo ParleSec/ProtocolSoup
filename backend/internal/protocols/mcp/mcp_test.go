@@ -11,8 +11,11 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/ParleSec/ProtocolSoup/internal/conformance"
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
+	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
 	"github.com/ParleSec/ProtocolSoup/internal/plugin"
 	"github.com/go-chi/chi/v5"
@@ -1129,6 +1132,807 @@ func TestNoUnregisteredWellKnownCardIsServed(t *testing.T) {
 	if response.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 from the unregistered well-known path, got %d", response.Code)
 	}
+}
+
+// The fetch_artefact tests give the plugin a catalogue the way cmd/server
+// does. The captured value here is a test fixture: these tests are about what
+// the tool does with a capture, and the product only ever loads one that
+// cmd/conformance-capture wrote from real exchanges.
+const (
+	artefactBuild       = "build-1"
+	artefactHeaderJSON  = `{"typ":"dpop+jwt","alg":"ES256","jwk":{"kty":"EC","crv":"P-256","x":"eA","y":"eQ"}}`
+	artefactPayloadJSON = `{"htu":"https://sandbox.example/resource?a=1&b=2","zeta":1.0,"iat":1795319017}`
+	artefactJWKS        = `{"keys":[{"kty":"RSA","kid":"k1","n":"bg","e":"AQAB"}]}`
+)
+
+// artefactValue is a compact JWS over the exact header and payload bytes
+// above. The signature segment is not a signature; nothing here verifies it.
+func artefactValue() string {
+	encode := base64.RawURLEncoding.EncodeToString
+	return encode([]byte(artefactHeaderJSON)) + "." + encode([]byte(artefactPayloadJSON)) + "." + encode([]byte("signature"))
+}
+
+func artefactRegistry() conformance.Registry {
+	field := func(path, section string) conformance.ExampleField {
+		return conformance.ExampleField{
+			Path:      path,
+			Reference: "Alpha Section " + section,
+			URL:       "https://spec.example/alpha#section-" + section,
+			Statement: "The member MUST be present.",
+		}
+	}
+	requirement := func(id, section, level, statement string, roles ...string) conformance.Requirement {
+		return conformance.Requirement{
+			ID: id, Specification: "alpha", Section: section, Level: level,
+			Title: "Requirement " + id, Question: "What does " + id + " require?",
+			Statement: statement, Roles: roles, Applicability: "applicable",
+		}
+	}
+	return conformance.Registry{
+		Specifications: []conformance.Specification{{
+			ID: "alpha", Title: "Alpha Protocol 1.0", ShortTitle: "Alpha 1.0", Version: "1.0",
+			URL: "https://spec.example/alpha", SectionAnchor: "#section-" + conformance.SectionPlaceholder,
+		}},
+		// Out of section order on purpose: the catalogue orders them.
+		Requirements: []conformance.Requirement{
+			requirement("AL-003", "5.10", "SHOULD", "The proof SHOULD be sent once.", "client", "server"),
+			requirement("AL-001", "5.1", "MUST", "The client MUST sign the proof with the key it names.", "client"),
+			requirement("AL-002", "5.2", "MUST", "The server MUST reject a proof it cannot verify.", "server"),
+		},
+		Examples: artefactExamples(field),
+	}
+}
+
+func artefactExamples(field func(path, section string) conformance.ExampleField) []conformance.Example {
+	return []conformance.Example{{
+		ID:       "sample-proof",
+		Title:    "Sample proof",
+		Question: "What does a sample proof look like?",
+		Summary:  "A sample proof is a JWT a client signs.",
+		Citation: conformance.ExampleCitation{
+			Reference: "Alpha Section 5",
+			URL:       "https://spec.example/alpha#section-5",
+			Statement: "A sample proof is a signed JWT.",
+		},
+		Format: conformance.ExampleFormatJWT,
+		Fields: []conformance.ExampleField{
+			field("header.typ", "5.1"),
+			field("header.alg", "5.1"),
+			field("header.jwk", "5.1"),
+			field("payload.htu", "5.2"),
+			field("payload.zeta", "5.2"),
+			field("payload.iat", "5.2"),
+		},
+	}}
+}
+
+// artefactSet is a capture of the sample proof from the running build, whose
+// signature the capture run verified with the JWK Set its second exchange
+// fetched.
+func artefactSet(publishAfter time.Time) *conformance.ArtefactSet {
+	jwksExchange := 1
+	issued := time.Date(2026, 11, 22, 3, 43, 37, 0, time.UTC)
+	return &conformance.ArtefactSet{
+		SchemaVersion: conformance.ArtefactSchemaVersion,
+		Commit:        artefactBuild,
+		CapturedAt:    issued.Add(time.Minute),
+		PublishAfter:  publishAfter,
+		Examples: []conformance.CapturedExample{{
+			ID:          "sample-proof",
+			Actor:       conformance.ActorConformanceClient,
+			Description: "The conformance client presents a proof.",
+			Value:       artefactValue(),
+			Source:      conformance.ExampleSource{Exchange: 0, Message: conformance.ExampleInRequest, Location: "the DPoP header"},
+			Verification: conformance.ExampleVerification{
+				Method: conformance.VerifiedByJWKS, Algorithm: "RS256", KeyID: "k1", JWKSExchange: &jwksExchange,
+			},
+			Exchanges: []lookingglass.CapturedExchange{
+				{
+					ID:       "resource",
+					Request:  lookingglass.CapturedMessage{Method: http.MethodGet, URL: testIssuer + "/oauth2/resource"},
+					Response: lookingglass.CapturedMessage{Status: http.StatusOK},
+					Timing:   lookingglass.ExchangeTiming{StartUnixMicro: issued.UnixMicro()},
+				},
+				{
+					ID:      "jwks",
+					Request: lookingglass.CapturedMessage{Method: http.MethodGet, URL: testIssuer + "/.well-known/jwks.json"},
+					Response: lookingglass.CapturedMessage{
+						Status: http.StatusOK,
+						Body:   lookingglass.EncodePayload([]byte(artefactJWKS), int64(len(artefactJWKS)), false, "application/json"),
+					},
+				},
+			},
+		}},
+	}
+}
+
+// published and pending are publish times on either side of now.
+func published() time.Time { return time.Now().Add(-time.Hour) }
+func pending() time.Time   { return time.Now().Add(time.Hour) }
+
+// newArtefactPlugin returns a plugin whose catalogue holds the given capture,
+// or none when set is nil.
+func newArtefactPlugin(t *testing.T, set *conformance.ArtefactSet) *Plugin {
+	t.Helper()
+
+	p := newTestPlugin(t)
+	catalogue := conformance.NewCatalogue(artefactRegistry(), nil, artefactBuild, nil)
+	if set != nil {
+		catalogue.SetArtefacts(set)
+	}
+	p.SetCatalogue(catalogue)
+	return p
+}
+
+// callFetchArtefact calls the tool and returns its result and text content.
+func callFetchArtefact(t *testing.T, p *Plugin, arguments map[string]interface{}) (map[string]interface{}, string) {
+	t.Helper()
+
+	response, document := rpc(t, p, "tools/call", map[string]interface{}{
+		"name":      "fetch_artefact",
+		"arguments": arguments,
+	}, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected 200 from a tool call, got %d: %v", response.Code, document)
+	}
+	result, ok := document["result"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("expected a result, got %v", document)
+	}
+	if result["resultType"] != resultTypeComplete {
+		t.Fatalf("expected a complete result, got %v", result["resultType"])
+	}
+	content, ok := result["content"].([]interface{})
+	if !ok || len(content) != 1 {
+		t.Fatalf("expected one content block, got %v", result["content"])
+	}
+	block, _ := content[0].(map[string]interface{})
+	if block["type"] != "text" {
+		t.Fatalf("expected a text block, got %v", block)
+	}
+	return result, fmt.Sprint(block["text"])
+}
+
+// Every tool declares whether it changes anything, and a client caching the
+// list relies on the order it was given.
+func TestEveryToolIsListedInOrderAndReadOnly(t *testing.T) {
+	p := newTestPlugin(t)
+
+	_, document := rpc(t, p, "tools/list", nil, nil)
+	result, _ := document["result"].(map[string]interface{})
+	listed, _ := result["tools"].([]interface{})
+
+	names := make([]string, 0, len(listed))
+	var fetch map[string]interface{}
+	for _, entry := range listed {
+		tool, _ := entry.(map[string]interface{})
+		names = append(names, fmt.Sprint(tool["name"]))
+		annotations, ok := tool["annotations"].(map[string]interface{})
+		if !ok || annotations["readOnlyHint"] != true {
+			t.Fatalf("%v must declare readOnlyHint true, got %v", tool["name"], tool["annotations"])
+		}
+		if tool["name"] == "fetch_artefact" {
+			fetch = tool
+		}
+	}
+	want := []string{"list_protocols", "list_protocol_flows", "describe_protocol_flow", "decode_jwt", "fetch_artefact", "list_artefacts", "list_requirements"}
+	if !reflect.DeepEqual(names, want) {
+		t.Fatalf("tools were listed as %v, want %v", names, want)
+	}
+
+	schema, _ := fetch["inputSchema"].(map[string]interface{})
+	if !reflect.DeepEqual(schema["required"], []interface{}{"messageType"}) || schema["additionalProperties"] != false {
+		t.Fatalf("fetch_artefact must require messageType and nothing else, got %v", schema)
+	}
+}
+
+// The artefact is the capture: the value as the wire carried it, its parts in
+// the sender's bytes and member order, when it was issued, the key material
+// that verified it then, every field's specification text, and the permalink
+// and citation a reader quotes.
+func TestFetchArtefactReturnsTheCaptureUnchanged(t *testing.T) {
+	p := newArtefactPlugin(t, artefactSet(published()))
+
+	// The lookup is the page's lookup, so it is case-insensitive too.
+	result, text := callFetchArtefact(t, p, map[string]interface{}{"messageType": " Sample-Proof "})
+	if isError, _ := result["isError"].(bool); isError {
+		t.Fatalf("expected the artefact, got the error %s", text)
+	}
+
+	var payload map[string]interface{}
+	if err := json.Unmarshal([]byte(text), &payload); err != nil {
+		t.Fatalf("the tool did not return JSON: %v (%s)", err, text)
+	}
+	if payload["permalink"] != testIssuer+"/example/sample-proof" {
+		t.Fatalf("permalink = %v", payload["permalink"])
+	}
+	if payload["citation"] != "Alpha Section 5: A sample proof is a signed JWT." {
+		t.Fatalf("citation = %v", payload["citation"])
+	}
+	if _, present := payload["notice"]; present {
+		t.Fatalf("a published capture needs no notice: %v", payload["notice"])
+	}
+
+	example, ok := payload["example"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("expected the example document, got %v", payload["example"])
+	}
+	if example["status"] != string(conformance.ArtefactsPublished) || example["commit"] != artefactBuild {
+		t.Fatalf("example = %v", example)
+	}
+	if example["value"] != artefactValue() {
+		t.Fatalf("the value was not returned as captured: %v", example["value"])
+	}
+	if example["issued_at"] != "2026-11-22T03:43:37Z" {
+		t.Fatalf("issued_at = %v, want the start of the exchange that carried the value", example["issued_at"])
+	}
+
+	parts, _ := example["parts"].([]interface{})
+	if len(parts) != 2 {
+		t.Fatalf("expected the header and the payload, got %v", example["parts"])
+	}
+	header, _ := parts[0].(map[string]interface{})
+	claims, _ := parts[1].(map[string]interface{})
+	if header["json"] != artefactHeaderJSON || claims["json"] != artefactPayloadJSON {
+		t.Fatalf("the decoded parts are not the sender's bytes: %v then %v", header["json"], claims["json"])
+	}
+	// The result is text a model reads, so nothing in it is rewritten: the
+	// number keeps its form, the members keep their order, and the characters
+	// JSON escapes for HTML are left alone.
+	if !strings.Contains(text, `\"zeta\":1.0,\"iat\":1795319017`) {
+		t.Fatalf("the payload's members were re-ordered or re-formatted:\n%s", text)
+	}
+	if !strings.Contains(text, "resource?a=1&b=2") || strings.Contains(text, `\u0026`) {
+		t.Fatalf("the result escaped a character the wire carried as itself:\n%s", text)
+	}
+
+	fields, _ := example["fields"].([]interface{})
+	if len(fields) != 6 {
+		t.Fatalf("expected 6 annotated fields, got %d", len(fields))
+	}
+	for _, entry := range fields {
+		field, _ := entry.(map[string]interface{})
+		if field["reference"] == "" || field["statement"] != "The member MUST be present." ||
+			!strings.HasPrefix(fmt.Sprint(field["url"]), "https://spec.example/alpha#section-5.") {
+			t.Fatalf("a field lost its specification reference: %v", field)
+		}
+	}
+	if first, _ := fields[0].(map[string]interface{}); first["path"] != "header.typ" || first["reference"] != "Alpha Section 5.1" {
+		t.Fatalf("fields[0] = %v", fields[0])
+	}
+
+	keys, ok := payload["key_material"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("expected the key material that verified the artefact, got %v", payload["key_material"])
+	}
+	if keys["exchange"] != float64(1) || keys["request"] != "GET "+testIssuer+"/.well-known/jwks.json" {
+		t.Fatalf("key_material = %v", keys)
+	}
+	if body, _ := keys["body"].(map[string]interface{}); body["data"] != artefactJWKS || body["truncated"] != false {
+		t.Fatalf("the JWK Set was not returned as recorded: %v", keys["body"])
+	}
+	verification, _ := example["verification"].(map[string]interface{})
+	if verification["method"] != conformance.VerifiedByJWKS || verification["key_id"] != "k1" {
+		t.Fatalf("verification = %v", verification)
+	}
+}
+
+// Where the key came from depends on how the capture run verified the
+// message, and a message with no signature has no key to report.
+func TestFetchArtefactReportsTheKeyThatVerifiedIt(t *testing.T) {
+	fetch := func(t *testing.T, verification conformance.ExampleVerification) map[string]interface{} {
+		t.Helper()
+		set := artefactSet(published())
+		set.Examples[0].Verification = verification
+		result, text := callFetchArtefact(t, newArtefactPlugin(t, set), map[string]interface{}{"messageType": "sample-proof"})
+		if isError, _ := result["isError"].(bool); isError {
+			t.Fatalf("expected the artefact, got the error %s", text)
+		}
+		var payload map[string]interface{}
+		if err := json.Unmarshal([]byte(text), &payload); err != nil {
+			t.Fatal(err)
+		}
+		return payload
+	}
+
+	t.Run("a message that carries its own key", func(t *testing.T) {
+		payload := fetch(t, conformance.ExampleVerification{Method: conformance.VerifiedByEmbeddedJWK, Algorithm: "ES256"})
+		keys, _ := payload["key_material"].(map[string]interface{})
+		if keys["member"] != "header.jwk" || keys["value"] != `{"kty":"EC","crv":"P-256","x":"eA","y":"eQ"}` {
+			t.Fatalf("key_material = %v", payload["key_material"])
+		}
+		if _, present := keys["exchange"]; present {
+			t.Fatalf("no exchange fetched this key: %v", keys)
+		}
+	})
+
+	t.Run("a message with no signature", func(t *testing.T) {
+		payload := fetch(t, conformance.ExampleVerification{
+			Method: conformance.VerifiedByIssuer, IssuerMember: "issuer", Issuer: testIssuer,
+		})
+		if _, present := payload["key_material"]; present {
+			t.Fatalf("an unsigned message was given key material: %v", payload["key_material"])
+		}
+		example, _ := payload["example"].(map[string]interface{})
+		if verification, _ := example["verification"].(map[string]interface{}); verification["method"] != conformance.VerifiedByIssuer {
+			t.Fatalf("verification = %v", example["verification"])
+		}
+	})
+}
+
+// The exchanges are several times the size of the message, so they are left
+// out unless asked for. Left out, the result says so; asked for, they come
+// whole.
+func TestFetchArtefactReturnsExchangesOnRequest(t *testing.T) {
+	fetch := func(t *testing.T, arguments map[string]interface{}) (map[string]interface{}, string) {
+		t.Helper()
+		result, text := callFetchArtefact(t, newArtefactPlugin(t, artefactSet(published())), arguments)
+		if isError, _ := result["isError"].(bool); isError {
+			t.Fatalf("expected the artefact, got the error %s", text)
+		}
+		var payload map[string]interface{}
+		if err := json.Unmarshal([]byte(text), &payload); err != nil {
+			t.Fatal(err)
+		}
+		return payload, text
+	}
+
+	t.Run("left out by default", func(t *testing.T) {
+		payload, _ := fetch(t, map[string]interface{}{"messageType": "sample-proof"})
+		omitted := fmt.Sprint(payload["exchanges_omitted"])
+		if !strings.Contains(omitted, "the HTTP exchanges that carried and verified this message (2)") ||
+			!strings.Contains(omitted, "includeExchanges set to true") {
+			t.Fatalf("the result does not say what it left out or how to get it: %v", payload["exchanges_omitted"])
+		}
+		example, _ := payload["example"].(map[string]interface{})
+		if _, present := example["exchanges"]; present {
+			t.Fatalf("the exchanges were not asked for: %v", example["exchanges"])
+		}
+		// What the exchanges are needed for stays: where the value sat, how
+		// it was verified, and the key that verified it.
+		if example["value"] != artefactValue() || example["source"] == nil || example["verification"] == nil {
+			t.Fatalf("example = %v", example)
+		}
+		if keys, _ := payload["key_material"].(map[string]interface{}); keys["exchange"] != float64(1) {
+			t.Fatalf("key_material = %v", payload["key_material"])
+		}
+	})
+
+	t.Run("in full on request", func(t *testing.T) {
+		payload, text := fetch(t, map[string]interface{}{"messageType": "sample-proof", "includeExchanges": true})
+		if _, present := payload["exchanges_omitted"]; present {
+			t.Fatalf("nothing was left out: %v", payload["exchanges_omitted"])
+		}
+		example, _ := payload["example"].(map[string]interface{})
+		exchanges, _ := example["exchanges"].([]interface{})
+		if len(exchanges) != 2 {
+			t.Fatalf("expected both exchanges, got %v", example["exchanges"])
+		}
+		second, _ := exchanges[1].(map[string]interface{})
+		request, _ := second["request"].(map[string]interface{})
+		if request["url"] != testIssuer+"/.well-known/jwks.json" || !strings.Contains(text, `\"kid\":\"k1\"`) {
+			t.Fatalf("the key exchange was not returned as recorded: %v", second)
+		}
+	})
+
+	t.Run("the argument is a boolean", func(t *testing.T) {
+		result, text := callFetchArtefact(t, newArtefactPlugin(t, artefactSet(published())),
+			map[string]interface{}{"messageType": "sample-proof", "includeExchanges": "yes"})
+		if isError, _ := result["isError"].(bool); !isError || !strings.Contains(text, `"includeExchanges" must be a boolean`) {
+			t.Fatalf("expected an argument error, got %s", text)
+		}
+	})
+}
+
+// callTool calls a tool and returns its result and its text content.
+func callTool(t *testing.T, p *Plugin, name string, arguments map[string]interface{}) (map[string]interface{}, string) {
+	t.Helper()
+
+	response, document := rpc(t, p, "tools/call", map[string]interface{}{"name": name, "arguments": arguments}, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected 200 from a tool call, got %d: %v", response.Code, document)
+	}
+	result, ok := document["result"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("expected a result, got %v", document)
+	}
+	content, _ := result["content"].([]interface{})
+	if len(content) != 1 {
+		t.Fatalf("expected one content block, got %v", result["content"])
+	}
+	block, _ := content[0].(map[string]interface{})
+	return result, fmt.Sprint(block["text"])
+}
+
+// toolPayload calls a tool that must succeed and decodes the JSON it returned.
+func toolPayload(t *testing.T, p *Plugin, name string, arguments map[string]interface{}) map[string]interface{} {
+	t.Helper()
+
+	result, text := callTool(t, p, name, arguments)
+	if isError, _ := result["isError"].(bool); isError {
+		t.Fatalf("%s failed: %s", name, text)
+	}
+	var payload map[string]interface{}
+	if err := json.Unmarshal([]byte(text), &payload); err != nil {
+		t.Fatalf("%s did not return JSON: %v (%s)", name, err, text)
+	}
+	return payload
+}
+
+// toolError calls a tool that must fail and returns what it said.
+func toolError(t *testing.T, p *Plugin, name string, arguments map[string]interface{}) string {
+	t.Helper()
+
+	result, text := callTool(t, p, name, arguments)
+	if isError, _ := result["isError"].(bool); !isError {
+		t.Fatalf("expected %s to fail, got %s", name, text)
+	}
+	return text
+}
+
+// The listing names what fetch_artefact can be asked for and says, for each,
+// whether a captured message is there to be fetched. It reads the same
+// catalogue, so the two cannot disagree.
+func TestListArtefactsNamesWhatCanBeFetched(t *testing.T) {
+	listed := func(t *testing.T, set *conformance.ArtefactSet) map[string]interface{} {
+		t.Helper()
+		p := newArtefactPlugin(t, set)
+		result, text := callTool(t, p, "list_artefacts", map[string]interface{}{})
+		if isError, _ := result["isError"].(bool); isError {
+			t.Fatalf("list_artefacts failed: %s", text)
+		}
+		if strings.Contains(text, artefactValue()) {
+			t.Fatalf("a listing carried a captured value: %s", text)
+		}
+		payload := toolPayload(t, p, "list_artefacts", map[string]interface{}{})
+		artefacts, _ := payload["artefacts"].([]interface{})
+		if payload["count"] != float64(1) || len(artefacts) != 1 {
+			t.Fatalf("payload = %v", payload)
+		}
+		entry, _ := artefacts[0].(map[string]interface{})
+		if entry["id"] != "sample-proof" || entry["question"] != "What does a sample proof look like?" ||
+			entry["summary"] != "A sample proof is a JWT a client signs." || entry["format"] != conformance.ExampleFormatJWT {
+			t.Fatalf("entry = %v", entry)
+		}
+		if entry["permalink"] != testIssuer+"/example/sample-proof" ||
+			entry["citation"] != "Alpha Section 5: A sample proof is a signed JWT." {
+			t.Fatalf("an entry lost its permalink or citation: %v", entry)
+		}
+		return entry
+	}
+
+	t.Run("a published capture", func(t *testing.T) {
+		if entry := listed(t, artefactSet(published())); entry["status"] != string(conformance.ArtefactsPublished) {
+			t.Fatalf("status = %v", entry["status"])
+		}
+	})
+	t.Run("a capture not yet published", func(t *testing.T) {
+		if entry := listed(t, artefactSet(pending())); entry["status"] != string(conformance.ArtefactsPending) {
+			t.Fatalf("status = %v", entry["status"])
+		}
+	})
+	t.Run("no capture", func(t *testing.T) {
+		if entry := listed(t, nil); entry["status"] != string(conformance.ArtefactsNotCaptured) {
+			t.Fatalf("status = %v", entry["status"])
+		}
+	})
+	t.Run("the id it lists is the id fetch_artefact takes", func(t *testing.T) {
+		p := newArtefactPlugin(t, artefactSet(published()))
+		artefacts, _ := toolPayload(t, p, "list_artefacts", map[string]interface{}{})["artefacts"].([]interface{})
+		entry, _ := artefacts[0].(map[string]interface{})
+		fetched := toolPayload(t, p, "fetch_artefact", map[string]interface{}{"messageType": entry["id"]})
+		if fetched["permalink"] != entry["permalink"] || fetched["citation"] != entry["citation"] {
+			t.Fatalf("the listing and the fetch disagree: %v and %v", entry, fetched)
+		}
+	})
+	t.Run("a server with no catalogue", func(t *testing.T) {
+		if text := toolError(t, newTestPlugin(t), "list_artefacts", map[string]interface{}{}); !strings.Contains(text, "no conformance catalogue loaded") {
+			t.Fatalf("error = %s", text)
+		}
+	})
+}
+
+// newRequirementPlugin returns a plugin whose catalogue holds the Alpha
+// requirements, with a conformance report for the running build when
+// evaluated is true.
+func newRequirementPlugin(t *testing.T, evaluated bool) *Plugin {
+	t.Helper()
+
+	registry := artefactRegistry()
+	var report *conformance.Report
+	if evaluated {
+		report = &conformance.Report{Commit: artefactBuild, GeneratedAt: "2026-11-22T03:00:00Z"}
+		for _, requirement := range registry.Requirements {
+			verdict := conformance.VerdictPass
+			if requirement.ID == "AL-003" {
+				verdict = conformance.VerdictDeviation
+			}
+			report.Requirements = append(report.Requirements, conformance.RequirementResult{Requirement: requirement, Verdict: verdict})
+		}
+	}
+	p := newTestPlugin(t)
+	p.SetCatalogue(conformance.NewCatalogue(registry, report, artefactBuild, nil))
+	return p
+}
+
+// The checklist is the registry: each requirement with the specification's
+// own statement, in section order, with the verdict the running build earned.
+// What the registry does not hold is reported as not covered, because an
+// empty checklist would read as "nothing is required".
+func TestListRequirementsIsTheRegistryAsAChecklist(t *testing.T) {
+	ids := func(payload map[string]interface{}) []string {
+		rows, _ := payload["requirements"].([]interface{})
+		listed := make([]string, 0, len(rows))
+		for _, entry := range rows {
+			row, _ := entry.(map[string]interface{})
+			listed = append(listed, fmt.Sprint(row["id"]))
+		}
+		return listed
+	}
+
+	t.Run("the specifications covered", func(t *testing.T) {
+		payload := toolPayload(t, newRequirementPlugin(t, true), "list_requirements", map[string]interface{}{})
+		specifications, _ := payload["specifications"].([]interface{})
+		if payload["count"] != float64(1) || len(specifications) != 1 {
+			t.Fatalf("payload = %v", payload)
+		}
+		spec, _ := specifications[0].(map[string]interface{})
+		if spec["id"] != "alpha" || spec["requirement_count"] != float64(3) || spec["permalink"] != testIssuer+"/spec/alpha" {
+			t.Fatalf("specification = %v", spec)
+		}
+		if roles, _ := spec["roles"].(map[string]interface{}); roles["client"] != float64(2) || roles["server"] != float64(2) || len(roles) != 2 {
+			t.Fatalf("roles = %v", spec["roles"])
+		}
+		if !strings.Contains(fmt.Sprint(payload["notice"]), "not covered here, which is not a statement that it requires nothing") {
+			t.Fatalf("notice = %v", payload["notice"])
+		}
+	})
+
+	t.Run("one specification in section order", func(t *testing.T) {
+		payload := toolPayload(t, newRequirementPlugin(t, true), "list_requirements", map[string]interface{}{"specification": "Alpha"})
+		// 5.10 follows 5.2: sections order by number, not as text.
+		if got := ids(payload); !reflect.DeepEqual(got, []string{"AL-001", "AL-002", "AL-003"}) {
+			t.Fatalf("requirements = %v", got)
+		}
+		if payload["specification"] != "alpha" || payload["count"] != float64(3) || payload["permalink"] != testIssuer+"/spec/alpha" {
+			t.Fatalf("payload = %v", payload)
+		}
+		if _, present := payload["notice"]; present {
+			t.Fatalf("an evaluated build needs no notice: %v", payload["notice"])
+		}
+		report, _ := payload["report"].(map[string]interface{})
+		if report["valid"] != true || report["commit"] != artefactBuild || report["generated_at"] != "2026-11-22T03:00:00Z" {
+			t.Fatalf("report = %v", payload["report"])
+		}
+
+		rows, _ := payload["requirements"].([]interface{})
+		first, _ := rows[0].(map[string]interface{})
+		if first["statement"] != "The client MUST sign the proof with the key it names." || first["level"] != "MUST" || first["section"] != "5.1" {
+			t.Fatalf("a requirement lost its statement, level or section: %v", first)
+		}
+		if first["section_url"] != "https://spec.example/alpha#section-5.1" || first["permalink"] != testIssuer+"/spec/alpha/al-001" {
+			t.Fatalf("a requirement lost its links: %v", first)
+		}
+		if first["verdict"] != string(conformance.VerdictPass) || first["applicability"] != "applicable" {
+			t.Fatalf("requirement = %v", first)
+		}
+		if last, _ := rows[2].(map[string]interface{}); last["verdict"] != string(conformance.VerdictDeviation) || last["level"] != "SHOULD" {
+			t.Fatalf("requirement = %v", rows[2])
+		}
+	})
+
+	t.Run("one role", func(t *testing.T) {
+		payload := toolPayload(t, newRequirementPlugin(t, true), "list_requirements",
+			map[string]interface{}{"specification": "alpha", "role": " Server "})
+		if got := ids(payload); !reflect.DeepEqual(got, []string{"AL-002", "AL-003"}) {
+			t.Fatalf("requirements = %v", got)
+		}
+		if payload["role"] != "server" || payload["count"] != float64(2) {
+			t.Fatalf("payload = %v", payload)
+		}
+	})
+
+	t.Run("a build with no report shows no verdict", func(t *testing.T) {
+		payload := toolPayload(t, newRequirementPlugin(t, false), "list_requirements", map[string]interface{}{"specification": "alpha"})
+		if !strings.Contains(fmt.Sprint(payload["notice"]), "No verdict is shown") {
+			t.Fatalf("notice = %v", payload["notice"])
+		}
+		if report, _ := payload["report"].(map[string]interface{}); report["valid"] != false || report["commit"] != nil {
+			t.Fatalf("report = %v", payload["report"])
+		}
+		rows, _ := payload["requirements"].([]interface{})
+		for _, entry := range rows {
+			row, _ := entry.(map[string]interface{})
+			if _, present := row["verdict"]; present {
+				t.Fatalf("a verdict was shown that no report for this build gave: %v", row)
+			}
+		}
+		if len(rows) != 3 {
+			t.Fatalf("the checklist does not depend on a report: %v", rows)
+		}
+	})
+
+	t.Run("a specification the registry does not hold", func(t *testing.T) {
+		text := toolError(t, newRequirementPlugin(t, true), "list_requirements", map[string]interface{}{"specification": "rfc6749"})
+		for _, fragment := range []string{`no requirements for specification "rfc6749"`, "which is not a statement that it requires nothing", "The registry covers alpha"} {
+			if !strings.Contains(text, fragment) {
+				t.Fatalf("the error does not say %q: %s", fragment, text)
+			}
+		}
+	})
+
+	t.Run("a role the registry has nothing for", func(t *testing.T) {
+		text := toolError(t, newRequirementPlugin(t, true), "list_requirements",
+			map[string]interface{}{"specification": "alpha", "role": "wallet"})
+		for _, fragment := range []string{`no Alpha 1.0 requirement for role "wallet"`, "which is not a statement that it requires nothing", "are client, server"} {
+			if !strings.Contains(text, fragment) {
+				t.Fatalf("the error does not say %q: %s", fragment, text)
+			}
+		}
+	})
+
+	t.Run("a role without a specification", func(t *testing.T) {
+		if text := toolError(t, newRequirementPlugin(t, true), "list_requirements", map[string]interface{}{"role": "server"}); !strings.Contains(text, `"role" needs a "specification"`) {
+			t.Fatalf("error = %s", text)
+		}
+	})
+
+	t.Run("a server with no catalogue", func(t *testing.T) {
+		if text := toolError(t, newTestPlugin(t), "list_requirements", map[string]interface{}{}); !strings.Contains(text, "no conformance catalogue loaded") {
+			t.Fatalf("error = %s", text)
+		}
+	})
+}
+
+// The registry holds what a message is and what each member means whether or
+// not a capture exists. Without a published capture the tool returns that
+// definition under a notice, and nothing that could be taken for a captured
+// value.
+func TestFetchArtefactReturnsTheDefinitionWhenThereIsNoCapture(t *testing.T) {
+	definition := func(t *testing.T, set *conformance.ArtefactSet, status conformance.ArtefactStatus, want ...string) map[string]interface{} {
+		t.Helper()
+		result, text := callFetchArtefact(t, newArtefactPlugin(t, set), map[string]interface{}{"messageType": "sample-proof"})
+		if isError, _ := result["isError"].(bool); isError {
+			t.Fatalf("a defined example without a capture is not an error: %s", text)
+		}
+		if strings.Contains(text, artefactValue()) || strings.Contains(text, artefactJWKS) {
+			t.Fatalf("a result without a published capture carried captured material: %s", text)
+		}
+
+		var payload map[string]interface{}
+		if err := json.Unmarshal([]byte(text), &payload); err != nil {
+			t.Fatalf("the tool did not return JSON: %v (%s)", err, text)
+		}
+		notice := fmt.Sprint(payload["notice"])
+		for _, fragment := range append(want, "It carries no value, and none is substituted.") {
+			if !strings.Contains(notice, fragment) {
+				t.Fatalf("the notice does not say %q: %s", fragment, notice)
+			}
+		}
+		if payload["permalink"] != testIssuer+"/example/sample-proof" ||
+			payload["citation"] != "Alpha Section 5: A sample proof is a signed JWT." {
+			t.Fatalf("the definition lost its permalink or citation: %v", payload)
+		}
+		if _, present := payload["key_material"]; present {
+			t.Fatalf("there is no capture, so no key verified one: %v", payload["key_material"])
+		}
+
+		example, _ := payload["example"].(map[string]interface{})
+		if example["status"] != string(status) || example["summary"] != "A sample proof is a JWT a client signs." {
+			t.Fatalf("example = %v", example)
+		}
+		for _, member := range []string{"value", "issued_at", "parts", "source", "verification", "exchanges"} {
+			if _, present := example[member]; present {
+				t.Fatalf("a definition carried %q: %v", member, example[member])
+			}
+		}
+		fields, _ := example["fields"].([]interface{})
+		if len(fields) != 6 {
+			t.Fatalf("expected 6 annotated fields, got %d", len(fields))
+		}
+		for _, entry := range fields {
+			field, _ := entry.(map[string]interface{})
+			if field["statement"] != "The member MUST be present." || !strings.HasPrefix(fmt.Sprint(field["reference"]), "Alpha Section 5.") {
+				t.Fatalf("a field lost its specification text: %v", field)
+			}
+		}
+		return example
+	}
+
+	t.Run("an example with no capture", func(t *testing.T) {
+		definition(t, nil, conformance.ArtefactsNotCaptured,
+			"No captured sample-proof is available: none has been captured from the build this server is running.")
+	})
+
+	t.Run("an example captured from another build", func(t *testing.T) {
+		set := artefactSet(published())
+		set.Commit = "another-build"
+		example := definition(t, set, conformance.ArtefactsNotCaptured,
+			"none has been captured from the build this server is running")
+		if _, present := example["commit"]; present {
+			t.Fatalf("another build's capture was attributed to this one: %v", example["commit"])
+		}
+	})
+
+	t.Run("an example not yet published", func(t *testing.T) {
+		publishAfter := pending()
+		definition(t, artefactSet(publishAfter), conformance.ArtefactsPending,
+			"No captured sample-proof is available yet",
+			"one was captured at 2026-11-22T03:44:37Z",
+			"withheld until "+publishAfter.UTC().Format(time.RFC3339))
+	})
+
+	t.Run("a value that outlives the rest of its capture", func(t *testing.T) {
+		expires := pending()
+		set := artefactSet(published())
+		set.Examples[0].PublishAfter = expires
+		definition(t, set, conformance.ArtefactsPending,
+			"withheld until "+expires.UTC().Format(time.RFC3339))
+	})
+}
+
+// A request the tool cannot answer truthfully is a tool error: an id the
+// registry does not define, a missing argument, a server with no catalogue,
+// or a capture that contradicts itself.
+func TestFetchArtefactRefusesRatherThanSubstitutes(t *testing.T) {
+	refused := func(t *testing.T, p *Plugin, arguments map[string]interface{}, want ...string) {
+		t.Helper()
+		result, text := callFetchArtefact(t, p, arguments)
+		if isError, _ := result["isError"].(bool); !isError {
+			t.Fatalf("expected a tool error, got %s", text)
+		}
+		for _, fragment := range want {
+			if !strings.Contains(text, fragment) {
+				t.Fatalf("the error does not say %q: %s", fragment, text)
+			}
+		}
+		if strings.Contains(text, artefactValue()) || strings.Contains(text, artefactJWKS) {
+			t.Fatalf("a refusal carried captured material: %s", text)
+		}
+	}
+	sample := map[string]interface{}{"messageType": "sample-proof"}
+
+	t.Run("an unknown message type", func(t *testing.T) {
+		refused(t, newArtefactPlugin(t, artefactSet(published())),
+			map[string]interface{}{"messageType": "mdoc-device-response"},
+			`no example is defined for message type "mdoc-device-response"`, "the registry defines sample-proof")
+	})
+
+	t.Run("a server with no catalogue", func(t *testing.T) {
+		refused(t, newTestPlugin(t), sample, "this server has no conformance catalogue loaded")
+	})
+
+	t.Run("no message type", func(t *testing.T) {
+		refused(t, newArtefactPlugin(t, artefactSet(published())), map[string]interface{}{}, `"messageType" is required`)
+		refused(t, newArtefactPlugin(t, artefactSet(published())), map[string]interface{}{"messageType": "  "}, `"messageType" is required`)
+	})
+
+	t.Run("a capture whose source exchange does not exist", func(t *testing.T) {
+		set := artefactSet(published())
+		set.Examples[0].Source.Exchange = 5
+		refused(t, newArtefactPlugin(t, set), sample,
+			"the captured sample-proof example could not be read", "source exchange 5 is not one of its 2 exchanges")
+	})
+
+	t.Run("a capture whose key exchange does not exist", func(t *testing.T) {
+		missing := 7
+		set := artefactSet(published())
+		set.Examples[0].Verification.JWKSExchange = &missing
+		refused(t, newArtefactPlugin(t, set), sample,
+			"records that exchange 7 fetched its keys, which is not one of its 2 exchanges")
+	})
+
+	t.Run("a capture that names a key the value does not carry", func(t *testing.T) {
+		set := artefactSet(published())
+		set.Examples[0].Verification = conformance.ExampleVerification{Method: conformance.VerifiedByEmbeddedJWK, Algorithm: "ES256"}
+		set.Examples[0].Value = base64.RawURLEncoding.EncodeToString([]byte(`{"typ":"dpop+jwt","alg":"ES256"}`)) +
+			artefactValue()[strings.Index(artefactValue(), "."):]
+		result, text := callFetchArtefact(t, newArtefactPlugin(t, set), sample)
+		if isError, _ := result["isError"].(bool); !isError ||
+			!strings.Contains(text, "records that its own jwk header parameter verified it, but the value carries none") {
+			t.Fatalf("expected a refusal, got %s", text)
+		}
+	})
 }
 
 // decodeToolPayload reads the JSON a tool returned as its text content.

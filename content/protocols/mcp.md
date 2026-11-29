@@ -21,11 +21,12 @@ normative_anchors:
     sections: ["1"]
 status: live
 href: /protocol/mcp
-summary: Remote MCP server over Streamable HTTP with catalog and JWT tools.
+summary: Remote MCP server over Streamable HTTP with catalog, JWT, example artefact and requirement tools.
 ---
 
 The Model Context Protocol (MCP) exposes tools to agents over a Streamable HTTP
 transport. Revision 2026-07-28 is stateless: there is no initialize handshake
 and no session header. Agents discover this server via the AI Catalog and
 Server Card, then call read-only tools for the protocol catalog, flow
-definitions, and JWT decoding.
+definitions, JWT decoding, real example messages, and requirement
+checklists.

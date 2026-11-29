@@ -39,6 +39,7 @@ func exampleFixture() Example {
 		Title:        "Sample proof",
 		Question:     "What does a sample proof look like?",
 		Summary:      "A sample proof is a JWT a client signs.",
+		Citation:     ExampleCitation{Reference: "Alpha Section 5", URL: "https://example.test/alpha#section-5", Statement: "A sample proof is a signed JWT."},
 		Format:       ExampleFormatJWT,
 		LookingGlass: ExampleFlow{Protocol: "oauth2", Flow: "client_credentials", TokenMode: "dpop"},
 		Fields: []ExampleField{
@@ -85,6 +86,8 @@ func TestRegistryValidationExampleRules(t *testing.T) {
 		{"no title", func(e *Example) { e.Title = "" }, "title is required"},
 		{"question without question mark", func(e *Example) { e.Question = "A sample proof" }, "question must end with a question mark"},
 		{"no summary", func(e *Example) { e.Summary = " " }, "summary is required"},
+		{"no citation statement", func(e *Example) { e.Citation.Statement = "" }, "citation reference and statement are required"},
+		{"citation url without https", func(e *Example) { e.Citation.URL = "http://example.test" }, "citation url must be an https URL"},
 		{"unsupported format", func(e *Example) { e.Format = "xml" }, "format is not supported"},
 		{"a protocol without a flow", func(e *Example) { e.LookingGlass.Flow = "" }, "looking_glass needs both protocol and flow, or neither"},
 		{"a token mode without a flow", func(e *Example) { e.LookingGlass = ExampleFlow{TokenMode: "dpop"} }, "looking_glass token_mode needs a flow"},
@@ -404,6 +407,11 @@ func TestExampleRoute(t *testing.T) {
 		_, body := serve(t, c, "/examples/sample-proof")
 		if body["status"] != string(ArtefactsNotCaptured) || body["value"] != nil || body["indexable"] != false {
 			t.Fatalf("body = %+v", body)
+		}
+		citation := body["citation"].(map[string]any)
+		if citation["reference"] != "Alpha Section 5" || citation["statement"] != "A sample proof is a signed JWT." ||
+			citation["url"] != "https://example.test/alpha#section-5" {
+			t.Fatalf("citation = %+v", citation)
 		}
 		if body["question"] != "What does a sample proof look like?" ||
 			body["run_url"] != "/looking-glass?protocol=oauth2&flow=client_credentials&token_mode=dpop" {

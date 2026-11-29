@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/ParleSec/ProtocolSoup/internal/conformance"
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
@@ -80,6 +81,11 @@ type Plugin struct {
 	// injected after construction because the registry is what owns this
 	// plugin.
 	registry *plugin.Registry
+
+	// catalogue is the source of truth for fetch_artefact: the same catalogue
+	// the /api/conformance routes serve the example pages from. It is nil
+	// when the server has none.
+	catalogue *conformance.Catalogue
 }
 
 // NewPlugin creates the MCP server plugin.
@@ -89,7 +95,7 @@ func NewPlugin() *Plugin {
 			ID:          "mcp",
 			Name:        "Model Context Protocol",
 			Version:     serverVersion,
-			Description: "A remote MCP server over Streamable HTTP. Exposes the protocol catalog, flow definitions, and JWT decoding as tools an autonomous agent can call without a browser.",
+			Description: "A remote MCP server over Streamable HTTP. Exposes the protocol catalog, flow definitions, JWT decoding, the captured example artefacts, and the requirement registry as tools an autonomous agent can call without a browser.",
 			Tags:        []string{"agents", "mcp", "tools", "json-rpc"},
 			RFCs:        []string{"MCP " + protocolVersion, "SEP-2127", "JSON-RPC 2.0"},
 		}),
@@ -99,6 +105,11 @@ func NewPlugin() *Plugin {
 // SetRegistry supplies the plugin registry the catalog tools read from.
 func (p *Plugin) SetRegistry(registry *plugin.Registry) {
 	p.registry = registry
+}
+
+// SetCatalogue supplies the conformance catalogue fetch_artefact reads from.
+func (p *Plugin) SetCatalogue(catalogue *conformance.Catalogue) {
+	p.catalogue = catalogue
 }
 
 // Initialize wires the plugin to shared infrastructure.

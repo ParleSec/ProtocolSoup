@@ -1701,6 +1701,13 @@ examples:
       A DPoP proof is a JWT that a client signs with a private key it chose
       and sends in the DPoP header of an HTTP request. It shows that the
       client holds that key, for that one request (RFC 9449 Section 4).
+    citation:
+      reference: RFC 9449 Section 4.2
+      url: https://www.rfc-editor.org/rfc/rfc9449.html#section-4.2
+      statement: >-
+        A DPoP proof is a JWT [RFC7519] that is signed (using JSON Web
+        Signature (JWS) [RFC7515]) with a private key chosen by the client
+        (see below).
     format: jwt
     looking_glass:
       protocol: oauth2
@@ -1793,6 +1800,13 @@ examples:
       cnf.jkt claim holds the thumbprint of the client's public key. A
       resource server accepts it only together with a DPoP proof signed by
       that key (RFC 9449 Sections 6 and 7).
+    citation:
+      reference: RFC 9449 Section 6.1
+      url: https://www.rfc-editor.org/rfc/rfc9449.html#section-6.1
+      statement: >-
+        When access tokens are represented as JWTs [RFC7519], the public key
+        information is represented using the jkt confirmation method member
+        defined herein.
     format: jwt
     looking_glass:
       protocol: oauth2
@@ -1987,6 +2001,13 @@ examples:
       An ID Token is a JWT signed by an OpenID Provider that carries Claims
       about the authentication of an End-User: who authenticated, for which
       client, and when (OpenID Connect Core 1.0 Section 2).
+    citation:
+      reference: OpenID Connect Core 1.0 Section 2
+      url: https://openid.net/specs/openid-connect-core-1_0.html#IDToken
+      statement: >-
+        The ID Token is a security token that contains Claims about the
+        Authentication of an End-User by an Authorization Server when using a
+        Client, and potentially other requested Claims.
     format: jwt
     looking_glass:
       protocol: oidc
@@ -2173,6 +2194,13 @@ examples:
       endpoints and what it supports, which is the information a Relying
       Party needs to interact with it (OpenID Connect Discovery 1.0 Sections 3
       and 4).
+    citation:
+      reference: OpenID Connect Discovery 1.0 Section 4
+      url: https://openid.net/specs/openid-connect-discovery-1_0.html#ProviderConfig
+      statement: >-
+        OpenID Providers supporting Discovery MUST make a JSON document
+        available at the path formed by concatenating the string
+        /.well-known/openid-configuration to the Issuer.
     format: json
     looking_glass:
       protocol: oidc
@@ -2468,6 +2496,15 @@ examples:
       /.well-known/oauth-authorization-server. It names the server's
       endpoints and capabilities, so a client can learn how to interact with
       it (RFC 8414 Sections 2 and 3).
+    citation:
+      reference: RFC 8414 Section 3
+      url: https://www.rfc-editor.org/rfc/rfc8414.html#section-3
+      statement: >-
+        Authorization servers supporting metadata MUST make a JSON document
+        containing metadata as specified in Section 2 available at a path
+        formed by inserting a well-known URI string into the authorization
+        server's issuer identifier between the host component and the path
+        component, if any.
     format: json
     fields:
       - path: document.agent_auth
@@ -2695,6 +2732,14 @@ examples:
       issuer's endpoints and describes each Credential it can issue, which is
       what a Wallet needs to request one (OpenID for Verifiable Credential
       Issuance 1.0 Section 12.2).
+    citation:
+      reference: OID4VCI 1.0 Section 12.2.2
+      url: https://openid.net/specs/openid-4-verifiable-credential-issuance-1_0-final.html#section-12.2.2
+      statement: >-
+        Credential Issuers publishing metadata MUST make a JSON document
+        available at the path formed by inserting the string
+        /.well-known/openid-credential-issuer into the Credential Issuer
+        Identifier between the host component and the path component, if any.
     format: json
     looking_glass:
       protocol: oid4vci
@@ -2837,6 +2882,12 @@ examples:
       Issuer signs, followed by one Disclosure for each claim the Holder can
       choose to reveal. The signed JWT carries only a digest of each
       Disclosure (RFC 9901 Section 4, SD-JWT VC draft 11 Section 3).
+    citation:
+      reference: SD-JWT VC draft 11 Section 3.2
+      url: https://www.ietf.org/archive/id/draft-ietf-oauth-sd-jwt-vc-11.html#section-3.2
+      statement: >-
+        SD-JWT VCs MUST be encoded using the SD-JWT format defined in Section
+        4 of [I-D.ietf-oauth-selective-disclosure-jwt].
     format: sd-jwt
     looking_glass:
       protocol: oid4vci
@@ -3026,6 +3077,12 @@ examples:
       A Security Event Token (SET) is a JWT that states that a security event
       happened to a subject, such as a session being revoked. Its events claim
       names the event and carries its details (RFC 8417 Section 2).
+    citation:
+      reference: RFC 8417 Section 2
+      url: https://www.rfc-editor.org/rfc/rfc8417.html#section-2
+      statement: >-
+        A SET is a JWT [RFC7519] data structure that represents one or more
+        related aspects of a security event that occurred to a subject.
     format: jwt
     looking_glass:
       protocol: ssf
@@ -3155,6 +3212,12 @@ examples:
       provider to answer an authentication request. It carries a status and
       an Assertion that says who the user is, when they signed in and who the
       statement is for (SAML Core 2.0 Sections 3.3.3 and 2.3.3).
+    citation:
+      reference: SAML Core 2.0 Section 3.3.3
+      url: https://docs.oasis-open.org/security/saml/v2.0/saml-core-2.0-os.pdf
+      statement: >-
+        The <Response> message element is used when a response consists of a
+        list of zero or more assertions that satisfy the request.
     format: saml
     looking_glass:
       protocol: saml
@@ -3364,6 +3427,13 @@ examples:
       attributes common to every SCIM resource, id, externalId and meta, and
       the attributes of the core User schema, such as userName (RFC 7643
       Sections 3.1 and 4.1).
+    citation:
+      reference: RFC 7643 Section 4.1
+      url: https://www.rfc-editor.org/rfc/rfc7643.html#section-4.1
+      statement: >-
+        SCIM provides a resource type for "User" resources. The core schema
+        for "User" is identified using the following schema URI:
+        "urn:ietf:params:scim:schemas:core:2.0:User".
     format: json
     looking_glass:
       protocol: scim

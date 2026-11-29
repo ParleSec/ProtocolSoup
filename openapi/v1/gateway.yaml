@@ -569,7 +569,8 @@ paths:
       summary: Get a real protocol message with every field annotated
       description: >-
         Returns one example. The definition is always present: what the
-        message is, and for each of its members the specification's own text
+        message is, the specification's own sentence for it (`citation`),
+        and for each of its members the specification's own text
         and the registry requirements the member satisfies. When `status` is
         `published` the response also carries the value, a message the
         deployed build really issued or accepted, exactly as the source
@@ -1610,8 +1611,24 @@ components:
       allOf:
         - $ref: "#/components/schemas/ConformanceExampleSummary"
         - type: object
-          required: [fields, status]
+          required: [citation, fields, status]
           properties:
+            citation:
+              type: object
+              description: >-
+                The specification's own sentence for what the message is, and
+                the section it comes from.
+              required: [reference, url, statement]
+              properties:
+                reference:
+                  type: string
+                  example: RFC 9449 Section 4.2
+                url:
+                  type: string
+                  format: uri
+                statement:
+                  type: string
+                  description: The specification's text, verbatim.
             run_url:
               type: string
               description: >-

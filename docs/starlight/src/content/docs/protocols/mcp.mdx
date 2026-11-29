@@ -9,7 +9,9 @@ ProtocolSoup runs a remote MCP server at `/mcp`. It speaks revision
 **2026-07-28** over the Streamable HTTP transport and exposes read-only tools
 over the protocol catalog this sandbox already publishes, so an agent that is
 not running inside a browser tab can reach the same data the
-[WebMCP tools](/deploy/agent-discovery/#webmcp) expose to one that is.
+[WebMCP tools](/deploy/agent-discovery/#webmcp) expose to one that is. One
+tool, `fetch_artefact`, returns the real protocol messages shown on the
+[example pages](/deploy/agent-discovery/#example-pages).
 
 ## Standards
 
@@ -127,7 +129,11 @@ curl -sX POST https://protocolsoup.com/mcp \
 ## Tools
 
 Every tool is read-only and reads live state: the plugin registry that serves
-the site's own catalog, or the key set that signs the sandbox's tokens.
+the site's own catalog, the key set that signs the sandbox's tokens, the
+messages captured from the running build, or the requirement registry behind
+the [requirement pages](/deploy/agent-discovery/#normative-requirement-pages).
+Each one declares
+`annotations.readOnlyHint: true` in `tools/list`.
 
 | Tool | Returns |
 |------|---------|
@@ -135,6 +141,9 @@ the site's own catalog, or the key set that signs the sandbox's tokens.
 | `list_protocol_flows` | The flows a protocol defines, and whether each can be executed interactively |
 | `describe_protocol_flow` | One flow in full: ordered steps, actors, parameters, security considerations |
 | `decode_jwt` | A token's header and payload, plus whether its signature verifies against this sandbox's key set |
+| `list_artefacts` | The message types that have an example, and whether a captured message is published for each |
+| `fetch_artefact` | One real protocol message as the wire carried it, with its field annotations, the key material that verified it, a permalink, and a one-line citation; the definition alone when no capture is available |
+| `list_requirements` | The requirements the registry holds for a specification, or for one role of it, each with the specification's statement and this build's verdict |
 
 `decode_jwt` never requires a valid signature to decode, because an
 unverifiable token is exactly the one worth reading. It reports the
@@ -161,6 +170,128 @@ one page, so no `nextCursor` is issued. A `cursor` presented to this server is
 therefore one it cannot have minted, and it answers `-32602` rather than
 silently returning the first page again. An empty string is a valid cursor, so
 presence rather than emptiness is what decides.
+
+### Listing example artefacts
+
+`list_artefacts` takes no arguments. It returns `count` and `artefacts`, one
+entry for each message type in the registry's `examples` list:
+
+| Member | Holds |
+|--------|-------|
+| `id` | The value `fetch_artefact` takes as `messageType` |
+| `title`, `question`, `summary` | What the message is, as its example page says it |
+| `format` | `jwt`, `json`, `sd-jwt`, or `saml` |
+| `status` | `published` when a captured message is available for the running build, `pending` while one is withheld, `not_captured` when there is none |
+| `permalink` | The URL of the example's page on this deployment |
+| `citation` | One line: the specification section that defines the message, then that section's own sentence for it |
+
+It reads the same catalogue as `fetch_artefact`, so it never lists an id the
+fetch cannot answer.
+
+### Fetching an example artefact
+
+`fetch_artefact` takes `messageType`, the id of an example page, which is the
+last segment of its URL, and an optional `includeExchanges`. `dpop-proof` names the message at
+[`/example/dpop-proof`](https://protocolsoup.com/example/dpop-proof). The tool
+reads the conformance catalogue that serves
+`GET /api/conformance/examples/{id}`, so the tool, the API, and the page
+return the same message.
+
+The result's text content is one JSON object:
+
+| Member | Holds |
+|--------|-------|
+| `notice` | Present only when no captured message is available, and says why |
+| `permalink` | The URL of the example's page on this deployment |
+| `citation` | One line: the specification section that defines the message, then that section's own sentence for it |
+| `key_material` | The key that verified the message when it was captured, when there is one |
+| `exchanges_omitted` | Present when `example.exchanges` was left out; says how many there are and how to get them |
+| `example` | The body of `GET /api/conformance/examples/{id}`, unchanged |
+
+Inside `example`, `value` is the message exactly as the source exchange
+carried it and `issued_at` is when that exchange began. `parts` holds the
+decoded parts in the sender's bytes and member order. `fields` gives each
+member's specification section, a link to it, and that section's own text.
+`verification` says how the capture run checked the message. Nothing is
+truncated, redacted, or re-ordered, and the characters `<`, `>` and `&` are written as
+themselves, not as JSON Unicode escapes.
+
+The HTTP exchanges that carried and verified the message are together several
+times its size, so they are left out unless the call sets `includeExchanges`
+to `true`. Left out, the result says so in `exchanges_omitted`. Asked for,
+`example.exchanges` holds each one in full. They are returned whole or not at
+all, never shortened.
+
+`key_material` depends on how the message was verified:
+
+- A message verified with fetched keys, such as an access token checked
+  against a JWK Set, gets `exchange`, the zero-based index of the exchange in
+  `example.exchanges` that fetched the keys; `request`, that exchange's method
+  and URL; and `body`, its response body as recorded. `body` is there whether
+  or not the exchanges are.
+- A message that carries its own key, such as a DPoP proof, gets `member`
+  (`header.jwk`) and `value`, the key as the sender wrote it.
+- A message with no signature, such as a metadata document, has no
+  `key_material`. `example.verification` says what was checked instead.
+
+Keys rotate, so check a message against `key_material`, not against the key
+set the deployment serves today.
+
+The tool never fills a gap with a value from anywhere else. The registry holds
+what a message is and what each member means whether or not a capture exists,
+so when it defines the example but no captured message is available, the
+result is not an error. It carries a `notice`, the `permalink`, the
+`citation`, and `example` with the message's definition and each member's
+specification text. It carries no `value`, `issued_at`, `parts`, `source`,
+`verification`, `exchanges`, or `key_material`. That happens in two cases:
+
+- No artefact set captured from the running build holds the message.
+  `example.status` is `not_captured`, and the notice reads:
+
+  ```txt
+  No captured dpop-proof is available: none has been captured from the build this server is running. This result carries the message's definition and the specification text for each of its members. It carries no value, and none is substituted.
+  ```
+
+- The message was captured but is withheld, because a token, code, or nonce in
+  its exchanges could still be used. `example.status` is `pending`, and the
+  notice names the time the message is published.
+
+A request the tool cannot answer is a tool error, with `isError: true`. An id
+the registry does not define is answered with the ids it does define:
+
+```txt
+no example is defined for message type "mdoc-device-response"; the registry defines dpop-proof, dpop-bound-access-token, oidc-id-token, openid-configuration, oauth-authorization-server, openid-credential-issuer, sd-jwt-vc, security-event-token, saml-response, scim-user
+```
+
+### Listing requirements
+
+`list_requirements` reads the registry behind the
+[requirement pages](/deploy/agent-discovery/#normative-requirement-pages) as a
+checklist. It is the tool to call before building or reviewing an
+implementation of one role.
+
+| Arguments | Returns |
+|-----------|---------|
+| none | The specifications the registry holds requirements for, each with its requirement count and the number of requirements on each role |
+| `specification` | Every requirement of that specification, in section order |
+| `specification` and `role` | Only the requirements on that role, for example `rfc9449` and `resource_server` |
+
+Each requirement carries its `id`, its `level` (the BCP 14 keyword), its
+`section` and `section_url`, the `statement` in the specification's own words,
+the `roles` it applies to, its `applicability`, and a `permalink` to its page.
+`verdict` is this build's self-test verdict. It is present only when the
+conformance report describes the running build. `report` names the commit the
+verdicts describe, and when no report describes the build a `notice` says that
+no verdict is shown.
+
+The registry does not cover every protocol this sandbox runs. A specification
+or role it holds nothing for is a tool error that says so and names what is
+covered. It is never an empty checklist, which would read as "nothing is
+required":
+
+```txt
+the registry holds no requirements for specification "rfc6749". It is not covered here, which is not a statement that it requires nothing. The registry covers oid4vp, oid4vci, haip, rfc9449, rfc9901, iso18013-5
+```
 
 ## Discovery
 

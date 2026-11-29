@@ -100,12 +100,16 @@ func main() {
 	}
 
 	// Register the remote MCP server. Its tools read the registry, so it is
-	// registered last and handed the registry it will read from.
+	// registered last and handed the registry it will read from. Its
+	// fetch_artefact tool reads the conformance catalogue, the same one the
+	// /api/conformance routes serve the example pages from.
+	catalogue := loadConformanceCatalogue(bootstrap.Config, bootstrap.Palette)
 	mcpPlugin := mcp.NewPlugin()
 	if err := registry.Register(mcpPlugin); err != nil {
 		log.Fatalf("Failed to register MCP plugin: %v", err)
 	}
 	mcpPlugin.SetRegistry(registry)
+	mcpPlugin.SetCatalogue(catalogue)
 
 	// Initialize all plugins
 	ctx := context.Background()
@@ -117,7 +121,7 @@ func main() {
 	// Create and configure server
 	server := core.NewServer(bootstrap.Config, registry, bootstrap.LookingGlass, bootstrap.KeySet).
 		WithPalette(bootstrap.Palette).
-		WithConformance(loadConformanceCatalogue(bootstrap.Config, bootstrap.Palette))
+		WithConformance(catalogue)
 	httpServer := &http.Server{
 		Addr:         bootstrap.Config.ListenAddr,
 		Handler:      server.Router(),

@@ -167,11 +167,20 @@ export interface ConformanceExampleVerification {
   created_exchange?: number
 }
 
+/** The specification's own sentence for what a message is. */
+export interface ConformanceExampleCitation {
+  reference: string
+  url: string
+  /** The specification's text, verbatim. */
+  statement: string
+}
+
 /**
  * GET /api/conformance/examples/{id}. The definition is always present; the
  * value and everything derived from it only when status is published.
  */
 export interface ConformanceExampleResponse extends ConformanceExampleSummary {
+  citation: ConformanceExampleCitation
   /** Absent for a message no Looking Glass flow produces. */
   run_url?: string
   fields: ConformanceExampleField[]

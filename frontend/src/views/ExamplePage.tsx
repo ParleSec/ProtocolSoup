@@ -61,6 +61,28 @@ function memberName(path: string): string {
   return path.slice(path.indexOf('.') + 1)
 }
 
+/** A specification's own text, with a link to the section it comes from. */
+function SpecificationText({ statement, reference, url }: { statement: string; reference: string; url: string }) {
+  return (
+    <>
+      <blockquote className="border-l-2 border-white/15 pl-3 text-sm leading-relaxed text-surface-200">
+        {statement}
+      </blockquote>
+      <p className="text-xs">
+        <a
+          href={url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 text-amber-300 underline-offset-2 hover:underline"
+        >
+          {reference}
+          <ExternalLink className="w-3 h-3" aria-hidden="true" />
+        </a>
+      </p>
+    </>
+  )
+}
+
 /** One member: its value as sent, then the specification text that defines it. */
 function MemberRow({ path, value, field }: { path: string; value?: string; field?: ConformanceExampleField }) {
   const nested = memberName(path).includes('.')
@@ -74,20 +96,7 @@ function MemberRow({ path, value, field }: { path: string; value?: string; field
       </p>
       {field ? (
         <>
-          <blockquote className="border-l-2 border-white/15 pl-3 text-sm leading-relaxed text-surface-200">
-            {field.statement}
-          </blockquote>
-          <p className="text-xs">
-            <a
-              href={field.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-amber-300 underline-offset-2 hover:underline"
-            >
-              {field.reference}
-              <ExternalLink className="w-3 h-3" aria-hidden="true" />
-            </a>
-          </p>
+          <SpecificationText statement={field.statement} reference={field.reference} url={field.url} />
           {field.note && <p className="text-sm leading-relaxed text-surface-300">{field.note}</p>}
           {field.requirements.length > 0 && (
             <ul className="space-y-1">
@@ -252,6 +261,12 @@ export function ExamplePage({ example }: { example: ConformanceExampleResponse }
       <header className="space-y-3">
         <h1 className="text-2xl sm:text-3xl font-bold text-white">{example.question}</h1>
         <p className="text-base leading-relaxed text-surface-100">{example.summary}</p>
+        {/* The specification's own sentence for the message, after ours. */}
+        <SpecificationText
+          statement={example.citation.statement}
+          reference={example.citation.reference}
+          url={example.citation.url}
+        />
         {/* Visible separators keep the markdown rendering readable: turndown
             collapses adjacent inline spans without whitespace. */}
         <p className="text-sm text-surface-400 flex flex-wrap items-center gap-x-2 gap-y-1">
