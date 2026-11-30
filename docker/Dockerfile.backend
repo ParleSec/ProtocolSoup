@@ -3,7 +3,7 @@
 # platform, so a multi-platform build never runs the Go compiler under
 # emulation. The indexer is built for and run on the build platform:
 # palette.db is the same file on every architecture.
-FROM --platform=$BUILDPLATFORM golang:1.27.0-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS builder
 
 ARG SERVICE_CMD=./cmd/server
 ARG TARGETARCH
