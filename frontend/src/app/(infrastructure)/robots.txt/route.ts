@@ -9,19 +9,17 @@ import { SITE_ORIGIN, WALLET_ORIGIN } from '@/lib/seo'
 
 interface RobotsGroup {
   userAgents: string[]
-  /** Omitted for groups that are fully disallowed, where it would say nothing. */
-  contentSignal?: string
-  allow?: string[]
+  contentSignal: string
+  allow: string[]
   disallow?: string[]
 }
 
 /**
- * Crawling is welcome and the content may ground answers, but the site owner
- * does not grant permission to train or fine-tune models on it. A signal only
- * applies to the group it appears in, so every group that is allowed to crawl
- * repeats it.
+ * Every use is granted: search indexing, grounding an answer at inference
+ * time, and training or fine-tuning a model. A signal only applies to the
+ * group it appears in, so every group repeats it.
  */
-const CONTENT_SIGNAL = 'search=yes, ai-input=yes, ai-train=no'
+const CONTENT_SIGNAL = 'search=yes, ai-input=yes, ai-train=yes'
 
 /** Protocol runtimes and per-session Looking Glass state are not crawlable. */
 const DISALLOWED_PATHS = [
@@ -46,24 +44,23 @@ const GROUPS: RobotsGroup[] = [
     allow: ['/'],
     disallow: DISALLOWED_PATHS,
   },
-  {
-    userAgents: ['GPTBot', 'ChatGPT-User', 'ClaudeBot', 'anthropic-ai', 'Google-Extended'],
-    contentSignal: CONTENT_SIGNAL,
-    allow: ['/'],
-  },
+  // The crawlers and fetchers of the assistants llms.txt addresses. No crawler
+  // is refused: one that is not named here falls under the group above.
   {
     userAgents: [
-      'CCBot',
-      'meta-externalagent',
-      'Amazonbot',
-      'Applebot-Extended',
-      'Bytespider',
-      'cohere-ai',
+      'GPTBot',
+      'OAI-SearchBot',
+      'ChatGPT-User',
+      'ClaudeBot',
+      'Claude-SearchBot',
+      'Claude-User',
+      'anthropic-ai',
+      'Google-Extended',
       'PerplexityBot',
-      'YouBot',
-      'Diffbot',
+      'Perplexity-User',
     ],
-    disallow: ['/'],
+    contentSignal: CONTENT_SIGNAL,
+    allow: ['/'],
   },
 ]
 
@@ -87,10 +84,8 @@ const PREAMBLE = [
 function renderGroup(group: RobotsGroup): string[] {
   const lines = group.userAgents.map((userAgent) => `User-agent: ${userAgent}`)
 
-  if (group.contentSignal) {
-    lines.push(`Content-Signal: ${group.contentSignal}`)
-  }
-  for (const path of group.allow ?? []) {
+  lines.push(`Content-Signal: ${group.contentSignal}`)
+  for (const path of group.allow) {
     lines.push(`Allow: ${path}`)
   }
   for (const path of group.disallow ?? []) {

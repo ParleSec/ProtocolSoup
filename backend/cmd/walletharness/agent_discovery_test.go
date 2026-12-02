@@ -37,7 +37,7 @@ func TestWalletAgentDiscoverySurfaces(t *testing.T) {
 
 	t.Run("robots.txt", func(t *testing.T) {
 		_, body := getDiscovery(t, ts, "/robots.txt")
-		if !strings.Contains(body, "Content-Signal: search=yes, ai-input=yes, ai-train=no") {
+		if !strings.Contains(body, "Content-Signal: search=yes, ai-input=yes, ai-train=yes") {
 			t.Fatalf("robots.txt missing content signal\n%s", body)
 		}
 		if !strings.Contains(body, "Disallow: /api/") {

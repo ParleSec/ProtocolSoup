@@ -323,16 +323,25 @@ curl -H 'Accept: text/markdown' https://protocolsoup.com/example/dpop-proof
 
 ### Content signals
 
-`robots.txt` declares, for every user-agent group that is allowed to crawl:
+`robots.txt` declares, for every user-agent group:
 
 ```
-Content-Signal: search=yes, ai-input=yes, ai-train=no
+Content-Signal: search=yes, ai-input=yes, ai-train=yes
 ```
 
-Search indexing and inference-time grounding are permitted; training and
-fine-tuning are not. Change the value in
-`frontend/src/app/(infrastructure)/robots.txt/route.ts` to alter the
-declaration.
+Search indexing, inference-time grounding, and training and fine-tuning are
+all permitted, and no crawler is refused. The file has two groups. Every
+crawler may read the pages, with the protocol runtimes, `/api/`, `/ws/`,
+`/callback` and Looking Glass sessions excluded. The crawlers and fetchers of
+the assistants that `llms.txt` addresses are named in a second group with no
+exclusions, because `llms.txt` points them at `/api/`: `GPTBot`,
+`OAI-SearchBot`, `ChatGPT-User`, `ClaudeBot`, `Claude-SearchBot`,
+`Claude-User`, `anthropic-ai`, `Google-Extended`, `PerplexityBot` and
+`Perplexity-User`. The docs and wallet origins serve the same signal in their
+own `robots.txt`. Change the value in
+`frontend/src/app/(infrastructure)/robots.txt/route.ts`,
+`docs/starlight/public/robots.txt` and
+`backend/cmd/walletharness/agent_discovery.go` to alter the declaration.
 
 ### Agent skills
 

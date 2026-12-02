@@ -19,7 +19,7 @@ const (
 	walletOID4VPDocsURL     = "https://docs.protocolsoup.com/protocols/oid4vp/"
 	walletAgentSkillName    = "use-wallet-harness"
 	walletAgentSkillsSchema = "https://schemas.agentskills.io/discovery/0.2.0/schema.json"
-	walletContentSignal     = "search=yes, ai-input=yes, ai-train=no"
+	walletContentSignal     = "search=yes, ai-input=yes, ai-train=yes"
 )
 
 type walletAgentSkill struct {
@@ -75,8 +75,8 @@ func (s *walletHarnessServer) handleRobotsTxt(w http.ResponseWriter, r *http.Req
 	body := strings.Join([]string{
 		"# Content Signals — https://contentsignals.org/",
 		"#",
-		"# search=yes, ai-input=yes, ai-train=no",
-		"# Indexing and inference-time grounding are permitted; training is not.",
+		"# search=yes, ai-input=yes, ai-train=yes",
+		"# Indexing, inference-time grounding and training are all permitted.",
 		"",
 		"User-agent: *",
 		"Content-Signal: " + walletContentSignal,
