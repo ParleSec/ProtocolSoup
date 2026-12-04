@@ -4,7 +4,7 @@
  * Visualizes SCIM resources, schemas, and operations for educational purposes.
  */
 
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 
 // ============================================================================
@@ -450,13 +450,34 @@ interface FilterViewProps {
   filter: string
 }
 
+// A quoted string first, so an operator word inside a value is not picked out.
+const FILTER_TOKEN =
+  /"(?:[^"\\]|\\.)*"|\b(?:eq|ne|co|sw|ew|gt|lt|ge|le|pr)\b|\b(?:and|or|not)\b|\b(?:true|false)\b/gi
+const FILTER_COMPARISON = /^(?:eq|ne|co|sw|ew|gt|lt|ge|le|pr)$/i
+const FILTER_LOGICAL = /^(?:and|or|not)$/i
+
+function filterTokenClass(token: string): string {
+  if (token.startsWith('"')) return 'text-green-400'
+  if (FILTER_COMPARISON.test(token)) return 'text-amber-400 font-bold'
+  if (FILTER_LOGICAL.test(token)) return 'text-purple-400 font-bold'
+  return 'text-blue-400'
+}
+
 function FilterView({ filter }: FilterViewProps) {
-  // Simple filter highlighting
-  const highlighted = filter
-    .replace(/\b(eq|ne|co|sw|ew|gt|lt|ge|le|pr)\b/gi, '<span class="text-amber-400 font-bold">$1</span>')
-    .replace(/\b(and|or|not)\b/gi, '<span class="text-purple-400 font-bold">$1</span>')
-    .replace(/"([^"]+)"/g, '<span class="text-green-400">"$1"</span>')
-    .replace(/\b(true|false)\b/gi, '<span class="text-blue-400">$1</span>')
+  // The filter is wire data. Every piece of it is rendered as text, never
+  // parsed as markup.
+  const parts: ReactNode[] = []
+  let cursor = 0
+  for (const match of filter.matchAll(FILTER_TOKEN)) {
+    if (match.index > cursor) parts.push(filter.slice(cursor, match.index))
+    parts.push(
+      <span key={match.index} className={filterTokenClass(match[0])}>
+        {match[0]}
+      </span>,
+    )
+    cursor = match.index + match[0].length
+  }
+  if (cursor < filter.length) parts.push(filter.slice(cursor))
 
   return (
     <div className="space-y-4">
@@ -465,10 +486,7 @@ function FilterView({ filter }: FilterViewProps) {
       </div>
 
       <div className="bg-slate-800 rounded p-4 font-mono">
-        <div
-          className="text-slate-200"
-          dangerouslySetInnerHTML={{ __html: highlighted }}
-        />
+        <div className="text-slate-200">{parts}</div>
       </div>
 
       <div className="text-xs text-slate-500 space-y-1">

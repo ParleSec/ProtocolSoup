@@ -50,14 +50,21 @@ window.location.href = IDP_SSO_URL + '?' + signedQuery
 // Step 2b: HTTP-POST binding (saml-bindings §3.5)
 // Sign the XML with an enveloped <ds:Signature> placed after <saml:Issuer>
 // (exclusive C14N, saml-core §5.4), Base64-encode it (no DEFLATE), and submit
-// via an auto-posting form. Escape the values for HTML.
+// via an auto-posting form. Build the form through DOM properties, so no value
+// is ever parsed as HTML.
 const postEncoded = btoa(signEnveloped(authnRequest, SP_SIGNING_KEY));
-document.body.innerHTML = \`
-<form method="POST" action="\${IDP_SSO_URL}">
-  <input type="hidden" name="SAMLRequest" value="\${postEncoded}"/>
-  <input type="hidden" name="RelayState" value="\${relayState}"/>
-</form>\`;
-document.forms[0].submit();`,
+const form = document.createElement('form');
+form.method = 'POST';
+form.action = IDP_SSO_URL;
+for (const [name, value] of [['SAMLRequest', postEncoded], ['RelayState', relayState]]) {
+  const input = document.createElement('input');
+  input.type = 'hidden';
+  input.name = name;
+  input.value = value;
+  form.append(input);
+}
+document.body.append(form);
+form.submit();`,
   },
 
   /* ------------------------------------------------------------------ */
