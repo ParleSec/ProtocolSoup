@@ -2,29 +2,33 @@ import { sortedProtocolCatalogData } from '@/protocols/presentation/protocol-cat
 import { DOCS_ORIGIN, SITE_ORIGIN, WALLET_ORIGIN } from '@/lib/seo'
 import { examplePath, getConformanceExamples, getConformanceSpecs, specPath } from '@/lib/conformance.server'
 
-export const revalidate = 300
+// Rendered on request. The image is built with no backend to ask, so a copy
+// prerendered there has no example or requirement links, and would be served
+// after every deploy until its first regeneration. The backend reads
+// themselves are cached for five minutes.
+export const dynamic = 'force-dynamic'
 
-/** Indexable specification index pages, or nothing when none qualify or the backend is unavailable. */
-async function requirementLines(): Promise<string[]> {
+/** Indexable specification index pages, or null when the backend is unavailable. */
+async function requirementLines(): Promise<string[] | null> {
   try {
     const response = await getConformanceSpecs()
     return response.specs
       .filter((spec) => spec.indexable)
       .map((spec) => `- [${spec.short_title} normative requirements](${SITE_ORIGIN}${specPath(spec.id)})`)
   } catch {
-    return []
+    return null
   }
 }
 
-/** Indexable example pages, or nothing when none qualify or the backend is unavailable. */
-async function exampleLines(): Promise<string[]> {
+/** Indexable example pages, or null when the backend is unavailable. */
+async function exampleLines(): Promise<string[] | null> {
   try {
     const response = await getConformanceExamples()
     return response.examples
       .filter((example) => example.indexable)
       .map((example) => `- [${example.question}](${SITE_ORIGIN}${examplePath(example.id)})`)
   } catch {
-    return []
+    return null
   }
 }
 
@@ -32,7 +36,9 @@ export async function GET() {
   const protocolLines = sortedProtocolCatalogData().map(
     (protocol) => `- [${protocol.name}](${SITE_ORIGIN}/protocol/${protocol.id})`,
   )
-  const [specLines, realExampleLines] = await Promise.all([requirementLines(), exampleLines()])
+  const [readSpecLines, readExampleLines] = await Promise.all([requirementLines(), exampleLines()])
+  const specLines = readSpecLines ?? []
+  const realExampleLines = readExampleLines ?? []
 
   // Every task names an endpoint that is mounted on its origin and answers
   // without authentication. Keep each line in step with the backend router.
@@ -136,7 +142,8 @@ export async function GET() {
   return new Response(body, {
     headers: {
       'Content-Type': 'text/plain; charset=utf-8',
-      'Cache-Control': 'public, max-age=3600, s-maxage=3600',
+      // A copy written without the backend's pages is not one to keep.
+      'Cache-Control': readSpecLines && readExampleLines ? 'public, max-age=3600, s-maxage=3600' : 'no-store',
     },
   })
 }

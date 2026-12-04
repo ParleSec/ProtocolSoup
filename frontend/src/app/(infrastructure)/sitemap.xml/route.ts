@@ -3,20 +3,23 @@ import { PAGE_SEO } from '@/config/seo'
 import { SITE_ORIGIN, SITEMAP_LASTMOD, absoluteUrl } from '@/lib/seo'
 import { getConformanceSitemap, type ConformanceSitemapEntry } from '@/lib/conformance.server'
 
-// Requirement pages become indexable as explainers land and reports change,
-// so the sitemap is regenerated rather than frozen at build time.
-export const revalidate = 300
+// Rendered on request. The image is built with no backend to ask, so a copy
+// prerendered there lists no /spec or /example page, and would be served
+// after every deploy until its first regeneration. The backend read itself is
+// cached for five minutes.
+export const dynamic = 'force-dynamic'
 
 /**
- * Indexable /spec pages come from the backend, which derives indexability
- * from the conformance report and explainer corpus. A backend failure must
- * not take the static sitemap down with it.
+ * Indexable /spec and /example pages come from the backend, which derives
+ * indexability from the conformance report, explainer corpus and captures. A
+ * backend failure must not take the static sitemap down with it: null means
+ * the backend could not be read.
  */
-async function conformanceEntries(): Promise<ConformanceSitemapEntry[]> {
+async function conformanceEntries(): Promise<ConformanceSitemapEntry[] | null> {
   try {
     return await getConformanceSitemap()
   } catch {
-    return []
+    return null
   }
 }
 
@@ -115,7 +118,8 @@ export async function GET() {
     }
   }
 
-  for (const entry of await conformanceEntries()) {
+  const conformance = await conformanceEntries()
+  for (const entry of conformance ?? []) {
     entries.push(
       [
         '<url>',
@@ -166,7 +170,10 @@ export async function GET() {
   return new Response(xml, {
     headers: {
       'Content-Type': 'application/xml; charset=utf-8',
-      'Cache-Control': 'public, max-age=86400, s-maxage=86400, stale-while-revalidate=86400',
+      // A sitemap written without the backend's pages is not one to keep.
+      'Cache-Control': conformance
+        ? 'public, max-age=86400, s-maxage=86400, stale-while-revalidate=86400'
+        : 'no-store',
     },
   })
 }
