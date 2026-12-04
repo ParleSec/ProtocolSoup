@@ -6,7 +6,13 @@ import type {
   ConformanceRequirementResponse,
   ConformanceVerdict,
 } from '@/lib/conformance.server'
-import { examplePath, requirementPath, specPath } from '@/lib/conformance.server'
+import {
+  SPEC_DIRECTORY_PATH,
+  SPEC_DIRECTORY_TITLE,
+  examplePath,
+  requirementPath,
+  specPath,
+} from '@/lib/conformance.server'
 import type { ProtocolCatalogDataItem } from '@/protocols/presentation/protocol-catalog-data'
 import { RequirementArtefacts } from '@/views/RequirementArtefacts'
 
@@ -30,7 +36,16 @@ const VERDICT_STYLES: Record<ConformanceVerdict, { label: string; className: str
   DEVIATION: { label: 'Deviation', className: 'bg-purple-500/15 text-purple-300 border-purple-500/30' },
 }
 
-export function VerdictBadge({ verdict, size = 'md' }: { verdict?: ConformanceVerdict; size?: 'sm' | 'md' }) {
+/** With count, the badge reads as a tally: "31 Pass". */
+export function VerdictBadge({
+  verdict,
+  size = 'md',
+  count,
+}: {
+  verdict?: ConformanceVerdict
+  size?: 'sm' | 'md'
+  count?: number
+}) {
   const sizeClass = size === 'sm' ? 'px-2 py-0.5 text-[11px]' : 'px-3 py-1 text-sm'
   if (!verdict) {
     return (
@@ -42,7 +57,7 @@ export function VerdictBadge({ verdict, size = 'md' }: { verdict?: ConformanceVe
   const style = VERDICT_STYLES[verdict]
   return (
     <span className={`inline-flex items-center rounded-md border font-medium ${style.className} ${sizeClass}`}>
-      {style.label}
+      {count === undefined ? style.label : `${count} ${style.label}`}
     </span>
   )
 }
@@ -101,10 +116,12 @@ export function RequirementPage({ requirement, artefacts, relatedProtocol }: Req
 
   return (
     <article className="space-y-6 sm:space-y-8 px-1 sm:px-0">
-      <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs sm:text-sm text-surface-400">
-        <Link href="/protocols" className="hover:text-white transition-colors">Protocols</Link>
+      <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-x-2 text-xs sm:text-sm text-surface-400">
+        <Link href="/protocols" className="inline-flex items-center hover:text-white transition-colors">Protocols</Link>
         <span aria-hidden="true">/</span>
-        <Link href={specPath(spec.id)} className="hover:text-white transition-colors">{spec.short_title}</Link>
+        <Link href={SPEC_DIRECTORY_PATH} className="inline-flex items-center hover:text-white transition-colors">{SPEC_DIRECTORY_TITLE}</Link>
+        <span aria-hidden="true">/</span>
+        <Link href={specPath(spec.id)} className="inline-flex items-center hover:text-white transition-colors">{spec.short_title}</Link>
         <span aria-hidden="true">/</span>
         <span className="font-mono text-surface-300">{requirement.id}</span>
       </nav>
@@ -230,7 +247,7 @@ export function RequirementPage({ requirement, artefacts, relatedProtocol }: Req
       )}
 
       {requirement.examples.length > 0 && (
-        <Section title="Real messages that carry it">
+        <Section title="Messages that carry it">
           <ul className="space-y-1">
             {requirement.examples.map((example) => (
               <li key={example.id}>

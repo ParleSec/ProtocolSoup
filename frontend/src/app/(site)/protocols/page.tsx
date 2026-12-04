@@ -2,6 +2,7 @@ import { Protocols } from '@/views/Protocols'
 import { PAGE_SEO, SITE_CONFIG } from '@/config/seo'
 import { createPageMetadata } from '@/lib/seo'
 import { generateBreadcrumbSchema, generateFAQSchema } from '@/utils/schema'
+import { JsonLd } from '@/components/common/JsonLd'
 
 const seo = PAGE_SEO['/protocols']
 
@@ -52,13 +53,7 @@ export default function ProtocolsPage() {
 
   return (
     <>
-      {schemas.map((schema, index) => (
-        <script
-          key={`protocols-schema-${index}`}
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(schema) }}
-        />
-      ))}
+      <JsonLd schemas={schemas} />
       <Protocols />
     </>
   )

@@ -29,8 +29,8 @@ by the application and needs no operator action.
 | Content signals | `/robots.txt` | Frontend | [Content Signals](https://contentsignals.org/) |
 | Link headers | every page response | Frontend + backend edge | [RFC 8288](https://www.rfc-editor.org/rfc/rfc8288) |
 | Markdown representation | every page, via `Accept` | Frontend | Markdown for Agents |
-| Normative requirement pages | `/spec/{spec}`, `/spec/{spec}/{requirement}` | Frontend, from backend `/api/conformance/*` | [Normative requirements](#normative-requirement-pages) |
-| Example pages | `/example/{example}` | Frontend, from backend `/api/conformance/examples` | [Example pages](#example-pages) |
+| Normative requirement pages | `/spec`, `/spec/{spec}`, `/spec/{spec}/{requirement}` | Frontend, from backend `/api/conformance/*` | [Normative requirements](#normative-requirement-pages) |
+| Example pages | `/example`, `/example/{example}` | Frontend, from backend `/api/conformance/examples` | [Example pages](#example-pages) |
 | `llms.txt` | `/llms.txt` | Frontend | [llms.txt](https://llmstxt.org/), see [below](#llmstxt) |
 | `llms-full.txt` | `/llms-full.txt` | Frontend | [llms.txt](https://llmstxt.org/) |
 | Wallet `llms.txt` | `https://wallet.protocolsoup.com/llms.txt` | Wallet harness | [llms.txt](https://llmstxt.org/) |
@@ -62,7 +62,7 @@ for example:
 
 The tasks cover the protocol catalog (`/api/protocols`), token decoding, the
 MCP server and its tools, the OpenID Connect, OAuth 2.0, and OID4VCI metadata
-and key sets, the conformance registry and its real example messages
+and key sets, the conformance registry and its example messages
 (`/api/conformance/*`), markdown negotiation, and the wallet's `/api/*`
 endpoints on its own origin. Every path listed is mounted and answers without
 authentication. The apex file is generated in
@@ -144,8 +144,12 @@ worth the dependency weight.
 
 Each requirement in the conformance registry
 (`backend/internal/conformance/vc-requirements.yaml`) has a server-rendered
-page at `/spec/{spec}/{requirement}` (for example `/spec/oid4vp/vp-001`), and
-each specification has an index at `/spec/{spec}`. A page is titled with the
+page at `/spec/{spec}/{requirement}` (for example `/spec/oid4vp/vp-001`),
+each specification has an index at `/spec/{spec}`, and `/spec` lists every
+specification with its requirement count and verdict tally. These pages
+extend the Protocol Reference: `/protocols` links to `/spec`, and the
+breadcrumb on every page runs from the reference through `/spec` to the
+specification and the requirement. A requirement page is titled with the
 question the requirement answers (the registry's `question` field, for
 example "What must a DPoP proof's htu claim match?"), and carries the
 requirement statement, the specification section it comes from with a link to
@@ -164,7 +168,7 @@ they are indexable, which requires a valid report, no MUST-family requirement
 anywhere in the registry with a `FAIL`, `MISSING_TEST` or `CHECK` verdict, a
 `PASS`, `DEVIATION` or `N/A` verdict for the requirement itself, and a written
 explainer for it in `content/assertions/`. A spec index is indexable once one
-of its requirements is.
+of its requirements is, and `/spec` once one spec index is.
 Until then they are served with `noindex` so a crawler is never sent to a page
 that only restates its registry row. The same pages answer
 `Accept: text/markdown` like every other page. The JSON behind them is
@@ -212,9 +216,12 @@ curl -H 'Accept: text/markdown' https://protocolsoup.com/spec/oid4vp/vp-001
 
 Each protocol message type in the registry's `examples` list has a
 server-rendered page at `/example/{example}` (for example
-`/example/dpop-proof`). A page is titled with the question it answers ("What
+`/example/dpop-proof`), and `/example` lists every message type. Like the
+requirement pages, these extend the Protocol Reference: `/protocols` links to
+`/example`, and each page's breadcrumb runs from the reference through
+`/example`. An example page is titled with the question it answers ("What
 does a valid DPoP proof look like?") and opens by saying what the message is.
-It then shows a real one: a message the deployed server issued or accepted in
+It then shows one: a message the deployed server issued or accepted in
 an exchange CI captured after a deploy, exactly as it was sent.
 
 A page shows one of four formats. A SAML message, at `/example/saml-response`,
@@ -314,7 +321,8 @@ build.
 
 A page is indexable, and listed in `/sitemap.xml` and `/llms.txt`, once the
 launch gate is open and the server holds a capture of its value: the build's
-own, or the earlier one it carries.
+own, or the earlier one it carries. `/example` is indexable once one example
+page is.
 
 ```bash
 curl -s https://protocolsoup.com/api/conformance/examples | jq '.examples[] | {id, question, indexable}'

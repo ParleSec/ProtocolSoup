@@ -7,6 +7,7 @@ import { SITE_CONFIG } from '@/config/seo'
 import { SITE_ORIGIN, WALLET_ORIGIN, absoluteUrl } from '@/lib/seo'
 import { generateOrganizationSchema, generateWebsiteSchema } from '@/utils/schema'
 import '../index.css'
+import { JsonLd } from '@/components/common/JsonLd'
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_ORIGIN),
@@ -92,13 +93,7 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body>
-        {baseSchemas.map((schema, index) => (
-          <script
-            key={`base-schema-${index}`}
-            type="application/ld+json"
-            dangerouslySetInnerHTML={{ __html: JSON.stringify(schema) }}
-          />
-        ))}
+        <JsonLd schemas={baseSchemas} />
         <Layout>{children}</Layout>
         <CmdKPalette />
         <WebMcpTools />

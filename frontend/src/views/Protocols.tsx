@@ -5,7 +5,7 @@
 
 import Link from 'next/link'
 import { 
-  ChevronRight, ExternalLink, BookOpen
+  Braces, ChevronRight, ClipboardCheck, ExternalLink, BookOpen, type LucideIcon
 } from 'lucide-react'
 import {
   COMING_SOON_PROTOCOLS,
@@ -29,6 +29,22 @@ export function Protocols() {
           Documentation, flow diagrams, and security considerations for each protocol family.
         </p>
       </header>
+
+      {/* The reference's two directories: requirement pages and example pages */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
+        <DirectoryLink
+          href="/spec"
+          icon={ClipboardCheck}
+          title="Normative requirements"
+          description="Every MUST, SHOULD and MAY in the ProtocolSoup registry, by specification, with the self-test verdict for this build."
+        />
+        <DirectoryLink
+          href="/example"
+          icon={Braces}
+          title="Examples"
+          description="One message per protocol message type, as the deployed sandbox sent or issued it, decoded field by field."
+        />
+      </div>
 
       {/* Protocol List */}
       <section className="space-y-4">
@@ -58,6 +74,34 @@ export function Protocols() {
 }
 
 export default Protocols
+
+function DirectoryLink({
+  href,
+  icon: Icon,
+  title,
+  description,
+}: {
+  href: string
+  icon: LucideIcon
+  title: string
+  description: string
+}) {
+  return (
+    <Link
+      href={href}
+      className="group flex items-start gap-3 rounded-xl border border-white/10 bg-surface-900/40 px-4 py-3 sm:py-4 hover:border-white/20 hover:bg-white/[0.03] transition-colors"
+    >
+      <span className="w-9 h-9 rounded-lg bg-white/5 flex items-center justify-center flex-shrink-0">
+        <Icon className="w-4 h-4 text-surface-300" aria-hidden="true" />
+      </span>
+      <span className="flex-1 min-w-0">
+        <span className="block text-sm sm:text-base font-medium text-white">{title}</span>
+        <span className="block text-xs sm:text-sm text-surface-400 mt-0.5">{description}</span>
+      </span>
+      <ChevronRight className="w-4 h-4 mt-1 text-surface-400 group-hover:text-white transition-colors flex-shrink-0" aria-hidden="true" />
+    </Link>
+  )
+}
 
 function ProtocolCard({ protocol }: { protocol: ProtocolCatalogItem }) {
   const c = PROTOCOL_ACCENT_CLASSES[protocol.color]

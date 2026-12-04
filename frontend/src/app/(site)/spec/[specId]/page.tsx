@@ -4,6 +4,8 @@ import { SpecIndexPage } from '@/views/SpecIndexPage'
 import { createPageMetadata, absoluteUrl } from '@/lib/seo'
 import { generateBreadcrumbSchema, generateTechArticleSchema } from '@/utils/schema'
 import {
+  SPEC_DIRECTORY_PATH,
+  SPEC_DIRECTORY_TITLE,
   getConformanceSpec,
   specPath,
   truncateDescription,
@@ -11,6 +13,7 @@ import {
 } from '@/lib/conformance.server'
 import { isBackendNotFoundError } from '@/lib/protocols.server'
 import { getProtocolForSpec } from '@/protocols/presentation/protocol-catalog-data'
+import { JsonLd } from '@/components/common/JsonLd'
 
 interface SpecPageProps {
   params: Promise<{ specId: string }>
@@ -66,19 +69,14 @@ export default async function SpecPage({ params }: SpecPageProps) {
     }),
     generateBreadcrumbSchema([
       { name: 'Protocols', url: absoluteUrl('/protocols') },
+      { name: SPEC_DIRECTORY_TITLE, url: absoluteUrl(SPEC_DIRECTORY_PATH) },
       { name: spec.short_title, url },
     ]),
   ]
 
   return (
     <>
-      {schema.map((entry, index) => (
-        <script
-          key={`spec-schema-${index}`}
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(entry) }}
-        />
-      ))}
+      <JsonLd schemas={schema} />
       <SpecIndexPage spec={spec} relatedProtocol={getProtocolForSpec(spec.id)} />
     </>
   )

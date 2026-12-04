@@ -341,6 +341,14 @@ export async function getSpecSummariesFor(specIds: readonly string[]): Promise<C
   })
 }
 
+/** The page that lists every specification, and the name its links carry. */
+export const SPEC_DIRECTORY_PATH = '/spec'
+export const SPEC_DIRECTORY_TITLE = 'Normative requirements'
+
+/** The page that lists every example, and the name its links carry. */
+export const EXAMPLE_DIRECTORY_PATH = '/example'
+export const EXAMPLE_DIRECTORY_TITLE = 'Examples'
+
 /** Canonical page paths. Requirement IDs are lowercase in URLs. */
 export function specPath(specId: string): string {
   return `/spec/${specId}`

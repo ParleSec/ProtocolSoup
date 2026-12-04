@@ -10,6 +10,7 @@ import {
   getCatalogFlow,
   getCatalogProtocol,
 } from '@/protocols/presentation/protocol-catalog-data'
+import { JsonLd } from '@/components/common/JsonLd'
 
 interface FlowPageProps {
   params: Promise<{ protocolId: string; flowId: string }>
@@ -70,13 +71,7 @@ export default async function FlowPage({ params }: FlowPageProps) {
 
   return (
     <>
-      {schema.map((entry, index) => (
-        <script
-          key={`flow-schema-${index}`}
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(entry) }}
-        />
-      ))}
+      <JsonLd schemas={schema} />
       <FlowDetail
         protocolId={protocolId}
         flow={selectedFlow}

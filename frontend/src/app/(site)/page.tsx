@@ -2,6 +2,7 @@ import { Dashboard } from '@/views/Dashboard'
 import { PAGE_SEO } from '@/config/seo'
 import { createPageMetadata } from '@/lib/seo'
 import { generateHomepageSchema } from '@/utils/schema'
+import { JsonLd } from '@/components/common/JsonLd'
 
 const seo = PAGE_SEO['/']
 
@@ -20,13 +21,7 @@ export default function HomePage() {
   const schemas = generateHomepageSchema()
   return (
     <>
-      {schemas.map((schema, index) => (
-        <script
-          key={`home-schema-${index}`}
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(schema) }}
-        />
-      ))}
+      <JsonLd schemas={schemas} />
       <Dashboard />
     </>
   )

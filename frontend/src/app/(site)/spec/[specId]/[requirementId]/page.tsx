@@ -4,6 +4,8 @@ import { RequirementPage } from '@/views/RequirementPage'
 import { createPageMetadata, absoluteUrl } from '@/lib/seo'
 import { generateBreadcrumbSchema, generateTechArticleSchema } from '@/utils/schema'
 import {
+  SPEC_DIRECTORY_PATH,
+  SPEC_DIRECTORY_TITLE,
   getConformanceRequirement,
   getConformanceRequirementArtefacts,
   requirementPath,
@@ -14,6 +16,7 @@ import {
 } from '@/lib/conformance.server'
 import { isBackendNotFoundError } from '@/lib/protocols.server'
 import { getProtocolForSpec } from '@/protocols/presentation/protocol-catalog-data'
+import { JsonLd } from '@/components/common/JsonLd'
 
 interface RequirementPageProps {
   params: Promise<{ specId: string; requirementId: string }>
@@ -84,6 +87,7 @@ export default async function RequirementRoute({ params }: RequirementPageProps)
     }),
     generateBreadcrumbSchema([
       { name: 'Protocols', url: absoluteUrl('/protocols') },
+      { name: SPEC_DIRECTORY_TITLE, url: absoluteUrl(SPEC_DIRECTORY_PATH) },
       { name: spec.short_title, url: absoluteUrl(specPath(spec.id)) },
       { name: requirement.title, url },
     ]),
@@ -91,13 +95,7 @@ export default async function RequirementRoute({ params }: RequirementPageProps)
 
   return (
     <>
-      {schema.map((entry, index) => (
-        <script
-          key={`requirement-schema-${index}`}
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(entry) }}
-        />
-      ))}
+      <JsonLd schemas={schema} />
       <RequirementPage
         requirement={requirement}
         artefacts={await loadArtefacts(requirement.id)}
