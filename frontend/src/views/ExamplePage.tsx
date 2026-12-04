@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import { CheckCircle2, Circle, ExternalLink, Play } from 'lucide-react'
+import { CheckCircle2, Circle, ExternalLink } from 'lucide-react'
 import type {
   ConformanceArtefactActor,
   ConformanceExampleBuildCapture,
@@ -10,7 +10,7 @@ import type {
 } from '@/lib/conformance.server'
 import { EXAMPLE_DIRECTORY_PATH, EXAMPLE_DIRECTORY_TITLE } from '@/lib/conformance.server'
 import { ExchangeView, formatUTC } from '@/views/RequirementArtefacts'
-import { Section } from '@/views/RequirementPage'
+import { RunItLive, Section } from '@/views/RequirementPage'
 
 /**
  * Fixed wording for an example value. Do not soften it: the page must say
@@ -407,19 +407,10 @@ export function ExamplePage({ example }: { example: ConformanceExampleResponse }
       )}
 
       {example.run_url && (
-        <Section title="Run it live">
-          <p className="text-sm text-surface-200 leading-relaxed mb-3">
-            Looking Glass runs the flow that produces this message against the same server and decodes it as it
-            happens.
-          </p>
-          <Link
-            href={example.run_url}
-            className="inline-flex items-center gap-1.5 text-sm text-amber-300 underline-offset-2 hover:underline"
-          >
-            <Play className="w-3.5 h-3.5" aria-hidden="true" />
-            Open the flow in Looking Glass
-          </Link>
-        </Section>
+        <RunItLive runUrl={example.run_url}>
+          Looking Glass runs the flow that produces this message against the same server and decodes it as it
+          happens.
+        </RunItLive>
       )}
     </article>
   )

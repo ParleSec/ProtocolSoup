@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import { ArrowLeft, ArrowRight, ExternalLink, FileCode2, FlaskConical } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ExternalLink, FileCode2, FlaskConical, Play } from 'lucide-react'
 import { MarkdownLite } from '@/components/palette/MarkdownLite'
 import type {
   ConformanceRequirementArtefacts,
@@ -101,6 +101,22 @@ export function Section({ title, children }: { title: string; children: React.Re
   )
 }
 
+/** The link into Looking Glass that requirement and example pages share. */
+export function RunItLive({ runUrl, children }: { runUrl: string; children: React.ReactNode }) {
+  return (
+    <Section title="Run it live">
+      <p className="text-sm text-surface-200 leading-relaxed mb-3">{children}</p>
+      <Link
+        href={runUrl}
+        className="inline-flex items-center gap-1.5 text-sm text-amber-300 underline-offset-2 hover:underline"
+      >
+        <Play className="w-3.5 h-3.5" aria-hidden="true" />
+        Open the flow in Looking Glass
+      </Link>
+    </Section>
+  )
+}
+
 interface RequirementPageProps {
   requirement: ConformanceRequirementResponse
   artefacts: ConformanceRequirementArtefacts
@@ -193,6 +209,13 @@ export function RequirementPage({ requirement, artefacts, relatedProtocol }: Req
       <Section title="Captured from production">
         <RequirementArtefacts artefacts={artefacts} />
       </Section>
+
+      {requirement.run_url && (
+        <RunItLive runUrl={requirement.run_url}>
+          Looking Glass runs the flow that sends the message this requirement governs, against the same server, and
+          decodes each exchange as it happens.
+        </RunItLive>
+      )}
 
       <Section title="Tests">
         <ul className="space-y-2">

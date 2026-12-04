@@ -249,3 +249,62 @@ func writeTestFile(t *testing.T, root, path string) {
 		t.Fatal(err)
 	}
 }
+
+func TestLookingGlassFlowRunURL(t *testing.T) {
+	cases := []struct {
+		name string
+		flow LookingGlassFlow
+		want string
+	}{
+		{"no flow", LookingGlassFlow{}, ""},
+		{"protocol and flow", LookingGlassFlow{Protocol: "oauth2", Flow: "authorization_code"},
+			"/looking-glass?protocol=oauth2&flow=authorization_code"},
+		{"token mode", LookingGlassFlow{Protocol: "oauth2", Flow: "client_credentials", TokenMode: "dpop"},
+			"/looking-glass?protocol=oauth2&flow=client_credentials&token_mode=dpop"},
+		{"credential format", LookingGlassFlow{Protocol: "oid4vp", Flow: "oid4vp-direct-post-jwt", CredentialFormat: "mso_mdoc"},
+			"/looking-glass?protocol=oid4vp&flow=oid4vp-direct-post-jwt&credential_format=mso_mdoc"},
+		{"credential format and HAIP", LookingGlassFlow{Protocol: "oid4vci", Flow: "oid4vci-pre-authorized", CredentialFormat: "dc+sd-jwt", HAIP: true},
+			"/looking-glass?protocol=oid4vci&flow=oid4vci-pre-authorized&credential_format=dc%2Bsd-jwt&haip=1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.flow.RunURL(); got != tc.want {
+				t.Fatalf("RunURL = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRegistryValidationRequirementLookingGlass(t *testing.T) {
+	registry, root := validRegistryFixture(t)
+	registry.Requirements[0].LookingGlass = LookingGlassFlow{
+		Protocol: "oid4vci", Flow: "oid4vci-pre-authorized", CredentialFormat: "dc+sd-jwt", HAIP: true,
+	}
+	if err := Validate(registry, root); err != nil {
+		t.Fatalf("a requirement that names a flow must validate: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		flow LookingGlassFlow
+		want string
+	}{
+		{"a protocol without a flow", LookingGlassFlow{Protocol: "oauth2"}, "looking_glass needs both protocol and flow, or neither"},
+		{"a flow without a protocol", LookingGlassFlow{Flow: "implicit"}, "looking_glass needs both protocol and flow, or neither"},
+		{"a token mode without a flow", LookingGlassFlow{TokenMode: "dpop"}, "looking_glass token_mode needs a flow"},
+		{"unknown token mode", LookingGlassFlow{Protocol: "oauth2", Flow: "client_credentials", TokenMode: "mtls"}, "looking_glass token_mode must be bearer or dpop"},
+		{"a credential format without a flow", LookingGlassFlow{CredentialFormat: "mso_mdoc"}, "looking_glass credential_format needs a flow"},
+		{"unknown credential format", LookingGlassFlow{Protocol: "oid4vci", Flow: "oid4vci-pre-authorized", CredentialFormat: "jwt_vc_json"}, "looking_glass credential_format must be mso_mdoc or dc+sd-jwt"},
+		{"HAIP without a flow", LookingGlassFlow{HAIP: true}, "looking_glass haip needs a flow"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			registry, root := validRegistryFixture(t)
+			registry.Requirements[0].LookingGlass = tc.flow
+			err := Validate(registry, root)
+			if err == nil || !strings.Contains(err.Error(), "EX-001: "+tc.want) {
+				t.Fatalf("Validate = %v, want an issue containing %q", err, tc.want)
+			}
+		})
+	}
+}

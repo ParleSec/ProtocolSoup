@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -106,6 +107,77 @@ type Requirement struct {
 	Tests          []TestRef `yaml:"tests" json:"tests,omitempty"`
 	ADR            string    `yaml:"adr,omitempty" json:"adr,omitempty"`
 	Notes          string    `yaml:"notes,omitempty" json:"notes,omitempty"`
+	// LookingGlass names the flow whose ordinary run sends the message this
+	// requirement governs, so the conforming handling of it shows in the
+	// trace. A requirement no flow's ordinary run exercises names none.
+	LookingGlass LookingGlassFlow `yaml:"looking_glass,omitempty" json:"looking_glass,omitzero"`
+}
+
+// LookingGlassFlow identifies a Looking Glass flow by backend plugin and flow
+// ID, with the selectors the flow is opened with.
+type LookingGlassFlow struct {
+	Protocol string `yaml:"protocol" json:"protocol"`
+	Flow     string `yaml:"flow" json:"flow"`
+	// TokenMode preselects the flow's access-token protection, "bearer" or
+	// "dpop".
+	TokenMode string `yaml:"token_mode,omitempty" json:"token_mode,omitempty"`
+	// CredentialFormat preselects the Credential format of an OID4VCI or
+	// OID4VP flow, "mso_mdoc" or "dc+sd-jwt".
+	CredentialFormat string `yaml:"credential_format,omitempty" json:"credential_format,omitempty"`
+	// HAIP preselects the HAIP profile of an OID4VCI or OID4VP flow.
+	HAIP bool `yaml:"haip,omitempty" json:"haip,omitempty"`
+}
+
+// RunURL is the Looking Glass deep link that opens the flow, in the shape
+// the palette's run_url has. The frontend's parseFlowDeepLink reads both and
+// accepts the same selector values issues allows.
+func (f LookingGlassFlow) RunURL() string {
+	if f.Protocol == "" {
+		return ""
+	}
+	link := "/looking-glass?protocol=" + url.QueryEscape(f.Protocol) + "&flow=" + url.QueryEscape(f.Flow)
+	if f.TokenMode != "" {
+		link += "&token_mode=" + url.QueryEscape(f.TokenMode)
+	}
+	if f.CredentialFormat != "" {
+		link += "&credential_format=" + url.QueryEscape(f.CredentialFormat)
+	}
+	if f.HAIP {
+		link += "&haip=1"
+	}
+	return link
+}
+
+// issues returns what is wrong with the flow reference. A reference that
+// names no flow is valid as long as it sets no selector either.
+func (f LookingGlassFlow) issues() []string {
+	var issues []string
+	named := strings.TrimSpace(f.Flow) != ""
+	if (strings.TrimSpace(f.Protocol) == "") != !named {
+		issues = append(issues, "looking_glass needs both protocol and flow, or neither")
+	}
+	switch f.TokenMode {
+	case "":
+	case "bearer", "dpop":
+		if !named {
+			issues = append(issues, "looking_glass token_mode needs a flow")
+		}
+	default:
+		issues = append(issues, "looking_glass token_mode must be bearer or dpop")
+	}
+	switch f.CredentialFormat {
+	case "":
+	case "mso_mdoc", "dc+sd-jwt":
+		if !named {
+			issues = append(issues, "looking_glass credential_format needs a flow")
+		}
+	default:
+		issues = append(issues, "looking_glass credential_format must be mso_mdoc or dc+sd-jwt")
+	}
+	if f.HAIP && !named {
+		issues = append(issues, "looking_glass haip needs a flow")
+	}
+	return issues
 }
 
 type TestRef struct {
@@ -292,6 +364,9 @@ func Validate(registry Registry, repoRoot string) error {
 		}
 		if len(requirement.Tests) == 0 {
 			issues = append(issues, prefix+": at least one executable test is required")
+		}
+		for _, issue := range requirement.LookingGlass.issues() {
+			issues = append(issues, prefix+": "+issue)
 		}
 		for testIndex, test := range requirement.Tests {
 			testPrefix := fmt.Sprintf("%s: tests[%d]", prefix, testIndex)

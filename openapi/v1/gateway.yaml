@@ -1425,6 +1425,13 @@ components:
           description: Example pages with a field that satisfies this requirement.
           items:
             $ref: "#/components/schemas/ConformanceExampleLink"
+        run_url:
+          type: string
+          description: >-
+            Looking Glass deep link to the flow whose ordinary run sends the
+            message this requirement governs. Absent for a requirement no
+            flow's ordinary run exercises.
+          example: /looking-glass?protocol=oauth2&flow=client_credentials&token_mode=dpop
     ConformanceRequirementArtefacts:
       type: object
       required: [id, status]
