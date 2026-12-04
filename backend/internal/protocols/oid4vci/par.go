@@ -41,6 +41,10 @@ func (p *Plugin) handlePushedAuthorizationRequest(w http.ResponseWriter, r *http
 		writeOID4VCIError(w, http.StatusBadRequest, "invalid_request", "invalid form body")
 		return
 	}
+	// Before client authentication, so a pushed authorization request the
+	// issuer refuses is on the Wire tab of the offer's session like one it
+	// accepts.
+	p.offerSession(r, r.Form.Get("issuer_state"))
 
 	attestation, attempted, err := p.authenticateClientAttestation(r)
 	if err != nil || !attempted {

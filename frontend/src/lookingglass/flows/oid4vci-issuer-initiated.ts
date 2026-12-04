@@ -9,10 +9,12 @@
  * Looking Glass never impersonates the wallet for this flow. After creating
  * (and optionally delivering) the offer, a real wallet — the hosted wallet
  * harness or another OID4VCI wallet — must complete PAR, authorization_code
- * redemption, token exchange, and credential issuance. Looking Glass only
- * observes issuer-side status via status_uri using the same awaiting_user /
- * "Check Result" chrome as OID4VP wallet-callback flows (no browser-side
- * token/proof client).
+ * redemption, token exchange, and credential issuance. The issuer records
+ * that wallet's pushed authorization, Token and Credential Requests in this
+ * session, so they reach the Wire tab over the session WebSocket. Looking
+ * Glass itself only checks issuer-side status via status_uri using the same
+ * awaiting_user / "Check Result" chrome as OID4VP wallet-callback flows (no
+ * browser-side token/proof client).
  */
 
 import { FlowExecutorBase, type FlowExecutorConfig } from './base'
@@ -150,8 +152,8 @@ export class OID4VCIIssuerInitiatedExecutor extends FlowExecutorBase {
         type: 'user_action',
         title: delivered ? 'Wallet Handoff Delivered' : 'Wallet Handoff Ready',
         description: delivered
-          ? 'The issuer delivered the Credential Offer to the wallet credential_offer_endpoint. Click "Check Result" once the wallet has completed PAR, token exchange, and credential issuance.'
-          : 'Share deep link or QR payload with a real wallet and wait for the issuer-observed authorization_code lifecycle',
+          ? 'The issuer delivered the Credential Offer to the wallet credential_offer_endpoint. The wallet\'s pushed authorization, Token and Credential Requests appear on the Wire tab as the issuer handles them. Click "Check Result" once the wallet has completed PAR, token exchange, and credential issuance.'
+          : 'Share deep link or QR payload with a real wallet and wait for the issuer-observed authorization_code lifecycle. The wallet\'s pushed authorization, Token and Credential Requests appear on the Wire tab as the issuer handles them.',
         rfcReference: 'OpenID4VCI 1.0 Section 4.1.2',
         data: {
           walletOfferEndpoint: configuredWalletEndpoint || undefined,

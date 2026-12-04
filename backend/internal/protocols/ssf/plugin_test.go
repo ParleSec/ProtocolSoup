@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ParleSec/ProtocolSoup/internal/core"
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/plugin"
@@ -73,7 +72,7 @@ func startSSFTestEnv(t *testing.T) *ssfTestEnv {
 	})
 
 	router := chi.NewRouter()
-	router.Use(core.CaptureMiddleware(lg))
+	router.Use(lookingglass.CaptureMiddleware(lg))
 	ssfRouter := chi.NewRouter()
 	p.RegisterRoutes(ssfRouter)
 	router.Mount("/ssf", ssfRouter)

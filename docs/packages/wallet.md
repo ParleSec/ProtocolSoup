@@ -95,7 +95,10 @@ delegate redemption to this wallet via `POST /api/import` (with
 run in the harness — not in the browser. The issuer-initiated Looking Glass
 flow creates and optionally delivers an `authorization_code` offer, then
 observes issuer-side milestones via `status_uri`; it does not redeem codes
-in-browser. Pointing Looking Glass **Advanced** `credential_offer_endpoint` at this wallet
+in-browser. The issuer records this wallet's pushed authorization, Token and
+Credential Requests for that offer in the Looking Glass session the offer was
+created from, so its creator sees them in full, including the Client
+Attestation, the tokens and the issued credential. Pointing Looking Glass **Advanced** `credential_offer_endpoint` at this wallet
 (and configuring HAIP attestation env when required) is how an end-to-end
 wallet-driven authorization-code / HAIP issuance path is exercised.
 

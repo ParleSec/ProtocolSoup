@@ -98,6 +98,191 @@ func TestIssuerInitiatedOfferTracksRealLifecycle(t *testing.T) {
 	}
 }
 
+// A wallet that redeems an issuer-initiated Credential Offer names no Looking
+// Glass session. Its pushed authorization, Token and Credential Requests are
+// recorded, in full, in the session the offer was created from, and a request
+// that belongs to no such offer is recorded nowhere.
+func TestIssuerInitiatedOfferRecordsWalletExchangesInOfferSession(t *testing.T) {
+	caKey, caCert, caCertDER := generateTestCA(t, "Client Attestation Test CA")
+	t.Setenv("OID4VCI_CLIENT_ATTESTATION_TRUST_ANCHOR_PEM", pemEncodeCert(caCertDER))
+	env := newTestEnvironment(t)
+	defer env.Server.Close()
+
+	session, ownerToken, err := env.LookingGlass.CreateSession("oid4vci", "oid4vci-issuer-initiated")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exchanges := func() []lookingglass.CapturedExchange {
+		t.Helper()
+		snapshot, authorized := env.LookingGlass.AuthorizedSessionSnapshot(session.ID, ownerToken)
+		if !authorized {
+			t.Fatal("session snapshot was refused")
+		}
+		var captured []lookingglass.CapturedExchange
+		for _, event := range snapshot.Events {
+			if event.Type != lookingglass.EventTypeHTTPExchange {
+				continue
+			}
+			exchange, ok := event.Data["exchange"].(lookingglass.CapturedExchange)
+			if !ok {
+				t.Fatalf("http.exchange event data = %#v", event.Data)
+			}
+			captured = append(captured, exchange)
+		}
+		return captured
+	}
+
+	offerResp := postJSONWithHeaders(t, env.Server.URL+"/oid4vci/offers/authorization-code", map[string]interface{}{
+		"credential_configuration_ids": []string{"UniversityDegreeCredential"},
+	}, map[string]string{"X-Looking-Glass-Session": session.ID})
+	assertStatus(t, offerResp, http.StatusCreated)
+	issuerState := asString(t, decodeJSONMap(t, offerResp)["issuer_state"])
+
+	attesterKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attesterLeafDER := issueLeafCertificate(t, caKey, caCert, attesterKey, "Attester Leaf")
+	instanceKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const clientID = "offer-session-wallet"
+	const redirectURI = "https://wallet.example/callback"
+	attestationJWT := buildClientAttestationJWT(
+		t, attesterKey, attesterLeafDER, caCertDER, clientID,
+		crypto.JWKFromECPublicKey(&instanceKey.PublicKey, "instance-key"),
+		time.Now().Add(5*time.Minute),
+	)
+	attestationHeaders := func(jti string) map[string]string {
+		return map[string]string{
+			headerClientAttestation:    attestationJWT,
+			headerClientAttestationPoP: buildClientAttestationPoPJWT(t, instanceKey, env.Plugin.issuerID(), jti, time.Now()),
+		}
+	}
+	details := mustMarshalJSON(t, []map[string]interface{}{{
+		"type":                        "openid_credential",
+		"credential_configuration_id": "UniversityDegreeCredential",
+		"locations":                   []string{env.Plugin.issuerID()},
+	}})
+	parForm := func(state string) url.Values {
+		return url.Values{
+			"client_id":             {clientID},
+			"redirect_uri":          {redirectURI},
+			"response_type":         {"code"},
+			"code_challenge":        {strings.Repeat("A", 43)},
+			"code_challenge_method": {"S256"},
+			"authorization_details": {details},
+			"issuer_state":          {state},
+		}
+	}
+
+	// A request for an issuer_state this issuer never created is nobody's.
+	unknownResp := postFormWithHeaders(t, env.Server.URL+"/oid4vci/par", parForm("not-an-offer"), attestationHeaders("pop-unknown"))
+	assertStatus(t, unknownResp, http.StatusBadRequest)
+	_ = decodeJSONMap(t, unknownResp)
+	if captured := exchanges(); len(captured) != 0 {
+		t.Fatalf("a request for an unknown issuer_state was recorded: %#v", captured)
+	}
+
+	// A pushed authorization request the issuer refuses is recorded like one
+	// it accepts: this one carries no client attestation.
+	refusedResp := postFormWithHeaders(t, env.Server.URL+"/oid4vci/par", parForm(issuerState), nil)
+	assertStatus(t, refusedResp, http.StatusUnauthorized)
+	_ = decodeJSONMap(t, refusedResp)
+
+	parHeaders := attestationHeaders("pop-par")
+	parResp := postFormWithHeaders(t, env.Server.URL+"/oid4vci/par", parForm(issuerState), parHeaders)
+	assertStatus(t, parResp, http.StatusCreated)
+	requestURI := asString(t, decodeJSONMap(t, parResp)["request_uri"])
+
+	// The authorization endpoint belongs to the OIDC plugin; this is the code
+	// it issues for that pushed request.
+	authCode, err := env.IDP.CreateAuthorizationCode(clientID, "alice", redirectURI, "", "", "", "", "", "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.IDP.BindCredentialAuthorizationDetails(authCode.Code, []string{"UniversityDegreeCredential"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.IDP.BindAuthorizationCodeIssuerState(authCode.Code, issuerState); err != nil {
+		t.Fatal(err)
+	}
+
+	tokenResp := postFormWithHeaders(t, env.Server.URL+"/oid4vci/token", url.Values{
+		"grant_type":   {"authorization_code"},
+		"code":         {authCode.Code},
+		"client_id":    {clientID},
+		"redirect_uri": {redirectURI},
+	}, attestationHeaders("pop-token"))
+	assertStatus(t, tokenResp, http.StatusOK)
+	tokenPayload := decodeJSONMap(t, tokenResp)
+	accessToken := asString(t, tokenPayload["access_token"])
+	credentialIdentifier := credentialIdentifierFromTokenResponse(t, tokenPayload)
+
+	proofJWT := createWalletProofJWT(t, fetchCNonce(t, env.Server.URL, accessToken), "offer-session", testIssuerAudience)
+	credentialResp := postJSONWithHeaders(t, env.Server.URL+"/oid4vci/credential", map[string]interface{}{
+		"credential_identifier": credentialIdentifier,
+		"proofs":                map[string]interface{}{"jwt": []string{proofJWT}},
+	}, map[string]string{"Authorization": "Bearer " + accessToken})
+	assertStatus(t, credentialResp, http.StatusOK)
+	credential := asString(t, firstCredential(t, decodeJSONMap(t, credentialResp)))
+
+	// A pre-authorized grant belongs to no issuer-initiated offer.
+	_, _, _, _ = issuePreAuthorizedGrantWithAuthorizationDetails(
+		t, env.Server.URL, []string{"UniversityDegreeCredential"}, []string{"UniversityDegreeCredential"},
+	)
+
+	captured := exchanges()
+	if len(captured) != 4 {
+		t.Fatalf("recorded %d exchanges, want the refused and accepted pushed authorization requests, the Token Request and the Credential Request: %#v", len(captured), captured)
+	}
+	for index, want := range []struct {
+		url    string
+		status int
+	}{
+		{"/oid4vci/par", http.StatusUnauthorized},
+		{"/oid4vci/par", http.StatusCreated},
+		{"/oid4vci/token", http.StatusOK},
+		{"/oid4vci/credential", http.StatusOK},
+	} {
+		got := captured[index]
+		if got.Request.Method != http.MethodPost || got.Request.URL != want.url || got.Response.Status != want.status || got.SessionID != session.ID {
+			t.Fatalf("exchange %d = %s %s -> %d in session %q, want POST %s -> %d", index, got.Request.Method, got.Request.URL, got.Response.Status, got.SessionID, want.url, want.status)
+		}
+		for name, payload := range map[string]*lookingglass.CapturedPayload{"request": got.Request.Body, "response": got.Response.Body} {
+			if payload == nil || payload.Data == "" || payload.Truncated {
+				t.Fatalf("exchange %d %s body = %#v, want it in full", index, name, payload)
+			}
+		}
+	}
+
+	par := captured[1]
+	if got := par.Request.Headers[http.CanonicalHeaderKey(headerClientAttestation)]; len(got) != 1 || got[0] != attestationJWT {
+		t.Fatalf("recorded Client Attestation = %v, want the JWT the wallet sent", got)
+	}
+	if got := par.Request.Headers[http.CanonicalHeaderKey(headerClientAttestationPoP)]; len(got) != 1 || got[0] != parHeaders[headerClientAttestationPoP] {
+		t.Fatalf("recorded Client Attestation PoP = %v, want the JWT the wallet sent", got)
+	}
+	if par.Request.Body.Data != parForm(issuerState).Encode() {
+		t.Fatalf("recorded pushed authorization request body = %q", par.Request.Body.Data)
+	}
+	if !strings.Contains(par.Response.Body.Data, requestURI) {
+		t.Fatalf("recorded pushed authorization response = %q, want request_uri %q", par.Response.Body.Data, requestURI)
+	}
+	if token := captured[2]; !strings.Contains(token.Request.Body.Data, authCode.Code) ||
+		!strings.Contains(token.Response.Body.Data, accessToken) ||
+		!strings.Contains(token.Response.Body.Data, credentialIdentifier) {
+		t.Fatalf("recorded token exchange = %q -> %q", token.Request.Body.Data, token.Response.Body.Data)
+	}
+	if issued := captured[3]; !strings.Contains(issued.Request.Body.Data, credentialIdentifier) ||
+		!strings.Contains(issued.Request.Body.Data, proofJWT) ||
+		!strings.Contains(issued.Response.Body.Data, credential) ||
+		issued.Request.Headers["Authorization"][0] != "Bearer "+accessToken {
+		t.Fatalf("recorded credential exchange = %q -> %q", issued.Request.Body.Data, issued.Response.Body.Data)
+	}
+}
+
 func TestIssuerInitiatedOfferDeliversToWalletCredentialOfferEndpoint(t *testing.T) {
 	env := newTestEnvironment(t)
 	defer env.Server.Close()

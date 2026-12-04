@@ -376,6 +376,10 @@ requirements:
       the Credential Issuer authorizes requests by those bound identifiers.
     roles: [authorization_server, issuer]
     applicability: applicable
+    looking_glass:
+      protocol: oid4vci
+      flow: oid4vci-issuer-initiated
+      haip: true
     implementation:
       - backend/internal/protocols/oid4vci/handlers.go
     tests:
@@ -663,6 +667,10 @@ requirements:
       and signing algorithms.
     roles: [issuer, authorization_server]
     applicability: applicable
+    looking_glass:
+      protocol: oid4vci
+      flow: oid4vci-issuer-initiated
+      haip: true
     implementation:
       - backend/internal/protocols/oid4vci/par.go
       - backend/internal/protocols/oid4vci/authorization_server_metadata.go
@@ -2999,6 +3007,10 @@ requirements:
       Access Token in subsequent Credential Requests.
     roles: [wallet]
     applicability: applicable
+    looking_glass:
+      protocol: oid4vci
+      flow: oid4vci-issuer-initiated
+      haip: true
     implementation:
       - backend/cmd/walletharness/oid4vci_client.go
     tests:
@@ -3229,6 +3241,10 @@ requirements:
       authentication rules as at the Token Endpoint.
     roles: [wallet]
     applicability: applicable
+    looking_glass:
+      protocol: oid4vci
+      flow: oid4vci-issuer-initiated
+      haip: true
     implementation:
       - backend/cmd/walletharness/oid4vci_client.go
     tests:
@@ -3256,6 +3272,10 @@ requirements:
       that type, and PAR client_id MUST equal the attestation sub.
     roles: [wallet]
     applicability: applicable
+    looking_glass:
+      protocol: oid4vci
+      flow: oid4vci-issuer-initiated
+      haip: true
     implementation:
       - backend/cmd/walletharness/haip_issuance.go
       - backend/cmd/walletharness/oid4vci_client.go

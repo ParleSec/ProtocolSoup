@@ -76,7 +76,7 @@ func (s *Server) setupRouter() {
 
 	// Global middleware
 	r.Use(s.redirectWWWToCanonical())
-	r.Use(CaptureMiddleware(s.lookingGlass))
+	r.Use(lookingglass.CaptureMiddleware(s.lookingGlass))
 	r.Use(Recovery)
 	r.Use(RequestLogger)
 	r.Use(SecurityHeaders)

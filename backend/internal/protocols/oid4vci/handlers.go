@@ -629,14 +629,61 @@ func (p *Plugin) updateIssuerInitiatedTransaction(issuerState, status string) *i
 	return &snapshot
 }
 
-func (p *Plugin) issuerInitiatedSessionID(issuerState string) string {
+// offerSession returns the Looking Glass session a wallet's request belongs
+// to. A request that names a session keeps it. A wallet outside Looking Glass
+// names none, so its request belongs to the session the issuer-initiated
+// Credential Offer was created from, when issuerState is that offer's, and its
+// HTTP exchange is recorded there (lookingglass.AttributedCaptureMiddleware).
+func (p *Plugin) offerSession(r *http.Request, issuerState string) string {
+	if sessionID := p.getSessionFromRequest(r); sessionID != "" {
+		return sessionID
+	}
 	p.mu.RLock()
-	defer p.mu.RUnlock()
 	transaction := p.issuerInitiatedOffers[strings.TrimSpace(issuerState)]
+	p.mu.RUnlock()
 	if transaction == nil {
 		return ""
 	}
+	lookingglass.AttributeExchange(r, transaction.SessionID)
 	return transaction.SessionID
+}
+
+// tokenRequestIssuerState returns the issuer_state of the issuer-initiated
+// Credential Offer that the grant in a token request came from, without
+// consuming the grant. It is empty when the grant came from no such offer.
+func (p *Plugin) tokenRequestIssuerState(r *http.Request) string {
+	switch r.FormValue("grant_type") {
+	case "authorization_code":
+		if p.mockIDP != nil {
+			if authCode, ok := p.mockIDP.GetAuthorizationCode(strings.TrimSpace(r.FormValue("code"))); ok {
+				return authCode.IssuerState
+			}
+		}
+	case "refresh_token":
+		p.mu.RLock()
+		defer p.mu.RUnlock()
+		if grant := p.refreshGrants[strings.TrimSpace(r.FormValue("refresh_token"))]; grant != nil {
+			return grant.IssuerState
+		}
+	}
+	return ""
+}
+
+// accessTokenIssuerState returns the issuer_state of the issuer-initiated
+// Credential Offer that the presented access token was issued for. It reads
+// the grant before the token is validated, so a Credential Request the issuer
+// refuses is attributed to the offer's session like one it accepts.
+func (p *Plugin) accessTokenIssuerState(r *http.Request) string {
+	_, token, err := parseAuthorizedToken(r)
+	if err != nil {
+		return ""
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if grant := p.accessGrants[token]; grant != nil {
+		return grant.IssuerState
+	}
+	return ""
 }
 
 func (p *Plugin) handleCredentialOfferByReference(w http.ResponseWriter, r *http.Request) {
@@ -672,6 +719,7 @@ func (p *Plugin) handleToken(w http.ResponseWriter, r *http.Request) {
 		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_request", "invalid token request")
 		return
 	}
+	sessionID = p.offerSession(r, p.tokenRequestIssuerState(r))
 	requiresHAIPSecurity := p.tokenRequestRequiresHAIPSecurity(r)
 
 	// OAuth 2.0 Attestation-Based Client Authentication: when a
@@ -1363,10 +1411,6 @@ func (p *Plugin) handleAuthorizationCodeTokenGrant(w http.ResponseWriter, r *htt
 	p.mu.Unlock()
 
 	issuerTransaction := p.updateIssuerInitiatedTransaction(authCode.IssuerState, issuerInitiatedStatusTokenIssued)
-	effectiveSessionID := sessionID
-	if effectiveSessionID == "" && issuerTransaction != nil {
-		effectiveSessionID = issuerTransaction.SessionID
-	}
 	authEventData := map[string]interface{}{
 		"grant_type":                           "authorization_code",
 		"client_id":                            clientID,
@@ -1382,7 +1426,7 @@ func (p *Plugin) handleAuthorizationCodeTokenGrant(w http.ResponseWriter, r *htt
 		"refresh_token_issued":                 true,
 	}
 	p.emitEvent(
-		effectiveSessionID,
+		sessionID,
 		lookingglass.EventTypeFlowStep,
 		"Authorization Code Token Issued",
 		authEventData,
@@ -1646,14 +1690,11 @@ func (p *Plugin) handleNonce(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Plugin) handleCredential(w http.ResponseWriter, r *http.Request) {
-	sessionID := p.getSessionFromRequest(r)
+	sessionID := p.offerSession(r, p.accessTokenIssuerState(r))
 	accessToken, grant, authErr := p.authorizeResourceRequest(r, sessionID)
 	if authErr != nil {
 		authErr.respond(w)
 		return
-	}
-	if sessionID == "" {
-		sessionID = p.issuerInitiatedSessionID(grant.IssuerState)
 	}
 	var req credentialRequest
 	requestEncrypted, err := p.decodeCredentialRequest(r, &req)

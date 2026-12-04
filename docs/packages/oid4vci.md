@@ -84,7 +84,9 @@ issuer offer, then surface each real wallet→issuer hop (metadata, token, nonce
 proof JWT, credential, deferred polling) from the wallet's `_protocol_exchanges`
 transcript. Issuer-initiated Looking
 Glass observes wallet-driven `authorization_code` milestones via `status_uri`
-and does not redeem codes in-browser. Only JWT access tokens can be DPoP-bound;
+and does not redeem codes in-browser. The issuer records the wallet's pushed
+authorization, Token and Credential Requests in the Looking Glass session the
+offer was created from, in full. Only JWT access tokens can be DPoP-bound;
 opaque/reference token binding is out of scope. The `authorization_code`
 grant issues a refresh token (DPoP-bound when the access token is and Client
 Attestation was not used; Client Instance Key-bound under attestation per
@@ -202,7 +204,10 @@ The default and lead `credential_configurations_supported` entry is the ISO/IEC 
   (`_protocol_exchanges`: metadata, token, nonce, proof, credential, deferred).
   Issuer-initiated
   Looking Glass (`oid4vci-issuer-initiated`) observes rather than impersonates
-  the wallet via `status_uri`. The issuer persists
+  the wallet: `status_uri` reports milestones, and `/par`, `/token` and
+  `/credential` record a request that names no Looking Glass session in the
+  session of the offer its `issuer_state`, code, refresh token or access token
+  came from. The issuer persists
   the offer context, rejects unknown or expired `issuer_state` values and
   Credential-Configuration-mismatched bindings at PAR (the same offer may be
   redeemed by consecutive clients until the offer TTL), and propagates the
@@ -241,6 +246,8 @@ The default and lead `credential_configurations_supported` entry is the ISO/IEC 
   (`awaiting_user` + "Check Result"): each click checks the separate opaque
   `status_uri` once and shows `waiting_for_wallet`,
   `authorization_request_received`, `token_issued`, or `credential_issued`
-  from the issuer's real request handling. The wallet remains responsible
+  from the issuer's real request handling. The wallet's pushed authorization,
+  Token and Credential Requests appear on the Wire tab as the issuer handles
+  them. The wallet remains responsible
   for sending its own PAR, token, and credential requests (including HAIP
   attestation and DPoP when that wallet is configured for them).
