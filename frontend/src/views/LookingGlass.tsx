@@ -11,7 +11,7 @@ import { useRouter, usePathname, useSearchParams } from 'next/navigation'
 import { parseFlowDeepLink, buildLookingGlassPath } from '@/components/palette/runDispatch'
 import { motion, AnimatePresence } from 'framer-motion'
 import { 
-  Eye, Play, RotateCcw, Key, Square,
+  Play, RotateCcw, Key, Square,
   Fingerprint, Shield, Lock, Sparkles,
   RefreshCw, FileKey, KeyRound, Workflow, Search, Trash2, User, QrCode, Copy, Check, ExternalLink,
   Share2, XCircle, BookOpen, ChevronRight, CheckCircle2, Loader2, Hand
@@ -36,7 +36,7 @@ import { getSSFLab, subscribeSSFLab, updateSSFLab } from '../lookingglass/ssf/la
 import type { SecurityState } from '../lookingglass/ssf/types'
 
 import { TokenInspector } from '../lookingglass/components/inspectors/TokenInspector'
-import { StatusBadge as SharedStatusBadge, ProtocolNotice, SegmentedChoice, type StatusBadgeVariant } from '../lookingglass/components/shared'
+import { StatusBadge as SharedStatusBadge, LookingGlassHeader, ProtocolNotice, SegmentedChoice, type StatusBadgeVariant } from '../lookingglass/components/shared'
 import { FlowButton, TokenButton } from '../lookingglass/components/ActionButtons'
 import { OID4VPWalletModal } from '../lookingglass/components/OID4VPWalletModal'
 import {
@@ -1540,24 +1540,11 @@ export function LookingGlass() {
   return (
     <div className="max-w-5xl mx-auto space-y-4 sm:space-y-6">
       {/* Header */}
-      <header className="py-2">
-        <div className="flex flex-col gap-3">
-          <div className="flex items-start justify-between gap-2">
-            <h1 className="text-lg sm:text-2xl font-semibold text-white flex items-center gap-2 sm:gap-3 min-w-0">
-              <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-br from-cyan-500/20 to-purple-500/20 flex items-center justify-center flex-shrink-0">
-                <Eye className="w-4 h-4 sm:w-5 sm:h-5 text-cyan-400" />
-              </div>
-              <span className="truncate">Looking Glass</span>
-            </h1>
-            {status !== 'idle' && (
-              <SharedStatusBadge status={status} variants={STATUS_BADGE_VARIANTS} />
-            )}
-          </div>
-          <p className="text-surface-400 text-xs sm:text-base ml-10 sm:ml-[52px] leading-relaxed">
-            {surface?.copy.subtitle || 'Execute protocol flows and inspect the traffic'}
-          </p>
-        </div>
-      </header>
+      <LookingGlassHeader subtitle={surface?.copy.subtitle || undefined}>
+        {status !== 'idle' && (
+          <SharedStatusBadge status={status} variants={STATUS_BADGE_VARIANTS} />
+        )}
+      </LookingGlassHeader>
 
       {/* Quick Select - when nothing selected */}
       {!selectedFlow && !protocolsLoading && (

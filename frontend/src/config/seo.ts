@@ -73,7 +73,7 @@ export const PAGE_SEO: Record<string, PageSEO> = {
 
   // Protocols Hub
   '/protocols': {
-    title: 'IdentityProtocol Reference',
+    title: 'Identity Protocol Reference',
     description: 'Reference for every shipped identity protocol family. Sequence diagrams, parameters, and security considerations for OAuth 2.0, OpenID Connect, OID4VCI, OID4VP, SAML 2.0, SPIFFE/SPIRE, SCIM 2.0, and SSF.',
     keywords: [
       'identity protocol reference',
