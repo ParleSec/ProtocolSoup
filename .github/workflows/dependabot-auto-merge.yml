@@ -6,9 +6,14 @@ name: Dependabot Auto-merge
 # Requires "Allow auto-merge" in repository settings and required status checks
 # on master. Without required checks, auto-merge lands the pull request
 # immediately instead of waiting for CI.
+#
+# Runs on pull_request, not pull_request_target. Dependabot opens its branches
+# in this repository, so the permissions block below is enough to give the
+# token write access, and a pull request from a fork only ever gets a read-only
+# token on this event.
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
@@ -18,14 +23,19 @@ permissions:
 jobs:
   auto-merge:
     name: Enable auto-merge
-    if: github.actor == 'dependabot[bot]' && github.event.pull_request.draft == false
+    # Keyed on who opened the pull request, not on github.actor: the actor is
+    # whoever caused the latest event, which is not always the author.
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.repository_owner == 'ParleSec' &&
+      github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
-      # pull_request_target grants write access to the base repository, so this
-      # job must never check out or execute pull request code.
+      # The token can write to this repository, so this job must never check
+      # out or execute pull request code.
       - name: Fetch Dependabot metadata
         id: metadata
-        uses: dependabot/fetch-metadata@v3
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 

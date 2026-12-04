@@ -1,5 +1,13 @@
 name: First-time Contributor Guidance
 
+# Runs on pull_request_target so it can comment on a pull request from a fork:
+# on pull_request a fork's token is read-only. GitHub blocks this event on
+# public repositories unless an Actions policy allows it for this workflow
+# (Settings > Actions > Policies); without one every run ends in a startup
+# failure, including the runs for new issues. The token can write to issues
+# and pull requests, so this job must never check out or execute pull request
+# code, and its action is pinned to a commit.
+
 on:
   issues:
     types: [opened]
@@ -16,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Post first interaction guidance
-        uses: actions/first-interaction@v3
+        uses: actions/first-interaction@1c4688942c71f71d4f5502a26ea67c331730fa4d # v3.1.0
         with:
           repo_token: "${{ secrets.GITHUB_TOKEN }}"
           issue_message: |

@@ -112,6 +112,7 @@ git tag -d v2.1.0
 
 ### Repository Settings This Depends On
 
-- **Allow auto-merge** must be enabled for `dependabot-auto-merge.yml` to queue dependency updates. Without required status checks on `master`, auto-merge lands them immediately rather than waiting for CI.
+- **Allow auto-merge** must be enabled for `dependabot-auto-merge.yml` to queue dependency updates. Without required status checks on `master`, auto-merge lands them immediately rather than waiting for CI. The workflow runs on `pull_request` and acts only on pull requests that `dependabot[bot]` opened.
+- **An Actions policy must allow `pull_request_target`** for `labeler.yml` and `first-time-contributor.yml`, under **Settings > Actions > Policies**. GitHub blocks that event on public repositories by default, and a blocked run ends in a startup failure with no jobs. Both workflows need the event to label and comment on pull requests from forks, and the labels decide the release-note sections. `first-time-contributor.yml` also runs on `issues`, so a policy that restricts events for it must allow both.
 - **No workflow writes to `master`.** The ruleset on `master` requires signed commits and a reviewed pull request, and ruleset bypass cannot be granted per rule. Granting it to GitHub Actions would let any workflow with `contents: write` push unreviewed, so nothing in this pipeline pushes to the branch.
 - Merges performed with `GITHUB_TOKEN` do not trigger workflows, so a Dependabot auto-merge may not rebuild `latest`. Run `ghcr-publish.yml` manually from the Actions tab if a rebuild is needed before the next commit to `master`.
