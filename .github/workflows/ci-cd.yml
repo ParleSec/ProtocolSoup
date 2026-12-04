@@ -46,8 +46,22 @@ jobs:
         run: npm audit --audit-level=high
         continue-on-error: false
       
+      - name: Check for the Snyk token
+        id: snyk_token
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        run: |
+          if [ -n "$SNYK_TOKEN" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Snyk scan skipped::SNYK_TOKEN is not available to this run (a pull request from a fork or from Dependabot). The frontend dependency scan did not run."
+          fi
+        shell: bash
+
       - name: Run Snyk Security Scan (Frontend)
         uses: snyk/actions/node@v1.0.0
+        if: steps.snyk_token.outputs.available == 'true'
         continue-on-error: true
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
@@ -55,12 +69,14 @@ jobs:
           args: --severity-threshold=high --sarif-file-output=snyk-frontend.sarif --file=frontend/package.json
       
       - name: Validate and Filter Frontend SARIF
-        id: validate_frontend_sarif
+        if: steps.snyk_token.outputs.available == 'true'
         run: |
+          # The scan step may fail because it found issues, which still writes
+          # results, or because it never ran to the end, which writes none. Only
+          # the second is a failed check.
           if [ ! -f snyk-frontend.sarif ]; then
-            echo "sarif_valid=false" >> $GITHUB_OUTPUT
-            echo "⚠️ Frontend SARIF file not generated. Snyk scan may have failed or SNYK_TOKEN not configured."
-            exit 0
+            echo "::error title=The frontend dependency scan produced no results::snyk-frontend.sarif was not written, so nothing was scanned. Read the log of the Snyk step above, then re-run this job."
+            exit 1
           fi
           
           # Check if SARIF has multiple runs from the same tool (CodeQL v4 requirement)
@@ -75,17 +91,16 @@ jobs:
           
           # Validate SARIF structure
           if jq -e '.runs | length > 0' snyk-frontend.sarif > /dev/null 2>&1; then
-            echo "sarif_valid=true" >> $GITHUB_OUTPUT
             echo "✅ Frontend SARIF validated successfully ($(jq '.runs | length' snyk-frontend.sarif) run(s))"
           else
-            echo "sarif_valid=false" >> $GITHUB_OUTPUT
-            echo "❌ Frontend SARIF validation failed - no runs found"
+            echo "::error title=The frontend dependency scan produced no results::snyk-frontend.sarif holds no runs, so nothing was scanned. Read the log of the Snyk step above, then re-run this job."
+            exit 1
           fi
         shell: bash
       
       - name: Upload Frontend Snyk results to GitHub Code Scanning
         uses: github/codeql-action/upload-sarif@v4
-        if: steps.validate_frontend_sarif.outputs.sarif_valid == 'true'
+        if: steps.snyk_token.outputs.available == 'true'
         continue-on-error: false
         with:
           sarif_file: snyk-frontend.sarif
@@ -115,8 +130,22 @@ jobs:
         working-directory: backend
         run: go mod download
       
+      - name: Check for the Snyk token
+        id: snyk_token
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        run: |
+          if [ -n "$SNYK_TOKEN" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Snyk scan skipped::SNYK_TOKEN is not available to this run (a pull request from a fork or from Dependabot). The backend dependency scan did not run."
+          fi
+        shell: bash
+
       - name: Run Snyk Security Scan (Backend)
         uses: snyk/actions/golang@v1.0.0
+        if: steps.snyk_token.outputs.available == 'true'
         continue-on-error: true
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
@@ -124,12 +153,14 @@ jobs:
           args: --severity-threshold=high --sarif-file-output=snyk-backend.sarif --file=backend/go.mod
       
       - name: Validate and Filter Backend SARIF
-        id: validate_backend_sarif
+        if: steps.snyk_token.outputs.available == 'true'
         run: |
+          # The scan step may fail because it found issues, which still writes
+          # results, or because it never ran to the end, which writes none. Only
+          # the second is a failed check.
           if [ ! -f snyk-backend.sarif ]; then
-            echo "sarif_valid=false" >> $GITHUB_OUTPUT
-            echo "⚠️ Backend SARIF file not generated. Snyk scan may have failed or SNYK_TOKEN not configured."
-            exit 0
+            echo "::error title=The backend dependency scan produced no results::snyk-backend.sarif was not written, so nothing was scanned. Read the log of the Snyk step above, then re-run this job."
+            exit 1
           fi
           
           # Check if SARIF has multiple runs from the same tool (CodeQL v4 requirement)
@@ -144,17 +175,16 @@ jobs:
           
           # Validate SARIF structure
           if jq -e '.runs | length > 0' snyk-backend.sarif > /dev/null 2>&1; then
-            echo "sarif_valid=true" >> $GITHUB_OUTPUT
             echo "✅ Backend SARIF validated successfully ($(jq '.runs | length' snyk-backend.sarif) run(s))"
           else
-            echo "sarif_valid=false" >> $GITHUB_OUTPUT
-            echo "❌ Backend SARIF validation failed - no runs found"
+            echo "::error title=The backend dependency scan produced no results::snyk-backend.sarif holds no runs, so nothing was scanned. Read the log of the Snyk step above, then re-run this job."
+            exit 1
           fi
         shell: bash
       
       - name: Upload Backend Snyk results to GitHub Code Scanning
         uses: github/codeql-action/upload-sarif@v4
-        if: steps.validate_backend_sarif.outputs.sarif_valid == 'true'
+        if: steps.snyk_token.outputs.available == 'true'
         continue-on-error: false
         with:
           sarif_file: snyk-backend.sarif
@@ -174,8 +204,22 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
       
+      - name: Check for the Snyk token
+        id: snyk_token
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        run: |
+          if [ -n "$SNYK_TOKEN" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Snyk scan skipped::SNYK_TOKEN is not available to this run (a pull request from a fork or from Dependabot). Snyk Code did not run."
+          fi
+        shell: bash
+
       - name: Run Snyk Code Analysis
         uses: snyk/actions/node@v1.0.0
+        if: steps.snyk_token.outputs.available == 'true'
         continue-on-error: true
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
@@ -184,12 +228,14 @@ jobs:
           args: --sarif-file-output=snyk-code.sarif
       
       - name: Validate and Filter Code SARIF
-        id: validate_code_sarif
+        if: steps.snyk_token.outputs.available == 'true'
         run: |
+          # The scan step may fail because it found issues, which still writes
+          # results, or because it never ran to the end, which writes none. Only
+          # the second is a failed check.
           if [ ! -f snyk-code.sarif ]; then
-            echo "sarif_valid=false" >> $GITHUB_OUTPUT
-            echo "⚠️ Code SARIF file not generated. Snyk Code scan may have failed."
-            exit 0
+            echo "::error title=Snyk Code produced no results::snyk-code.sarif was not written, so nothing was scanned. Read the log of the Snyk step above, then re-run this job."
+            exit 1
           fi
           
           # Check if SARIF has multiple runs from the same tool (CodeQL v4 requirement)
@@ -204,17 +250,16 @@ jobs:
           
           # Validate SARIF structure
           if jq -e '.runs | length > 0' snyk-code.sarif > /dev/null 2>&1; then
-            echo "sarif_valid=true" >> $GITHUB_OUTPUT
             echo "✅ Code SARIF validated successfully ($(jq '.runs | length' snyk-code.sarif) run(s))"
           else
-            echo "sarif_valid=false" >> $GITHUB_OUTPUT
-            echo "❌ Code SARIF validation failed - no runs found"
+            echo "::error title=Snyk Code produced no results::snyk-code.sarif holds no runs, so nothing was scanned. Read the log of the Snyk step above, then re-run this job."
+            exit 1
           fi
         shell: bash
       
       - name: Upload Snyk Code results to GitHub Code Scanning
         uses: github/codeql-action/upload-sarif@v4
-        if: steps.validate_code_sarif.outputs.sarif_valid == 'true'
+        if: steps.snyk_token.outputs.available == 'true'
         continue-on-error: false
         with:
           sarif_file: snyk-code.sarif

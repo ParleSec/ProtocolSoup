@@ -51,3 +51,5 @@ CI must pass and at least one maintainer approval is required before merge. Most
 ## Forked PR Security Scans
 
 Some security checks depend on repository secrets. Those secrets are not exposed to untrusted forked pull requests, so a forked PR can pass normal build and lint checks while Snyk or upload-only security reporting is skipped. Maintainers may rerun those checks from a trusted branch before merge.
+
+The three Snyk jobs in `ci-cd.yml` (`Frontend Security Scan`, `Backend Security Scan`, and `Code Security Scan (SAST)`) check for `SNYK_TOKEN` first. Without it, which is the case for pull requests from forks and from Dependabot, the job skips the scan, uploads nothing, and puts a `Snyk scan skipped` warning on the run. With it, a scan that writes no results fails the job, for example when Snyk's service is unavailable. A scan that finds issues still uploads them to code scanning and does not fail the job. The builds and the deploy wait on these jobs, so re-run a job that failed for lack of results.
