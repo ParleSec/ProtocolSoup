@@ -4,6 +4,8 @@ import { RequirementPage } from '@/views/RequirementPage'
 import { createPageMetadata, absoluteUrl } from '@/lib/seo'
 import { generateBreadcrumbSchema, generateTechArticleSchema } from '@/utils/schema'
 import {
+  SPEC_DIRECTORY_PATH,
+  SPEC_DIRECTORY_TITLE,
   getConformanceRequirement,
   getConformanceRequirementArtefacts,
   requirementPath,
@@ -84,6 +86,7 @@ export default async function RequirementRoute({ params }: RequirementPageProps)
     }),
     generateBreadcrumbSchema([
       { name: 'Protocols', url: absoluteUrl('/protocols') },
+      { name: SPEC_DIRECTORY_TITLE, url: absoluteUrl(SPEC_DIRECTORY_PATH) },
       { name: spec.short_title, url: absoluteUrl(specPath(spec.id)) },
       { name: requirement.title, url },
     ]),

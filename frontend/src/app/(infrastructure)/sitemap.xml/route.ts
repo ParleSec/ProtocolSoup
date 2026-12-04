@@ -1,7 +1,12 @@
 import { sortedProtocolCatalogData } from '@/protocols/presentation/protocol-catalog-data'
 import { PAGE_SEO } from '@/config/seo'
 import { SITE_ORIGIN, SITEMAP_LASTMOD, absoluteUrl } from '@/lib/seo'
-import { getConformanceSitemap, type ConformanceSitemapEntry } from '@/lib/conformance.server'
+import {
+  EXAMPLE_DIRECTORY_PATH,
+  SPEC_DIRECTORY_PATH,
+  getConformanceSitemap,
+  type ConformanceSitemapEntry,
+} from '@/lib/conformance.server'
 
 // Rendered on request. The image is built with no backend to ask, so a copy
 // prerendered there lists no /spec or /example page, and would be served
@@ -21,6 +26,21 @@ async function conformanceEntries(): Promise<ConformanceSitemapEntry[] | null> {
   } catch {
     return null
   }
+}
+
+/**
+ * The /spec and /example directories are each listed once the backend lists a
+ * page under them, with the latest lastmod among those pages. The backend
+ * writes every lastmod as a UTC W3C Datetime, so the strings sort by time.
+ */
+function directoryEntries(pages: ConformanceSitemapEntry[]): ConformanceSitemapEntry[] {
+  return [SPEC_DIRECTORY_PATH, EXAMPLE_DIRECTORY_PATH].flatMap((path) => {
+    const lastmods = pages
+      .filter((entry) => entry.path.startsWith(`${path}/`))
+      .map((entry) => entry.lastmod)
+      .sort()
+    return lastmods.length > 0 ? [{ path, lastmod: lastmods[lastmods.length - 1] }] : []
+  })
 }
 
 /** Requirement paths have three segments (/spec/{spec}/{id}); spec indexes have two. */
@@ -119,7 +139,7 @@ export async function GET() {
   }
 
   const conformance = await conformanceEntries()
-  for (const entry of conformance ?? []) {
+  for (const entry of [...directoryEntries(conformance ?? []), ...(conformance ?? [])]) {
     entries.push(
       [
         '<url>',

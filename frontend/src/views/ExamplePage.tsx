@@ -8,6 +8,7 @@ import type {
   ConformanceExampleResponse,
   ConformanceExampleVerification,
 } from '@/lib/conformance.server'
+import { EXAMPLE_DIRECTORY_PATH, EXAMPLE_DIRECTORY_TITLE } from '@/lib/conformance.server'
 import { ExchangeView, formatUTC } from '@/views/RequirementArtefacts'
 import { Section } from '@/views/RequirementPage'
 
@@ -291,10 +292,10 @@ export function ExamplePage({ example }: { example: ConformanceExampleResponse }
 
   return (
     <article className="space-y-6 sm:space-y-8 px-1 sm:px-0">
-      <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2 text-xs sm:text-sm text-surface-400">
-        <Link href="/protocols" className="hover:text-white transition-colors">Protocols</Link>
+      <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-x-2 text-xs sm:text-sm text-surface-400">
+        <Link href="/protocols" className="inline-flex items-center hover:text-white transition-colors">Protocols</Link>
         <span aria-hidden="true">/</span>
-        <span>Examples</span>
+        <Link href={EXAMPLE_DIRECTORY_PATH} className="inline-flex items-center hover:text-white transition-colors">{EXAMPLE_DIRECTORY_TITLE}</Link>
         <span aria-hidden="true">/</span>
         <span className="text-surface-300">{example.title}</span>
       </nav>
@@ -317,7 +318,7 @@ export function ExamplePage({ example }: { example: ConformanceExampleResponse }
         </p>
       </header>
 
-      <Section title={`A real ${example.title}`}>
+      <Section title={`${example.title} from the deployed sandbox`}>
         {published && example.value ? (
           <div className="space-y-3">
             <p className="flex flex-wrap items-center gap-2 text-sm text-surface-300">

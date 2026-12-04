@@ -4,6 +4,8 @@ import { SpecIndexPage } from '@/views/SpecIndexPage'
 import { createPageMetadata, absoluteUrl } from '@/lib/seo'
 import { generateBreadcrumbSchema, generateTechArticleSchema } from '@/utils/schema'
 import {
+  SPEC_DIRECTORY_PATH,
+  SPEC_DIRECTORY_TITLE,
   getConformanceSpec,
   specPath,
   truncateDescription,
@@ -66,6 +68,7 @@ export default async function SpecPage({ params }: SpecPageProps) {
     }),
     generateBreadcrumbSchema([
       { name: 'Protocols', url: absoluteUrl('/protocols') },
+      { name: SPEC_DIRECTORY_TITLE, url: absoluteUrl(SPEC_DIRECTORY_PATH) },
       { name: spec.short_title, url },
     ]),
   ]

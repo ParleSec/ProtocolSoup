@@ -1,6 +1,15 @@
 import { sortedProtocolCatalogData } from '@/protocols/presentation/protocol-catalog-data'
 import { DOCS_ORIGIN, SITE_ORIGIN, WALLET_ORIGIN } from '@/lib/seo'
-import { examplePath, getConformanceExamples, getConformanceSpecs, specPath } from '@/lib/conformance.server'
+import {
+  EXAMPLE_DIRECTORY_PATH,
+  EXAMPLE_DIRECTORY_TITLE,
+  SPEC_DIRECTORY_PATH,
+  SPEC_DIRECTORY_TITLE,
+  examplePath,
+  getConformanceExamples,
+  getConformanceSpecs,
+  specPath,
+} from '@/lib/conformance.server'
 
 // Rendered on request. The image is built with no backend to ask, so a copy
 // prerendered there has no example or requirement links, and would be served
@@ -92,10 +101,10 @@ export async function GET() {
     '- To read one requirement with its statement, specification section, and the self-test verdict for this build, `GET /api/conformance/requirements/{requirementId}`, for example `/api/conformance/requirements/vp-001`.',
     '- To read the passing and failing exchanges captured from production for one requirement, `GET /api/conformance/requirements/{requirementId}/artefacts`.',
     '',
-    '## See a real protocol message',
+    '## See a protocol message',
     '',
-    '- To list the message types that have a real captured example, `GET /api/conformance/examples`, or call the MCP tool `list_artefacts`.',
-    '- To read one real message with every field decoded, the specification text that defines each field, the exchanges that carried it and the key that verified it, `GET /api/conformance/examples/{exampleId}`, for example `/api/conformance/examples/dpop-proof`.',
+    '- To list the message types that have a captured example, `GET /api/conformance/examples`, or call the MCP tool `list_artefacts`.',
+    '- To read one captured message with every field decoded, the specification text that defines each field, the exchanges that carried it and the key that verified it, `GET /api/conformance/examples/{exampleId}`, for example `/api/conformance/examples/dpop-proof`.',
     '- To fetch the same message through MCP, with a permalink and a one-line citation, call the MCP tool `fetch_artefact` with the argument `messageType`, for example `dpop-proof`.',
     '',
     '## Read any page as markdown',
@@ -116,8 +125,9 @@ export async function GET() {
     '',
     ...(realExampleLines.length > 0
       ? [
-          '## Real examples',
-          'One page per protocol message type: a message the deployed sandbox really sent or issued, decoded field by field against the specification.',
+          '## Examples',
+          'One page per protocol message type: a message the deployed sandbox sent or issued, decoded field by field against the specification.',
+          `- [${EXAMPLE_DIRECTORY_TITLE} by message type](${SITE_ORIGIN}${EXAMPLE_DIRECTORY_PATH})`,
           ...realExampleLines,
           '',
         ]
@@ -126,6 +136,7 @@ export async function GET() {
       ? [
           '## Normative requirements',
           'Per-requirement pages with the registry statement, the specification section, and ProtocolSoup\'s self-test verdict for the serving build.',
+          `- [${SPEC_DIRECTORY_TITLE} by specification](${SITE_ORIGIN}${SPEC_DIRECTORY_PATH})`,
           ...specLines,
           '',
         ]

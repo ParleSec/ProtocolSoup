@@ -4,6 +4,8 @@ import { ExamplePage } from '@/views/ExamplePage'
 import { createPageMetadata, absoluteUrl } from '@/lib/seo'
 import { generateBreadcrumbSchema, generateTechArticleSchema } from '@/utils/schema'
 import {
+  EXAMPLE_DIRECTORY_PATH,
+  EXAMPLE_DIRECTORY_TITLE,
   examplePath,
   getConformanceExample,
   truncateDescription,
@@ -37,7 +39,7 @@ export async function generateMetadata({ params }: ExamplePageProps): Promise<Me
     path: examplePath(example.id),
     type: 'article',
     noIndex: !example.indexable,
-    keywords: [example.title, `${example.title} example`, 'real example', 'decoded'],
+    keywords: [example.title, `${example.title} example`, 'decoded'],
   })
 }
 
@@ -60,6 +62,7 @@ export default async function ExampleRoute({ params }: ExamplePageProps) {
     }),
     generateBreadcrumbSchema([
       { name: 'Protocols', url: absoluteUrl('/protocols') },
+      { name: EXAMPLE_DIRECTORY_TITLE, url: absoluteUrl(EXAMPLE_DIRECTORY_PATH) },
       { name: example.title, url },
     ]),
   ]

@@ -1,9 +1,40 @@
 import Link from 'next/link'
 import { ExternalLink } from 'lucide-react'
 import type { ConformanceRequirementRow, ConformanceSpecResponse } from '@/lib/conformance.server'
-import { requirementPath } from '@/lib/conformance.server'
+import { SPEC_DIRECTORY_PATH, SPEC_DIRECTORY_TITLE, requirementPath } from '@/lib/conformance.server'
 import type { ProtocolCatalogDataItem } from '@/protocols/presentation/protocol-catalog-data'
 import { NOT_EVALUATED, SELF_TEST_SENTENCE, VerdictBadge, formatReportDate } from './RequirementPage'
+
+/** The build the verdicts on a listing are for, with the fixed self-test wording. */
+export function SelfTestVerdicts({ commit, generatedAt }: { commit?: string; generatedAt?: string }) {
+  return (
+    <section className="rounded-xl border border-white/10 bg-surface-900/40 p-4 sm:p-5">
+      <h2 className="text-base sm:text-lg font-semibold text-white mb-2">Self-test verdicts</h2>
+      {commit ? (
+        <p className="text-sm text-surface-300">
+          Verdicts are for commit{' '}
+          <a
+            href={`https://github.com/ParleSec/ProtocolSoup/commit/${commit}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-mono text-amber-300 underline-offset-2 hover:underline"
+          >
+            {commit.slice(0, 7)}
+          </a>
+          {generatedAt && (
+            <>
+              , evaluated <time dateTime={generatedAt}>{formatReportDate(generatedAt)}</time>
+            </>
+          )}
+          .
+        </p>
+      ) : (
+        <p className="text-sm text-surface-300">{NOT_EVALUATED}</p>
+      )}
+      <p className="text-xs sm:text-sm text-surface-400 mt-2">{SELF_TEST_SENTENCE}</p>
+    </section>
+  )
+}
 
 /** Groups rows by the leading segment of their section, preserving spec order. */
 function groupByTopLevelSection(rows: ConformanceRequirementRow[]): Array<{ key: string; rows: ConformanceRequirementRow[] }> {
@@ -31,12 +62,13 @@ interface SpecIndexPageProps {
 
 export function SpecIndexPage({ spec, relatedProtocol }: SpecIndexPageProps) {
   const groups = groupByTopLevelSection(spec.requirements)
-  const evaluated = spec.report_valid && spec.commit
 
   return (
     <article className="space-y-6 sm:space-y-8 px-1 sm:px-0">
-      <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs sm:text-sm text-surface-400">
-        <Link href="/protocols" className="hover:text-white transition-colors">Protocols</Link>
+      <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-x-2 text-xs sm:text-sm text-surface-400">
+        <Link href="/protocols" className="inline-flex items-center hover:text-white transition-colors">Protocols</Link>
+        <span aria-hidden="true">/</span>
+        <Link href={SPEC_DIRECTORY_PATH} className="inline-flex items-center hover:text-white transition-colors">{SPEC_DIRECTORY_TITLE}</Link>
         <span aria-hidden="true">/</span>
         <span className="text-surface-300">{spec.short_title}</span>
       </nav>
@@ -64,31 +96,7 @@ export function SpecIndexPage({ spec, relatedProtocol }: SpecIndexPageProps) {
         </p>
       </header>
 
-      <section className="rounded-xl border border-white/10 bg-surface-900/40 p-4 sm:p-5">
-        <h2 className="text-base sm:text-lg font-semibold text-white mb-2">Self-test verdicts</h2>
-        {evaluated ? (
-          <p className="text-sm text-surface-300">
-            Verdicts are for commit{' '}
-            <a
-              href={`https://github.com/ParleSec/ProtocolSoup/commit/${spec.commit}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="font-mono text-amber-300 underline-offset-2 hover:underline"
-            >
-              {spec.commit!.slice(0, 7)}
-            </a>
-            {spec.generated_at && (
-              <>
-                , evaluated <time dateTime={spec.generated_at}>{formatReportDate(spec.generated_at)}</time>
-              </>
-            )}
-            .
-          </p>
-        ) : (
-          <p className="text-sm text-surface-300">{NOT_EVALUATED}</p>
-        )}
-        <p className="text-xs sm:text-sm text-surface-400 mt-2">{SELF_TEST_SENTENCE}</p>
-      </section>
+      <SelfTestVerdicts commit={spec.report_valid ? spec.commit : undefined} generatedAt={spec.generated_at} />
 
       {groups.map((group) => (
         <section key={group.key}>
