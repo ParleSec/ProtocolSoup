@@ -16,6 +16,7 @@ import {
 } from '@/lib/conformance.server'
 import { isBackendNotFoundError } from '@/lib/protocols.server'
 import { getProtocolForSpec } from '@/protocols/presentation/protocol-catalog-data'
+import { JsonLd } from '@/components/common/JsonLd'
 
 interface RequirementPageProps {
   params: Promise<{ specId: string; requirementId: string }>
@@ -94,13 +95,7 @@ export default async function RequirementRoute({ params }: RequirementPageProps)
 
   return (
     <>
-      {schema.map((entry, index) => (
-        <script
-          key={`requirement-schema-${index}`}
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(entry) }}
-        />
-      ))}
+      <JsonLd schemas={schema} />
       <RequirementPage
         requirement={requirement}
         artefacts={await loadArtefacts(requirement.id)}

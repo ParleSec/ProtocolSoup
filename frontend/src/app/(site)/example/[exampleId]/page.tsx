@@ -12,6 +12,7 @@ import {
   type ConformanceExampleResponse,
 } from '@/lib/conformance.server'
 import { isBackendNotFoundError } from '@/lib/protocols.server'
+import { JsonLd } from '@/components/common/JsonLd'
 
 interface ExamplePageProps {
   params: Promise<{ exampleId: string }>
@@ -69,13 +70,7 @@ export default async function ExampleRoute({ params }: ExamplePageProps) {
 
   return (
     <>
-      {schema.map((entry, index) => (
-        <script
-          key={`example-schema-${index}`}
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(entry) }}
-        />
-      ))}
+      <JsonLd schemas={schema} />
       <ExamplePage example={example} />
     </>
   )

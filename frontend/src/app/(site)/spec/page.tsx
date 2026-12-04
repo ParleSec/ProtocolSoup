@@ -9,6 +9,7 @@ import {
   truncateDescription,
   type ConformanceSpecsResponse,
 } from '@/lib/conformance.server'
+import { JsonLd } from '@/components/common/JsonLd'
 
 export const dynamic = 'force-dynamic'
 
@@ -53,13 +54,7 @@ export default async function SpecDirectory() {
 
   return (
     <>
-      {schema.map((entry, index) => (
-        <script
-          key={`spec-directory-schema-${index}`}
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(entry) }}
-        />
-      ))}
+      <JsonLd schemas={schema} />
       <SpecDirectoryPage specs={specs} />
     </>
   )

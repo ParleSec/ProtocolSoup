@@ -9,6 +9,7 @@ import {
   truncateDescription,
   type ConformanceExamplesResponse,
 } from '@/lib/conformance.server'
+import { JsonLd } from '@/components/common/JsonLd'
 
 export const dynamic = 'force-dynamic'
 
@@ -51,13 +52,7 @@ export default async function ExampleDirectory() {
 
   return (
     <>
-      {schema.map((entry, index) => (
-        <script
-          key={`example-directory-schema-${index}`}
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(entry) }}
-        />
-      ))}
+      <JsonLd schemas={schema} />
       <ExampleDirectoryPage examples={examples} />
     </>
   )

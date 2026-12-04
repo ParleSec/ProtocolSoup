@@ -13,6 +13,7 @@ import {
 } from '@/lib/conformance.server'
 import { isBackendNotFoundError } from '@/lib/protocols.server'
 import { getProtocolForSpec } from '@/protocols/presentation/protocol-catalog-data'
+import { JsonLd } from '@/components/common/JsonLd'
 
 interface SpecPageProps {
   params: Promise<{ specId: string }>
@@ -75,13 +76,7 @@ export default async function SpecPage({ params }: SpecPageProps) {
 
   return (
     <>
-      {schema.map((entry, index) => (
-        <script
-          key={`spec-schema-${index}`}
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(entry) }}
-        />
-      ))}
+      <JsonLd schemas={schema} />
       <SpecIndexPage spec={spec} relatedProtocol={getProtocolForSpec(spec.id)} />
     </>
   )

@@ -11,6 +11,7 @@ import {
   getCatalogProtocol,
   PROTOCOL_IDS,
 } from '@/protocols/presentation/protocol-catalog-data'
+import { JsonLd } from '@/components/common/JsonLd'
 
 interface ProtocolPageProps {
   params: Promise<{ protocolId: string }>
@@ -60,13 +61,7 @@ export default async function ProtocolPage({ params }: ProtocolPageProps) {
 
   return (
     <>
-      {schema.map((entry, index) => (
-        <script
-          key={`protocol-schema-${index}`}
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(entry) }}
-        />
-      ))}
+      <JsonLd schemas={schema} />
       <ProtocolDemo
         protocolId={protocolId}
         protocol={protocol}
