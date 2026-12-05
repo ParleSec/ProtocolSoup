@@ -41,7 +41,7 @@ func exampleFixture() Example {
 		Summary:      "A sample proof is a JWT a client signs.",
 		Citation:     ExampleCitation{Reference: "Alpha Section 5", URL: "https://example.test/alpha#section-5", Statement: "A sample proof is a signed JWT."},
 		Format:       ExampleFormatJWT,
-		LookingGlass: ExampleFlow{Protocol: "oauth2", Flow: "client_credentials", TokenMode: "dpop"},
+		LookingGlass: LookingGlassFlow{Protocol: "oauth2", Flow: "client_credentials", TokenMode: "dpop"},
 		Fields: []ExampleField{
 			field("header.typ", "AL-010"),
 			field("header.alg"),
@@ -67,7 +67,7 @@ func TestRegistryValidationExampleRules(t *testing.T) {
 	}
 
 	registry, root := valid(t)
-	registry.Examples[0].LookingGlass = ExampleFlow{}
+	registry.Examples[0].LookingGlass = LookingGlassFlow{}
 	if err := Validate(registry, root); err != nil {
 		t.Fatalf("an example no Looking Glass flow produces must validate: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestRegistryValidationExampleRules(t *testing.T) {
 		{"citation url without https", func(e *Example) { e.Citation.URL = "http://example.test" }, "citation url must be an https URL"},
 		{"unsupported format", func(e *Example) { e.Format = "xml" }, "format is not supported"},
 		{"a protocol without a flow", func(e *Example) { e.LookingGlass.Flow = "" }, "looking_glass needs both protocol and flow, or neither"},
-		{"a token mode without a flow", func(e *Example) { e.LookingGlass = ExampleFlow{TokenMode: "dpop"} }, "looking_glass token_mode needs a flow"},
+		{"a token mode without a flow", func(e *Example) { e.LookingGlass = LookingGlassFlow{TokenMode: "dpop"} }, "looking_glass token_mode needs a flow"},
 		{"unknown token mode", func(e *Example) { e.LookingGlass.TokenMode = "mtls" }, "token_mode must be bearer or dpop"},
 		{"no fields", func(e *Example) { e.Fields = nil }, "at least one field is required"},
 		{"path outside the format's parts", func(e *Example) { e.Fields[0].Path = "body.typ" }, "path must be a part of the format and a member"},
@@ -341,7 +341,7 @@ func TestSAMLExampleListsAttributesAndChildElementsAsSent(t *testing.T) {
 func TestExampleWithoutAFlowOffersNoneToRun(t *testing.T) {
 	registry := catalogueRegistry()
 	example := exampleFixture()
-	example.LookingGlass = ExampleFlow{}
+	example.LookingGlass = LookingGlassFlow{}
 	registry.Examples = []Example{example}
 	c := NewCatalogue(registry, nil, testBuildCommit, mapExplainers{"al-010": "x"})
 	_, body := serve(t, c, "/examples/sample-proof")

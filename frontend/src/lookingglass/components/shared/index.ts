@@ -1,6 +1,7 @@
 export { CopyButton } from './CopyButton'
 export { ExpandableSection } from './ExpandableSection'
 export { FieldRow } from './FieldRow'
+export { LookingGlassHeader } from './LookingGlassHeader'
 export { ProtocolNotice, type ProtocolNoticeTone } from './ProtocolNotice'
 export { SegmentedChoice, type SegmentedChoiceAccent, type SegmentedChoiceOption } from './SegmentedChoice'
 export { StatusBadge, type StatusBadgeVariant } from './StatusBadge'

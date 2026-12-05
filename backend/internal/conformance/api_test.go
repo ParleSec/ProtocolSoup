@@ -251,3 +251,22 @@ func TestLoadReportFromDisk(t *testing.T) {
 		t.Fatal("LoadReport(missing) should fail")
 	}
 }
+
+func TestRequirementRouteRunURL(t *testing.T) {
+	registry := catalogueRegistry()
+	for i := range registry.Requirements {
+		if registry.Requirements[i].ID == "AL-002" {
+			registry.Requirements[i].LookingGlass = LookingGlassFlow{Protocol: "oauth2", Flow: "client_credentials", TokenMode: "dpop"}
+		}
+	}
+	c := NewCatalogue(registry, catalogueReport(registry, nil), testBuildCommit, nil)
+
+	_, linked := serve(t, c, "/requirements/al-002")
+	if linked["run_url"] != "/looking-glass?protocol=oauth2&flow=client_credentials&token_mode=dpop" {
+		t.Fatalf("run_url = %v", linked["run_url"])
+	}
+	_, unlinked := serve(t, c, "/requirements/al-001")
+	if _, present := unlinked["run_url"]; present {
+		t.Fatalf("run_url = %v, want it absent for a requirement no flow exercises", unlinked["run_url"])
+	}
+}

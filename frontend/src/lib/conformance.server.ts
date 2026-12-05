@@ -93,6 +93,8 @@ export interface ConformanceRequirementResponse {
   next?: ConformanceRequirementLink
   /** Example pages with a field that satisfies this requirement. */
   examples: ConformanceExampleLink[]
+  /** Absent for a requirement no Looking Glass flow's ordinary run exercises. */
+  run_url?: string
 }
 
 export interface ConformanceExampleLink {

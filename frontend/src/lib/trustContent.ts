@@ -322,6 +322,9 @@ export const TRUST_SECTIONS: TrustSection[] = [
         ],
       ),
       p(
+        'A Looking Glass session holds the HTTP exchanges of the requests that name it. It also holds the pushed authorization, Token and Credential Requests of any wallet that redeems an authorization_code Credential Offer created from that session, so whoever created the offer sees that wallet\'s Client Attestation, its tokens and the issued credential in full until the session expires.',
+      ),
+      p(
         'The public applications run as single Fly machines in Sydney. There is no second replica, published SLA, or public status page. A machine, region, provider, or operator failure can make the demonstration unavailable. Fly volume snapshots are retained for five days.',
       ),
       p(

@@ -308,7 +308,11 @@ paths:
         a separate opaque status_uri for observing real issuance milestones.
         When credential_offer_endpoint is supplied, the issuer also performs the
         OID4VCI §4.1.2 HTTPS GET that delivers credential_offer to that wallet
-        endpoint.
+        endpoint. When this request names a Looking Glass session
+        (X-Looking-Glass-Session), the issuer records in that session, in full,
+        the pushed authorization, Token and Credential Requests of the wallet
+        that redeems the offer, unless such a request names a session of its
+        own.
       operationId: createVcAuthorizationCodeOffer
       requestBody:
         required: true

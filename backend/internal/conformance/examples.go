@@ -70,7 +70,7 @@ type Example struct {
 	Citation ExampleCitation `yaml:"citation" json:"citation"`
 	Format   string          `yaml:"format" json:"format"`
 	// LookingGlass names the flow that produces this message live.
-	LookingGlass ExampleFlow `yaml:"looking_glass" json:"looking_glass"`
+	LookingGlass LookingGlassFlow `yaml:"looking_glass" json:"looking_glass"`
 	// Fields annotates every member of the message's decoded parts.
 	Fields []ExampleField `yaml:"fields" json:"fields"`
 }
@@ -85,28 +85,6 @@ type ExampleCitation struct {
 	URL       string `yaml:"url" json:"url"`
 	// Statement is the specification's text, verbatim.
 	Statement string `yaml:"statement" json:"statement"`
-}
-
-// ExampleFlow identifies a Looking Glass flow by backend plugin and flow ID.
-type ExampleFlow struct {
-	Protocol string `yaml:"protocol" json:"protocol"`
-	Flow     string `yaml:"flow" json:"flow"`
-	// TokenMode preselects the flow's access-token protection, "bearer" or
-	// "dpop", when the message only appears under one of them.
-	TokenMode string `yaml:"token_mode,omitempty" json:"token_mode,omitempty"`
-}
-
-// RunURL is the Looking Glass deep link that opens the flow, in the shape
-// the palette's run_url has (frontend parseFlowDeepLink reads both).
-func (f ExampleFlow) RunURL() string {
-	if f.Protocol == "" {
-		return ""
-	}
-	url := "/looking-glass?protocol=" + f.Protocol + "&flow=" + f.Flow
-	if f.TokenMode != "" {
-		url += "&token_mode=" + f.TokenMode
-	}
-	return url
 }
 
 // ExampleField ties one member of the message to the specification text
@@ -179,17 +157,8 @@ func validateExamples(registry Registry, requirementIDs map[string]struct{}) []s
 		}
 		// A message no Looking Glass flow produces names none, and its page
 		// offers no flow to run.
-		if (strings.TrimSpace(example.LookingGlass.Protocol) == "") != (strings.TrimSpace(example.LookingGlass.Flow) == "") {
-			issues = append(issues, prefix+": looking_glass needs both protocol and flow, or neither")
-		}
-		switch example.LookingGlass.TokenMode {
-		case "":
-		case "bearer", "dpop":
-			if strings.TrimSpace(example.LookingGlass.Flow) == "" {
-				issues = append(issues, prefix+": looking_glass token_mode needs a flow")
-			}
-		default:
-			issues = append(issues, prefix+": looking_glass token_mode must be bearer or dpop")
+		for _, issue := range example.LookingGlass.issues() {
+			issues = append(issues, prefix+": "+issue)
 		}
 		if len(example.Fields) == 0 {
 			issues = append(issues, prefix+": at least one field is required")

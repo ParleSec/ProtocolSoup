@@ -106,6 +106,9 @@ type RequirementResponse struct {
 	// Examples are the example pages with a field that satisfies this
 	// requirement.
 	Examples []ExampleLink `json:"examples"`
+	// RunURL opens the Looking Glass flow whose run sends the message this
+	// requirement governs. Absent when no flow's ordinary run does.
+	RunURL string `json:"run_url,omitempty"`
 }
 
 // SitemapEntry is one indexable page for the frontend sitemap.
@@ -233,6 +236,7 @@ func (c *Catalogue) handleRequirement(w http.ResponseWriter, r *http.Request) {
 		Indexable:      c.Indexable(req.ID),
 		Siblings:       []RequirementLink{},
 		Examples:       c.examplesCiting(req.ID),
+		RunURL:         req.LookingGlass.RunURL(),
 	}
 
 	result, hasResult := c.Result(req.ID)

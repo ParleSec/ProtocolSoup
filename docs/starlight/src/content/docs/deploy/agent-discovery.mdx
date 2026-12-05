@@ -207,6 +207,37 @@ captured it, and only once every token, code and nonce in it has expired;
 until then the page says when it publishes. A kind that cannot be captured
 from production says why.
 
+A requirement that a Looking Glass flow exercises names that flow in the
+registry (`looking_glass`: the plugin and flow ID, plus `token_mode`,
+`credential_format` and `haip` where the flow reads them), and its page links
+to the flow under *Run it live*. A row names a flow only when an ordinary run
+of it sends the message the requirement governs: the RFC 9449 rows open the
+Client Credentials flow with a DPoP-bound access token, and the HAIP wallet
+rows open pre-authorized issuance of the HAIP SD-JWT VC. A requirement whose
+passing case needs a request no flow sends, such as an unrecognized
+parameter or a confidential client redeeming an authorization code, names
+none and its page has no link. The rows about authorization_code issuance
+open the issuer-initiated flow with HAIP selected: a wallet outside Looking
+Glass sends the pushed authorization, Token and Credential Requests, and the
+issuer records them in the session the offer was created from. Two of those
+rows name no flow: the one that also governs the `iss` value in the
+Authorization Response, which goes to the wallet through the End-User's
+browser and is not recorded, and the one about refreshing a credential, which
+an ordinary run does not do. A test fails the build when a row names a flow
+that no plugin registers as executable.
+
+A build that starts without a conformance report for its own commit serves
+every requirement, specification and example page as `noindex` and an empty
+conformance sitemap. The pipeline checks for that on every deploy to
+production. The deploy job records the pages `/api/conformance/sitemap` lists
+before it replaces the build, and the `Verify Indexable Pages` job runs
+`.github/scripts/check-indexable-pages.sh` once the capture has redeployed the
+commit. It fails when the report production serves is not for the deployed
+commit, when the launch gate is closed, when no page is listed, or when a
+page that was listed before the deploy is still in the registry but no longer
+listed. A page whose requirement, specification or example the commit removed
+from the registry is reported and allowed.
+
 ```bash
 curl -s https://protocolsoup.com/api/conformance/specs | jq '.specs[] | {id, requirement_count, indexable}'
 curl -H 'Accept: text/markdown' https://protocolsoup.com/spec/oid4vp/vp-001

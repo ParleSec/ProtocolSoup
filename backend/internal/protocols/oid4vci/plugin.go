@@ -424,13 +424,18 @@ func (p *Plugin) RegisterRoutes(router chi.Router) {
 	router.Post("/offers/authorization-code", p.handleCreateAuthorizationCodeOffer)
 	router.Get("/offers/authorization-code/status/{statusID}", p.handleAuthorizationCodeOfferStatus)
 
-	router.Post("/token", p.handleToken)
-	router.Post("/par", p.handlePushedAuthorizationRequest)
+	// The wallet that redeems an authorization_code Credential Offer runs
+	// outside Looking Glass and names no session. These three endpoints
+	// attribute its request to the session the offer was created from
+	// (offerSession), and the exchange is recorded there in full.
+	offerCapture := router.With(lookingglass.AttributedCaptureMiddleware(p.lookingGlass))
+	offerCapture.Post("/token", p.handleToken)
+	offerCapture.Post("/par", p.handlePushedAuthorizationRequest)
+	offerCapture.Post("/credential", p.handleCredential)
 	router.Get("/status-lists/{listID}", p.handleStatusList)
 	router.Get(mdoc.CRLDistributionPath, p.handleIACACRL)
 	router.Get("/credential-types/university-degree", p.handleUniversityDegreeTypeMetadata)
 	router.Post("/nonce", p.handleNonce)
-	router.Post("/credential", p.handleCredential)
 	router.Post("/deferred_credential", p.handleDeferredCredential)
 	router.Post("/notification", p.handleNotification)
 }
@@ -848,7 +853,7 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 				{
 					Order:       4,
 					Name:        "Observe Issuance Lifecycle",
-					Description: "Looking Glass checks the separate opaque status_uri on demand (an operator-triggered \"Check Result\", reusing the OID4VP wallet-handoff awaiting_user chrome) and completes only after the issuer has observed the wallet's PAR, token exchange, and successful credential request, or reports the offer context has expired.",
+					Description: "Looking Glass checks the separate opaque status_uri on demand (an operator-triggered \"Check Result\", reusing the OID4VP wallet-handoff awaiting_user chrome) and completes only after the issuer has observed the wallet's PAR, token exchange, and successful credential request, or reports the offer context has expired. The issuer records the wallet's pushed authorization, Token and Credential Requests in this session as it handles them.",
 					From:        "Looking Glass",
 					To:          "Credential Issuer",
 					Type:        "request",

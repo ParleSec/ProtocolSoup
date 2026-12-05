@@ -85,6 +85,22 @@ Each flow execution creates a Looking Glass session. Sessions are linked to back
 - The `X-Looking-Glass-Session` HTTP header
 - The `lg_session` query parameter (used for redirects where headers cannot be set)
 
+A request that names no session is recorded in one case. The wallet that
+redeems an issuer-initiated `authorization_code` Credential Offer runs outside
+Looking Glass, so the OID4VCI issuer attributes three of its requests to the
+session the offer was created from: the pushed authorization request that
+carries the offer's `issuer_state`, the Token Request for a code or refresh
+token that came from the offer, and the Credential Request for an access token
+that came from it. Each appears on the Wire tab in full as the issuer handles
+it, refused or accepted: the Client Attestation and its proof of possession,
+the DPoP proofs, the authorization code, the access and refresh tokens, and
+the issued credential. Whoever created the offer sees those values for any
+wallet that redeems it, the hosted wallet or another, until the session
+expires. A wallet request that names its own session is recorded there
+instead. Two exchanges of that flow are not recorded: the authorization
+endpoint exchange, which runs in the End-User's browser, and the wallet's
+Nonce Request, which carries nothing that ties it to an offer.
+
 The start-demo response also returns a 256-bit `session_token` owner
 capability exactly once. The backend stores only its SHA-256 hash. Keep the
 token in memory and do not put it in URLs, logs, or shared links.
