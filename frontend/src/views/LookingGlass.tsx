@@ -43,8 +43,8 @@ import {
   DEFAULT_OID4VP_DCQL_PRESET_ID,
   DEFAULT_OID4VP_PRESENTATION_SCOPE,
   OID4VP_DCQL_PRESETS,
-  OID4VP_PRESENTATION_SCOPES,
   OID4VP_DEFAULT_DISCLOSURE_HINTS,
+  oid4vpPresentationScopeForFormat,
   getOID4VPDCQLCredentialFormats,
   parseSDJWTDisclosureClaimNames,
   humanizeOID4VPTrustMode,
@@ -684,7 +684,7 @@ export function LookingGlass() {
     if (!isOID4VPFlow) {
       return
     }
-    setOID4VPScopeAliasInput(OID4VP_PRESENTATION_SCOPES[oid4vciCredentialFormat] || '')
+    setOID4VPScopeAliasInput(oid4vpPresentationScopeForFormat(oid4vciCredentialFormat) || '')
     const preset = oid4vpDCQLPresetForFormat(oid4vciCredentialFormat)
     if (!preset) {
       return
@@ -2116,7 +2116,7 @@ export function LookingGlass() {
                 {oid4vpQueryMode === 'scope' && (
                   <div className="space-y-2">
                     <p className="text-[10px] sm:text-xs text-cyan-300">
-                      {oid4vpScopeAliasInput.trim() === OID4VP_PRESENTATION_SCOPES[oid4vciCredentialFormat]
+                      {oid4vpScopeAliasInput.trim() === oid4vpPresentationScopeForFormat(oid4vciCredentialFormat)
                         ? 'An alias for a DCQL query this verifier defines (OpenID4VP 1.0 Section 5.5). The request object carries only scope, and the wallet answers under the Credential Query id of the aliased query.'
                         : 'Custom scope. The verifier refuses a value it does not define with invalid_scope. Changing format restores the matching value.'}
                     </p>

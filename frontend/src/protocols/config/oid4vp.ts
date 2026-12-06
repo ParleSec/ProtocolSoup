@@ -178,20 +178,31 @@ export const OID4VP_DCQL_PRESETS: OID4VPDCQLPreset[] = [
 export const DEFAULT_OID4VP_DCQL_PRESET_ID = OID4VP_DCQL_PRESETS[0]?.id || 'mdl-mso-mdoc'
 
 /**
- * The scope values the ProtocolSoup verifier defines, keyed by the credential
- * format each one asks for. OID4VP 1.0 Section 5.5: "Such a scope parameter
- * value MUST be an alias for a well-defined DCQL query." The verifier holds
- * the query each value stands for (presentationScopes in
- * backend/internal/vc/dcql.go) and refuses any other value with invalid_scope.
+ * The scope values the ProtocolSoup verifier defines, each with the credential
+ * format it asks for, in the order the verifier lists them. OID4VP 1.0 Section
+ * 5.5: "Such a scope parameter value MUST be an alias for a well-defined DCQL
+ * query." The verifier holds the query each value stands for
+ * (presentationScopes in backend/internal/vc/dcql.go) and refuses any other
+ * value with invalid_scope. A scope value is a public identifier that travels
+ * in the Authorization Request, not a credential.
  */
-export const OID4VP_PRESENTATION_SCOPES: Record<string, string> = {
-  mso_mdoc: 'com.protocolsoup.mobile_driving_licence_presentation',
-  'dc+sd-jwt': 'com.protocolsoup.university_degree_sd_jwt_presentation',
-  jwt_vc_json: 'com.protocolsoup.university_degree_jwt_vc_json_presentation',
-  ldp_vc: 'com.protocolsoup.university_degree_ldp_vc_presentation',
+const OID4VP_PRESENTATION_SCOPES: ReadonlyArray<{ format: string; scope: string }> = [
+  { format: 'mso_mdoc', scope: 'com.protocolsoup.mobile_driving_licence_presentation' },
+  { format: 'dc+sd-jwt', scope: 'com.protocolsoup.university_degree_sd_jwt_presentation' },
+  { format: 'jwt_vc_json', scope: 'com.protocolsoup.university_degree_jwt_vc_json_presentation' },
+  { format: 'ldp_vc', scope: 'com.protocolsoup.university_degree_ldp_vc_presentation' },
+]
+
+/**
+ * The scope value the verifier defines for a credential format, or undefined
+ * for a format it defines none for (jwt_vc_json-ld, which OID4VP 1.0 Appendix B
+ * does not define).
+ */
+export function oid4vpPresentationScopeForFormat(format: string): string | undefined {
+  return OID4VP_PRESENTATION_SCOPES.find((entry) => entry.format === format)?.scope
 }
 
-export const DEFAULT_OID4VP_PRESENTATION_SCOPE = OID4VP_PRESENTATION_SCOPES.mso_mdoc
+export const DEFAULT_OID4VP_PRESENTATION_SCOPE = oid4vpPresentationScopeForFormat('mso_mdoc') ?? ''
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
