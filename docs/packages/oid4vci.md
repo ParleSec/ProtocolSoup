@@ -191,7 +191,7 @@ The default and lead `credential_configurations_supported` entry is the ISO/IEC 
   CRL/OCSP revocation requires external trust state.
   The issuer publishes its IACA CRL at `/crl/mdl-iaca.crl`; ProtocolSoup's own
   mdoc verification does not fetch it.
-- Issued credentials are persisted into a shared wallet credential store for downstream OID4VP presentation lineage.
+- The issuer keeps no issued Credential, issuer signature or holder key after the Credential Response (OID4VCI 1.0 Sections 15.3 and 15.4.1). A deferred Credential waits in memory until the wallet collects it, or for 30 minutes after it became ready.
 - `c_nonce` freshness is enforced at runtime (`invalid_nonce` on stale replay/mismatch).
 - Client attestation, when presented, is authenticated by real `x5c` chain validation against `OID4VCI_CLIENT_ATTESTATION_TRUST_ANCHOR_PEM` and real signature verification of both the attestation and PoP JWTs — never accepted on trust anchor absence.
 - Key attestation, when a credential configuration requires it (`MobileDrivingLicenceMsoMdocHAIP`), is validated the same way against `OID4VCI_KEY_ATTESTATION_TRUST_ANCHOR_PEM`, and the holder's proof key must be among the attestation's `attested_keys`. HAIP batch requests from the hosted wallet use one Key Attestation JWT covering every proof key (HAIP 1.0 Section 4.5.1).

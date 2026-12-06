@@ -23,7 +23,21 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
-func (p *Plugin) initSDJWTIssuerTrustAnchors() error {
+// initSDJWTIssuerTrustAnchors loads the CA roots the verifier chains the x5c
+// of a presented SD-JWT VC to. HAIP 1.0 Section 6.1.1: "This specification
+// mandates the support for X.509 certificate-based key resolution to validate
+// the issuer signature of an SD-JWT VC. This MUST be supported by all
+// entities (Issuer, Wallet, Verifier)."
+//
+// Two sources are additive: the roots the operator configured for other
+// issuers (OID4VP_SD_JWT_TRUST_ANCHOR_PEM or its _FILE form), and the root the
+// issuer of this deployment persisted (localIssuerRootPaths). When neither
+// yields a certificate the pool stays nil and every SD-JWT VC is refused: the
+// verifier has no issuer it trusts.
+func (p *Plugin) initSDJWTIssuerTrustAnchors(dataDir string) error {
+	pool := x509.NewCertPool()
+	configured := false
+
 	pemBytes := []byte(strings.TrimSpace(os.Getenv("OID4VP_SD_JWT_TRUST_ANCHOR_PEM")))
 	if len(pemBytes) == 0 {
 		if path := strings.TrimSpace(os.Getenv("OID4VP_SD_JWT_TRUST_ANCHOR_PEM_FILE")); path != "" {
@@ -34,15 +48,101 @@ func (p *Plugin) initSDJWTIssuerTrustAnchors() error {
 			pemBytes = loaded
 		}
 	}
-	if len(pemBytes) == 0 {
-		return nil
+	if len(pemBytes) > 0 {
+		if !pool.AppendCertsFromPEM(pemBytes) {
+			return fmt.Errorf("OID4VP SD-JWT trust anchor PEM contains no certificates")
+		}
+		configured = true
 	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(pemBytes) {
-		return fmt.Errorf("OID4VP SD-JWT trust anchor PEM contains no certificates")
+
+	for _, path := range localIssuerRootPaths(dataDir) {
+		localRoot, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		if !pool.AppendCertsFromPEM(localRoot) {
+			return fmt.Errorf("issuer root %q contains no certificates", path)
+		}
+		configured = true
 	}
-	p.sdJWTIssuerTrustAnchors = pool
+
+	if configured {
+		p.sdJWTIssuerTrustAnchors = pool
+	}
 	return nil
+}
+
+// trustedIssuerKeys determines the key or keys the verifier accepts for the
+// issuer of a presented credential. The answer comes from the verifier's own
+// trust configuration and the credential itself. Nothing is looked up in a
+// record of what an issuer issued: OID4VCI 1.0 Section 15.3 says "After
+// Issuance, Credential Issuers SHOULD NOT store the Issuer-signed Credentials
+// if they contain privacy-sensitive data", so there is no such record.
+//
+//   - dc+sd-jwt: the X.509 Certificates mechanism of SD-JWT VC draft 11
+//     Section 3.5. "If a recipient cannot validate that the public
+//     verification key corresponds the Issuer of the Issuer-signed JWT using
+//     a permitted Issuer Signature Mechanism, the SD-JWT VC MUST be rejected."
+//   - jwt_vc_json, jwt_vc_json-ld and ldp_vc: the one issuer this verifier
+//     trusts for those formats, by the keys it publishes (trustedW3CIssuerKeys).
+//
+// An mso_mdoc is presented as a DeviceResponse and verified against the IACA
+// roots in evaluateMdocPresentation; it has no place in this path.
+func (p *Plugin) trustedIssuerKeys(credentialFormat string, rawCredential string, parsedCredential *vc.ParsedCredential) ([]crypto.JWK, error) {
+	switch credentialFormat {
+	case credentialFormatDCSdJWT:
+		issuerKey, err := p.sdJWTIssuerJWK(rawCredential)
+		if err != nil {
+			return nil, newVerifierPolicyError("credential_signature_invalid", "SD-JWT VC issuer key validation failed", err)
+		}
+		return []crypto.JWK{issuerKey}, nil
+	case credentialFormatJWTVCJSON, credentialFormatJWTVCJSONL, credentialFormatLDPVC:
+		issuerKeys, err := p.trustedW3CIssuerKeys(parsedCredential)
+		if err != nil {
+			return nil, newVerifierPolicyError("credential_issuer_untrusted", "presented credential issuer is not an issuer this verifier trusts", err)
+		}
+		return issuerKeys, nil
+	default:
+		return nil, newVerifierPolicyError("credential_format_mismatch", fmt.Sprintf("presented credential format %q is not accepted in a Verifiable Presentation", credentialFormat), nil)
+	}
+}
+
+// trustedW3CIssuerKeys returns the verification keys for a jwt_vc_json,
+// jwt_vc_json-ld or ldp_vc credential. The verifier trusts one issuer for
+// these formats: the Credential Issuer of this deployment, by the public keys
+// in the key set that issuer signs with and publishes at its jwks_uri,
+// retired keys included. A JWT-secured credential names that issuer in iss.
+// A Data Integrity credential names it by the did:jwk of one of those keys.
+// A credential from any other issuer is refused; a signature that verifies
+// under a key the credential brings with it says nothing about who signed it.
+func (p *Plugin) trustedW3CIssuerKeys(parsedCredential *vc.ParsedCredential) ([]crypto.JWK, error) {
+	if p.keySet == nil {
+		return nil, fmt.Errorf("no trusted issuer key set is configured")
+	}
+	if parsedCredential == nil {
+		return nil, fmt.Errorf("presented credential was not parsed")
+	}
+	issuer := strings.TrimSpace(parsedCredential.Issuer)
+	if issuer == "" {
+		return nil, fmt.Errorf("credential names no issuer")
+	}
+	trustedKeys := p.keySet.PublicJWKS().Keys
+	if strings.HasPrefix(issuer, "did:jwk:") {
+		for _, trustedKey := range trustedKeys {
+			trustedDID, err := vc.DIDJWKFromJSON(trustedKey)
+			if err != nil {
+				continue
+			}
+			if trustedDID == issuer {
+				return []crypto.JWK{trustedKey}, nil
+			}
+		}
+		return nil, fmt.Errorf("issuer %q is not a key of the trusted issuer %q", issuer, p.trustedW3CIssuerID)
+	}
+	if issuer != p.trustedW3CIssuerID {
+		return nil, fmt.Errorf("issuer %q is not the trusted issuer %q", issuer, p.trustedW3CIssuerID)
+	}
+	return trustedKeys, nil
 }
 
 func (p *Plugin) validateSDJWTCredentialStatus(raw interface{}, issuerKeys []crypto.JWK) error {
@@ -335,9 +435,16 @@ func externalStatusListHTTPClient() *http.Client {
 	}
 }
 
-func (p *Plugin) externalSDJWTIssuerJWK(rawCredential string) (crypto.JWK, error) {
+// sdJWTIssuerJWK determines and validates the key an SD-JWT VC is verified
+// with, by the X.509 Certificates mechanism of SD-JWT VC draft 11 Section
+// 3.5: "the recipient uses the public key from the end-entity certificate of
+// the certificates from the x5c header parameter and validates the X.509
+// certificate chain accordingly." HAIP 1.0 Section 6.1.1: "The X.509
+// certificate of the trust anchor MUST NOT be included in the x5c JOSE header
+// of the SD-JWT VC."
+func (p *Plugin) sdJWTIssuerJWK(rawCredential string) (crypto.JWK, error) {
 	if p.sdJWTIssuerTrustAnchors == nil {
-		return crypto.JWK{}, fmt.Errorf("no external SD-JWT issuer trust anchor is configured")
+		return crypto.JWK{}, fmt.Errorf("no SD-JWT VC issuer trust anchor is configured")
 	}
 	envelope, err := vc.ParseSDJWTEnvelope(rawCredential)
 	if err != nil {

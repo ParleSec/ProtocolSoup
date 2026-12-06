@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -214,10 +215,55 @@ func TestDirectPostJWTFlowEndToEnd(t *testing.T) {
 	assertPolicyAllowed(t, resultPayload)
 }
 
+// TestDirectPostJWTFlowAcceptsRawJSONLDPresentation presents an ldp_vc whose
+// issuer is the did:jwk of a key in the key set of the issuer this verifier
+// trusts. Nothing about the credential is recorded anywhere beforehand.
 func TestDirectPostJWTFlowAcceptsRawJSONLDPresentation(t *testing.T) {
 	env := newCombinedVCServer(t)
 	defer env.Server.Close()
 
+	resultPayload := presentRawJSONLDCredential(t, env, env.KeySet, env.KeySet)
+	assertPolicyAllowed(t, resultPayload)
+}
+
+// TestDirectPostJWTFlowRefusesRawJSONLDFromUntrustedIssuer presents the same
+// credential signed by another issuer. Its did:jwk carries its own key, so
+// the Data Integrity proof verifies; the verifier refuses it because that
+// issuer is not one it trusts.
+func TestDirectPostJWTFlowRefusesRawJSONLDFromUntrustedIssuer(t *testing.T) {
+	env := newCombinedVCServer(t)
+	defer env.Server.Close()
+
+	otherIssuerKeySet, err := crypto.NewKeySet()
+	if err != nil {
+		t.Fatalf("new issuer key set: %v", err)
+	}
+	resultPayload := presentRawJSONLDCredential(t, env, otherIssuerKeySet, otherIssuerKeySet)
+	assertPolicyDeniedWithCode(t, resultPayload, "credential_issuer_untrusted")
+}
+
+// TestDirectPostJWTFlowRefusesRawJSONLDSignedByAnotherKey presents a
+// credential that names the trusted issuer but is signed by another key,
+// which the proof names as its verificationMethod. That method is not
+// controlled by the issuer (VC Data Integrity 1.0 Section 2.6), so its key
+// does not count and the proof fails under the issuer's own key.
+func TestDirectPostJWTFlowRefusesRawJSONLDSignedByAnotherKey(t *testing.T) {
+	env := newCombinedVCServer(t)
+	defer env.Server.Close()
+
+	signerKeySet, err := crypto.NewKeySet()
+	if err != nil {
+		t.Fatalf("new signer key set: %v", err)
+	}
+	resultPayload := presentRawJSONLDCredential(t, env, env.KeySet, signerKeySet)
+	assertPolicyDeniedWithCode(t, resultPayload, "credential_signature_invalid")
+}
+
+// presentRawJSONLDCredential presents an ldp_vc whose issuer is the did:jwk of
+// issuerKeySet and whose proof is made by, and names, the did:jwk of
+// signerKeySet.
+func presentRawJSONLDCredential(t *testing.T, env *combinedServer, issuerKeySet *crypto.KeySet, signerKeySet *crypto.KeySet) map[string]interface{} {
+	t.Helper()
 	holderKeySet, err := crypto.NewKeySet()
 	if err != nil {
 		t.Fatalf("new holder key set: %v", err)
@@ -231,10 +277,6 @@ func TestDirectPostJWTFlowAcceptsRawJSONLDPresentation(t *testing.T) {
 		t.Fatalf("derive holder did:jwk: %v", err)
 	}
 
-	issuerKeySet, err := crypto.NewKeySet()
-	if err != nil {
-		t.Fatalf("new issuer key set: %v", err)
-	}
 	issuerJWK, found := issuerKeySet.GetJWKByID(issuerKeySet.ECKeyID())
 	if !found {
 		t.Fatalf("issuer ec jwk is unavailable")
@@ -244,22 +286,16 @@ func TestDirectPostJWTFlowAcceptsRawJSONLDPresentation(t *testing.T) {
 		t.Fatalf("derive issuer did:jwk: %v", err)
 	}
 
-	rawCredential := createRawLDPCredential(t, issuerKeySet, issuerJWK, issuerDID, holderDID)
-	if !vc.DefaultWalletCredentialStore().Put(vc.WalletCredentialRecord{
-		Subject:                   holderDID,
-		Format:                    "ldp_vc",
-		CredentialConfigurationID: "UniversityDegreeCredentialLDP",
-		VCT:                       testCredentialVCT,
-		CredentialTypes:           []string{"VerifiableCredential", "UniversityDegreeCredential"},
-		CredentialJWT:             rawCredential,
-		IssuerSignedJWT:           rawCredential,
-		CredentialID:              "cred-ldp-raw",
-		Issuer:                    issuerDID,
-		IssuerJWK:                 issuerJWK,
-		IssuedAt:                  time.Now().UTC(),
-	}) {
-		t.Fatalf("persist raw ldp_vc lineage failed")
+	signerJWK, found := signerKeySet.GetJWKByID(signerKeySet.ECKeyID())
+	if !found {
+		t.Fatalf("signer ec jwk is unavailable")
 	}
+	signerDID, err := vc.DIDJWKFromJSON(signerJWK)
+	if err != nil {
+		t.Fatalf("derive signer did:jwk: %v", err)
+	}
+
+	rawCredential := createRawLDPCredential(t, signerKeySet, signerJWK, issuerDID, vc.DefaultVerificationMethodID(signerDID), holderDID)
 
 	createPayload := createVPRequestWithDCQL(t, env.Server.URL, "direct_post.jwt", map[string]interface{}{
 		"credentials": []map[string]interface{}{
@@ -287,8 +323,19 @@ func TestDirectPostJWTFlowAcceptsRawJSONLDPresentation(t *testing.T) {
 	}
 	assertVPStatus(t, formResp, http.StatusOK)
 
-	resultPayload := fetchVerificationResult(t, env.Server.URL, asVPString(createPayload["request_id"]))
-	assertPolicyAllowed(t, resultPayload)
+	return fetchVerificationResult(t, env.Server.URL, asVPString(createPayload["request_id"]))
+}
+
+func assertPolicyDeniedWithCode(t *testing.T, resultPayload map[string]interface{}, code string) {
+	t.Helper()
+	policyObj := extractVPPolicy(t, resultPayload)
+	if allowed, ok := policyObj["allowed"].(bool); !ok || allowed {
+		t.Fatalf("expected denied policy decision")
+	}
+	reasonCodes, _ := policyObj["reason_codes"].([]interface{})
+	if !containsVPReasonCode(reasonCodes, code) {
+		t.Fatalf("expected %s reason code, got %v", code, reasonCodes)
+	}
 }
 
 func TestCreateAuthorizationRequestRejectsDCQLAndScopeTogether(t *testing.T) {
@@ -1077,24 +1124,22 @@ func TestDirectPostPolicyAllowsDCQLAcrossSupportedFormats(t *testing.T) {
 	}
 }
 
-func TestDirectPostPolicyDeniesMissingLineageWithExplicitCode(t *testing.T) {
+// TestDirectPostPolicyDeniesSDJWTWithoutIssuerCertificateChain presents an
+// SD-JWT VC that carries no x5c. SD-JWT VC draft 11 Section 3.5: "If a
+// recipient cannot validate that the public verification key corresponds the
+// Issuer of the Issuer-signed JWT using a permitted Issuer Signature
+// Mechanism, the SD-JWT VC MUST be rejected."
+func TestDirectPostPolicyDeniesSDJWTWithoutIssuerCertificateChain(t *testing.T) {
 	env := newCombinedVCServer(t)
 	defer env.Server.Close()
 
 	wallet := issueCredentialForWallet(t, env.Server.URL, "alice")
 	createPayload := createVPRequest(t, env.Server.URL, "direct_post")
-	wallet.CredentialJWT = createUntrackedCredentialJWT(t, wallet)
+	wallet.CredentialJWT = createSDJWTWithoutX5C(t, wallet)
 	postWalletResponse(t, env.Server.URL, env.KeySet, createPayload, wallet, "")
 
 	resultPayload := fetchVerificationResult(t, env.Server.URL, asVPString(createPayload["request_id"]))
-	policyObj := extractVPPolicy(t, resultPayload)
-	if allowed, ok := policyObj["allowed"].(bool); !ok || allowed {
-		t.Fatalf("expected denied policy decision")
-	}
-	reasonCodes, _ := policyObj["reason_codes"].([]interface{})
-	if !containsVPReasonCode(reasonCodes, "missing_lineage") {
-		t.Fatalf("expected missing_lineage reason code, got %v", reasonCodes)
-	}
+	assertPolicyDeniedWithCode(t, resultPayload, "credential_signature_invalid")
 }
 
 func TestDirectPostFlowSurvivesVerifierRestartWithPersistentState(t *testing.T) {
@@ -1114,6 +1159,58 @@ func TestDirectPostFlowSurvivesVerifierRestartWithPersistentState(t *testing.T) 
 	postWalletResponse(t, env2.Server.URL, env2.KeySet, createPayload, wallet, "")
 	resultPayload := fetchVerificationResult(t, env2.Server.URL, asVPString(createPayload["request_id"]))
 	assertPolicyAllowed(t, resultPayload)
+}
+
+// TestVerifierPersistsEachRequestSessionInItsOwnFile covers the durable
+// session store: a request touches only its own session file, whatever the
+// number of live sessions, and an evicted session takes its file with it.
+func TestVerifierPersistsEachRequestSessionInItsOwnFile(t *testing.T) {
+	dataDir := t.TempDir()
+	env := newCombinedVCServerWithOptions(t, combinedServerOptions{DataDir: dataDir})
+	defer env.Server.Close()
+
+	sessionFile := func(createPayload map[string]interface{}) string {
+		return filepath.Join(dataDir, "vc", "oid4vp_request_sessions", asVPString(createPayload["request_id"])+".json")
+	}
+	first := createVPRequest(t, env.Server.URL, "direct_post")
+	firstBefore, err := os.ReadFile(sessionFile(first))
+	if err != nil {
+		t.Fatalf("read first session file: %v", err)
+	}
+	firstInfoBefore, err := os.Stat(sessionFile(first))
+	if err != nil {
+		t.Fatalf("stat first session file: %v", err)
+	}
+
+	second := createVPRequest(t, env.Server.URL, "direct_post")
+	if _, err := os.Stat(sessionFile(second)); err != nil {
+		t.Fatalf("stat second session file: %v", err)
+	}
+	firstAfter, err := os.ReadFile(sessionFile(first))
+	if err != nil {
+		t.Fatalf("re-read first session file: %v", err)
+	}
+	firstInfoAfter, err := os.Stat(sessionFile(first))
+	if err != nil {
+		t.Fatalf("re-stat first session file: %v", err)
+	}
+	if !bytes.Equal(firstBefore, firstAfter) || !firstInfoBefore.ModTime().Equal(firstInfoAfter.ModTime()) {
+		t.Fatalf("creating a second request rewrote the first session file")
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "vc", "oid4vp_request_sessions.json")); !os.IsNotExist(err) {
+		t.Fatalf("a single file holding every session was written: %v", err)
+	}
+
+	env.vpPlugin.mu.Lock()
+	env.vpPlugin.requests[asVPString(first["request_id"])].ExpiresAt = time.Now().UTC().Add(-time.Hour)
+	env.vpPlugin.mu.Unlock()
+	env.vpPlugin.evictExpiredSessions()
+	if _, err := os.Stat(sessionFile(first)); !os.IsNotExist(err) {
+		t.Fatalf("evicted session file is still present: %v", err)
+	}
+	if _, err := os.Stat(sessionFile(second)); err != nil {
+		t.Fatalf("live session file was removed: %v", err)
+	}
 }
 
 func TestDirectPostJWTRejectsInvalidEncryptedResponse(t *testing.T) {
@@ -1895,9 +1992,10 @@ func encryptDirectPostJWTResponse(t *testing.T, createPayload map[string]interfa
 
 func createRawLDPCredential(
 	t *testing.T,
-	issuerKeySet *crypto.KeySet,
-	issuerJWK crypto.JWK,
+	signerKeySet *crypto.KeySet,
+	signerJWK crypto.JWK,
 	issuerDID string,
+	verificationMethod string,
 	holderDID string,
 ) string {
 	t.Helper()
@@ -1919,11 +2017,11 @@ func createRawLDPCredential(
 		map[string]interface{}{
 			"created":            time.Now().UTC().Format(time.RFC3339),
 			"proofPurpose":       "assertionMethod",
-			"verificationMethod": vc.DefaultVerificationMethodID(issuerDID),
+			"verificationMethod": verificationMethod,
 		},
-		issuerJWK,
+		signerJWK,
 		func(data []byte) ([]byte, error) {
-			return signECDSAProofBytes(issuerKeySet.ECPrivateKey(), data)
+			return signECDSAProofBytes(signerKeySet.ECPrivateKey(), data)
 		},
 	)
 	if err != nil {
@@ -2022,20 +2120,20 @@ func filterCredentialDisclosures(t *testing.T, credentialJWT string, requestedCl
 	return vc.BuildSDJWTSerialization(envelope.IssuerSignedJWT, selected, envelope.KeyBindingJWT)
 }
 
-func createUntrackedCredentialJWT(t *testing.T, wallet *walletFixture) string {
+func createSDJWTWithoutX5C(t *testing.T, wallet *walletFixture) string {
 	t.Helper()
 	now := time.Now().UTC()
 	claims := jwt.MapClaims{
-		"iss": "https://example.org/untracked-issuer",
+		"iss": "https://example.org/other-issuer",
 		"sub": wallet.Subject,
 		"iat": now.Unix(),
 		"exp": now.Add(5 * time.Minute).Unix(),
-		"jti": "untracked-" + wallet.Subject,
-		"vct": "https://protocolsoup.com/credentials/untracked",
+		"jti": "other-" + wallet.Subject,
+		"vct": "https://protocolsoup.com/credentials/other",
 		"vc": map[string]interface{}{
 			"credentialSubject": map[string]interface{}{
 				"id":     wallet.Subject,
-				"degree": "Untracked Credential",
+				"degree": "Other Credential",
 			},
 		},
 	}
@@ -2044,7 +2142,7 @@ func createUntrackedCredentialJWT(t *testing.T, wallet *walletFixture) string {
 	token.Header["kid"] = wallet.KeySet.RSAKeyID()
 	signed, err := token.SignedString(wallet.KeySet.RSAPrivateKey())
 	if err != nil {
-		t.Fatalf("sign untracked credential: %v", err)
+		t.Fatalf("sign credential: %v", err)
 	}
 	return vc.BuildSDJWTSerialization(signed, nil, "")
 }
@@ -2119,9 +2217,14 @@ func newCombinedVCServer(t *testing.T) *combinedServer {
 
 func newCombinedVCServerWithOptions(t *testing.T, options combinedServerOptions) *combinedServer {
 	t.Helper()
-	store := vc.DefaultWalletCredentialStore()
-	store.DisablePersistence()
-	store.Reset()
+	// The issuer persists its root certificate and the verifier reads its
+	// issuer trust anchor from the same place, as a deployed issuer and
+	// verifier do: under the data directory when the test names one, else
+	// under SHOWCASE_MDOC_PKI_PATH. Without either the verifier trusts no
+	// certificate authority and refuses every certificate-backed credential.
+	if strings.TrimSpace(options.DataDir) == "" {
+		t.Setenv("SHOWCASE_MDOC_PKI_PATH", t.TempDir())
+	}
 
 	keySet := options.KeySet
 	if keySet == nil {
@@ -2641,7 +2744,7 @@ func TestSessionExpiryPruningEvictsOldSessions(t *testing.T) {
 	}
 }
 
-func TestExternalSDJWTIssuerRequiresTrustedLeafOnlyX5C(t *testing.T) {
+func TestSDJWTIssuerRequiresTrustedLeafOnlyX5C(t *testing.T) {
 	leafKey, chainDER := createECDSACertificateChain(t, []string{"issuer.example"}, "External VC Issuer")
 	root, err := x509.ParseCertificate(chainDER[1])
 	if err != nil {
@@ -2673,9 +2776,9 @@ func TestExternalSDJWTIssuerRequiresTrustedLeafOnlyX5C(t *testing.T) {
 		return signed + "~"
 	}
 
-	issuerJWK, err := verifier.externalSDJWTIssuerJWK(build(chainDER[:1]))
+	issuerJWK, err := verifier.sdJWTIssuerJWK(build(chainDER[:1]))
 	if err != nil {
-		t.Fatalf("externalSDJWTIssuerJWK: %v", err)
+		t.Fatalf("sdJWTIssuerJWK: %v", err)
 	}
 	publicKey, err := issuerJWK.ToPublicKey()
 	if err != nil {
@@ -2685,9 +2788,86 @@ func TestExternalSDJWTIssuerRequiresTrustedLeafOnlyX5C(t *testing.T) {
 	if err != nil || !valid {
 		t.Fatalf("issuer key did not verify credential: valid=%v err=%v", valid, err)
 	}
-	if _, err := verifier.externalSDJWTIssuerJWK(build(chainDER)); err == nil ||
+	if _, err := verifier.sdJWTIssuerJWK(build(chainDER)); err == nil ||
 		!strings.Contains(err.Error(), "exclude the trust anchor") {
 		t.Fatalf("root-inclusive x5c error = %v", err)
+	}
+
+	// The same credential under a root this verifier was not given.
+	_, otherChainDER := createECDSACertificateChain(t, []string{"other.example"}, "Another CA")
+	otherRoot, err := x509.ParseCertificate(otherChainDER[1])
+	if err != nil {
+		t.Fatalf("ParseCertificate(other root): %v", err)
+	}
+	otherRoots := x509.NewCertPool()
+	otherRoots.AddCert(otherRoot)
+	if _, err := (&Plugin{sdJWTIssuerTrustAnchors: otherRoots}).sdJWTIssuerJWK(build(chainDER[:1])); err == nil ||
+		!strings.Contains(err.Error(), "issuer x5c chain is untrusted") {
+		t.Fatalf("unconfigured root error = %v", err)
+	}
+
+	// A verifier with no trust anchor accepts no SD-JWT VC issuer.
+	if _, err := (&Plugin{}).sdJWTIssuerJWK(build(chainDER[:1])); err == nil ||
+		!strings.Contains(err.Error(), "no SD-JWT VC issuer trust anchor is configured") {
+		t.Fatalf("missing trust anchor error = %v", err)
+	}
+}
+
+// TestTrustedW3CIssuerKeys covers the one issuer the verifier trusts for
+// jwt_vc_json, jwt_vc_json-ld and ldp_vc: the Credential Issuer of this
+// deployment, by the keys it publishes.
+func TestTrustedW3CIssuerKeys(t *testing.T) {
+	keySet, err := crypto.NewKeySet()
+	if err != nil {
+		t.Fatalf("new key set: %v", err)
+	}
+	verifier := &Plugin{keySet: keySet, trustedW3CIssuerID: "https://issuer.example/oid4vci"}
+
+	keys, err := verifier.trustedW3CIssuerKeys(&vc.ParsedCredential{Issuer: "https://issuer.example/oid4vci"})
+	if err != nil {
+		t.Fatalf("trusted issuer: %v", err)
+	}
+	if len(keys) != len(keySet.PublicJWKS().Keys) {
+		t.Fatalf("trusted issuer keys = %d, want the published key set (%d)", len(keys), len(keySet.PublicJWKS().Keys))
+	}
+
+	if _, err := verifier.trustedW3CIssuerKeys(&vc.ParsedCredential{Issuer: "https://other.example/oid4vci"}); err == nil {
+		t.Fatal("a credential from another issuer was given verification keys")
+	}
+	if _, err := verifier.trustedW3CIssuerKeys(&vc.ParsedCredential{}); err == nil {
+		t.Fatal("a credential that names no issuer was given verification keys")
+	}
+
+	trustedJWK, found := keySet.GetJWKByID(keySet.ECKeyID())
+	if !found {
+		t.Fatal("issuer ec jwk is unavailable")
+	}
+	trustedDID, err := vc.DIDJWKFromJSON(trustedJWK)
+	if err != nil {
+		t.Fatalf("derive did:jwk: %v", err)
+	}
+	keys, err = verifier.trustedW3CIssuerKeys(&vc.ParsedCredential{Issuer: trustedDID})
+	if err != nil || len(keys) != 1 || keys[0].Kid != trustedJWK.Kid {
+		t.Fatalf("did:jwk of a trusted key: keys=%v err=%v", keys, err)
+	}
+
+	otherKeySet, err := crypto.NewKeySet()
+	if err != nil {
+		t.Fatalf("new key set: %v", err)
+	}
+	otherJWK, _ := otherKeySet.GetJWKByID(otherKeySet.ECKeyID())
+	otherDID, err := vc.DIDJWKFromJSON(otherJWK)
+	if err != nil {
+		t.Fatalf("derive did:jwk: %v", err)
+	}
+	if _, err := verifier.trustedW3CIssuerKeys(&vc.ParsedCredential{Issuer: otherDID}); err == nil {
+		t.Fatal("a did:jwk outside the trusted key set was given verification keys")
+	}
+
+	// An mso_mdoc is never accepted through the Verifiable Presentation path.
+	_, err = verifier.trustedIssuerKeys(credentialFormatMsoMdoc, "", &vc.ParsedCredential{})
+	if policyErr, ok := asVerifierPolicyError(err); !ok || policyErr.Code != "credential_format_mismatch" {
+		t.Fatalf("mso_mdoc in a Verifiable Presentation: %v", err)
 	}
 }
 

@@ -1,6 +1,6 @@
 ---
 id: haip-vp-002
-name: Independently issued SD-JWT VCs validate to a configured trust anchor
+name: SD-JWT VC issuer signature validated through its x5c chain
 protocols:
   - oid4vp
 use_cases:
@@ -20,13 +20,17 @@ normative_anchors:
   - rfc: HAIP 1.0
     sections: ["6.1.1"]
 assertion_text: >-
-  Independently issued SD-JWT VCs are accepted only after their issuer
-  signature and leaf-only x5c chain validate to an explicitly configured
-  trust anchor.
-summary: The verifier accepts an SD-JWT VC from an issuer it has no record of only when the credential's x5c chain validates to a trust anchor the operator configured.
+  This specification mandates the support for X.509 certificate-based key
+  resolution to validate the issuer signature of an SD-JWT VC. This MUST be
+  supported by all entities (Issuer, Wallet, Verifier). The SD-JWT VC MUST
+  contain the credential issuer's signing certificate along with a trust
+  chain in the x5c JOSE header parameter as described in section 3.5 of
+  [I-D.ietf-oauth-sd-jwt-vc]. The X.509 certificate of the trust anchor
+  MUST NOT be included in the x5c JOSE header of the SD-JWT VC.
+summary: The verifier accepts an SD-JWT VC only when its x5c chain validates to a trust anchor the verifier holds, whoever issued it.
 aliases:
   - sd-jwt vc x5c trust anchor
-  - external issuer trust
+  - sd-jwt vc issuer trust
   - issuer certificate key resolution
 ---
 ## What this requires
@@ -45,6 +49,6 @@ A verifier takes the leaf key from `x5c` and checks the JWT signature, but never
 
 ## How ProtocolSoup tests it
 
-Credentials that ProtocolSoup's own issuer minted are checked against the issuer key recorded at issuance. A `dc+sd-jwt` credential with no stored lineage takes the external path. If neither `OID4VP_SD_JWT_TRUST_ANCHOR_PEM` nor `OID4VP_SD_JWT_TRUST_ANCHOR_PEM_FILE` is set, the presentation fails with policy reason `missing_lineage`. Otherwise `externalSDJWTIssuerJWK` parses `x5c` and rejects an empty array. It rejects any self-signed CA certificate in the array with "issuer x5c must exclude the trust anchor", then validates the chain against the configured pool at the current time. The leaf key is then used to verify the issuer signature. Any failure on this path is reported as `credential_signature_invalid`. Intermediates after the leaf are accepted; only the anchor is refused.
+Every presented `dc+sd-jwt` credential takes the same path, including one ProtocolSoup's own issuer signed. The issuer keeps no record of what it issued for the verifier to consult. The verifier's trust anchors are the roots in `OID4VP_SD_JWT_TRUST_ANCHOR_PEM` or `OID4VP_SD_JWT_TRUST_ANCHOR_PEM_FILE`, plus the root certificate the issuer of the same deployment persisted under `SHOWCASE_MDOC_PKI_PATH` or `{SHOWCASE_DATA_DIR}/mdoc`. `sdJWTIssuerJWK` parses `x5c` and rejects an empty array. It rejects any self-signed CA certificate in the array with "issuer x5c must exclude the trust anchor", then validates the chain against that pool at the current time. The leaf key is then used to verify the issuer signature. Any failure on this path, including a verifier that holds no trust anchor at all, is reported as `credential_signature_invalid`. Intermediates after the leaf are accepted; only the anchor is refused.
 
-`TestExternalSDJWTIssuerRequiresTrustedLeafOnlyX5C` configures a root pool and signs an SD-JWT VC with a leaf-only `x5c`. It asserts that the resolved key verifies the credential. It then signs one with `[leaf, root]` and asserts an error containing "exclude the trust anchor". The test does not cover a chain to an unconfigured root, the missing-anchor case, or the handler that emits the policy reasons.
+`TestSDJWTIssuerRequiresTrustedLeafOnlyX5C` configures a root pool and signs an SD-JWT VC with a leaf-only `x5c`. It asserts that the resolved key verifies the credential. It then signs one with `[leaf, root]` and asserts an error containing "exclude the trust anchor", checks the same credential against a pool holding a different root, and checks it against a verifier with no pool. `TestDirectPostPolicyDeniesSDJWTWithoutIssuerCertificateChain` presents an SD-JWT VC with no `x5c` to the verifier's response endpoint and asserts the policy reason `credential_signature_invalid`.

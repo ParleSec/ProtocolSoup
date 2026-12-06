@@ -421,7 +421,7 @@ function getCredentialEvidence(metadata: Record<string, unknown>): CredentialEvi
     return {
       kind: 'verified',
       evidence: credentialEvidenceViewFromLegacy(legacyEvidence as Record<string, unknown>),
-      note: 'Issuer signature verified against stored issuance lineage',
+      note: 'Issuer signature verified against the verifier\'s trust anchors and trusted issuer keys',
     }
   }
 

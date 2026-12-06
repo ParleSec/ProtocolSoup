@@ -71,12 +71,7 @@ func mdocIACARootPEM(dataDir string) ([]byte, string) {
 	if path := strings.TrimSpace(os.Getenv("MDOC_IACA_ROOT_PEM_FILE")); path != "" {
 		candidates = append(candidates, path)
 	}
-	if pkiDir := strings.TrimSpace(os.Getenv("SHOWCASE_MDOC_PKI_PATH")); pkiDir != "" {
-		candidates = append(candidates, filepath.Join(pkiDir, "iaca_root.pem"))
-	}
-	if dataDir != "" {
-		candidates = append(candidates, filepath.Join(dataDir, "mdoc", "iaca_root.pem"))
-	}
+	candidates = append(candidates, localIssuerRootPaths(dataDir)...)
 	seenPaths := make(map[string]struct{}, len(candidates))
 	for _, path := range candidates {
 		cleanPath := filepath.Clean(path)
@@ -92,6 +87,22 @@ func mdocIACARootPEM(dataDir string) ([]byte, string) {
 		sources = append(sources, fmt.Sprintf("mso_mdoc IACA trust anchor %q", path))
 	}
 	return combined, strings.Join(sources, ", ")
+}
+
+// localIssuerRootPaths lists where the issuer of this deployment persists
+// its root certificate (iaca_root.pem): under SHOWCASE_MDOC_PKI_PATH when
+// set, and under {DataDir}/mdoc. That one root signs the document signer
+// certificate behind both the mso_mdoc credentials and the SD-JWT VCs the
+// issuer signs, so the verifier reads it for both formats.
+func localIssuerRootPaths(dataDir string) []string {
+	paths := make([]string, 0, 2)
+	if pkiDir := strings.TrimSpace(os.Getenv("SHOWCASE_MDOC_PKI_PATH")); pkiDir != "" {
+		paths = append(paths, filepath.Join(pkiDir, "iaca_root.pem"))
+	}
+	if dataDir != "" {
+		paths = append(paths, filepath.Join(dataDir, "mdoc", "iaca_root.pem"))
+	}
+	return paths
 }
 
 func appendPEM(destination, pemBytes []byte) []byte {

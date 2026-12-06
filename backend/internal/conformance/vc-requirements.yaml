@@ -246,21 +246,28 @@ requirements:
     specification: haip
     section: "6.1.1"
     level: MUST
-    title: Independently issued SD-JWT VCs validate to a configured trust anchor
-    question: "When may a HAIP verifier accept an independently issued SD-JWT VC?"
+    title: SD-JWT VC issuer signature validated through its x5c chain
+    question: "How must a HAIP verifier validate the issuer signature of an SD-JWT VC?"
     statement: >-
-      Independently issued SD-JWT VCs are accepted only after their issuer
-      signature and leaf-only x5c chain validate to an explicitly configured
-      trust anchor.
+      This specification mandates the support for X.509 certificate-based key
+      resolution to validate the issuer signature of an SD-JWT VC. This MUST be
+      supported by all entities (Issuer, Wallet, Verifier). The SD-JWT VC MUST
+      contain the credential issuer's signing certificate along with a trust
+      chain in the x5c JOSE header parameter as described in section 3.5 of
+      [I-D.ietf-oauth-sd-jwt-vc]. The X.509 certificate of the trust anchor
+      MUST NOT be included in the x5c JOSE header of the SD-JWT VC.
     roles: [verifier]
     applicability: applicable
     implementation:
-      - backend/internal/protocols/oid4vp/external_issuer_trust.go
+      - backend/internal/protocols/oid4vp/issuer_trust.go
       - backend/internal/protocols/oid4vp/handlers.go
     tests:
       - package: ./internal/protocols/oid4vp
         file: backend/internal/protocols/oid4vp/plugin_test.go
-        name: TestExternalSDJWTIssuerRequiresTrustedLeafOnlyX5C
+        name: TestSDJWTIssuerRequiresTrustedLeafOnlyX5C
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/plugin_test.go
+        name: TestDirectPostPolicyDeniesSDJWTWithoutIssuerCertificateChain
 
   - id: VP-011
     specification: oid4vp
@@ -787,6 +794,45 @@ requirements:
       - package: ./internal/protocols/oid4vci
         file: backend/internal/protocols/oid4vci/haip_conformance_test.go
         name: TestDeferredPendingResponseIsEncryptedWhenRequested
+
+  - id: CI-024
+    specification: oid4vci
+    section: "15.3"
+    level: SHOULD NOT
+    title: Issuer-signed Credentials not stored after issuance
+    question: "May an OID4VCI Credential Issuer keep the Credentials it has issued?"
+    statement: >-
+      After Issuance, Credential Issuers SHOULD NOT store the Issuer-signed
+      Credentials if they contain privacy-sensitive data.
+    roles: [issuer]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oid4vci/handlers.go
+      - backend/internal/protocols/oid4vci/issuance_drivers.go
+    tests:
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/issued_credential_storage_test.go
+        name: TestIssuerKeepsNoIssuedCredential
+
+  - id: CI-025
+    specification: oid4vci
+    section: "15.4.1"
+    level: SHOULD
+    title: Issuer discards values that could track a user with a Verifier
+    question: "What should an OID4VCI Credential Issuer discard so it cannot track a user with a Verifier?"
+    statement: >-
+      Credential Issuers specifically SHOULD discard values that can be used in
+      collusion with a Verifier to track a user, such as the Issuer's signature
+      or cryptographic key material to which an issued credential was bound to.
+    roles: [issuer]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oid4vci/handlers.go
+      - backend/internal/protocols/oid4vci/issuance_drivers.go
+    tests:
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/issued_credential_storage_test.go
+        name: TestIssuerKeepsNoIssuedCredential
 
   - id: DP-001
     specification: rfc9449

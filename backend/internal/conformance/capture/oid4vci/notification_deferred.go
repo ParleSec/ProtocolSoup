@@ -9,10 +9,21 @@ import (
 	"github.com/ParleSec/ProtocolSoup/internal/conformance/capture"
 )
 
-// Notification Endpoint and Deferred Credential Endpoint requirements
-// (OID4VCI 1.0 Sections 9 and 11).
+// Notification Endpoint, Deferred Credential Endpoint and issued-credential
+// storage requirements (OID4VCI 1.0 Sections 9, 11 and 15).
 
 func init() {
+	// What the issuer keeps after issuance (OID4VCI 1.0 Sections 15.3 and
+	// 15.4.1) is not carried by any request or response.
+	for _, id := range []string{"CI-024", "CI-025"} {
+		capture.Register(id, capture.Entry{
+			Unavailable: map[conformance.ArtefactKind]string{
+				conformance.KindPassing: "What the issuer keeps after the Credential Response happens inside the issuer process; no protocol message carries it.",
+				conformance.KindFailing: "What the issuer keeps after the Credential Response happens inside the issuer process; no protocol message carries it.",
+			},
+		})
+	}
+
 	capture.Register("CI-008", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "identical-notification-retry",

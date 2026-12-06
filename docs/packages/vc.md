@@ -28,7 +28,7 @@
 | `SHOWCASE_CORS_ORIGINS` | No | `http://localhost:3000,http://localhost:5173` | Allowed CORS origins |
 | `SHOWCASE_ENV` | No | `development` | Runtime environment label |
 | `SHOWCASE_MOCK_IDP` | No | `true` | Enable built-in mock identity data |
-| `SHOWCASE_DATA_DIR` | No | `(none)` | Durable persistence root for wallet lineage and verifier session state |
+| `SHOWCASE_DATA_DIR` | No | `(none)` | Durable persistence root for the issuer PKI, the OID4VP request signer and verifier session state |
 | `VC_LOOKING_GLASS` | No | `true` | Enable Looking Glass event capture |
 | `OAUTH2_REPLAY_REDIS_URL` | No | In-memory in development/tests | Shared Redis URL backing this issuer's RFC 9449 DPoP proof `jti` replay store (falls back to in-memory when unset; no other replay use in this image) |
 | `SHOWCASE_DPOP_NONCE_REQUIRED` | No | `false` | Enables the RFC 9449 §8 nonce challenge at `/oid4vci/token` and `/oid4vci/par`. The hosted deployment sets it to `true` |
@@ -37,7 +37,8 @@
 ### Storage And Volumes
 
 - In-memory by default.
-- Set `SHOWCASE_DATA_DIR` and mount a volume (for example `/app/data`) to persist wallet-credential lineage and verifier-result continuity across restarts.
+- Set `SHOWCASE_DATA_DIR` and mount a volume (for example `/app/data`) to keep the issuer PKI and verifier results across restarts. The verifier reads the issuer's root certificate from there; without it the issuer PKI is regenerated on each start and the verifier trusts no certificate authority.
+- Issued credentials are not stored (OID4VCI 1.0 Section 15.3).
 
 ### Health And Readiness
 
@@ -115,7 +116,7 @@ services:
 - Set `SHOWCASE_BASE_URL` to your external HTTPS origin.
 - Restrict `SHOWCASE_CORS_ORIGINS` to trusted origins only.
 - Keep wallet and verifier services on private networks when possible.
-- Persist `SHOWCASE_DATA_DIR` on protected storage if you need auditable lineage continuity.
+- Persist `SHOWCASE_DATA_DIR` on protected storage: it holds the issuer's signing keys.
 
 ## Troubleshooting
 

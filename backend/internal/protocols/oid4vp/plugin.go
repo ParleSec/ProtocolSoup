@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -19,7 +20,6 @@ import (
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/plugin"
-	"github.com/ParleSec/ProtocolSoup/internal/vc"
 	"github.com/ParleSec/ProtocolSoup/pkg/models"
 	"github.com/go-chi/chi/v5"
 )
@@ -128,7 +128,6 @@ type Plugin struct {
 	keySet       *crypto.KeySet
 	lookingGlass *lookingglass.Engine
 	baseURL      string
-	walletStore  *vc.WalletCredentialStore
 
 	trustResolver            TrustResolver
 	supportedClientIDSchemes map[ClientIDScheme]struct{}
@@ -140,10 +139,16 @@ type Plugin struct {
 	// presented mso_mdoc document-signer certificates to (issuer PKI).
 	// The trust anchor is the IACA root, never the DS certificate.
 	mdocTrustAnchors *x509.CertPool
-	// sdJWTIssuerTrustAnchors is used only for independently issued
-	// certificate-backed SD-JWT VCs. First-party credentials retain lineage
-	// validation against their issuance-time key.
+	// sdJWTIssuerTrustAnchors is the CA root pool the verifier chains the x5c
+	// of every presented SD-JWT VC to (SD-JWT VC draft 11 Section 3.5, X.509
+	// Certificates): the roots the operator configured for other issuers and
+	// the root the issuer of this deployment persisted.
 	sdJWTIssuerTrustAnchors *x509.CertPool
+	// trustedW3CIssuerID is the Credential Issuer Identifier of the issuer
+	// this deployment runs. It is the one issuer whose jwt_vc_json,
+	// jwt_vc_json-ld and ldp_vc credentials the verifier accepts, by the keys
+	// in the key set that issuer publishes (issuer_trust.go).
+	trustedW3CIssuerID string
 	// mdocTrustAnchorCerts retains the same IACA root(s) in parsed form so the
 	// verifier can read each root's SubjectKeyIdentifier for the HAIP mso_mdoc
 	// Authority Key Identifier Trusted Authorities Query (HAIP 1.0 Section 5).
@@ -158,7 +163,7 @@ type Plugin struct {
 	mu              sync.RWMutex
 	requests        map[string]*requestSession
 	requestsByState map[string]string
-	requestDataPath string
+	requestSessionDir string
 
 	stopPruning chan struct{}
 }
@@ -196,14 +201,7 @@ func (p *Plugin) Initialize(ctx context.Context, config plugin.PluginConfig) err
 	if lg, ok := config.LookingGlass.(*lookingglass.Engine); ok {
 		p.lookingGlass = lg
 	}
-	p.walletStore = vc.DefaultWalletCredentialStore()
-	p.walletStore.SetEncryptionKey(strings.TrimSpace(os.Getenv("WALLET_PERSISTENCE_KEY")))
-	if dataDir := strings.TrimSpace(config.DataDir); dataDir != "" {
-		storePath := filepath.Join(dataDir, "vc", "wallet_credentials.json")
-		if err := p.walletStore.EnablePersistence(storePath); err != nil {
-			return fmt.Errorf("initialize wallet credential store persistence: %w", err)
-		}
-	}
+	p.trustedW3CIssuerID = p.baseURL + "/oid4vci"
 	p.didWebAllowedHosts = p.allowedDIDWebHosts()
 	p.trustResolver = NewDIDWebResolver(p.didWebAllowedHosts)
 	if err := p.configureVerifierIdentities(); err != nil {
@@ -212,15 +210,13 @@ func (p *Plugin) Initialize(ctx context.Context, config plugin.PluginConfig) err
 	if err := p.initMdocTrustAnchors(strings.TrimSpace(config.DataDir)); err != nil {
 		return fmt.Errorf("configure mso_mdoc trust anchors: %w", err)
 	}
-	if err := p.initSDJWTIssuerTrustAnchors(); err != nil {
+	if err := p.initSDJWTIssuerTrustAnchors(strings.TrimSpace(config.DataDir)); err != nil {
 		return fmt.Errorf("configure SD-JWT issuer trust anchors: %w", err)
 	}
 	if dataDir := strings.TrimSpace(config.DataDir); dataDir != "" {
-		requestPath := filepath.Join(dataDir, "vc", "oid4vp_request_sessions.json")
-		if err := p.loadRequestState(requestPath); err != nil {
-			return fmt.Errorf("load oid4vp request state: %w", err)
+		if err := p.loadRequestSessions(filepath.Join(dataDir, "vc", "oid4vp_request_sessions")); err != nil {
+			return fmt.Errorf("load oid4vp request sessions: %w", err)
 		}
-		p.requestDataPath = requestPath
 	}
 	p.stopPruning = make(chan struct{})
 	go p.pruneExpiredSessions()
@@ -251,23 +247,18 @@ func (p *Plugin) pruneExpiredSessions() {
 
 func (p *Plugin) evictExpiredSessions() {
 	now := time.Now().UTC()
-	grace := 2 * requestObjectTTL
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	var evicted int
 	for id, session := range p.requests {
-		if now.After(session.ExpiresAt.Add(grace)) {
+		if now.After(session.ExpiresAt.Add(requestSessionGrace)) {
 			delete(p.requests, id)
 			if session.State != "" {
 				delete(p.requestsByState, session.State)
 			}
-			evicted++
+			p.removeRequestSessionFileLocked(id)
 		}
-	}
-	if evicted > 0 {
-		_ = p.persistRequestStateLocked()
 	}
 }
 
@@ -464,7 +455,7 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 						"inner_jwt_typ":     "Must be oauth-authz-resp+jwt",
 						"inner_jwt_aud":     "Must match response_uri",
 						"state_consistency": "State in inner JWT must match state from request",
-						"vp_token_checks":   "nonce binding, audience binding, expiry, holder binding, credential lineage",
+						"vp_token_checks":   "nonce binding, audience binding, expiry, holder binding, issuer signature against the verifier's trust anchors and trusted issuer keys",
 					},
 					Security: []string{
 						"Decryption failure rejects the entire response",
@@ -561,11 +552,6 @@ func (p *Plugin) allowedDIDWebHosts() []string {
 	return normalizedHosts
 }
 
-type requestStateSnapshot struct {
-	Requests  map[string]*requestSession `json:"requests"`
-	UpdatedAt time.Time                  `json:"updated_at"`
-}
-
 func (p *Plugin) trustMode() string {
 	if len(p.didWebAllowedHosts) == 0 {
 		return "interop_mode"
@@ -573,68 +559,90 @@ func (p *Plugin) trustMode() string {
 	return "controlled_trust_mode"
 }
 
-func (p *Plugin) loadRequestState(path string) error {
-	normalized := strings.TrimSpace(path)
-	if normalized == "" {
-		return nil
+// requestSessionGrace is how long a request session is kept after it expires,
+// so that a result can still be read once the request itself is no longer
+// answerable.
+const requestSessionGrace = 2 * requestObjectTTL
+
+// requestSessionIDPattern is the shape of a request_id as randomValue makes
+// it. A request_id is the only thing used as a session file name.
+var requestSessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// loadRequestSessions reads the durable request sessions, once, at startup.
+// Each session has its own file under dir, named by its request_id, so a
+// request reads and writes one session however many are live. A running
+// verifier answers from memory; the files exist so that a restart does not
+// lose a request a wallet is still answering.
+func (p *Plugin) loadRequestSessions(dir string) error {
+	dir = filepath.Clean(dir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
 	}
-	normalized = filepath.Clean(normalized)
-	if err := os.MkdirAll(filepath.Dir(normalized), 0o755); err != nil {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
 		return err
 	}
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.requestDataPath = normalized
-
-	raw, err := os.ReadFile(normalized)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	if len(strings.TrimSpace(string(raw))) == 0 {
-		return nil
-	}
-	var snapshot requestStateSnapshot
-	if err := json.Unmarshal(raw, &snapshot); err != nil {
-		return err
-	}
-	if snapshot.Requests != nil {
-		p.requests = snapshot.Requests
-	}
-	p.requestsByState = make(map[string]string, len(p.requests))
-	for requestID, session := range p.requests {
-		if session == nil {
+	p.requestSessionDir = dir
+	now := time.Now().UTC()
+	for _, entry := range entries {
+		name := entry.Name()
+		requestID, isSession := strings.CutSuffix(name, ".json")
+		if entry.IsDir() || !isSession || !requestSessionIDPattern.MatchString(requestID) {
 			continue
 		}
-		state := strings.TrimSpace(session.State)
-		if state == "" {
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			return err
+		}
+		var session requestSession
+		if err := json.Unmarshal(raw, &session); err != nil {
+			return fmt.Errorf("decode request session %s: %w", name, err)
+		}
+		if session.ID != requestID {
+			return fmt.Errorf("request session file %s holds session %q", name, session.ID)
+		}
+		if now.After(session.ExpiresAt.Add(requestSessionGrace)) {
+			p.removeRequestSessionFileLocked(requestID)
 			continue
 		}
-		p.requestsByState[state] = requestID
+		p.requests[requestID] = &session
+		if state := strings.TrimSpace(session.State); state != "" {
+			p.requestsByState[state] = requestID
+		}
 	}
 	return nil
 }
 
-func (p *Plugin) persistRequestStateLocked() error {
-	if strings.TrimSpace(p.requestDataPath) == "" {
+// persistRequestSessionLocked writes one session to its own file.
+func (p *Plugin) persistRequestSessionLocked(session *requestSession) error {
+	if p.requestSessionDir == "" {
 		return nil
 	}
-	snapshot := requestStateSnapshot{
-		Requests:  p.requests,
-		UpdatedAt: time.Now().UTC(),
+	if !requestSessionIDPattern.MatchString(session.ID) {
+		return fmt.Errorf("request session id cannot name a file")
 	}
-	serialized, err := json.Marshal(snapshot)
+	serialized, err := json.Marshal(session)
 	if err != nil {
 		return err
 	}
-	tempPath := p.requestDataPath + ".tmp"
+	sessionPath := filepath.Join(p.requestSessionDir, session.ID+".json")
+	tempPath := sessionPath + ".tmp"
 	if err := os.WriteFile(tempPath, serialized, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tempPath, p.requestDataPath)
+	return os.Rename(tempPath, sessionPath)
+}
+
+// removeRequestSessionFileLocked deletes the file of a session that has been
+// evicted.
+func (p *Plugin) removeRequestSessionFileLocked(requestID string) {
+	if p.requestSessionDir == "" || !requestSessionIDPattern.MatchString(requestID) {
+		return
+	}
+	_ = os.Remove(filepath.Join(p.requestSessionDir, requestID+".json"))
 }
 
 func (p *Plugin) randomValue(size int) string {

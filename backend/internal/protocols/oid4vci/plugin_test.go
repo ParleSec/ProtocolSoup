@@ -2725,9 +2725,6 @@ type oid4vciTestEnvironment struct {
 
 func newTestEnvironment(t *testing.T) *oid4vciTestEnvironment {
 	t.Helper()
-	store := vc.DefaultWalletCredentialStore()
-	store.DisablePersistence()
-	store.Reset()
 	keySet, err := crypto.NewKeySet()
 	if err != nil {
 		t.Fatalf("new key set: %v", err)

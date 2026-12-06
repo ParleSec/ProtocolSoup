@@ -52,14 +52,28 @@ The Looking Glass OID4VP controls preflight the selected credential format again
 
 When a `credential_jwt` is pasted manually, the UI allows submission but warns when the selected auto-issue format does not match the DCQL format. The wallet and verifier still validate the actual credential and will reject the presentation if the credential evidence does not satisfy the request.
 
-For JOSE/W3C credentials, verifier policy also requires issuance lineage in
-ProtocolSoup's credential store; this demo verifier is not a general trust-list
-verifier for arbitrary externally issued credentials. Independently issued
-certificate-backed SD-JWT VCs can still be accepted when they chain to
-`OID4VP_SD_JWT_TRUST_ANCHOR_PEM`. The `mso_mdoc` path uses independently
-configured IACA trust anchors. HAIP `dc+sd-jwt` credentials include an OAuth
-Token Status List; the verifier fetches it and validates the token with the
-same issuer key already accepted for the credential.
+The verifier decides whether it trusts a credential's issuer from its own
+configuration and the credential itself. It consults no record of what an
+issuer issued: the issuer keeps none (OID4VCI 1.0 Section 15.3). A `dc+sd-jwt`
+credential is accepted when its `x5c` chain reaches a root in
+`OID4VP_SD_JWT_TRUST_ANCHOR_PEM` or the root the issuer of the same deployment
+persisted (SD-JWT VC draft 11 Section 3.5, HAIP 1.0 Section 6.1.1), and is
+otherwise denied with `credential_signature_invalid`. The `mso_mdoc` path uses
+the configured IACA trust anchors. For `jwt_vc_json`, `jwt_vc_json-ld` and
+`ldp_vc` the verifier trusts one issuer, the Credential Issuer of the same
+deployment, by the keys it publishes; a credential from any other issuer is
+denied with `credential_issuer_untrusted`. The key named by the
+`verificationMethod` of a Data Integrity proof is retrieved with the
+Controlled Identifiers v1.0 Section 3.3 algorithm, which checks the document
+id, the method id, the method's `controller` and its verification
+relationship (`assertionMethod` for a credential, `authentication` for a
+presentation). For a credential it is used only when that controller is the
+credential's issuer (VC Data Integrity 1.0 Section 2.6), so a proof made with
+any other key is denied with `credential_signature_invalid`. This demo verifier is not a general
+trust-list verifier for arbitrary externally issued W3C credentials. HAIP
+`dc+sd-jwt` credentials include an OAuth Token Status List; the verifier
+fetches it and validates the token with the same issuer key already accepted
+for the credential.
 
 ## Example DCQL Query
 

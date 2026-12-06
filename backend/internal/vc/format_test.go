@@ -8,6 +8,8 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -792,4 +794,265 @@ func signedTestJWT(t *testing.T, method jwt.SigningMethod, key interface{}, typ 
 		t.Fatalf("SignedString(%s): %v", method.Alg(), err)
 	}
 	return signed
+}
+
+// newDataIntegrityTestSigner returns a key set, its P-256 public JWK and the
+// did:jwk of that key.
+func newDataIntegrityTestSigner(t *testing.T) (*intcrypto.KeySet, intcrypto.JWK, string) {
+	t.Helper()
+	keySet, err := intcrypto.NewKeySet()
+	if err != nil {
+		t.Fatalf("NewKeySet: %v", err)
+	}
+	jwk, found := keySet.GetJWKByID(keySet.ECKeyID())
+	if !found {
+		t.Fatalf("ec jwk is unavailable")
+	}
+	did, err := DIDJWKFromJSON(jwk)
+	if err != nil {
+		t.Fatalf("DIDJWKFromJSON: %v", err)
+	}
+	return keySet, jwk, did
+}
+
+// secureDataIntegrityTestCredential secures a credential that names issuer,
+// with a proof made by signerKeySet that names verificationMethod.
+func secureDataIntegrityTestCredential(
+	issuer string,
+	signerKeySet *intcrypto.KeySet,
+	signerJWK intcrypto.JWK,
+	verificationMethod interface{},
+) (map[string]interface{}, error) {
+	return SecureDataIntegrityDocument(
+		map[string]interface{}{
+			"@context":     []string{vcContextV1},
+			"type":         []string{"VerifiableCredential", "UniversityDegreeCredential"},
+			"issuer":       issuer,
+			"issuanceDate": time.Now().UTC().Format(time.RFC3339),
+			"credentialSubject": map[string]interface{}{
+				"degree": "BSc",
+			},
+		},
+		map[string]interface{}{
+			"created":            time.Now().UTC().Format(time.RFC3339),
+			"proofPurpose":       "assertionMethod",
+			"verificationMethod": verificationMethod,
+		},
+		signerJWK,
+		func(data []byte) ([]byte, error) {
+			digest := sha256.Sum256(data)
+			r, s, err := ecdsa.Sign(rand.Reader, signerKeySet.ECPrivateKey(), digest[:])
+			if err != nil {
+				return nil, err
+			}
+			sig := make([]byte, 64)
+			r.FillBytes(sig[:32])
+			s.FillBytes(sig[32:])
+			return sig, nil
+		},
+	)
+}
+
+// newControlledIdentifierDocumentServer serves the documents it is given, by
+// path. build receives the server's base URL.
+func newControlledIdentifierDocumentServer(t *testing.T, build func(base string) map[string]map[string]interface{}) *httptest.Server {
+	t.Helper()
+	var documents map[string]map[string]interface{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		document, ok := documents[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(document)
+	}))
+	t.Cleanup(server.Close)
+	documents = build(server.URL)
+	return server
+}
+
+// TestRetrieveVerificationMethod covers Controlled Identifiers v1.0 Section
+// 3.3, the algorithm that reaches the key a Data Integrity proof names.
+func TestRetrieveVerificationMethod(t *testing.T) {
+	keySet, jwk, jwkDID := newDataIntegrityTestSigner(t)
+	keyDID, err := DIDKeyFromECPublicKey(&keySet.ECPrivateKey().PublicKey)
+	if err != nil {
+		t.Fatalf("DIDKeyFromECPublicKey: %v", err)
+	}
+	multibaseKey := strings.TrimPrefix(keyDID, "did:key:")
+	encryptionJWK := jwk
+	encryptionJWK.Use = "enc"
+	encryptionDID, err := DIDJWKFromJSON(encryptionJWK)
+	if err != nil {
+		t.Fatalf("DIDJWKFromJSON(enc): %v", err)
+	}
+
+	method := func(id string, controller string) map[string]interface{} {
+		return map[string]interface{}{"id": id, "type": "JsonWebKey", "controller": controller, "publicKeyJwk": jwk}
+	}
+	server := newControlledIdentifierDocumentServer(t, func(base string) map[string]map[string]interface{} {
+		twoMaterials := method(base+"/two-materials#key-1", base+"/two-materials")
+		twoMaterials["publicKeyMultibase"] = multibaseKey
+		return map[string]map[string]interface{}{
+			"/conformant": {
+				"id":                 base + "/conformant",
+				"verificationMethod": []interface{}{method(base+"/conformant#key-1", base+"/conformant")},
+				"assertionMethod":    []interface{}{base + "/conformant#key-1"},
+			},
+			"/embedded": {
+				"id":              base + "/embedded",
+				"assertionMethod": []interface{}{method(base+"/embedded#key-1", base+"/embedded")},
+			},
+			"/relative": {
+				"id":                 base + "/relative",
+				"verificationMethod": []interface{}{method("#key-1", base+"/relative")},
+				"assertionMethod":    []interface{}{"#key-1"},
+			},
+			"/other-id": {
+				"id":                 base + "/someone-else",
+				"verificationMethod": []interface{}{method(base+"/other-id#key-1", base+"/other-id")},
+				"assertionMethod":    []interface{}{base + "/other-id#key-1"},
+			},
+			"/other-controller": {
+				"id":                 base + "/other-controller",
+				"verificationMethod": []interface{}{method(base+"/other-controller#key-1", base+"/someone-else")},
+				"assertionMethod":    []interface{}{base + "/other-controller#key-1"},
+			},
+			"/two-materials": {
+				"id":                 base + "/two-materials",
+				"verificationMethod": []interface{}{twoMaterials},
+				"assertionMethod":    []interface{}{base + "/two-materials#key-1"},
+			},
+		}
+	})
+	base := server.URL
+
+	cases := []struct {
+		name         string
+		vmIdentifier string
+		relationship string
+		wantError    string
+	}{
+		{"method referenced from assertionMethod", base + "/conformant#key-1", "assertionMethod", ""},
+		{"method not listed for authentication", base + "/conformant#key-1", "authentication", "INVALID_RELATIONSHIP_FOR_VERIFICATION_METHOD"},
+		{"method embedded in assertionMethod", base + "/embedded#key-1", "assertionMethod", ""},
+		{"relative method id and reference", base + "/relative#key-1", "assertionMethod", ""},
+		{"document id is another URL", base + "/other-id#key-1", "assertionMethod", "INVALID_CONTROLLED_IDENTIFIER_DOCUMENT_ID"},
+		{"method controller is another URL", base + "/other-controller#key-1", "assertionMethod", "INVALID_VERIFICATION_METHOD"},
+		{"method is not in the document", base + "/conformant#key-2", "assertionMethod", "INVALID_VERIFICATION_METHOD"},
+		{"method carries two verification materials", base + "/two-materials#key-1", "assertionMethod", "INVALID_VERIFICATION_METHOD"},
+		{"document cannot be dereferenced", base + "/absent#key-1", "assertionMethod", "INVALID_CONTROLLED_IDENTIFIER_DOCUMENT"},
+		{"identifier is not a URL", "key-1", "assertionMethod", "INVALID_VERIFICATION_METHOD_URL"},
+		{"did:jwk for assertionMethod", jwkDID + "#0", "assertionMethod", ""},
+		{"did:jwk for authentication", jwkDID + "#0", "authentication", ""},
+		{"did:jwk with a fragment its document lacks", jwkDID + "#key-1", "assertionMethod", "INVALID_VERIFICATION_METHOD"},
+		{"did:jwk of an encryption key", encryptionDID + "#0", "assertionMethod", "INVALID_RELATIONSHIP_FOR_VERIFICATION_METHOD"},
+		{"did:key", keyDID + "#" + multibaseKey, "assertionMethod", ""},
+		{"did:key without its fragment", keyDID, "assertionMethod", "INVALID_VERIFICATION_METHOD"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			resolved, err := retrieveVerificationMethod(testCase.vmIdentifier, testCase.relationship, nil)
+			if testCase.wantError != "" {
+				if err == nil || !strings.HasPrefix(err.Error(), testCase.wantError+":") {
+					t.Fatalf("expected %s, got %v", testCase.wantError, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("retrieveVerificationMethod: %v", err)
+			}
+			if resolved.PublicJWK == nil || resolved.PublicJWK.Thumbprint() != jwk.Thumbprint() {
+				t.Fatalf("retrieved a different key")
+			}
+		})
+	}
+}
+
+// TestDataIntegrityCredentialProofMustBeControlledByIssuer covers VC Data
+// Integrity 1.0 Section 2.6: a key reached through the proof's
+// verificationMethod verifies a credential only when the controller of that
+// verification method is the credential's issuer.
+func TestDataIntegrityCredentialProofMustBeControlledByIssuer(t *testing.T) {
+	issuerKeySet, issuerJWK, issuerDID := newDataIntegrityTestSigner(t)
+	otherKeySet, otherJWK, otherDID := newDataIntegrityTestSigner(t)
+
+	byIssuer, err := secureDataIntegrityTestCredential(issuerDID, issuerKeySet, issuerJWK, DefaultVerificationMethodID(issuerDID))
+	if err != nil {
+		t.Fatalf("secure credential: %v", err)
+	}
+	if err := VerifyDataIntegrityDocument(byIssuer, nil, nil); err != nil {
+		t.Fatalf("proof by the issuer's own verification method: %v", err)
+	}
+	if err := VerifyDataIntegrityDocument(byIssuer, []intcrypto.JWK{issuerJWK}, nil); err != nil {
+		t.Fatalf("proof by the issuer's own verification method, issuer key supplied: %v", err)
+	}
+
+	byOther, err := secureDataIntegrityTestCredential(issuerDID, otherKeySet, otherJWK, DefaultVerificationMethodID(otherDID))
+	if err != nil {
+		t.Fatalf("secure credential: %v", err)
+	}
+	if err := VerifyDataIntegrityDocument(byOther, nil, nil); err == nil {
+		t.Fatalf("proof by a verification method the issuer does not control verified")
+	}
+	if err := VerifyDataIntegrityDocument(byOther, []intcrypto.JWK{issuerJWK}, nil); err == nil {
+		t.Fatalf("proof by a verification method the issuer does not control verified with the issuer key supplied")
+	}
+
+	// VC Data Integrity 1.0 Section 2.1: verificationMethod "MUST be a string
+	// that maps to a [URL]". A verification method written into the proof is
+	// refused when securing and when verifying.
+	embeddedMethod := map[string]interface{}{
+		"id":           DefaultVerificationMethodID(issuerDID),
+		"type":         "JsonWebKey",
+		"controller":   issuerDID,
+		"publicKeyJwk": otherJWK,
+	}
+	if _, err := secureDataIntegrityTestCredential(issuerDID, otherKeySet, otherJWK, embeddedMethod); err == nil {
+		t.Fatalf("a proof whose verificationMethod is not a URL was created")
+	}
+	byIssuer["proof"].(map[string]interface{})["verificationMethod"] = embeddedMethod
+	if err := VerifyDataIntegrityDocument(byIssuer, nil, nil); err == nil {
+		t.Fatalf("a proof whose verificationMethod is not a URL verified")
+	}
+}
+
+// TestDataIntegrityCredentialVerifiesThroughIssuerDocument verifies a
+// credential whose issuer is an HTTP URL: the key comes from the issuer's
+// controlled identifier document, and only when that document lists the
+// method under assertionMethod (Controlled Identifiers v1.0 Section 3.3).
+func TestDataIntegrityCredentialVerifiesThroughIssuerDocument(t *testing.T) {
+	keySet, jwk, _ := newDataIntegrityTestSigner(t)
+	server := newControlledIdentifierDocumentServer(t, func(base string) map[string]map[string]interface{} {
+		document := func(path string, relationship string) map[string]interface{} {
+			return map[string]interface{}{
+				"id": base + path,
+				"verificationMethod": []interface{}{map[string]interface{}{
+					"id": base + path + "#key-1", "type": "JsonWebKey", "controller": base + path, "publicKeyJwk": jwk,
+				}},
+				relationship: []interface{}{base + path + "#key-1"},
+			}
+		}
+		return map[string]map[string]interface{}{
+			"/issuer":         document("/issuer", "assertionMethod"),
+			"/authentication": document("/authentication", "authentication"),
+		}
+	})
+
+	asserted, err := secureDataIntegrityTestCredential(server.URL+"/issuer", keySet, jwk, server.URL+"/issuer#key-1")
+	if err != nil {
+		t.Fatalf("secure credential: %v", err)
+	}
+	if err := VerifyDataIntegrityDocument(asserted, nil, nil); err != nil {
+		t.Fatalf("credential proved by a method the issuer lists under assertionMethod: %v", err)
+	}
+
+	authenticationOnly, err := secureDataIntegrityTestCredential(server.URL+"/authentication", keySet, jwk, server.URL+"/authentication#key-1")
+	if err != nil {
+		t.Fatalf("secure credential: %v", err)
+	}
+	if err := VerifyDataIntegrityDocument(authenticationOnly, nil, nil); err == nil || !strings.Contains(err.Error(), "INVALID_RELATIONSHIP_FOR_VERIFICATION_METHOD") {
+		t.Fatalf("expected INVALID_RELATIONSHIP_FOR_VERIFICATION_METHOD, got %v", err)
+	}
 }

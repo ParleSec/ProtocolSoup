@@ -21,7 +21,6 @@ import (
 	"github.com/ParleSec/ProtocolSoup/internal/plugin"
 	"github.com/ParleSec/ProtocolSoup/internal/protocols/oid4vci"
 	"github.com/ParleSec/ProtocolSoup/internal/protocols/oid4vp"
-	"github.com/ParleSec/ProtocolSoup/internal/vc"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -414,9 +413,6 @@ func (env *lookingGlassMatrixEnv) postJSON(t *testing.T, endpoint string, payloa
 
 func startLookingGlassMatrixEnv(t *testing.T) *lookingGlassMatrixEnv {
 	t.Helper()
-	store := vc.DefaultWalletCredentialStore()
-	store.DisablePersistence()
-	store.Reset()
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

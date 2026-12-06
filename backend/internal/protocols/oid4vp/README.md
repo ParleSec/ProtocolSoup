@@ -39,7 +39,7 @@ The OID4VP implementation is mounted as plugin ID `oid4vp` in the backend protoc
 | `haip.go` | HAIP profile enforcement, W3C Digital Credentials API response modes, origin handling/audience, DCQL-keyed SD-JWT unwrap |
 | `mdoc_online.go` | ISO `mso_mdoc` OID4VP online profile: DCQL-keyed `vp_token`, handover reconstruction (redirect + DC API), ECDH-ES + A128GCM/A256GCM JWE encrypt/decrypt |
 | `mdoc_presentation.go` | mdoc `DeviceResponse` detection and verification against the reconstructed `SessionTranscript` and IACA trust anchor |
-| `external_issuer_trust.go` | External SD-JWT VC `x5c` trust anchors and OAuth Token Status List fetch/validation |
+| `issuer_trust.go` | Issuer trust for presented credentials: SD-JWT VC `x5c` trust anchors, the trusted issuer key set for W3C formats, and OAuth Token Status List fetch/validation |
 | `trust.go` | DID:web trust resolver and DID document validation |
 | `verifier_identity.go` | Verifier identity signers for `verifier_attestation`, `x509_san_dns`, and `x509_hash` schemes, including ephemeral certificate auto-provisioning |
 | `contracts.go` | OID4VP contract checks (`dcql_query` xor scope, response mode constraints, type headers) |
@@ -94,7 +94,7 @@ The verifier computes policy outcome from real token and credential validation s
 - Audience validation (wallet presentation audience includes verifier client ID)
 - Expiry validation (`exp` claim freshness)
 - Holder-binding validation (subject and key thumbprint alignment)
-- Presented credential validation against wallet issuance lineage and requested claims
+- Presented credential validation: the issuer signature against the verifier's trust anchors and trusted issuer keys, then the requested claims
 
 Failures are emitted with deterministic machine-readable reason codes (for example `nonce_mismatch`, `audience_mismatch`, `vp_token_signature_invalid`, `holder_binding_mismatch`) and surfaced in Looking Glass.
 
@@ -166,7 +166,7 @@ Verifier policy denials are returned as successful transport responses with poli
 
 ## Development Notes
 
-- OID4VP relies on shared VC wallet credential lineage to validate presented credential signatures and bindings
+- The verifier shares no state with the OID4VCI issuer. A `dc+sd-jwt` credential is accepted when its `x5c` chains to `OID4VP_SD_JWT_TRUST_ANCHOR_PEM` or to the root the issuer of the same deployment persisted; an `mso_mdoc` when its `x5chain` chains to an IACA root; a `jwt_vc_json`, `jwt_vc_json-ld` or `ldp_vc` credential when its issuer is the Credential Issuer of the same deployment and a key that issuer publishes verifies it; the key named by a Data Integrity proof's `verificationMethod` is retrieved with the Controlled Identifiers v1.0 Section 3.3 algorithm and counts for a credential only when the method's controller is the credential's issuer (VC Data Integrity 1.0 Section 2.6). Anything else is denied with `credential_signature_invalid` or `credential_issuer_untrusted`
 - Looking Glass includes request contract data, trust mode, and policy diagnostics from live processing
 - The wallet harness at `wallet.protocolsoup.com` is intended as a companion for real wallet interaction automation and stepwise execution
 - Looking Glass exposes the redirect flows only; `profile: "haip"` and `dc_api.jwt` currently require direct API use, and the wallet harness does not invoke the browser Digital Credentials API

@@ -40,10 +40,19 @@ type ldpProofSuite struct {
 }
 
 type resolvedVerificationKey struct {
-	PublicKey          interface{}
-	PublicJWK          *intcrypto.JWK
-	Curve              string
-	VerificationMethod string
+	PublicKey interface{}
+	PublicJWK *intcrypto.JWK
+	Curve     string
+}
+
+// verificationRelationshipsLDP are the verification relationships a controlled
+// identifier document can express (Controlled Identifiers v1.0 Section 2.3).
+var verificationRelationshipsLDP = []string{
+	"authentication",
+	"assertionMethod",
+	"keyAgreement",
+	"capabilityInvocation",
+	"capabilityDelegation",
 }
 
 var embeddedJSONLDContextsLDP = map[string]interface{}{
@@ -330,6 +339,17 @@ func verifyDataIntegrityDocument(
 		return fmt.Errorf("secured document is missing proof")
 	}
 
+	// A credential's proof is its issuer's assertion, so a key reached through
+	// the proof counts only when the issuer controls that verification method.
+	// A presentation's proof is the holder's; its caller checks holder binding.
+	credentialIssuer := ""
+	if expectedProofPurpose == "assertionMethod" {
+		credentialIssuer = jsonLDCredentialIssuer(securedDocument["issuer"])
+		if credentialIssuer == "" {
+			return fmt.Errorf("secured credential names no issuer")
+		}
+	}
+
 	unsecuredDocument := cloneJSONMapLDP(securedDocument)
 	delete(unsecuredDocument, "proof")
 	var lastErr error
@@ -370,7 +390,7 @@ func verifyDataIntegrityDocument(
 			continue
 		}
 
-		candidates, err := resolveVerificationKeysForProof(originalProof, issuerKeys, httpClient)
+		candidates, err := resolveVerificationKeysForProof(originalProof, issuerKeys, credentialIssuer, httpClient)
 		if err != nil {
 			lastErr = err
 			continue
@@ -599,17 +619,12 @@ func validateProofMetadataLDP(proof map[string]interface{}, expectedProofPurpose
 	if strings.TrimSpace(expectedProofPurpose) != "" && proofPurpose != strings.TrimSpace(expectedProofPurpose) {
 		return fmt.Errorf("ldp_vc proofPurpose must be %s", strings.TrimSpace(expectedProofPurpose))
 	}
-	switch typed := proof["verificationMethod"].(type) {
-	case string:
-		if strings.TrimSpace(typed) == "" {
-			return fmt.Errorf("ldp_vc proof is missing verificationMethod")
-		}
-	case map[string]interface{}:
-		if strings.TrimSpace(asString(typed["id"])) == "" {
-			return fmt.Errorf("ldp_vc proof is missing verificationMethod")
-		}
-	default:
-		return fmt.Errorf("ldp_vc proof is missing verificationMethod")
+	// VC Data Integrity 1.0 Section 2.1: "If included, the value MUST be a
+	// string that maps to a [URL]." Every cryptosuite here reaches its key
+	// through it, so it is required.
+	verificationMethod, ok := proof["verificationMethod"].(string)
+	if !ok || strings.TrimSpace(verificationMethod) == "" {
+		return fmt.Errorf("ldp_vc proof verificationMethod must be a URL string")
 	}
 	return nil
 }
@@ -703,9 +718,13 @@ func canonicalizeJSONLDDocument(document interface{}, httpClient *http.Client) (
 	return normalizedString, nil
 }
 
+// resolveVerificationKeysForProof returns the keys a proof may verify under:
+// the issuerKeys the caller already holds for the document's issuer, and the
+// key retrieved through the proof's verificationMethod.
 func resolveVerificationKeysForProof(
 	proof map[string]interface{},
 	issuerKeys []intcrypto.JWK,
+	credentialIssuer string,
 	httpClient *http.Client,
 ) ([]resolvedVerificationKey, error) {
 	candidates := make([]resolvedVerificationKey, 0, len(issuerKeys)+1)
@@ -717,155 +736,192 @@ func resolveVerificationKeysForProof(
 		candidates = append(candidates, resolved)
 	}
 
-	resolvedFromMethod, err := resolveVerificationKeysFromMethod(proof["verificationMethod"], httpClient)
-	if err != nil && len(candidates) == 0 {
-		return nil, err
-	}
-	candidates = append(candidates, resolvedFromMethod...)
-	return candidates, nil
-}
-
-// ResolveVerificationMethodJWKs resolves the public JWKs referenced by a verification method.
-func ResolveVerificationMethodJWKs(raw interface{}, httpClient *http.Client) ([]intcrypto.JWK, error) {
-	resolved, err := resolveVerificationKeysFromMethod(raw, httpClient)
+	retrieved, err := retrieveProofVerificationMethod(proof, credentialIssuer, httpClient)
 	if err != nil {
-		return nil, err
-	}
-	jwks := make([]intcrypto.JWK, 0, len(resolved))
-	for _, candidate := range resolved {
-		if candidate.PublicJWK == nil {
-			continue
-		}
-		jwks = append(jwks, *candidate.PublicJWK)
-	}
-	if len(jwks) == 0 {
-		return nil, fmt.Errorf("verificationMethod did not resolve to a public jwk")
-	}
-	return jwks, nil
-}
-
-func resolveVerificationKeysFromMethod(raw interface{}, httpClient *http.Client) ([]resolvedVerificationKey, error) {
-	switch typed := raw.(type) {
-	case map[string]interface{}:
-		resolved, err := resolvedVerificationKeyFromMethodObject(typed)
-		if err != nil {
+		if len(candidates) == 0 {
 			return nil, err
 		}
-		return []resolvedVerificationKey{resolved}, nil
-	case string:
-		return resolveVerificationKeysFromMethodID(strings.TrimSpace(typed), httpClient)
-	default:
-		return nil, fmt.Errorf("unsupported verificationMethod type %T", raw)
+		return candidates, nil
 	}
+	return append(candidates, retrieved), nil
 }
 
-func resolveVerificationKeysFromMethodID(methodID string, httpClient *http.Client) ([]resolvedVerificationKey, error) {
-	normalized := strings.TrimSpace(methodID)
-	if normalized == "" {
-		return nil, fmt.Errorf("verificationMethod is required")
+// retrieveProofVerificationMethod retrieves the verification method a proof
+// names, for the verification relationship its proofPurpose names. For a
+// credential (credentialIssuer is set) the method counts only when its
+// controller is the issuer, the association VC Data Integrity 1.0 Section 2.6
+// describes; a signature that verifies under a key the proof brings with it
+// otherwise says nothing about who signed the credential. Controlled
+// Identifiers v1.0 Section 3.3 requires a retrieved method's controller to be
+// the URL of the document it was retrieved from, which is the method
+// identifier without its fragment, so the issuer is compared with that URL
+// before anything is dereferenced.
+func retrieveProofVerificationMethod(
+	proof map[string]interface{},
+	credentialIssuer string,
+	httpClient *http.Client,
+) (resolvedVerificationKey, error) {
+	vmIdentifier := strings.TrimSpace(asString(proof["verificationMethod"]))
+	if credentialIssuer != "" {
+		if controller, _, _ := strings.Cut(vmIdentifier, "#"); controller != strings.TrimSpace(credentialIssuer) {
+			return resolvedVerificationKey{}, fmt.Errorf("proof verificationMethod %q is not controlled by issuer %q", vmIdentifier, credentialIssuer)
+		}
+	}
+	return retrieveVerificationMethod(vmIdentifier, strings.TrimSpace(asString(proof["proofPurpose"])), httpClient)
+}
+
+// RetrieveVerificationMethodJWK retrieves the public JWK of a verification
+// method for a verification relationship (Controlled Identifiers v1.0 Section
+// 3.3).
+func RetrieveVerificationMethodJWK(vmIdentifier string, verificationRelationship string, httpClient *http.Client) (intcrypto.JWK, error) {
+	resolved, err := retrieveVerificationMethod(vmIdentifier, verificationRelationship, httpClient)
+	if err != nil {
+		return intcrypto.JWK{}, err
+	}
+	if resolved.PublicJWK == nil {
+		return intcrypto.JWK{}, fmt.Errorf("verificationMethod did not resolve to a public jwk")
+	}
+	return *resolved.PublicJWK, nil
+}
+
+// retrieveVerificationMethod implements Controlled Identifiers v1.0 Section
+// 3.3, Retrieve Verification Method. Each error starts with the error type
+// that section names for the failed step.
+func retrieveVerificationMethod(vmIdentifier string, verificationRelationship string, httpClient *http.Client) (resolvedVerificationKey, error) {
+	vmIdentifier = strings.TrimSpace(vmIdentifier)
+	if parsed, err := url.Parse(vmIdentifier); err != nil || parsed.Scheme == "" {
+		return resolvedVerificationKey{}, fmt.Errorf("INVALID_VERIFICATION_METHOD_URL: verificationMethod %q is not a URL", vmIdentifier)
+	}
+	controllerDocumentURL, _, _ := strings.Cut(vmIdentifier, "#")
+	controllerDocument, err := dereferenceControlledIdentifierDocument(controllerDocumentURL, httpClient)
+	if err != nil {
+		return resolvedVerificationKey{}, fmt.Errorf("INVALID_CONTROLLED_IDENTIFIER_DOCUMENT: dereference %q: %w", controllerDocumentURL, err)
+	}
+	if documentID := strings.TrimSpace(asString(controllerDocument["id"])); documentID != controllerDocumentURL {
+		return resolvedVerificationKey{}, fmt.Errorf("INVALID_CONTROLLED_IDENTIFIER_DOCUMENT_ID: document id %q does not match %q", documentID, controllerDocumentURL)
 	}
 
+	// The section compares absolute URL values; a document may write a
+	// method id or reference relative to itself.
+	absolute := func(value interface{}) string {
+		reference := strings.TrimSpace(asString(value))
+		if strings.HasPrefix(reference, "#") {
+			return controllerDocumentURL + reference
+		}
+		return reference
+	}
+	var verificationMethod map[string]interface{}
+	associated := false
+	for _, property := range append([]string{"verificationMethod"}, verificationRelationshipsLDP...) {
+		entries, _ := controllerDocument[property].([]interface{})
+		for _, entry := range entries {
+			switch typed := entry.(type) {
+			case map[string]interface{}:
+				if absolute(typed["id"]) != vmIdentifier {
+					continue
+				}
+				if verificationMethod == nil {
+					verificationMethod = typed
+				}
+				associated = associated || property == verificationRelationship
+			case string:
+				if property != "verificationMethod" && absolute(typed) == vmIdentifier {
+					associated = associated || property == verificationRelationship
+				}
+			}
+		}
+	}
+	if verificationMethod == nil {
+		return resolvedVerificationKey{}, fmt.Errorf("INVALID_VERIFICATION_METHOD: %q is not in the document at %q", vmIdentifier, controllerDocumentURL)
+	}
+	if strings.TrimSpace(asString(verificationMethod["type"])) == "" {
+		return resolvedVerificationKey{}, fmt.Errorf("INVALID_VERIFICATION_METHOD: %q has no type", vmIdentifier)
+	}
+	if controller := absolute(verificationMethod["controller"]); controller != controllerDocumentURL {
+		return resolvedVerificationKey{}, fmt.Errorf("INVALID_VERIFICATION_METHOD: controller %q of %q is not %q", controller, vmIdentifier, controllerDocumentURL)
+	}
+	if !associated {
+		return resolvedVerificationKey{}, fmt.Errorf("INVALID_RELATIONSHIP_FOR_VERIFICATION_METHOD: %q is not listed under %s in the document at %q", vmIdentifier, verificationRelationship, controllerDocumentURL)
+	}
+	resolved, err := resolvedVerificationKeyFromMethodObject(verificationMethod)
+	if err != nil {
+		return resolvedVerificationKey{}, fmt.Errorf("INVALID_VERIFICATION_METHOD: %w", err)
+	}
+	return resolved, nil
+}
+
+// dereferenceControlledIdentifierDocument returns the controlled identifier
+// document at controllerDocumentURL according to the rules of its URL scheme:
+// the document a did:key or did:jwk DID expands to, the did.json of a did:web
+// DID, or the JSON document at an HTTP URL.
+func dereferenceControlledIdentifierDocument(controllerDocumentURL string, httpClient *http.Client) (map[string]interface{}, error) {
 	switch {
-	case strings.HasPrefix(normalized, "did:key:"):
-		baseDID := normalized
-		if idx := strings.Index(baseDID, "#"); idx >= 0 {
-			baseDID = baseDID[:idx]
+	case strings.HasPrefix(controllerDocumentURL, "did:key:"):
+		multibaseKey := strings.TrimPrefix(controllerDocumentURL, "did:key:")
+		if _, _, err := DecodeMultibaseMulticodecKey(multibaseKey); err != nil {
+			return nil, err
 		}
-		encoded := strings.TrimPrefix(baseDID, "did:key:")
-		publicKey, kty, err := DecodeMultibaseMulticodecKey(encoded)
+		methodID := controllerDocumentURL + "#" + multibaseKey
+		return map[string]interface{}{
+			"id": controllerDocumentURL,
+			"verificationMethod": []interface{}{map[string]interface{}{
+				"id":                 methodID,
+				"type":               "Multikey",
+				"controller":         controllerDocumentURL,
+				"publicKeyMultibase": multibaseKey,
+			}},
+			"authentication":       []interface{}{methodID},
+			"assertionMethod":      []interface{}{methodID},
+			"capabilityInvocation": []interface{}{methodID},
+			"capabilityDelegation": []interface{}{methodID},
+		}, nil
+	case strings.HasPrefix(controllerDocumentURL, "did:jwk:"):
+		jwk, err := decodeDIDJWK(controllerDocumentURL)
 		if err != nil {
 			return nil, err
 		}
-		publicJWK, err := jwkFromPublicKeyLDP(publicKey, "")
+		methodID := controllerDocumentURL + "#0"
+		document := map[string]interface{}{
+			"id": controllerDocumentURL,
+			"verificationMethod": []interface{}{map[string]interface{}{
+				"id":           methodID,
+				"type":         "JsonWebKey2020",
+				"controller":   controllerDocumentURL,
+				"publicKeyJwk": jwk,
+			}},
+		}
+		// did:jwk: a key with use "sig" is left out of keyAgreement, and a
+		// key with use "enc" appears under keyAgreement only.
+		for _, relationship := range verificationRelationshipsLDP {
+			if relationship == "keyAgreement" && jwk.Use == "sig" {
+				continue
+			}
+			if relationship != "keyAgreement" && jwk.Use == "enc" {
+				continue
+			}
+			document[relationship] = []interface{}{methodID}
+		}
+		return document, nil
+	case strings.HasPrefix(controllerDocumentURL, "did:web:"):
+		documentURL, err := didWebDocumentURLForLDP(controllerDocumentURL)
 		if err != nil {
 			return nil, err
 		}
-		return []resolvedVerificationKey{{
-			PublicKey:          publicKey,
-			PublicJWK:          publicJWK,
-			Curve:              curveFromPublicKey(publicKey, kty),
-			VerificationMethod: DefaultVerificationMethodID(baseDID),
-		}}, nil
-	case strings.HasPrefix(normalized, "did:jwk:"):
-		jwk, err := decodeDIDJWK(normalized)
-		if err != nil {
-			return nil, err
-		}
-		resolved, err := resolvedVerificationKeyFromJWK(jwk)
-		if err != nil {
-			return nil, err
-		}
-		resolved.VerificationMethod = DefaultVerificationMethodID(strings.Split(normalized, "#")[0])
-		return []resolvedVerificationKey{resolved}, nil
-	case strings.HasPrefix(normalized, "did:web:"):
-		return resolveDidWebVerificationKey(normalized, httpClient)
-	case strings.HasPrefix(normalized, "http://"), strings.HasPrefix(normalized, "https://"):
-		return resolveHTTPVerificationKey(normalized, httpClient)
+		return fetchJSONDocumentLDP(documentURL, httpClient)
+	case strings.HasPrefix(controllerDocumentURL, "http://"), strings.HasPrefix(controllerDocumentURL, "https://"):
+		return fetchJSONDocumentLDP(controllerDocumentURL, httpClient)
 	default:
-		return nil, fmt.Errorf("unsupported verificationMethod %q", normalized)
+		return nil, fmt.Errorf("unsupported verificationMethod URL scheme")
 	}
-}
-
-func resolveDidWebVerificationKey(methodID string, httpClient *http.Client) ([]resolvedVerificationKey, error) {
-	baseDID := methodID
-	if idx := strings.Index(baseDID, "#"); idx >= 0 {
-		baseDID = baseDID[:idx]
-	}
-	documentURL, err := didWebDocumentURLForLDP(baseDID)
-	if err != nil {
-		return nil, err
-	}
-	document, err := fetchJSONDocumentLDP(documentURL, httpClient)
-	if err != nil {
-		return nil, err
-	}
-	methodObject := resolveVerificationMethodObjectLDP(document, methodID)
-	if methodObject == nil {
-		return nil, fmt.Errorf("did:web document does not contain verificationMethod %q", methodID)
-	}
-	resolved, err := resolvedVerificationKeyFromMethodObject(methodObject)
-	if err != nil {
-		return nil, err
-	}
-	resolved.VerificationMethod = strings.TrimSpace(methodID)
-	return []resolvedVerificationKey{resolved}, nil
-}
-
-func resolveHTTPVerificationKey(methodID string, httpClient *http.Client) ([]resolvedVerificationKey, error) {
-	parsed, err := url.Parse(methodID)
-	if err != nil {
-		return nil, err
-	}
-	documentURL := methodID
-	if parsed.Fragment != "" {
-		parsed.Fragment = ""
-		documentURL = parsed.String()
-	}
-	document, err := fetchJSONDocumentLDP(documentURL, httpClient)
-	if err != nil {
-		return nil, err
-	}
-	if parsed.Fragment != "" {
-		methodObject := resolveVerificationMethodObjectLDP(document, methodID)
-		if methodObject == nil {
-			return nil, fmt.Errorf("verification method %q was not found in %q", methodID, documentURL)
-		}
-		resolved, err := resolvedVerificationKeyFromMethodObject(methodObject)
-		if err != nil {
-			return nil, err
-		}
-		resolved.VerificationMethod = strings.TrimSpace(methodID)
-		return []resolvedVerificationKey{resolved}, nil
-	}
-	resolved, err := resolvedVerificationKeyFromMethodObject(document)
-	if err != nil {
-		return nil, err
-	}
-	resolved.VerificationMethod = strings.TrimSpace(methodID)
-	return []resolvedVerificationKey{resolved}, nil
 }
 
 func resolvedVerificationKeyFromMethodObject(method map[string]interface{}) (resolvedVerificationKey, error) {
+	// Controlled Identifiers v1.0 Section 2.2.1: "A verification method MUST
+	// NOT contain multiple verification material properties for the same
+	// material."
+	if _, hasMultibase := method["publicKeyMultibase"]; hasMultibase && method["publicKeyJwk"] != nil {
+		return resolvedVerificationKey{}, fmt.Errorf("verification method carries both publicKeyJwk and publicKeyMultibase")
+	}
 	if jwkRaw, ok := method["publicKeyJwk"]; ok {
 		jwkBytes, err := json.Marshal(jwkRaw)
 		if err != nil {
@@ -937,35 +993,6 @@ func proofObjectsFromValue(raw interface{}) ([]map[string]interface{}, error) {
 	default:
 		return nil, fmt.Errorf("unsupported proof type %T", raw)
 	}
-}
-
-func resolveVerificationMethodObjectLDP(document map[string]interface{}, methodID string) map[string]interface{} {
-	if len(document) == 0 {
-		return nil
-	}
-	if strings.TrimSpace(asString(document["id"])) == strings.TrimSpace(methodID) {
-		return document
-	}
-	methods, _ := document["verificationMethod"].([]interface{})
-	for _, rawMethod := range methods {
-		methodObject, ok := rawMethod.(map[string]interface{})
-		if ok && strings.TrimSpace(asString(methodObject["id"])) == strings.TrimSpace(methodID) {
-			return methodObject
-		}
-	}
-	for _, relationship := range []string{"authentication", "assertionMethod"} {
-		rawRelationship, _ := document[relationship].([]interface{})
-		for _, rawMethod := range rawRelationship {
-			methodObject, ok := rawMethod.(map[string]interface{})
-			if ok && strings.TrimSpace(asString(methodObject["id"])) == strings.TrimSpace(methodID) {
-				return methodObject
-			}
-			if ref, ok := rawMethod.(string); ok && strings.TrimSpace(ref) == strings.TrimSpace(methodID) {
-				return resolveVerificationMethodObjectLDP(document, ref)
-			}
-		}
-	}
-	return nil
 }
 
 func fetchJSONDocumentLDP(documentURL string, httpClient *http.Client) (map[string]interface{}, error) {

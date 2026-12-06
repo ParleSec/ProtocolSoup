@@ -315,6 +315,7 @@ export const TRUST_SECTIONS: TrustSection[] = [
           ['SCIM users and groups', '24-hour default retention with an hourly cleanup pass.'],
           ['Looking Glass sessions', 'In memory; 30-minute idle timeout and four-hour absolute timeout.'],
           ['OID4VP request sessions', 'Five-minute request TTL plus a ten-minute grace period.'],
+          ['Credentials issued by the OID4VCI issuer', 'Not stored. A deferred credential waits in memory until the wallet collects it, or for 30 minutes after it became ready.'],
           ['OIDC dynamic clients', 'Two-hour TTL; store capped at 200 clients.'],
           ['SSF stream state on /data/ssf', 'Persistent state; no age-based purge.'],
           ['OP signing keys and mdoc PKI', 'Persistent by design on the application volume.'],

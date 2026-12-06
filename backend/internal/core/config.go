@@ -33,7 +33,7 @@ type Config struct {
 	// Frontend runtime origin (for proxying web routes to Next.js server)
 	FrontendOrigin string
 
-	// Data directory for durable protocol state (wallet lineage, verifier sessions)
+	// Data directory for durable protocol state (issuer PKI, verifier sessions)
 	DataDir string
 
 	// OAuth2ReplayRedisURL is the shared Redis endpoint used to reserve

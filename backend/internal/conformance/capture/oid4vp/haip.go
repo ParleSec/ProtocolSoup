@@ -43,11 +43,11 @@ func init() {
 
 	capture.Register("HAIP-VP-002", capture.Entry{
 		Unavailable: map[conformance.ArtefactKind]string{
-			conformance.KindPassing: "Acceptance needs an SD-JWT VC signed under a trust anchor the operator configured for independent issuers, and the conformance client holds no such issuer key; credentials ProtocolSoup issues itself are checked against their issuance lineage instead.",
+			conformance.KindPassing: "Acceptance needs an SD-JWT VC whose x5c chain reaches a trust anchor of this verifier, and the conformance client holds no issuer key under one. A credential from ProtocolSoup's own issuer passes this same check; this capture does not obtain one.",
 		},
 		Failing: []*capture.Scenario{{
 			Name:        "self-made-issuer-ca",
-			Description: "The conformance client creates its own CA and issuer certificate, signs an SD-JWT VC with the issuer key, and puts only the issuer certificate in the x5c header, leaving its root out as HAIP requires. It presents the credential, with a valid Key Binding JWT, in an encrypted direct_post.jwt response to a HAIP request at /oid4vp/response. ProtocolSoup holds no issuance record for this credential, and its chain leads to no trust anchor the operator configured, so the verifier must deny it in the result at /oid4vp/result.",
+			Description: "The conformance client creates its own CA and issuer certificate, signs an SD-JWT VC with the issuer key, and puts only the issuer certificate in the x5c header, leaving its root out as HAIP requires. It presents the credential, with a valid Key Binding JWT, in an encrypted direct_post.jwt response to a HAIP request at /oid4vp/response. Its chain leads to no trust anchor this verifier holds, so the verifier must deny it in the result at /oid4vp/result.",
 			Actor:       conformance.ActorConformanceClient,
 			Expected:    conformance.OutcomeRejected,
 			Run:         selfMadeIssuerCA,
@@ -141,10 +141,10 @@ func selfMadeIssuerCA(ctx context.Context, env *capture.Env) (conformance.Artefa
 	if decision.Allowed {
 		return conformance.OutcomeAccepted, nil
 	}
-	// missing_lineage: no anchor for independent issuers is configured.
-	// credential_signature_invalid: one is, and the chain does not reach it.
+	// credential_signature_invalid: the chain reaches no trust anchor of this
+	// verifier, or the verifier holds none.
 	for _, code := range decision.ReasonCodes {
-		if code != "missing_lineage" && code != "credential_signature_invalid" {
+		if code != "credential_signature_invalid" {
 			return "", fmt.Errorf("verifier denied the presentation for a reason other than issuer trust: %s (%s)",
 				strings.Join(decision.ReasonCodes, ", "), strings.Join(decision.Reasons, "; "))
 		}
