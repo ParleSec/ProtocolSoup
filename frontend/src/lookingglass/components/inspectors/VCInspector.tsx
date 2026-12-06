@@ -289,6 +289,7 @@ interface CredentialEvidenceView {
   vct: string
   doctype: string
   credentialTypes: string[]
+  expandedTypes: string[]
   issuer: string
   requiredClaimPaths: string[]
   disclosedClaims: Record<string, unknown>
@@ -449,6 +450,9 @@ function credentialEvidenceViewFromLegacy(evidenceMap: Record<string, unknown>):
     credentialTypes: Array.isArray(evidenceMap.credential_types)
       ? evidenceMap.credential_types.map((item) => String(item))
       : [],
+    expandedTypes: Array.isArray(evidenceMap.expanded_types)
+      ? evidenceMap.expanded_types.map((item) => String(item))
+      : [],
     issuer: typeof evidenceMap.issuer === 'string' ? evidenceMap.issuer : '',
     requiredClaimPaths,
     disclosedClaims,
@@ -467,6 +471,7 @@ function credentialEvidenceViewFromDecoded(evidence: DecodeCredentialEvidence): 
     vct: evidence.vct || '',
     doctype: evidence.doctype || '',
     credentialTypes: evidence.credential_types || [],
+    expandedTypes: evidence.expanded_types || [],
     issuer: '',
     requiredClaimPaths: [],
     disclosedClaims: evidence.disclosed_claims || {},
@@ -654,6 +659,11 @@ function CredentialEvidenceFields({ evidence }: { evidence: CredentialEvidenceVi
         <EvidenceField label="doctype" value={evidence.doctype} />
         <EvidenceField label="credential types" value={evidence.credentialTypes.join(', ')} />
       </div>
+      {evidence.expandedTypes.length > 0 && (
+        <div className="text-[11px]">
+          <EvidenceField label="expanded types (matched by DCQL type_values)" value={evidence.expandedTypes.join(', ')} />
+        </div>
+      )}
       {validityLine && <div className="text-[11px] text-surface-400">{validityLine}</div>}
       {evidence.requiredClaimPaths.length > 0 && (
         <div className="space-y-1">

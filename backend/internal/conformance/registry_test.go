@@ -294,7 +294,7 @@ func TestRegistryValidationRequirementLookingGlass(t *testing.T) {
 		{"a token mode without a flow", LookingGlassFlow{TokenMode: "dpop"}, "looking_glass token_mode needs a flow"},
 		{"unknown token mode", LookingGlassFlow{Protocol: "oauth2", Flow: "client_credentials", TokenMode: "mtls"}, "looking_glass token_mode must be bearer or dpop"},
 		{"a credential format without a flow", LookingGlassFlow{CredentialFormat: "mso_mdoc"}, "looking_glass credential_format needs a flow"},
-		{"unknown credential format", LookingGlassFlow{Protocol: "oid4vci", Flow: "oid4vci-pre-authorized", CredentialFormat: "jwt_vc_json"}, "looking_glass credential_format must be mso_mdoc or dc+sd-jwt"},
+		{"unknown credential format", LookingGlassFlow{Protocol: "oid4vci", Flow: "oid4vci-pre-authorized", CredentialFormat: "vc+sd-jwt"}, "looking_glass credential_format must be mso_mdoc, dc+sd-jwt, jwt_vc_json, jwt_vc_json-ld or ldp_vc"},
 		{"HAIP without a flow", LookingGlassFlow{HAIP: true}, "looking_glass haip needs a flow"},
 	}
 	for _, tc := range cases {

@@ -17,7 +17,6 @@ import (
 	"github.com/ParleSec/ProtocolSoup/internal/mdoc"
 	"github.com/ParleSec/ProtocolSoup/internal/vc"
 	jose "github.com/go-jose/go-jose/v4"
-	"github.com/golang-jwt/jwt/v5"
 )
 
 // TestValidateHAIPProfileRejectsOutOfProfile proves HAIP mode is a constraining
@@ -97,32 +96,6 @@ func TestDCAPIAudienceAndOrigin(t *testing.T) {
 	redirectSession := &requestSession{ResponseMode: responseModeDirectPostJWT, ClientID: "x509_hash:abc"}
 	if got := redirectSession.expectedResponseAudience(); got != "x509_hash:abc" {
 		t.Fatalf("redirect session audience must be client_id, got %q", got)
-	}
-}
-
-// TestExtractDCQLKeyedSDJWT confirms DCQL-keyed SD-JWT vp_tokens (OID4VP 1.0
-// Appendix B.2, used on the DC API path) are unwrapped to the bare compact
-// serialization, while mdoc and JSON-LD tokens are left untouched.
-func TestExtractDCQLKeyedSDJWT(t *testing.T) {
-	sdjwt := "eyJhbGciOiJFUzI1NiJ9.eyJ2Y3QiOiJ4In0.sig~WyJzYWx0IiwiZGVncmVlIiwiQlNjII0~kbjwt"
-	keyed, _ := json.Marshal(map[string][]string{"university_degree": {sdjwt}})
-	got, ok := extractDCQLKeyedSDJWT(string(keyed))
-	if !ok || got != sdjwt {
-		t.Fatalf("expected to unwrap keyed SD-JWT, ok=%v got=%q", ok, got)
-	}
-	// Single-string value form.
-	keyedSingle, _ := json.Marshal(map[string]string{"university_degree": sdjwt})
-	if got, ok := extractDCQLKeyedSDJWT(string(keyedSingle)); !ok || got != sdjwt {
-		t.Fatalf("expected to unwrap single-string keyed SD-JWT, ok=%v got=%q", ok, got)
-	}
-	// mdoc keyed (base64url, no "~") must not be claimed.
-	if _, ok := extractDCQLKeyedSDJWT(`{"mdl":["aGVsbG8"]}`); ok {
-		t.Fatal("mdoc keyed vp_token must not be treated as SD-JWT")
-	}
-	// Bare SD-JWT (not keyed) is returned untouched by the caller, so this helper
-	// must not match it (it does not start with "{").
-	if _, ok := extractDCQLKeyedSDJWT(sdjwt); ok {
-		t.Fatal("bare SD-JWT must not be matched by the keyed unwrapper")
 	}
 }
 
@@ -525,49 +498,27 @@ func TestDCAPIMdocWrongOriginRejected(t *testing.T) {
 	}
 }
 
-// buildDCAPIJWTVPToken builds the SD-JWT-family vp_token (a signed vp+jwt that
-// embeds the wallet's SD-JWT VC) the wallet returns over the DC API, bound to
-// the origin-prefixed response audience (OID4VP 1.0 Appendix A.4) rather than
-// the redirect path's client_id audience.
-func buildDCAPIJWTVPToken(t *testing.T, wallet *walletFixture, audience, nonce string) string {
+// buildDCAPISDJWTVPToken builds the vp_token a wallet returns for its SD-JWT
+// VC over the DC API: the SD-JWT with a Key Binding JWT, keyed by the id of
+// the Credential Query. OID4VP 1.0 Appendix B.3.6: "the aud claim MUST be the
+// value of the Client Identifier, except for requests over the DC API where
+// it MUST be the Origin prefixed with origin:".
+func buildDCAPISDJWTVPToken(t *testing.T, wallet *walletFixture, queryID, audience, nonce string) string {
 	t.Helper()
-	pubJWK, found := wallet.KeySet.GetJWKByID(wallet.KeySet.RSAKeyID())
-	if !found {
-		t.Fatalf("wallet rsa jwk unavailable")
-	}
-	now := time.Now().UTC()
-	claims := jwt.MapClaims{
-		"iss":   wallet.Subject,
-		"sub":   wallet.Subject,
-		"aud":   audience,
-		"nonce": nonce,
-		"iat":   now.Unix(),
-		"exp":   now.Add(5 * time.Minute).Unix(),
-		"jti":   "dcapi-vp-" + wallet.Subject,
-		"cnf": map[string]interface{}{
-			"jwk": pubJWK,
-			"jkt": pubJWK.Thumbprint(),
-		},
-		"vp": map[string]interface{}{
-			"credential_jwt": wallet.CredentialJWT,
-		},
-	}
-	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
-	token.Header["typ"] = "vp+jwt"
-	token.Header["kid"] = wallet.KeySet.RSAKeyID()
-	signed, err := token.SignedString(wallet.KeySet.RSAPrivateKey())
-	if err != nil {
-		t.Fatalf("sign dc_api vp token: %v", err)
-	}
-	return signed
+	presentation := buildRawSDJWTKBVPToken(t, map[string]interface{}{
+		"client_id": audience,
+		"nonce":     nonce,
+	}, wallet, time.Now().UTC())
+	return keyedVPToken(t, queryID, presentation)
 }
 
 // TestDCAPISDJWTRoundTripHAIP is the full OpenID4VP-over-DC-API presentation for
 // the SD-JWT VC family under HAIP: the verifier creates a dc_api.jwt request
 // (x509_hash identity, Origin-bound, ECDH-ES key advertised), the wallet returns
-// a vp+jwt bound to the origin: audience, encrypts it to the verifier key with
-// A256GCM, and submits it correlated by request_id. This proves the DC API path
-// works for both credential formats, not only mdoc.
+// an SD-JWT whose Key Binding JWT is bound to the origin: audience, encrypts
+// it to the verifier key with A256GCM, and submits it correlated by
+// request_id. This proves the DC API path works for both credential formats,
+// not only mdoc.
 func TestDCAPISDJWTRoundTripHAIP(t *testing.T) {
 	env := newCombinedVCServer(t)
 	defer env.Server.Close()
@@ -592,7 +543,8 @@ func TestDCAPISDJWTRoundTripHAIP(t *testing.T) {
 		"dcql_query": map[string]interface{}{
 			"credentials": []map[string]interface{}{
 				{
-					"id": "university_degree",
+					"id":     "university_degree",
+					"format": "dc+sd-jwt",
 					"meta": map[string]interface{}{
 						"vct_values": []string{"https://protocolsoup.com/credentials/university_degree"},
 					},
@@ -634,7 +586,7 @@ func TestDCAPISDJWTRoundTripHAIP(t *testing.T) {
 	verifierEncPub := *session.ResponseEncryptionJWK
 	verifierEncPub.D = ""
 
-	vpToken := buildDCAPIJWTVPToken(t, wallet, created.ResponseAudience, created.Nonce)
+	vpToken := buildDCAPISDJWTVPToken(t, wallet, "university_degree", created.ResponseAudience, created.Nonce)
 	compactJWE, err := encryptECDHESResponse(verifierEncPub, vpToken, "", jose.A256GCM)
 	if err != nil {
 		t.Fatalf("encryptECDHESResponse: %v", err)
@@ -667,9 +619,9 @@ func TestDCAPISDJWTRoundTripHAIP(t *testing.T) {
 }
 
 // TestDCAPISDJWTWrongAudienceRejected proves the origin-bound audience is
-// enforced for the SD-JWT family on the DC API path: a vp+jwt bound to the
-// verifier's client_id (the redirect-path audience) instead of the origin:
-// audience is rejected.
+// enforced for the SD-JWT family on the DC API path: a Key Binding JWT bound
+// to the verifier's client_id (the redirect-path audience) instead of the
+// origin: audience is rejected.
 func TestDCAPISDJWTWrongAudienceRejected(t *testing.T) {
 	env := newCombinedVCServer(t)
 	defer env.Server.Close()
@@ -689,7 +641,8 @@ func TestDCAPISDJWTWrongAudienceRejected(t *testing.T) {
 		"dcql_query": map[string]interface{}{
 			"credentials": []map[string]interface{}{
 				{
-					"id": "university_degree",
+					"id":     "university_degree",
+					"format": "dc+sd-jwt",
 					"meta": map[string]interface{}{
 						"vct_values": []string{"https://protocolsoup.com/credentials/university_degree"},
 					},
@@ -718,7 +671,7 @@ func TestDCAPISDJWTWrongAudienceRejected(t *testing.T) {
 	verifierEncPub.D = ""
 
 	// Wrong: bind to client_id, not the origin: audience.
-	vpToken := buildDCAPIJWTVPToken(t, wallet, created.ClientID, created.Nonce)
+	vpToken := buildDCAPISDJWTVPToken(t, wallet, "university_degree", created.ClientID, created.Nonce)
 	compactJWE, err := encryptECDHESResponse(verifierEncPub, vpToken, "", jose.A256GCM)
 	if err != nil {
 		t.Fatalf("encryptECDHESResponse: %v", err)
@@ -741,5 +694,14 @@ func TestDCAPISDJWTWrongAudienceRejected(t *testing.T) {
 	}
 	if outcome.Policy.Allowed {
 		t.Fatalf("expected denial when the SD-JWT audience is the client_id instead of origin: (reasons=%v)", outcome.Policy.ReasonCodes)
+	}
+	audienceRefused := false
+	for _, code := range outcome.Policy.ReasonCodes {
+		if code == "audience_mismatch" {
+			audienceRefused = true
+		}
+	}
+	if !audienceRefused {
+		t.Fatalf("expected audience_mismatch, got %v", outcome.Policy.ReasonCodes)
 	}
 }

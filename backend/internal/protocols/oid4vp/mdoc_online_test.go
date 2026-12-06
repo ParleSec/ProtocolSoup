@@ -66,37 +66,19 @@ func TestEncodeDecodeMdocVPToken(t *testing.T) {
 	if len(keyed["mdl"]) != 1 {
 		t.Fatalf("expected one presentation under DCQL id mdl, got %v", keyed)
 	}
-	if _, err := base64.RawURLEncoding.DecodeString(keyed["mdl"][0]); err != nil {
+	decoded, err := base64.RawURLEncoding.DecodeString(keyed["mdl"][0])
+	if err != nil {
 		t.Fatalf("vp_token value must be base64url: %v", err)
 	}
-
-	presentations, ok := extractMdocPresentations(vpToken)
-	if !ok || len(presentations) != 1 {
-		t.Fatalf("extractMdocPresentations did not round-trip the keyed vp_token: ok=%v n=%d", ok, len(presentations))
-	}
-	if presentations[0].DCQLID != "mdl" {
-		t.Fatalf("expected DCQL id mdl, got %q", presentations[0].DCQLID)
-	}
-	if !bytes.Equal(presentations[0].Raw, wire) {
+	if !bytes.Equal(decoded, wire) {
 		t.Fatal("round-tripped DeviceResponse bytes differ from the original")
 	}
-}
-
-// TestExtractMdocPresentationsBareForm confirms the bare base64url DeviceResponse
-// form (non-DCQL) is still accepted, with an empty DCQL id.
-func TestExtractMdocPresentationsBareForm(t *testing.T) {
-	deviceKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	issuerSigned, _ := issueMdocForVerifier(t, deviceKey)
-	handover := realHandover(t, "verifier-client-1", "nonce-xyz", "https://verifier.example/response", nil)
-	wire := buildMdocDeviceResponse(t, deviceKey, issuerSigned, handover)
-	bare := base64.RawURLEncoding.EncodeToString(wire)
-
-	presentations, ok := extractMdocPresentations(bare)
-	if !ok || len(presentations) != 1 {
-		t.Fatalf("bare DeviceResponse not extracted: ok=%v n=%d", ok, len(presentations))
+	response, err := decodeMdocDeviceResponse(keyed["mdl"][0])
+	if err != nil {
+		t.Fatalf("decodeMdocDeviceResponse: %v", err)
 	}
-	if presentations[0].DCQLID != "" {
-		t.Fatalf("bare form should have empty DCQL id, got %q", presentations[0].DCQLID)
+	if len(response.Documents) != 1 {
+		t.Fatalf("expected one document in the DeviceResponse, got %d", len(response.Documents))
 	}
 }
 

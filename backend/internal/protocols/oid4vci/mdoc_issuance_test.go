@@ -161,7 +161,7 @@ func TestMsoMdocPreAuthorizedIssuance(t *testing.T) {
 	})
 	assertStatus(t, offerResp, http.StatusCreated)
 	offerPayload := decodeJSONMap(t, offerResp)
-	walletSubject := asString(t, offerPayload["wallet_subject"])
+	walletUserID := asString(t, offerPayload["wallet_user_id"])
 
 	tokenResp, err := http.PostForm(server.URL+"/oid4vci/token", url.Values{
 		"grant_type":          {"urn:ietf:params:oauth:grant-type:pre-authorized_code"},
@@ -179,7 +179,7 @@ func TestMsoMdocPreAuthorizedIssuance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate device key: %v", err)
 	}
-	proofJWT := createECDeviceProof(t, deviceKey, cNonce, walletSubject, testIssuerAudience)
+	proofJWT := createECDeviceProof(t, deviceKey, cNonce, walletUserID, testIssuerAudience)
 
 	credentialResp := postJSONWithHeaders(
 		t,
@@ -308,11 +308,8 @@ func TestMsoMdocAuthorizationCodeIssuance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate device key: %v", err)
 	}
-	// The credential subject is the grant subject, which the issuer derives as
-	// the wallet DID from the (normalized) user id. The proof carries no iss, so
-	// this value only labels the proof's jti.
-	proofSubject := "did:example:wallet:" + normalizeSubjectComponent(userID)
-	proofJWT := createECDeviceProof(t, deviceKey, cNonce, proofSubject, testIssuerAudience)
+	// The proof carries no iss, so the user id only labels the proof's jti.
+	proofJWT := createECDeviceProof(t, deviceKey, cNonce, userID, testIssuerAudience)
 
 	credentialResp := postJSONWithHeaders(
 		t,
@@ -362,7 +359,7 @@ func TestMsoMdocIssuedCredentialNestingDepthWithinHardenedCeiling(t *testing.T) 
 	})
 	assertStatus(t, offerResp, http.StatusCreated)
 	offerPayload := decodeJSONMap(t, offerResp)
-	walletSubject := asString(t, offerPayload["wallet_subject"])
+	walletUserID := asString(t, offerPayload["wallet_user_id"])
 
 	tokenResp, err := http.PostForm(server.URL+"/oid4vci/token", url.Values{
 		"grant_type":          {"urn:ietf:params:oauth:grant-type:pre-authorized_code"},
@@ -380,7 +377,7 @@ func TestMsoMdocIssuedCredentialNestingDepthWithinHardenedCeiling(t *testing.T) 
 	if err != nil {
 		t.Fatalf("generate device key: %v", err)
 	}
-	proofJWT := createECDeviceProof(t, deviceKey, cNonce, walletSubject, testIssuerAudience)
+	proofJWT := createECDeviceProof(t, deviceKey, cNonce, walletUserID, testIssuerAudience)
 
 	credentialResp := postJSONWithHeaders(
 		t,
@@ -443,7 +440,7 @@ func TestMsoMdocIssuedCredentialValidateIssuerSignatureTriState(t *testing.T) {
 	})
 	assertStatus(t, offerResp, http.StatusCreated)
 	offerPayload := decodeJSONMap(t, offerResp)
-	walletSubject := asString(t, offerPayload["wallet_subject"])
+	walletUserID := asString(t, offerPayload["wallet_user_id"])
 
 	tokenResp, err := http.PostForm(server.URL+"/oid4vci/token", url.Values{
 		"grant_type":          {"urn:ietf:params:oauth:grant-type:pre-authorized_code"},
@@ -461,7 +458,7 @@ func TestMsoMdocIssuedCredentialValidateIssuerSignatureTriState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate device key: %v", err)
 	}
-	proofJWT := createECDeviceProof(t, deviceKey, cNonce, walletSubject, testIssuerAudience)
+	proofJWT := createECDeviceProof(t, deviceKey, cNonce, walletUserID, testIssuerAudience)
 
 	credentialResp := postJSONWithHeaders(
 		t,
@@ -542,7 +539,7 @@ func TestMsoMdocRejectsNonECDeviceKey(t *testing.T) {
 	})
 	assertStatus(t, offerResp, http.StatusCreated)
 	offerPayload := decodeJSONMap(t, offerResp)
-	walletSubject := asString(t, offerPayload["wallet_subject"])
+	walletUserID := asString(t, offerPayload["wallet_user_id"])
 
 	tokenResp, err := http.PostForm(server.URL+"/oid4vci/token", url.Values{
 		"grant_type":          {"urn:ietf:params:oauth:grant-type:pre-authorized_code"},
@@ -557,7 +554,7 @@ func TestMsoMdocRejectsNonECDeviceKey(t *testing.T) {
 	cNonce := fetchCNonce(t, server.URL, accessToken)
 
 	// An RSA-backed proof carries an RSA cnf.jwk, which is invalid for mdoc.
-	rsaProof := createWalletProofJWT(t, cNonce, walletSubject, testIssuerAudience)
+	rsaProof := createWalletProofJWT(t, cNonce, walletUserID, testIssuerAudience)
 	credentialResp := postJSONWithHeaders(
 		t,
 		server.URL+"/oid4vci/credential",

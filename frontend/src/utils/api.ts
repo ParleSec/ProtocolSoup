@@ -163,6 +163,7 @@ export interface DecodeCredentialEvidence {
   vct?: string
   doctype?: string
   credential_types?: string[]
+  expanded_types?: string[]
   full_claims?: Record<string, unknown>
   disclosed_claims?: Record<string, unknown>
   selective_disclosure?: DecodeCredentialSelectiveDisclosure

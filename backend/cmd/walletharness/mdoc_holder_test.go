@@ -97,7 +97,7 @@ func TestCredentialRefreshRequiredReadsMdocValidityInfo(t *testing.T) {
 
 func TestHarnessCreateMdocDeviceProof(t *testing.T) {
 	s := newMdocTestHarness(t)
-	proof, err := s.createMdocDeviceProofJWT("did:example:wallet:alice", "nonce-1", s.issuerBaseURL+"/oid4vci")
+	proof, err := s.createMdocDeviceProofJWT("nonce-1", s.issuerBaseURL+"/oid4vci")
 	if err != nil {
 		t.Fatalf("createMdocDeviceProofJWT: %v", err)
 	}
@@ -122,7 +122,6 @@ func TestHarnessCreateMdocDeviceProof(t *testing.T) {
 func TestHarnessBindMdocCredentialStoresAndChecksBinding(t *testing.T) {
 	s := newMdocTestHarness(t)
 	wallet := &walletMaterial{
-		Subject:     "did:example:wallet:alice",
 		Credentials: make(map[string]walletCredentialMaterial),
 	}
 
@@ -184,7 +183,6 @@ func TestHarnessBindMdocCredentialStoresAndChecksBinding(t *testing.T) {
 func TestHarnessBuildMdocDeviceResponse(t *testing.T) {
 	s := newMdocTestHarness(t)
 	wallet := &walletMaterial{
-		Subject:     "did:example:wallet:alice",
 		Credentials: make(map[string]walletCredentialMaterial),
 	}
 	credential := issueMdocBoundTo(t, s, &s.deviceKey.PublicKey)
@@ -257,7 +255,6 @@ func decodeMdocDCQLVPToken(t *testing.T, vpToken string) []byte {
 func TestHarnessMatchWalletCredentialsToDCQLMdoc(t *testing.T) {
 	s := newMdocTestHarness(t)
 	wallet := &walletMaterial{
-		Subject:     "did:example:wallet:alice",
 		Credentials: make(map[string]walletCredentialMaterial),
 	}
 	credential := issueMdocBoundTo(t, s, &s.deviceKey.PublicKey)
@@ -294,7 +291,6 @@ func TestHarnessMatchWalletCredentialsToDCQLMdoc(t *testing.T) {
 func TestHarnessCreateMdocVPToken(t *testing.T) {
 	s := newMdocTestHarness(t)
 	wallet := &walletMaterial{
-		Subject:     "did:example:wallet:alice",
 		Credentials: make(map[string]walletCredentialMaterial),
 	}
 	credential := issueMdocBoundTo(t, s, &s.deviceKey.PublicKey)
@@ -368,7 +364,6 @@ func TestHarnessCreateMdocVPToken(t *testing.T) {
 func TestHarnessCreateMdocVPTokenOmitsElementsWhenDCQLClaimsAbsent(t *testing.T) {
 	s := newMdocTestHarness(t)
 	wallet := &walletMaterial{
-		Subject:     "did:example:wallet:alice",
 		Credentials: make(map[string]walletCredentialMaterial),
 	}
 	credential := issueMdocBoundTo(t, s, &s.deviceKey.PublicKey)
@@ -419,7 +414,6 @@ func TestHarnessCreateMdocVPTokenOmitsElementsWhenDCQLClaimsAbsent(t *testing.T)
 func TestHarnessCreateMdocVPTokenRequiresResponseEncryptionKey(t *testing.T) {
 	s := newMdocTestHarness(t)
 	wallet := &walletMaterial{
-		Subject:     "did:example:wallet:alice",
 		Credentials: make(map[string]walletCredentialMaterial),
 	}
 	credential := issueMdocBoundTo(t, s, &s.deviceKey.PublicKey)
@@ -462,7 +456,6 @@ func newTestResponseEncryptionKey(t *testing.T) (*ecdsa.PrivateKey, intcrypto.JW
 func TestHarnessCreateMdocVPTokenEncrypted(t *testing.T) {
 	s := newMdocTestHarness(t)
 	wallet := &walletMaterial{
-		Subject:     "did:example:wallet:alice",
 		Credentials: make(map[string]walletCredentialMaterial),
 	}
 	credential := issueMdocBoundTo(t, s, &s.deviceKey.PublicKey)
@@ -523,9 +516,12 @@ func TestHarnessCreateMdocVPTokenEncrypted(t *testing.T) {
 	if enc != jose.A256GCM {
 		t.Fatalf("selectMdocResponseEnc preferred %v, want A256GCM when advertised", enc)
 	}
-	compactJWE, err := encryptMdocResponseForVerifier(encJWK, vpToken, requestContext.State, enc)
+	compactJWE, encrypted, err := encryptMdocResponseForVerifier(encJWK, vpToken, requestContext.State, enc)
 	if err != nil {
 		t.Fatalf("encryptMdocResponseForVerifier: %v", err)
+	}
+	if _, _, err := encryptMdocResponseForVerifier(encJWK, "bare-presentation", requestContext.State, enc); err == nil {
+		t.Fatal("a vp_token that is not a JSON object keyed by Credential Query id must not be encrypted")
 	}
 	object, err := jose.ParseEncrypted(compactJWE, []jose.KeyAlgorithm{jose.ECDH_ES}, []jose.ContentEncryption{jose.A128GCM, jose.A256GCM})
 	if err != nil {
@@ -544,6 +540,9 @@ func TestHarnessCreateMdocVPTokenEncrypted(t *testing.T) {
 	}
 	if string(decrypted.VPToken) != vpToken {
 		t.Fatal("decrypted vp_token does not match the submitted DeviceResponse")
+	}
+	if string(plaintext) != string(encrypted) {
+		t.Fatal("the plaintext returned for the Authorization Response hop is not what the JWE decrypts to")
 	}
 	if decrypted.State != requestContext.State {
 		t.Fatalf("decrypted state = %q, want %q", decrypted.State, requestContext.State)

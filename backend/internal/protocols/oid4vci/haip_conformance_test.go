@@ -1410,7 +1410,7 @@ func TestCredentialRequestRequiresKeyAttestationForHAIPConfiguration(t *testing.
 	})
 	assertStatus(t, offerResp, http.StatusCreated)
 	offerPayload := decodeJSONMap(t, offerResp)
-	walletSubject := asString(t, offerPayload["wallet_subject"])
+	walletUserID := asString(t, offerPayload["wallet_user_id"])
 
 	tokenResp, dpopKey := exchangeHAIPPreAuthorizedToken(t, server.URL, testPlugin, caKey, caCert, caCertDER, asString(t, offerPayload["pre_authorized_code"]))
 	assertStatus(t, tokenResp, http.StatusOK)
@@ -1433,7 +1433,7 @@ func TestCredentialRequestRequiresKeyAttestationForHAIPConfiguration(t *testing.
 	// attack-potential level, so an attestation that claims none is enough.
 	keyAttestationJWT := buildKeyAttestationJWT(t, attesterKey, attesterLeafDER, caCertDER, []crypto.JWK{holderJWK}, nil, nil, cNonce)
 
-	proofJWT := createECProofJWTWithKeyAttestation(t, holderKey, holderJWK, cNonce, walletSubject, testPlugin.issuerID(), keyAttestationJWT)
+	proofJWT := createECProofJWTWithKeyAttestation(t, holderKey, holderJWK, cNonce, walletUserID, testPlugin.issuerID(), keyAttestationJWT)
 
 	credentialResp := postJSONWithHeaders(
 		t,
@@ -1470,7 +1470,7 @@ func TestCredentialRequestRejectsMissingKeyAttestationForHAIPConfiguration(t *te
 	})
 	assertStatus(t, offerResp, http.StatusCreated)
 	offerPayload := decodeJSONMap(t, offerResp)
-	walletSubject := asString(t, offerPayload["wallet_subject"])
+	walletUserID := asString(t, offerPayload["wallet_user_id"])
 
 	tokenResp, dpopKey := exchangeHAIPPreAuthorizedToken(t, server.URL, testPlugin, caKey, caCert, caCertDER, asString(t, offerPayload["pre_authorized_code"]))
 	assertStatus(t, tokenResp, http.StatusOK)
@@ -1479,7 +1479,7 @@ func TestCredentialRequestRejectsMissingKeyAttestationForHAIPConfiguration(t *te
 	cNonce := fetchCNonce(t, server.URL, accessToken)
 
 	// Standard RSA proof with no key_attestation header at all.
-	proofJWT := createWalletProofJWT(t, cNonce, walletSubject, testPlugin.issuerID())
+	proofJWT := createWalletProofJWT(t, cNonce, walletUserID, testPlugin.issuerID())
 
 	credentialResp := postJSONWithHeaders(
 		t,
@@ -1516,7 +1516,7 @@ func TestCredentialRequestRejectsKeyAttestationBelowRequiredLevel(t *testing.T) 
 	})
 	assertStatus(t, offerResp, http.StatusCreated)
 	offerPayload := decodeJSONMap(t, offerResp)
-	walletSubject := asString(t, offerPayload["wallet_subject"])
+	walletUserID := asString(t, offerPayload["wallet_user_id"])
 
 	tokenResp, dpopKey := exchangeHAIPPreAuthorizedToken(t, server.URL, testPlugin, caKey, caCert, caCertDER, asString(t, offerPayload["pre_authorized_code"]))
 	assertStatus(t, tokenResp, http.StatusOK)
@@ -1544,7 +1544,7 @@ func TestCredentialRequestRejectsKeyAttestationBelowRequiredLevel(t *testing.T) 
 	// key_storage is below the "iso_18045_moderate" the configuration now requires.
 	keyAttestationJWT := buildKeyAttestationJWT(t, attesterKey, attesterLeafDER, caCertDER, []crypto.JWK{holderJWK}, []string{"iso_18045_basic"}, []string{"iso_18045_moderate"}, cNonce)
 
-	proofJWT := createECProofJWTWithKeyAttestation(t, holderKey, holderJWK, cNonce, walletSubject, testPlugin.issuerID(), keyAttestationJWT)
+	proofJWT := createECProofJWTWithKeyAttestation(t, holderKey, holderJWK, cNonce, walletUserID, testPlugin.issuerID(), keyAttestationJWT)
 
 	credentialResp := postJSONWithHeaders(
 		t,
@@ -1608,7 +1608,7 @@ func TestCredentialResponseEncryptionRoundTrip(t *testing.T) {
 	})
 	assertStatus(t, offerResp, http.StatusCreated)
 	offerPayload := decodeJSONMap(t, offerResp)
-	walletSubject := asString(t, offerPayload["wallet_subject"])
+	walletUserID := asString(t, offerPayload["wallet_user_id"])
 
 	tokenResp, err := http.PostForm(server.URL+"/oid4vci/token", url.Values{
 		"grant_type":          {"urn:ietf:params:oauth:grant-type:pre-authorized_code"},
@@ -1621,7 +1621,7 @@ func TestCredentialResponseEncryptionRoundTrip(t *testing.T) {
 	tokenPayload := decodeJSONMap(t, tokenResp)
 	accessToken := asString(t, tokenPayload["access_token"])
 	cNonce := fetchCNonce(t, server.URL, accessToken)
-	proofJWT := createWalletProofJWT(t, cNonce, walletSubject, testIssuerAudience)
+	proofJWT := createWalletProofJWT(t, cNonce, walletUserID, testIssuerAudience)
 
 	responseKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -1681,7 +1681,7 @@ func TestCredentialResponseEncryptionRejectsUnsupportedEnc(t *testing.T) {
 	})
 	assertStatus(t, offerResp, http.StatusCreated)
 	offerPayload := decodeJSONMap(t, offerResp)
-	walletSubject := asString(t, offerPayload["wallet_subject"])
+	walletUserID := asString(t, offerPayload["wallet_user_id"])
 
 	tokenResp, err := http.PostForm(server.URL+"/oid4vci/token", url.Values{
 		"grant_type":          {"urn:ietf:params:oauth:grant-type:pre-authorized_code"},
@@ -1694,7 +1694,7 @@ func TestCredentialResponseEncryptionRejectsUnsupportedEnc(t *testing.T) {
 	tokenPayload := decodeJSONMap(t, tokenResp)
 	accessToken := asString(t, tokenPayload["access_token"])
 	cNonce := fetchCNonce(t, server.URL, accessToken)
-	proofJWT := createWalletProofJWT(t, cNonce, walletSubject, testIssuerAudience)
+	proofJWT := createWalletProofJWT(t, cNonce, walletUserID, testIssuerAudience)
 
 	responseKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -1748,7 +1748,7 @@ func TestPlaintextRequestCannotAskForEncryptedResponse(t *testing.T) {
 	assertStatus(t, tokenResp, http.StatusOK)
 	accessToken := asString(t, decodeJSONMap(t, tokenResp)["access_token"])
 	cNonce := fetchCNonce(t, server.URL, accessToken)
-	proofJWT := createWalletProofJWT(t, cNonce, asString(t, offerPayload["wallet_subject"]), testIssuerAudience)
+	proofJWT := createWalletProofJWT(t, cNonce, asString(t, offerPayload["wallet_user_id"]), testIssuerAudience)
 
 	responseKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -1806,7 +1806,7 @@ func TestDeferredPendingResponseIsEncryptedWhenRequested(t *testing.T) {
 	assertStatus(t, tokenResp, http.StatusOK)
 	accessToken := asString(t, decodeJSONMap(t, tokenResp)["access_token"])
 	cNonce := fetchCNonce(t, env.Server.URL, accessToken)
-	proofJWT := createWalletProofJWT(t, cNonce, asString(t, offerPayload["wallet_subject"]), testIssuerAudience)
+	proofJWT := createWalletProofJWT(t, cNonce, asString(t, offerPayload["wallet_user_id"]), testIssuerAudience)
 
 	credentialResp := postJSONWithHeaders(t, env.Server.URL+"/oid4vci/credential", map[string]interface{}{
 		"credential_configuration_id": "UniversityDegreeCredential",
@@ -1973,7 +1973,7 @@ func TestCredentialRequestEncryptionRoundTrip(t *testing.T) {
 	plaintext, err := json.Marshal(map[string]interface{}{
 		"credential_configuration_id": "UniversityDegreeCredential",
 		"proofs": map[string]interface{}{
-			"jwt": []string{createWalletProofJWT(t, nonce, asString(t, offer["wallet_subject"]), testIssuerAudience)},
+			"jwt": []string{createWalletProofJWT(t, nonce, asString(t, offer["wallet_user_id"]), testIssuerAudience)},
 		},
 	})
 	if err != nil {

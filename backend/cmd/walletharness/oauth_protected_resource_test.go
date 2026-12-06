@@ -26,14 +26,14 @@ func TestStartProtectedResourceAuthorizationBuildsPARAuthorizeURL(t *testing.T) 
 		base := "http://" + r.Host
 		if strings.Contains(r.URL.Path, "oauth-authorization-server") {
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
-				"issuer":                                base + "/test",
-				"authorization_endpoint":                base + "/authorize",
-				"token_endpoint":                        base + "/token",
-				"pushed_authorization_request_endpoint": base + "/par",
-				"code_challenge_methods_supported":      []string{"S256"},
-				"dpop_signing_alg_values_supported":     []string{"ES256"},
-				"token_endpoint_auth_methods_supported": []string{"attest_jwt_client_auth"},
-				"require_pushed_authorization_requests": true,
+				"issuer":                                         base + "/test",
+				"authorization_endpoint":                         base + "/authorize",
+				"token_endpoint":                                 base + "/token",
+				"pushed_authorization_request_endpoint":          base + "/par",
+				"code_challenge_methods_supported":               []string{"S256"},
+				"dpop_signing_alg_values_supported":              []string{"ES256"},
+				"token_endpoint_auth_methods_supported":          []string{"attest_jwt_client_auth"},
+				"require_pushed_authorization_requests":          true,
 				"authorization_response_iss_parameter_supported": true,
 			})
 			return
@@ -85,7 +85,7 @@ func TestStartProtectedResourceAuthorizationBuildsPARAuthorizeURL(t *testing.T) 
 		wallets:           make(map[string]*walletMaterial),
 		oid4vciAuthStates: make(map[string]*pendingOID4VCIAuthState),
 	}
-	wallet, err := server.getOrCreateWallet("req:resource", "did:example:wallet:resource", "https://wallet.example")
+	wallet, err := server.getOrCreateWallet("req:resource", "https://wallet.example")
 	if err != nil {
 		t.Fatalf("getOrCreateWallet: %v", err)
 	}
@@ -206,7 +206,7 @@ func TestOID4VCICallbackFetchesProtectedResourceEndpoint(t *testing.T) {
 		wallets:           make(map[string]*walletMaterial),
 		oid4vciAuthStates: make(map[string]*pendingOID4VCIAuthState),
 	}
-	wallet, err := server.getOrCreateWallet("req:resource-cb", "did:example:wallet:resource", walletBaseURL)
+	wallet, err := server.getOrCreateWallet("req:resource-cb", walletBaseURL)
 	if err != nil {
 		t.Fatalf("getOrCreateWallet: %v", err)
 	}
@@ -214,7 +214,6 @@ func TestOID4VCICallbackFetchesProtectedResourceEndpoint(t *testing.T) {
 	server.oid4vciAuthStates[state] = &pendingOID4VCIAuthState{
 		State:         state,
 		ScopeKey:      wallet.ScopeKey,
-		WalletSubject: wallet.Subject,
 		WalletBaseURL: walletBaseURL,
 		ClientID:      attestedClientID,
 		RedirectURI:   walletBaseURL + "/api/oid4vci/callback",

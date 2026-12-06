@@ -49,7 +49,7 @@ HAIP `direct_post.jwt` wallet handoff.
 
 ## Wallet Credential Format Matching
 
-The Looking Glass OID4VP controls preflight the selected credential format against the DCQL query before wallet submission. Format (`mso_mdoc` or `dc+sd-jwt`) and HAIP (`general` or `HAIP`) are independent selectors. The default is the mDL `mso_mdoc`. HAIP on OID4VP issues the key-attested configuration of that format (`MobileDrivingLicenceMsoMdocHAIP` or `UniversityDegreeCredentialSDJWTHAIP`) and applies HAIP presentation: `x509_hash` plus encrypted `direct_post.jwt` (HAIP 1.0 Section 5). Wallet and key attestation (HAIP 1.0 Sections 4.4.1 and 4.5.1) are the issuance half of that selector, not a second dropdown. Custom DCQL, including W3C `jwt_vc_json` / `jwt_vc_json-ld` / `ldp_vc`, can still be pasted under Advanced; the wallet action is blocked unless the selected or pasted credential matches the requested format. On the unencrypted `direct_post` flow, Looking Glass shows that HAIP coerces the response to `direct_post.jwt` before Execute. Wallet `x5c` trust failures against `WALLET_VERIFIER_X509_TRUST_ANCHOR_PEM` keep the protocol error; the hosted wallet already trusts the showcase verifier CA.
+The Looking Glass OID4VP controls preflight the selected credential format against the DCQL query before wallet submission. Format (`mso_mdoc`, `dc+sd-jwt`, `jwt_vc_json` or `ldp_vc`) and HAIP (`general` or `HAIP`) are separate selectors. HAIP is available for `mso_mdoc` and `dc+sd-jwt` only, the two formats HAIP 1.0 Section 6 profiles. The default is the mDL `mso_mdoc`. HAIP on OID4VP issues the key-attested configuration of that format (`MobileDrivingLicenceMsoMdocHAIP` or `UniversityDegreeCredentialSDJWTHAIP`) and applies HAIP presentation: `x509_hash` plus encrypted `direct_post.jwt` (HAIP 1.0 Section 5). Wallet and key attestation (HAIP 1.0 Sections 4.4.1 and 4.5.1) are the issuance half of that selector, not a second dropdown. Custom DCQL can still be pasted under Advanced; the wallet action is blocked unless the selected or pasted credential matches the requested format. On the unencrypted `direct_post` flow, Looking Glass shows that HAIP coerces the response to `direct_post.jwt` before Execute. Wallet `x5c` trust failures against `WALLET_VERIFIER_X509_TRUST_ANCHOR_PEM` keep the protocol error; the hosted wallet already trusts the showcase verifier CA.
 
 When a `credential_jwt` is pasted manually, the UI allows submission but warns when the selected auto-issue format does not match the DCQL format. The wallet and verifier still validate the actual credential and will reject the presentation if the credential evidence does not satisfy the request.
 
@@ -60,8 +60,8 @@ credential is accepted when its `x5c` chain reaches a root in
 `OID4VP_SD_JWT_TRUST_ANCHOR_PEM` or the root the issuer of the same deployment
 persisted (SD-JWT VC draft 11 Section 3.5, HAIP 1.0 Section 6.1.1), and is
 otherwise denied with `credential_signature_invalid`. The `mso_mdoc` path uses
-the configured IACA trust anchors. For `jwt_vc_json`, `jwt_vc_json-ld` and
-`ldp_vc` the verifier trusts one issuer, the Credential Issuer of the same
+the configured IACA trust anchors. For `jwt_vc_json` and `ldp_vc` the
+verifier trusts one issuer, the Credential Issuer of the same
 deployment, by the keys it publishes; a credential from any other issuer is
 denied with `credential_issuer_untrusted`. A Data Integrity proof on a
 credential is checked only under those published keys, never under a key the
@@ -98,8 +98,8 @@ The default and canonical presentation request targets the ISO/IEC 18013-5 mobil
 ```
 
 SD-JWT VC and the W3C formats remain selectable by sending an explicit
-`dcql_query` that names them. Scope aliases are not currently resolved to
-DCQL and are therefore not conformance evidence. For example:
+`dcql_query` that names them, or a `scope` value that is an alias for such a
+query (see [Scope values](#scope-values)). For example:
 
 ```json
 {
@@ -117,15 +117,33 @@ DCQL and are therefore not conformance evidence. For example:
 }
 ```
 
+### Scope values
+
+OpenID4VP 1.0 Section 5.5: "Wallets MAY support requesting Presentations using OAuth 2.0 scope values. Such a scope parameter value MUST be an alias for a well-defined DCQL query." The specification leaves the values and their queries to the deployment, so the verifier and the hosted wallet share these four:
+
+| `scope` value | Credential Query `id` | Format | Asks for |
+|---|---|---|---|
+| `com.protocolsoup.mobile_driving_licence_presentation` | `mobile_driving_licence` | `mso_mdoc` | doctype `org.iso.18013.5.1.mDL`, claims `family_name` and `document_number` |
+| `com.protocolsoup.university_degree_sd_jwt_presentation` | `university_degree_sd_jwt` | `dc+sd-jwt` | vct `https://protocolsoup.com/credentials/university_degree`, claims `degree` and `graduation_year` |
+| `com.protocolsoup.university_degree_jwt_vc_json_presentation` | `university_degree_jwt_vc_json` | `jwt_vc_json` | type `https://protocolsoup.com/oid4vci/contexts/university-degree/v1#UniversityDegreeCredential` |
+| `com.protocolsoup.university_degree_ldp_vc_presentation` | `university_degree_ldp_vc` | `ldp_vc` | type `https://protocolsoup.com/oid4vci/contexts/university-degree/v1#UniversityDegreeCredential` |
+
+A request made with `scope` carries that parameter and no `dcql_query`. The wallet builds, and the verifier checks, the response for the aliased query, so `vp_token` is keyed by the Credential Query `id` in the table. Several values can be sent space-delimited; the ids are distinct, as Section 5.5 requires, so each Presentation is answered under its own key. The verifier refuses a value that is not in the table with HTTP 400 `invalid_scope`, and the hosted wallet reports one with the same code (Section 8.5: "Requested scope value is invalid, unknown, or malformed"). A wallet from elsewhere does not know this mapping unless it is given it. In Looking Glass, the event for the created request shows the aliased query as `scope_dcql_query`, since the request object itself carries only the scope value.
+
 ## Request and Response Contracts
 
-- Authorization request enforces XOR: exactly one of `dcql_query` or `scope`.
+- Authorization request enforces XOR: exactly one of `dcql_query` or `scope`. A `scope` value has to be one of the [Scope values](#scope-values); any other is refused with `invalid_scope`.
 - For `response_mode` `direct_post` and `direct_post.jwt`, `response_uri` is required and `redirect_uri` must be absent.
 - The repository does not currently provide a browser-mediated W3C Digital
   Credentials API flow. Private `request_id` APIs are not classified as DC API
   conformance evidence.
 - Request object header `typ` must be `oauth-authz-req+jwt`.
-- VP token header `typ` must be `vp+jwt` (JWT/SD-JWT VP tokens; not used by `mso_mdoc`).
+- Each DCQL Credential Query needs an `id` of alphanumeric, `_` or `-` characters that is unique in the request, a `format` this verifier verifies (`dc+sd-jwt`, `mso_mdoc`, `jwt_vc_json`, `ldp_vc`) and a `meta` object (OID4VP 1.0 Sections 6 and 6.1); a request whose query lacks one is refused with `invalid_request`.
+- For every format, `vp_token` is the JSON object keyed by Credential Query `id`, each value a non-empty array of Presentations, more than one only when the query sets `multiple` (OID4VP 1.0 Section 8.1). A `dc+sd-jwt` Presentation is an SD-JWT+KB string, an `mso_mdoc` Presentation a base64url `DeviceResponse` string, a `jwt_vc_json` Presentation a JWT string and an `ldp_vc` Presentation a JSON object (Appendix B). A `vp_token` in any other shape, or keyed by an `id` the request does not have, is refused with `vp_token_invalid`. Each Presentation is verified as the format of the Credential Query it is keyed under, so one response can carry Presentations in several formats.
+- A W3C Presentation, and each credential in it, must use an `alg` (`jwt_vc_json`) or a proof `type` and `cryptosuite` (`ldp_vc`) that the `vp_formats_supported` of the request lists, and is otherwise refused with `vp_format_unsupported` (Appendix B.1.3.1.3, B.1.3.2.3).
+- A `jwt_vc_json` Presentation is a VC Data Model 1.1 verifiable presentation in the JWT encoding: header `typ`, if present, is `JWT`; `iss` is the holder DID; `nonce` and `aud` carry the request nonce and the Client Identifier (Appendix B.1.3.1.5). The verifier retrieves the signing key from the holder DID.
+- An `ldp_vc` Presentation carries the request nonce as the proof's `challenge` and the Client Identifier as its `domain` (Appendix B.1.3.2.5).
+- A W3C Credential Query requires `meta.type_values`, a non-empty array of string arrays of fully expanded types, and its claim paths match on the root of the credential, for example `["credentialSubject", "degree"]` (Appendix B.1.1, B.1.2). `jwt_vc_json-ld` is refused: Appendix B defines no such Credential Format Identifier. `require_cryptographic_holder_binding: false` is refused for W3C queries, because the verifier verifies Verifiable Presentations.
 - Encrypted `direct_post.jwt` responses are JWEs (ECDH-ES) whose payload is the JSON Authorization Response (`vp_token` and `state` as top-level members). The HTTP form contains only `response` (OID4VP 1.0 Section 8.3.1).
 
 ## ISO mdoc online profile (`mso_mdoc`)
@@ -344,7 +362,7 @@ appoint its own trust root.
    - nonce binding (VP token nonce matches request nonce)
    - audience binding (VP token audience includes `client_id`, or `origin:<origin>` on the DC API path)
    - token expiry
-   - holder binding (`iss`/`sub` matches wallet identity, `cnf.jkt` matches key thumbprint, and for SD-JWT VC, the Key Binding JWT `iat` is within a 5-minute freshness window)
+   - holder binding (SD-JWT VC: the Key Binding JWT is signed by the `cnf` key and its `iat` is within a 5-minute freshness window; `jwt_vc_json` and `ldp_vc`: the presentation is signed by a verification method of the holder DID, and the credential's `credentialSubject.id` is that DID; `mso_mdoc`: device authentication over the SessionTranscript)
   - credential evidence (issuer signature, subject binding, disclosure integrity, and trust policy checks)
    - DCQL claim-path completeness: all required claim paths present in disclosed claims, or, when a Credential Query declares `claim_sets`, at least one alternative combination of claim `id`s fully disclosed
    - DCQL `credential_sets` (when present): each required Credential Set Query's `options` has at least one fully-matched combination of Credential Query `id`s; `required: false` entries do not block the decision
@@ -364,9 +382,9 @@ appoint its own trust root.
 
 ## Illustrative Examples (Non-Normative)
 
-- `direct_post` response parameters: `state=<opaque-value>&vp_token=<compact-jws>`
+- `direct_post` response parameters: `state=<opaque-value>&vp_token={"<credential query id>": [<presentation>]}`
 - `direct_post.jwt` response parameter: `response=<compact-jwe>` where the decrypted plaintext is JSON `{ "vp_token": ..., "state": ... }`
-- VP token essentials: `typ=vp+jwt`, nonce bound to request nonce, audience bound to verifier `client_id`
+- Presentation essentials: nonce bound to request nonce, audience bound to verifier `client_id`, in the place each format defines (Key Binding JWT, presentation JWT, proof `challenge` and `domain`, SessionTranscript)
 
 ## What To Validate
 
@@ -375,6 +393,6 @@ appoint its own trust root.
 - Client identification: chosen client_id scheme follows OpenID4VP scheme-specific trust validation
 - `direct_post` response: `state` maps to active request and `vp_token` is present
 - `direct_post.jwt` response: JWE decrypts with the request's ephemeral ECDH-ES key and the payload `state` matches the authorization request
-- VP token checks: `typ=vp+jwt`, nonce match, audience match, expiry valid, holder binding verified
+- VP token checks: nonce match, audience match, expiry valid, holder binding verified, each Presentation satisfies the Credential Query it is keyed under
 - Credential evidence checks: presented credential subject/issuer/signature/disclosures satisfy verifier trust policy and required claim paths
 - Policy output: verifier returns explicit decision with status, code, and reason details

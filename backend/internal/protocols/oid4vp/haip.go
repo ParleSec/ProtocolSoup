@@ -203,30 +203,3 @@ func injectMdocTrustedAuthorities(dcqlJSON []byte, akiValues []string) ([]byte, 
 	}
 	return rewritten, true, nil
 }
-
-// extractDCQLKeyedSDJWT unwraps a DCQL-keyed vp_token JSON object
-// ({"<id>": "<sd-jwt~kb>"} or {"<id>": ["<sd-jwt~kb>", ...]}) to the first
-// SD-JWT presentation string it contains. OID4VP 1.0 Appendix B.2 keys the
-// vp_token by DCQL credential id for every format; the existing SD-JWT evaluator
-// expects the bare compact serialization, so DC API / DCQL responses are
-// normalized here. It only matches values that look like an SD-JWT (contain the
-// "~" disclosure separator), so JSON-LD VPs and mdoc tokens are never touched.
-func extractDCQLKeyedSDJWT(vpToken string) (string, bool) {
-	trimmed := strings.TrimSpace(vpToken)
-	if !strings.HasPrefix(trimmed, "{") || !strings.Contains(trimmed, "~") {
-		return "", false
-	}
-	var keyed map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(trimmed), &keyed); err != nil {
-		return "", false
-	}
-	for _, rawValue := range keyed {
-		for _, candidate := range decodeVPTokenEntry(rawValue) {
-			candidate = strings.TrimSpace(candidate)
-			if strings.Contains(candidate, "~") {
-				return candidate, true
-			}
-		}
-	}
-	return "", false
-}

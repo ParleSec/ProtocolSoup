@@ -233,7 +233,6 @@ export type WalletImportRequest = {
   tx_code?: string
   credential_format?: string
   credential_configuration_id?: string
-  wallet_subject?: string
   looking_glass_session_id?: string
 }
 
@@ -295,7 +294,6 @@ export type WalletIssueRequest = {
   credential_format?: string
   credential_configuration_id?: string
   credential_id?: string
-  wallet_subject?: string
   looking_glass_session_id?: string
 }
 

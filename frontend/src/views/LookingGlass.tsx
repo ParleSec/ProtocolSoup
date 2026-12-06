@@ -41,8 +41,10 @@ import { FlowButton, TokenButton } from '../lookingglass/components/ActionButton
 import { OID4VPWalletModal } from '../lookingglass/components/OID4VPWalletModal'
 import {
   DEFAULT_OID4VP_DCQL_PRESET_ID,
+  DEFAULT_OID4VP_PRESENTATION_SCOPE,
   OID4VP_DCQL_PRESETS,
   OID4VP_DEFAULT_DISCLOSURE_HINTS,
+  oid4vpPresentationScopeForFormat,
   getOID4VPDCQLCredentialFormats,
   parseSDJWTDisclosureClaimNames,
   humanizeOID4VPTrustMode,
@@ -59,10 +61,15 @@ import { describeWalletAPIError, walletAPIURL, LOOKING_GLASS_X509_HASH_COERCION_
 
 const OID4VP_WALLET_SUBMIT_URL = walletAPIURL('/submit')
 const SAFE_QR_DATA_URL_PREFIX = 'data:image/png;base64,'
-// Profiles advertised in Credential Issuer Metadata (HAIP-aligned: dc+sd-jwt + mso_mdoc).
+// Credential Configurations advertised in Credential Issuer Metadata.
 const OID4VCI_CREDENTIAL_PROFILES = [
   { id: 'MobileDrivingLicenceMsoMdoc', format: 'mso_mdoc', label: 'mso_mdoc (mDL)', haip: false },
   { id: 'UniversityDegreeCredential', format: 'dc+sd-jwt', label: 'dc+sd-jwt', haip: false },
+  // W3C Verifiable Credentials (OpenID4VCI 1.0 Appendix A.1). HAIP 1.0 Section 6
+  // profiles only IETF SD-JWT VC and ISO mdoc, so these have no HAIP variant.
+  { id: 'UniversityDegreeCredentialJWT', format: 'jwt_vc_json', label: 'jwt_vc_json', haip: false },
+  { id: 'UniversityDegreeCredentialJWTLD', format: 'jwt_vc_json-ld', label: 'jwt_vc_json-ld', haip: false },
+  { id: 'UniversityDegreeCredentialLDP', format: 'ldp_vc', label: 'ldp_vc', haip: false },
   // HAIP key-attested configurations. Looking Glass pre-authorized redemption
   // goes through the wallet harness, which supplies client/key attestation when
   // WALLET_* attestation material is configured.
@@ -75,8 +82,22 @@ type RevocationClientId = 'public-app' | 'machine-client' | 'private_key_jwt'
 
 function oid4vciProfileFor(format: OID4VCICredentialFormat, haip: boolean) {
   return OID4VCI_CREDENTIAL_PROFILES.find((profile) => profile.format === format && profile.haip === haip)
+    || OID4VCI_CREDENTIAL_PROFILES.find((profile) => profile.format === format)
     || OID4VCI_CREDENTIAL_PROFILES[0]
 }
+function oid4vciFormatHasHAIPProfile(format: OID4VCICredentialFormat): boolean {
+  return OID4VCI_CREDENTIAL_PROFILES.some((profile) => profile.format === format && profile.haip)
+}
+const OID4VCI_FORMAT_DESCRIPTIONS: Record<OID4VCICredentialFormat, string> = {
+  'mso_mdoc': 'ISO/IEC 18013-5 mobile driving licence (mDL).',
+  'dc+sd-jwt': 'University Degree SD-JWT VC.',
+  'jwt_vc_json': 'University Degree W3C credential in the JWT encoding (VC Data Model 1.1 Section 6.3.1).',
+  'jwt_vc_json-ld': 'University Degree W3C credential in the JWT encoding, processed with JSON-LD. OpenID4VP 1.0 defines no identifier for it, so it is issued but not presented.',
+  'ldp_vc': 'University Degree W3C credential secured with a Data Integrity proof.',
+}
+// OpenID4VP 1.0 Appendix B defines no Credential Format Identifier for
+// jwt_vc_json-ld, so a presentation flow cannot ask for it.
+const OID4VP_PRESENTABLE_FORMATS: OID4VCICredentialFormat[] = ['mso_mdoc', 'dc+sd-jwt', 'jwt_vc_json', 'ldp_vc']
 const LOOKING_GLASS_ISSUABLE_FORMATS = new Set<string>(
   OID4VCI_CREDENTIAL_PROFILES.map((profile) => profile.format),
 )
@@ -204,7 +225,6 @@ export function LookingGlass() {
   const [oid4vpWalletHandoffQRCodeObjectURL, setOID4VPWalletHandoffQRCodeObjectURL] = useState('')
   const [oid4vpWalletHandoffQRCodeError, setOID4VPWalletHandoffQRCodeError] = useState<string | null>(null)
   const [oid4vpWalletModalOpen, setOID4VPWalletModalOpen] = useState(false)
-  const [oid4vpWalletSubjectInput, setOID4VPWalletSubjectInput] = useState('')
   const [oid4vpCredentialJWTInput, setOID4VPCredentialJWTInput] = useState('')
   const [oid4vpWalletSubmitPending, setOID4VPWalletSubmitPending] = useState(false)
   const [oid4vpWalletSubmitError, setOID4VPWalletSubmitError] = useState<string | null>(null)
@@ -215,7 +235,7 @@ export function LookingGlass() {
   const [oid4vpDCQLInput, setOID4VPDCQLInput] = useState(
     OID4VP_DCQL_PRESETS.find((preset) => preset.id === DEFAULT_OID4VP_DCQL_PRESET_ID)?.query || '{}',
   )
-  const [oid4vpScopeAliasInput, setOID4VPScopeAliasInput] = useState('')
+  const [oid4vpScopeAliasInput, setOID4VPScopeAliasInput] = useState(DEFAULT_OID4VP_PRESENTATION_SCOPE)
   const [oid4vpClientIDScheme, setOID4VPClientIDScheme] = useState<OID4VPClientIDScheme>('redirect_uri')
   const [oid4vpClientIDInput, setOID4VPClientIDInput] = useState('')
   const [oid4vpRequestURIMethod, setOID4VPRequestURIMethod] = useState<'get' | 'post'>('get')
@@ -316,6 +336,17 @@ export function LookingGlass() {
     }
     setOID4VCIHaip(true)
   }, [isOID4VCIIssuerInitiatedFlow, oid4vciCredentialFormat])
+
+  // A format with no HAIP profile runs as general, and a presentation flow
+  // cannot ask for a format OpenID4VP does not define.
+  useEffect(() => {
+    if (oid4vciHaip && !oid4vciFormatHasHAIPProfile(oid4vciCredentialFormat)) {
+      setOID4VCIHaip(false)
+    }
+    if (isOID4VPFlow && !OID4VP_PRESENTABLE_FORMATS.includes(oid4vciCredentialFormat)) {
+      setOID4VCICredentialFormat('jwt_vc_json')
+    }
+  }, [isOID4VPFlow, oid4vciCredentialFormat, oid4vciHaip])
 
   // Use stored token or user input for flows that need a token
   const activeToken = tokenInput || storedAccessToken || ''
@@ -444,7 +475,7 @@ export function LookingGlass() {
       return ''
     }
     if (!oid4vpScopeAliasInput.trim()) {
-      return 'scope alias is required in scope mode.'
+      return 'scope is required in scope mode.'
     }
     return ''
   }, [isOID4VPFlow, oid4vpQueryMode, oid4vpScopeAliasInput])
@@ -653,6 +684,7 @@ export function LookingGlass() {
     if (!isOID4VPFlow) {
       return
     }
+    setOID4VPScopeAliasInput(oid4vpPresentationScopeForFormat(oid4vciCredentialFormat) || '')
     const preset = oid4vpDCQLPresetForFormat(oid4vciCredentialFormat)
     if (!preset) {
       return
@@ -877,7 +909,6 @@ export function LookingGlass() {
   }, [realExecutor])
 
   const submitOID4VPWalletInteraction = useCallback(async () => {
-    const walletSubject = oid4vpWalletSubjectInput.trim()
     const credentialJWT = normalizedOID4VPCredentialJWTInput
     if (!oid4vpRequestID || !oid4vpRequestJWT) {
       setOID4VPWalletSubmitError('Missing request context. Re-run OID4VP request creation.')
@@ -899,7 +930,6 @@ export function LookingGlass() {
         request: oid4vpRequestJWT,
         request_uri: oid4vpRequestURI || undefined,
         response_mode: oid4vpResponseMode || undefined,
-        wallet_subject: walletSubject || undefined,
         credential_jwt: credentialJWT || undefined,
         credential_format: selectedOID4VCICredentialProfile.format,
         credential_configuration_id: selectedOID4VCICredentialProfile.id,
@@ -922,7 +952,7 @@ export function LookingGlass() {
       injectWalletLifecycleEvents(responsePayload)
       const upstreamStatus = Number(responsePayload?.upstream_status || 0)
       const credentialSource = String(responsePayload?.credential_source || '').trim()
-      const effectiveWalletSubject = String(responsePayload?.wallet_subject || walletSubject || '').trim()
+      const effectiveWalletSubject = String(responsePayload?.wallet_subject || '').trim()
       const disclosureClaims = Array.isArray(responsePayload?.disclosure_claims)
         ? responsePayload?.disclosure_claims.map((claimName) => String(claimName).trim()).filter(Boolean)
         : []
@@ -958,7 +988,6 @@ export function LookingGlass() {
       setOID4VPWalletSubmitPending(false)
     }
   }, [
-    oid4vpWalletSubjectInput,
     normalizedOID4VPCredentialJWTInput,
     oid4vpRequestID,
     oid4vpRequestJWT,
@@ -976,7 +1005,6 @@ export function LookingGlass() {
   const executeOID4VPWalletStep = useCallback(async (
     step: 'bootstrap' | 'issue_credential' | 'build_presentation' | 'submit_response',
   ) => {
-    const walletSubject = oid4vpWalletSubjectInput.trim()
     const credentialJWT = normalizedOID4VPCredentialJWTInput
 
     if ((step === 'build_presentation' || step === 'submit_response') && (!oid4vpRequestID || !oid4vpRequestJWT)) {
@@ -995,7 +1023,6 @@ export function LookingGlass() {
       const payload: Record<string, unknown> = {
         mode: 'stepwise',
         step,
-        wallet_subject: walletSubject || undefined,
         credential_jwt: credentialJWT || undefined,
         credential_format: selectedOID4VCICredentialProfile.format,
         credential_configuration_id: selectedOID4VCICredentialProfile.id,
@@ -1070,7 +1097,6 @@ export function LookingGlass() {
       setOID4VPWalletSubmitPending(false)
     }
   }, [
-    oid4vpWalletSubjectInput,
     normalizedOID4VPCredentialJWTInput,
     oid4vpDisclosureClaims,
     selectedOID4VCICredentialProfile.format,
@@ -1161,7 +1187,7 @@ export function LookingGlass() {
     setOID4VPDCQLInput(
       OID4VP_DCQL_PRESETS.find((preset) => preset.id === DEFAULT_OID4VP_DCQL_PRESET_ID)?.query || '{}',
     )
-    setOID4VPScopeAliasInput('')
+    setOID4VPScopeAliasInput(DEFAULT_OID4VP_PRESENTATION_SCOPE)
     setOID4VPClientIDInput('')
     setOID4VPClientIDScheme('redirect_uri')
     setOID4VPRequestURIMethod('get')
@@ -1199,7 +1225,7 @@ export function LookingGlass() {
     setOID4VPDCQLInput(
       OID4VP_DCQL_PRESETS.find((preset) => preset.id === DEFAULT_OID4VP_DCQL_PRESET_ID)?.query || '{}',
     )
-    setOID4VPScopeAliasInput('')
+    setOID4VPScopeAliasInput(DEFAULT_OID4VP_PRESENTATION_SCOPE)
     syncUrlToSelection(protocol.id, labFlow?.id || null)
   }, [resetFlow, clearWireEvents, syncUrlToSelection])
 
@@ -1888,15 +1914,13 @@ export function LookingGlass() {
               aria-label="Credential format"
               value={oid4vciCredentialFormat}
               onChange={setOID4VCICredentialFormat}
-              options={[
-                { id: 'mso_mdoc', label: 'mso_mdoc' },
-                { id: 'dc+sd-jwt', label: 'dc+sd-jwt' },
-              ]}
+              options={(isOID4VPFlow
+                ? OID4VP_PRESENTABLE_FORMATS
+                : OID4VCI_CREDENTIAL_PROFILES.filter((profile) => !profile.haip).map((profile) => profile.format)
+              ).map((format) => ({ id: format, label: format }))}
             />
             <p className="mt-2 text-[10px] sm:text-xs text-surface-500 leading-relaxed">
-              {oid4vciCredentialFormat === 'mso_mdoc'
-                ? 'ISO/IEC 18013-5 mobile driving licence (mDL).'
-                : 'University Degree SD-JWT VC.'}
+              {OID4VCI_FORMAT_DESCRIPTIONS[oid4vciCredentialFormat]}
             </p>
 
             <div className="mt-4 pt-4 border-t border-white/10">
@@ -1915,11 +1939,13 @@ export function LookingGlass() {
                 onChange={(value) => setOID4VCIHaip(value === 'on')}
                 options={[
                   { id: 'off', label: 'general' },
-                  { id: 'on', label: 'HAIP', accent: 'amber' },
+                  { id: 'on', label: 'HAIP', accent: 'amber', disabled: !oid4vciFormatHasHAIPProfile(oid4vciCredentialFormat) },
                 ]}
               />
               <p className="mt-2 text-[10px] sm:text-xs text-surface-500 leading-relaxed">
-                {oid4vciHaip
+                {!oid4vciFormatHasHAIPProfile(oid4vciCredentialFormat)
+                  ? `Issues ${selectedOID4VCICredentialProfile.id} without HAIP attestation. HAIP 1.0 Section 6 profiles IETF SD-JWT VC and ISO mdoc only.`
+                  : oid4vciHaip
                   ? isOID4VPFlow
                     ? `Issues ${selectedOID4VCICredentialProfile.id} with client and key attestation (HAIP 1.0 Sections 4.4.1 and 4.5.1), then presents with x509_hash, DCQL, and encrypted direct_post.jwt (HAIP 1.0 Section 5).`
                     : `Issues ${selectedOID4VCICredentialProfile.id} with client and key attestation (HAIP 1.0 Sections 4.4.1 and 4.5.1). The hosted wallet supplies that material. Self-hosted import returns HTTP 400 without WALLET_CLIENT_ATTESTATION_* JWKs.`
@@ -2039,7 +2065,7 @@ export function LookingGlass() {
               <div className="mt-2">
                 <ProtocolNotice
                   tone="error"
-                  title={oid4vpDCQLValidationError ? 'DCQL is invalid — Execute is disabled' : 'Scope alias is invalid — Execute is disabled'}
+                  title={oid4vpDCQLValidationError ? 'DCQL is invalid — Execute is disabled' : 'Scope is missing — Execute is disabled'}
                 >
                   {oid4vpDCQLValidationError || oid4vpScopeAliasValidationError}
                 </ProtocolNotice>
@@ -2048,7 +2074,7 @@ export function LookingGlass() {
             {oid4vpContractExpanded && (
               <div className="mt-3 space-y-4">
                 <p className="text-[10px] sm:text-xs text-surface-400 leading-relaxed">
-                  DCQL and scope alias are mutually exclusive per OpenID4VP. Format already selects the matching DCQL preset; edit the JSON only to customize the query.
+                  A request carries dcql_query or scope, not both (OpenID4VP 1.0 Section 5.1). Format selects the matching DCQL preset and scope value; edit either to customize the request.
                 </p>
 
                 <div className="space-y-2">
@@ -2088,13 +2114,21 @@ export function LookingGlass() {
                 )}
 
                 {oid4vpQueryMode === 'scope' && (
-                  <input
-                    type="text"
-                    value={oid4vpScopeAliasInput}
-                    onChange={(event) => setOID4VPScopeAliasInput(event.target.value)}
-                    placeholder="e.g. openid profile degree_verification"
-                    className="w-full px-3 py-2 rounded-lg bg-surface-900 border border-white/10 text-xs sm:text-sm font-mono text-white placeholder-surface-600 focus:outline-none focus:border-violet-500/50 focus:ring-1 focus:ring-violet-500/20 transition-all"
-                  />
+                  <div className="space-y-2">
+                    <p className="text-[10px] sm:text-xs text-cyan-300">
+                      {oid4vpScopeAliasInput.trim() === oid4vpPresentationScopeForFormat(oid4vciCredentialFormat)
+                        ? 'An alias for a DCQL query this verifier defines (OpenID4VP 1.0 Section 5.5). The request object carries only scope, and the wallet answers under the Credential Query id of the aliased query.'
+                        : 'Custom scope. The verifier refuses a value it does not define with invalid_scope. Changing format restores the matching value.'}
+                    </p>
+                    <input
+                      type="text"
+                      aria-label="scope"
+                      value={oid4vpScopeAliasInput}
+                      onChange={(event) => setOID4VPScopeAliasInput(event.target.value)}
+                      placeholder={DEFAULT_OID4VP_PRESENTATION_SCOPE}
+                      className="w-full px-3 py-2 rounded-lg bg-surface-900 border border-white/10 text-xs sm:text-sm font-mono text-white placeholder-surface-600 focus:outline-none focus:border-violet-500/50 focus:ring-1 focus:ring-violet-500/20 transition-all"
+                    />
+                  </div>
                 )}
 
                 {!oid4vciHaip && (
@@ -2456,8 +2490,6 @@ export function LookingGlass() {
             walletHandoffPayload={oid4vpWalletHandoffPayload}
             walletHandoffQRCodeDataURL={oid4vpWalletHandoffQRCodeObjectURL}
             walletHandoffQRCodeError={oid4vpWalletHandoffQRCodeError}
-            walletSubjectInput={oid4vpWalletSubjectInput}
-            onWalletSubjectInputChange={setOID4VPWalletSubjectInput}
             credentialProfileLabel={selectedOID4VPCredentialProfileLabel}
             walletCompatibilityError={oid4vpWalletCredentialCompatibility.error}
             walletCompatibilityWarning={oid4vpWalletCredentialCompatibility.warning}

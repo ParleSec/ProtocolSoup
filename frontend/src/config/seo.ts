@@ -404,7 +404,7 @@ export function getFlowSEO(protocolId: string, flowId: string, flowName: string)
     'oid4vci-pre-authorized-tx-code': ['oid4vci tx_code', 'pre-authorized tx code', 'openid4vci token exchange'],
     'oid4vci-deferred-issuance': ['oid4vci deferred issuance', 'deferred_credential', 'transaction_id polling'],
     'oid4vp-direct-post': ['oid4vp direct_post', 'dcql presentation request', 'vp_token response'],
-    'oid4vp-direct-post-jwt': ['oid4vp direct_post.jwt', 'encrypted presentation response', 'oauth-authz-resp+jwt'],
+    'oid4vp-direct-post-jwt': ['oid4vp direct_post.jwt', 'encrypted presentation response', 'ecdh-es encrypted response'],
     'sp-initiated-sso': ['sp initiated sso', 'service provider sso', 'saml redirect'],
     'idp-initiated-sso': ['idp initiated sso', 'identity provider sso', 'unsolicited response'],
     'single-logout': ['saml single logout', 'slo', 'federated logout'],

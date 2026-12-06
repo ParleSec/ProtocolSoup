@@ -17,7 +17,7 @@ const (
 	// universityDegreeVCT and universityDegreeScope are the VCT and scope shared
 	// by the (now non-default) university-degree SD-JWT VC, JWT VC, JWT VC JSON-LD
 	// and LDP VC configurations.
-	universityDegreeVCT   = "https://protocolsoup.com/credentials/university_degree"
+	universityDegreeVCT   = vc.UniversityDegreeVCT
 	universityDegreeScope = "vc:university_degree"
 )
 
@@ -144,20 +144,34 @@ func (c credentialConfiguration) toMetadataObject() map[string]interface{} {
 	if len(credentialMetadata) > 0 {
 		metadata["credential_metadata"] = credentialMetadata
 	}
-	if (c.Format == credentialFormatJWTVCJSON ||
-		c.Format == credentialFormatJWTVCJSONL ||
-		c.Format == credentialFormatLDPVC) &&
-		(len(c.CredentialTypes) > 0 || len(c.Contexts) > 0) {
-		credentialDefinition := make(map[string]interface{})
-		if len(c.CredentialTypes) > 0 {
-			credentialDefinition["type"] = append([]string{}, c.CredentialTypes...)
+	// OID4VCI 1.0 Appendix A.1: credential_definition is REQUIRED for the
+	// W3C formats. Its type is REQUIRED for all three, and its @context is
+	// REQUIRED for ldp_vc and jwt_vc_json-ld (A.1.2.2, A.1.3.2). A.1.1.2
+	// defines no @context member for jwt_vc_json.
+	switch c.Format {
+	case credentialFormatJWTVCJSON:
+		metadata["credential_definition"] = map[string]interface{}{
+			"type": credentialTypes(c),
 		}
-		if len(c.Contexts) > 0 {
-			credentialDefinition["@context"] = append([]string{}, c.Contexts...)
+	case credentialFormatJWTVCJSONL, credentialFormatLDPVC:
+		metadata["credential_definition"] = map[string]interface{}{
+			"@context": credentialContexts(c),
+			"type":     credentialTypes(c),
 		}
-		metadata["credential_definition"] = credentialDefinition
 	}
 	return metadata
+}
+
+// w3cBindingMethods is cryptographic_binding_methods_supported for the VC Data
+// Model 1.1 configurations. Their credentials name the holder with a DID in
+// credentialSubject.id, so the binding method is a DID. OID4VCI 1.0 Section
+// 12.2.4: "When the Cryptographic Key Binding method is a DID, valid values
+// are a did: prefix followed by a method-name using a syntax as defined in
+// Section 3.1 of [DID-Core], but without a : and method-specific-id." Both
+// methods resolve from the DID alone, so the Issuer fetches nothing to verify
+// a proof.
+func w3cBindingMethods() []string {
+	return []string{"did:jwk", "did:key"}
 }
 
 func defaultCredentialConfigurationRegistry() map[string]credentialConfiguration {
@@ -193,9 +207,8 @@ func defaultCredentialConfigurationRegistry() map[string]credentialConfiguration
 			ID:                        "UniversityDegreeCredentialJWT",
 			Format:                    credentialFormatJWTVCJSON,
 			Scope:                     universityDegreeScope,
-			VCT:                       universityDegreeVCT,
 			CredentialTypes:           []string{"VerifiableCredential", "UniversityDegreeCredential"},
-			BindingMethodsSupported:   []string{"jwk"},
+			BindingMethodsSupported:   w3cBindingMethods(),
 			ProofSigningAlgsSupported: []string{"ES256", "RS256"},
 			CredentialSigningAlgs:     []interface{}{"RS256"},
 			SupportedDisplayName:      "University Degree (JWT VC JSON)",
@@ -204,25 +217,32 @@ func defaultCredentialConfigurationRegistry() map[string]credentialConfiguration
 			ID:                        "UniversityDegreeCredentialJWTLD",
 			Format:                    credentialFormatJWTVCJSONL,
 			Scope:                     universityDegreeScope,
-			VCT:                       universityDegreeVCT,
 			CredentialTypes:           []string{"VerifiableCredential", "UniversityDegreeCredential"},
 			Contexts:                  []string{"https://www.w3.org/2018/credentials/v1", vc.UniversityDegreeContextV1},
-			BindingMethodsSupported:   []string{"jwk"},
+			BindingMethodsSupported:   w3cBindingMethods(),
 			ProofSigningAlgsSupported: []string{"ES256", "RS256"},
 			CredentialSigningAlgs:     []interface{}{"RS256"},
 			SupportedDisplayName:      "University Degree (JWT VC JSON-LD)",
 		},
 		"UniversityDegreeCredentialLDP": {
-			ID:                        "UniversityDegreeCredentialLDP",
-			Format:                    credentialFormatLDPVC,
-			Scope:                     universityDegreeScope,
-			VCT:                       universityDegreeVCT,
-			CredentialTypes:           []string{"VerifiableCredential", "UniversityDegreeCredential"},
-			Contexts:                  []string{"https://www.w3.org/2018/credentials/v1", vc.UniversityDegreeContextV1},
-			BindingMethodsSupported:   []string{"jwk"},
+			ID:              "UniversityDegreeCredentialLDP",
+			Format:          credentialFormatLDPVC,
+			Scope:           universityDegreeScope,
+			CredentialTypes: []string{"VerifiableCredential", "UniversityDegreeCredential"},
+			// OID4VCI 1.0 Appendix A.1.2.1: "The @context value in the
+			// credential_definition object can be used by the Wallet to check
+			// whether it supports a certain VC or not." The Data Integrity
+			// context is listed because the issued credential carries it: it
+			// defines the proof, which the 2018 credentials context does not.
+			Contexts:                  []string{"https://www.w3.org/2018/credentials/v1", vc.UniversityDegreeContextV1, vc.DataIntegrityContextV2},
+			BindingMethodsSupported:   w3cBindingMethods(),
 			ProofSigningAlgsSupported: []string{"ES256"},
-			CredentialSigningAlgs:     []interface{}{"ES256"},
-			SupportedDisplayName:      "University Degree (LDP VC profile)",
+			// No credential_signing_alg_values_supported: OID4VCI 1.0 Appendix
+			// A.1.2.2 says its values "SHOULD be one of those signature suite
+			// identifiers defined in [LD_Suite_Registry]", and that registry
+			// has no identifier for the ecdsa-rdfc-2019 cryptosuite this
+			// issuer signs with. The parameter is OPTIONAL (Section 12.2.4).
+			SupportedDisplayName: "University Degree (Data Integrity)",
 		},
 		// mso_mdoc mobile driving licence (ISO/IEC 18013-5). The device key is
 		// bound from the proof as a COSE_Key; IssuerAuth is signed with ES256 by
@@ -302,25 +322,14 @@ func defaultCredentialConfigurationRegistry() map[string]credentialConfiguration
 
 func credentialConfigurationsSupportedFromRegistry(registry map[string]credentialConfiguration) map[string]map[string]interface{} {
 	supported := make(map[string]map[string]interface{}, len(registry))
+	// Every configuration this issuer issues is advertised: an offer's
+	// credential_configuration_ids "each identify one of the keys in the
+	// name/value pairs stored in the credential_configurations_supported
+	// Credential Issuer metadata" (OID4VCI 1.0 Section 4.1.1).
 	for id, configuration := range registry {
-		// HAIP 1.0 only recognizes dc+sd-jwt and mso_mdoc in issuer metadata.
-		// W3C formats remain in the issuance registry for non-HAIP tests, but
-		// are not advertised in Credential Issuer Metadata or Looking Glass.
-		if !credentialFormatAdvertisedInIssuerMetadata(configuration.Format) {
-			continue
-		}
 		supported[id] = configuration.toMetadataObject()
 	}
 	return supported
-}
-
-func credentialFormatAdvertisedInIssuerMetadata(format string) bool {
-	switch strings.TrimSpace(format) {
-	case credentialFormatDCSdJWT, credentialFormatMsoMdoc:
-		return true
-	default:
-		return false
-	}
 }
 
 func normalizeCredentialConfigurationIDs(rawIDs []string, registry map[string]credentialConfiguration) []string {

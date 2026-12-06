@@ -7,12 +7,12 @@ A standards-aligned implementation of OpenID for Verifiable Presentations (OID4V
 This implementation provides:
 
 - **Request Object Creation**: Signed authorization request JWTs with `typ=oauth-authz-req+jwt`
-- **DCQL-First Contracts**: Enforces `dcql_query` xor scope alias request semantics
+- **DCQL-First Contracts**: Enforces `dcql_query` xor `scope`; a `scope` value is an alias for a DCQL query this verifier defines (OID4VP 1.0 Section 5.5)
 - **Default Presentation Request**: the canonical request targets the mDL (`mso_mdoc`, doctype `org.iso.18013.5.1.mDL`) when no explicit `dcql_query`/`scope` is supplied; SD-JWT VC and the W3C formats remain selectable via an explicit query
 - **Response Modes**: Supports `direct_post` and `direct_post.jwt`; DC API building blocks are not an end-to-end browser implementation
 - **HAIP Mode**: Opt-in `profile: "haip"` enforcing HAIP 1.0 (DCQL, encrypted response, `x509_hash`, both `A128GCM`+`A256GCM`); out-of-profile choices are rejected
 - **Response JWT Validation**: Encrypted `direct_post.jwt` / `dc_api.jwt` responses are ECDH-ES JWEs whose JSON payload is the Authorization Response (`vp_token` + `state`)
-- **VP Token Validation**: Signature, `typ=vp+jwt`, nonce, audience, expiry, and holder-binding checks
+- **VP Token Validation**: per-format Presentation checks (Key Binding JWT for `dc+sd-jwt`, holder DID signature for `jwt_vc_json`, Data Integrity proof for `ldp_vc`, device authentication for `mso_mdoc`) covering signature, nonce, audience, expiry, and holder binding
 - **ISO mdoc Online Profile**: `mso_mdoc` presentations with DCQL-keyed base64url CBOR `DeviceResponse`, verifier-reconstructed `OpenID4VPHandover` (redirect, Appendix B.2.6.1) or `OpenID4VPDCAPIHandover` (DC API, Appendix B.2.6.2), and ECDH-ES + A128GCM/A256GCM encrypted responses
 - **W3C Digital Credentials API**: Handover/response-processing building blocks exist, but browser invocation is absent and the wallet harness rejects these modes
 - **Credential Evidence**: Produces deterministic verifier diagnostics and reason codes
@@ -36,13 +36,13 @@ The OID4VP implementation is mounted as plugin ID `oid4vp` in the backend protoc
 |------|---------|
 | `plugin.go` | Plugin lifecycle, route registration, request session persistence, flow definitions |
 | `handlers.go` | Request creation/retrieval, wallet response processing, verifier policy evaluation |
-| `haip.go` | HAIP profile enforcement, W3C Digital Credentials API response modes, origin handling/audience, DCQL-keyed SD-JWT unwrap |
-| `mdoc_online.go` | ISO `mso_mdoc` OID4VP online profile: DCQL-keyed `vp_token`, handover reconstruction (redirect + DC API), ECDH-ES + A128GCM/A256GCM JWE encrypt/decrypt |
-| `mdoc_presentation.go` | mdoc `DeviceResponse` detection and verification against the reconstructed `SessionTranscript` and IACA trust anchor |
+| `haip.go` | HAIP profile enforcement, W3C Digital Credentials API response modes, origin handling/audience |
+| `mdoc_online.go` | ISO `mso_mdoc` OID4VP online profile: handover reconstruction (redirect + DC API), ECDH-ES + A128GCM/A256GCM JWE encrypt/decrypt |
+| `mdoc_presentation.go` | mdoc `DeviceResponse` decoding and verification against the reconstructed `SessionTranscript` and IACA trust anchor |
 | `issuer_trust.go` | Issuer trust for presented credentials: SD-JWT VC `x5c` trust anchors, the trusted issuer key set for W3C formats, and OAuth Token Status List fetch/validation |
 | `trust.go` | DID:web trust resolver and DID document validation |
 | `verifier_identity.go` | Verifier identity signers for `verifier_attestation`, `x509_san_dns`, and `x509_hash` schemes, including ephemeral certificate auto-provisioning |
-| `contracts.go` | OID4VP contract checks (`dcql_query` xor scope, response mode constraints, type headers) |
+| `contracts.go` | OID4VP contract checks (`dcql_query` xor scope, DCQL Credential Query members, response mode constraints, type headers) |
 | `plugin_test.go` | OID4VP behavior, security, and regression tests |
 
 ## API Endpoints
@@ -67,7 +67,17 @@ The OID4VP implementation is mounted as plugin ID `oid4vp` in the backend protoc
 ### Request Object Rules
 
 - `client_id` must use a supported scheme for this profile
-- Exactly one of `dcql_query` or scope alias must be provided
+- Exactly one of `dcql_query` or `scope` must be provided
+- A `scope` value must be one of the values below, each an alias for a DCQL query (OID4VP 1.0 Section 5.5: "Such a scope parameter value MUST be an alias for a well-defined DCQL query"). Any other value is refused with `invalid_scope`. The request object carries `scope` and no `dcql_query`; the response is checked against the aliased query, so `vp_token` is keyed by its Credential Query `id`. Several values, space-delimited, ask for the credential of each. The Looking Glass event for the created request shows the aliased query as `scope_dcql_query`
+
+| `scope` value | Credential Query `id` | Format | Asks for |
+|---|---|---|---|
+| `com.protocolsoup.mobile_driving_licence_presentation` | `mobile_driving_licence` | `mso_mdoc` | doctype `org.iso.18013.5.1.mDL`, claims `family_name` and `document_number` |
+| `com.protocolsoup.university_degree_sd_jwt_presentation` | `university_degree_sd_jwt` | `dc+sd-jwt` | vct `https://protocolsoup.com/credentials/university_degree`, claims `degree` and `graduation_year` |
+| `com.protocolsoup.university_degree_jwt_vc_json_presentation` | `university_degree_jwt_vc_json` | `jwt_vc_json` | type `https://protocolsoup.com/oid4vci/contexts/university-degree/v1#UniversityDegreeCredential` |
+| `com.protocolsoup.university_degree_ldp_vc_presentation` | `university_degree_ldp_vc` | `ldp_vc` | type `https://protocolsoup.com/oid4vci/contexts/university-degree/v1#UniversityDegreeCredential` |
+
+- Each DCQL Credential Query needs an `id` of alphanumeric, `_` or `-` characters that is unique in the request, a `format` this verifier verifies (`dc+sd-jwt`, `mso_mdoc`, `jwt_vc_json`, `ldp_vc`) and a `meta` object (OID4VP 1.0 Sections 6 and 6.1); a request whose query lacks one is refused with `invalid_request`
 - For `direct_post` modes:
   - `response_uri` is required
   - `redirect_uri` must not be present
@@ -84,7 +94,10 @@ The OID4VP implementation is mounted as plugin ID `oid4vp` in the backend protoc
 - `response` (JWE) is required for `direct_post.jwt` and `dc_api.jwt`
 - `direct_post.jwt` payload must include `vp_token` and matching `state`
 - `dc_api.jwt` payload carries `vp_token` (no `state`); the audience is the `origin:`-prefixed Verifier Origin
-- Response JWT header `typ` must be `oauth-authz-resp+jwt` (SD-JWT redirect path)
+- An encrypted response is an unsigned, encrypted JWT (OID4VP 1.0 Section 8.3); the verifier decrypts it with the ephemeral ECDH-ES key of the request
+- For every format, `vp_token` is the JSON object keyed by Credential Query `id`, each value a non-empty array of Presentations, more than one only when the query sets `multiple` (OID4VP 1.0 Section 8.1). A `dc+sd-jwt` Presentation is an SD-JWT+KB string, an `mso_mdoc` Presentation a base64url `DeviceResponse` string, a `jwt_vc_json` Presentation a JWT string and an `ldp_vc` Presentation a JSON object (Appendix B). A `vp_token` in any other shape, or keyed by an `id` the request does not have, is refused with `vp_token_invalid`. Each Presentation is verified as the format of the Credential Query it is keyed under, so one response can carry Presentations in several formats
+- A W3C Presentation, and each credential in it, must use an `alg` (`jwt_vc_json`) or a proof `type` and `cryptosuite` (`ldp_vc`) that the `vp_formats_supported` of the request lists, and is otherwise refused with `vp_format_unsupported` (Appendix B.1.3.1.3, B.1.3.2.3)
+- A W3C Credential Query needs `meta.type_values`, a non-empty array of string arrays of fully expanded types, and its claim paths match on the root of the credential, for example `["credentialSubject", "degree"]` (Appendix B.1.1, B.1.2)
 
 ## Verifier Policy Evaluation
 
@@ -96,7 +109,7 @@ The verifier computes policy outcome from real token and credential validation s
 - Holder-binding validation (subject and key thumbprint alignment)
 - Presented credential validation: the issuer signature against the verifier's trust anchors and trusted issuer keys, then the requested claims
 
-Failures are emitted with deterministic machine-readable reason codes (for example `nonce_mismatch`, `audience_mismatch`, `vp_token_signature_invalid`, `holder_binding_mismatch`) and surfaced in Looking Glass.
+Failures are emitted with deterministic machine-readable reason codes (for example `nonce_mismatch`, `audience_mismatch`, `vp_token_signature_invalid`, `holder_binding_mismatch`, `vp_format_unsupported`) and surfaced in Looking Glass.
 
 ## Trust Model
 
@@ -166,7 +179,8 @@ Verifier policy denials are returned as successful transport responses with poli
 
 ## Development Notes
 
-- The verifier shares no state with the OID4VCI issuer. A `dc+sd-jwt` credential is accepted when its `x5c` chains to `OID4VP_SD_JWT_TRUST_ANCHOR_PEM` or to the root the issuer of the same deployment persisted; an `mso_mdoc` when its `x5chain` chains to an IACA root; a `jwt_vc_json`, `jwt_vc_json-ld` or `ldp_vc` credential when its issuer is the Credential Issuer of the same deployment and a key that issuer publishes verifies it. A Data Integrity proof on a credential is checked only under those published keys, never under a key the credential leads to. The holder's proof on a presentation is checked under the verification method it names, retrieved with the Controlled Identifiers v1.0 Section 3.3 algorithm for the `authentication` relationship; a method that is revoked or expired is refused. A holder verification method that is a `did:web` or `https` URL is retrieved over HTTPS from public addresses only, with each redirect checked the same way and the response limited to 1 MiB; a `did:jwk` or `did:key` method needs no request (VC Data Integrity 1.0 Section 5.14). A `did:key` or a `Multikey` verification method may carry an Ed25519, P-256 or P-384 public key (Controlled Identifiers v1.0 Section 2.2.2). Data Integrity processing loads no JSON-LD context from the network. A credential or presentation may name only the contexts held as local copies of the published files (`https://www.w3.org/2018/credentials/v1`, `https://w3id.org/security/data-integrity/v2`, `https://w3id.org/security/multikey/v1`, `https://w3id.org/security/jwk/v1`, `https://w3id.org/security/suites/ed25519-2020/v1` and `https://protocolsoup.com/oid4vci/contexts/university-degree/v1`); any other context, including an inline one, is refused, and a term no context defines or a relative identifier is refused with `DATA_LOSS_DETECTION_ERROR` (VC Data Integrity 1.0 Sections 2.4, 2.4.1 and 2.4.3). Anything else is denied with `credential_signature_invalid` or `credential_issuer_untrusted`
+- The verifier shares no state with the OID4VCI issuer. A `dc+sd-jwt` credential is accepted when its `x5c` chains to `OID4VP_SD_JWT_TRUST_ANCHOR_PEM` or to the root the issuer of the same deployment persisted; an `mso_mdoc` when its `x5chain` chains to an IACA root; a `jwt_vc_json` or `ldp_vc` credential when its issuer is the Credential Issuer of the same deployment and a key that issuer publishes verifies it. A `jwt_vc_json` Presentation is a VC Data Model 1.1 verifiable presentation in the JWT encoding (Section 6.3.1): the verifier retrieves the signing key from the holder DID in `iss`, never from the presentation, requires `typ`, if present, to be `JWT`, and accepts a credential only when its `credentialSubject.id` is that DID. For `jwt_vc_json` and `ldp_vc` the `vp_token` must be the JSON object keyed by Credential Query `id` (OID4VP 1.0 Section 8.1), each Presentation is checked against the query it is keyed under, and the credential's JSON-LD expanded types must satisfy `meta.type_values` (Appendix B.1.1). `jwt_vc_json-ld` is refused in a DCQL query: OID4VP 1.0 Appendix B defines no such Credential Format Identifier. A Data Integrity proof on a credential is checked only under those published keys, never under a key the credential leads to. The holder's proof on a presentation is checked under the verification method it names, retrieved with the Controlled Identifiers v1.0 Section 3.3 algorithm for the `authentication` relationship; a method that is revoked or expired is refused. A holder verification method that is a `did:web` or `https` URL is retrieved over HTTPS from public addresses only, with each redirect checked the same way and the response limited to 1 MiB; a `did:jwk` or `did:key` method needs no request (VC Data Integrity 1.0 Section 5.14). A `did:key` or a `Multikey` verification method may carry an Ed25519, P-256 or P-384 public key (Controlled Identifiers v1.0 Section 2.2.2). Data Integrity processing loads no JSON-LD context from the network. A credential or presentation may name only the contexts held as local copies of the published files (`https://www.w3.org/2018/credentials/v1`, `https://w3id.org/security/data-integrity/v2`, `https://w3id.org/security/multikey/v1`, `https://w3id.org/security/jwk/v1`, `https://w3id.org/security/suites/ed25519-2020/v1` and `https://protocolsoup.com/oid4vci/contexts/university-degree/v1`); any other context, including an inline one, is refused, and a term no context defines or a relative identifier is refused with `DATA_LOSS_DETECTION_ERROR` (VC Data Integrity 1.0 Sections 2.4, 2.4.1 and 2.4.3). Anything else is denied with `credential_signature_invalid` or `credential_issuer_untrusted`
+- The verifier reads a W3C credential only when it has what VC Data Model 1.1 says a verifiable credential MUST have: the credentials v1 context first (Section 4.1), `credentialSubject` (4.4), an issuer (4.5) and an issuance date (4.6), with identifiers that are URIs (4.2). For `ldp_vc` those are the `issuer` and `issuanceDate` properties. In the JWT encoding they are `iss` and `nbf`, and `sub`, `jti` and `exp` have to be present and equal whenever the `vc` claim carries `credentialSubject.id`, `id` or `expirationDate` (Section 6.3.1: the registered claim names "MUST be used, instead of or in addition to, their respective standard verifiable credential counterparts"). A credential that breaks one of these is refused with the reason.
 - Looking Glass includes request contract data, trust mode, and policy diagnostics from live processing
 - The wallet harness at `wallet.protocolsoup.com` is intended as a companion for real wallet interaction automation and stepwise execution
 - Looking Glass exposes the redirect flows only; `profile: "haip"` and `dc_api.jwt` currently require direct API use, and the wallet harness does not invoke the browser Digital Credentials API

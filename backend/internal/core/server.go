@@ -623,6 +623,7 @@ type credentialEvidenceResponse struct {
 	VCT                 string                       `json:"vct,omitempty"`
 	Doctype             string                       `json:"doctype,omitempty"`
 	CredentialTypes     []string                     `json:"credential_types,omitempty"`
+	ExpandedTypes       []string                     `json:"expanded_types,omitempty"`
 	FullClaims          map[string]interface{}       `json:"full_claims,omitempty"`
 	DisclosedClaims     map[string]interface{}       `json:"disclosed_claims,omitempty"`
 	SelectiveDisclosure *selectiveDisclosureResponse `json:"selective_disclosure,omitempty"`
@@ -680,6 +681,7 @@ func newDecodeCredentialResponse(result *vc.CredentialInspectionResult) decodeCr
 			VCT:                 result.Evidence.VCT,
 			Doctype:             result.Evidence.Doctype,
 			CredentialTypes:     result.Evidence.CredentialTypes,
+			ExpandedTypes:       result.Evidence.ExpandedTypes,
 			FullClaims:          result.Evidence.FullClaims,
 			DisclosedClaims:     result.Evidence.DisclosedClaims,
 			SelectiveDisclosure: newSelectiveDisclosureResponse(result.Evidence.SelectiveDisclosure),

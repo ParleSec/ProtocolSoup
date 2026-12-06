@@ -584,17 +584,71 @@ func TestEvaluateMdocPresentationReportsUndecodableDeviceResponse(t *testing.T) 
 	}
 }
 
-// TestMdocDispatchDoesNotCaptureOtherFormats guards the dispatch: SD-JWT,
-// JSON-LD, and JWT VP tokens must not be misrouted to the mdoc branch.
-func TestMdocDispatchDoesNotCaptureOtherFormats(t *testing.T) {
-	cases := map[string]string{
-		"sd-jwt":  "eyJhbGciOiJFUzI1NiJ9.eyJ2Y3QiOiJ4In0.sig~WyJzYWx0IiwgImZhbWlseV9uYW1lIiwgIkRvZSJd~",
-		"jwt-vp":  "eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJ3YWxsZXQifQ.signature",
-		"json-ld": `{"@context":["https://www.w3.org/2018/credentials/v1"],"type":["VerifiablePresentation"]}`,
+// TestMdocVPTokenIsKeyedByCredentialQueryID presents a valid DeviceResponse in
+// each vp_token shape OID4VP 1.0 Section 8.1 rules out. An entry is never
+// skipped: a second Presentation that does not decode refuses the response
+// even when the Credential Query sets multiple.
+func TestMdocVPTokenIsKeyedByCredentialQueryID(t *testing.T) {
+	deviceKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("device key: %v", err)
 	}
-	for name, token := range cases {
-		if looksLikeMdocDeviceResponse(token) {
-			t.Fatalf("%s token must not be classified as an mdoc DeviceResponse", name)
-		}
+	issuerSigned, pki := issueMdocForVerifier(t, deviceKey)
+
+	p := NewPlugin()
+	p.mdocTrustAnchors = pki.TrustAnchors()
+
+	handover := realHandover(t, "verifier-client-1", "nonce-xyz", "https://verifier.example/response", nil)
+	var keyed map[string][]string
+	if err := json.Unmarshal([]byte(buildMdocVPToken(t, deviceKey, issuerSigned, handover)), &keyed); err != nil {
+		t.Fatalf("decode vp_token: %v", err)
+	}
+	deviceResponse := keyed["mdl"][0]
+	multipleDCQLQuery := `{"credentials":[{"id":"mdl","format":"mso_mdoc","multiple":true,"meta":{"doctype_value":"org.iso.18013.5.1.mDL"}}]}`
+
+	testCases := []struct {
+		name      string
+		dcqlQuery string
+		vpToken   interface{}
+		wantCode  string
+	}{
+		{"one Presentation under the Credential Query id", mdocDCQLQuery, map[string][]string{"mdl": {deviceResponse}}, ""},
+		{"bare DeviceResponse with no Credential Query id", mdocDCQLQuery, deviceResponse, "vp_token_invalid"},
+		{"Presentation that is not in an array", mdocDCQLQuery, map[string]string{"mdl": deviceResponse}, "vp_token_invalid"},
+		{"key that is not a Credential Query id of the request", mdocDCQLQuery, map[string][]string{"not_in_the_request": {deviceResponse}}, "vp_token_invalid"},
+		{"two Presentations for a query that does not set multiple", mdocDCQLQuery, map[string][]string{"mdl": {deviceResponse, deviceResponse}}, "vp_token_invalid"},
+		{"a second entry under an id the request did not use", mdocDCQLQuery, map[string][]string{"mdl": {deviceResponse}, "not_in_the_request": {"aGVsbG8"}}, "vp_token_invalid"},
+		{"a second Presentation that is not a DeviceResponse", multipleDCQLQuery, map[string][]string{"mdl": {deviceResponse, "aGVsbG8"}}, "vp_token_invalid"},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			vpToken, isBare := testCase.vpToken.(string)
+			if !isBare {
+				encoded, err := json.Marshal(testCase.vpToken)
+				if err != nil {
+					t.Fatalf("encode vp_token: %v", err)
+				}
+				vpToken = string(encoded)
+			}
+			result := p.evaluateVPToken(&requestSession{
+				ID:          "req-keyed",
+				ClientID:    "verifier-client-1",
+				Nonce:       "nonce-xyz",
+				ResponseURI: "https://verifier.example/response",
+				DCQLQuery:   testCase.dcqlQuery,
+			}, vpToken)
+			if testCase.wantCode == "" {
+				if !result.Policy.Allowed {
+					t.Fatalf("expected the presentation to be accepted, got %v: %v", result.Policy.ReasonCodes, result.Policy.Reasons)
+				}
+				return
+			}
+			if result.Policy.Allowed {
+				t.Fatalf("expected the presentation to be refused with %s, it was accepted", testCase.wantCode)
+			}
+			if len(result.Policy.ReasonCodes) != 1 || result.Policy.ReasonCodes[0] != testCase.wantCode {
+				t.Fatalf("reason codes = %v (%v), want only %s", result.Policy.ReasonCodes, result.Policy.Reasons, testCase.wantCode)
+			}
+		})
 	}
 }

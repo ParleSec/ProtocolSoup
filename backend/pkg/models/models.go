@@ -362,6 +362,7 @@ type OID4VPCredentialEvidence struct {
 	VCT                string                 `json:"vct,omitempty"`
 	Doctype            string                 `json:"doctype,omitempty"`
 	CredentialTypes    []string               `json:"credential_types,omitempty"`
+	ExpandedTypes      []string               `json:"expanded_types,omitempty"`
 	Issuer             string                 `json:"issuer,omitempty"`
 	RequiredClaimPaths []string               `json:"required_claim_paths,omitempty"`
 	DisclosedClaims    map[string]interface{} `json:"disclosed_claims,omitempty"`

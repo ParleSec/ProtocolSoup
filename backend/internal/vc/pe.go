@@ -15,6 +15,9 @@ type CredentialEvidence struct {
 	VCT             string
 	Doctype         string
 	CredentialTypes []string
+	// ExpandedTypes mirrors ParsedCredential.ExpandedTypes: the fully
+	// expanded type IRIs DCQL type_values is matched against.
+	ExpandedTypes   []string
 	FullClaims      map[string]interface{}
 	DisclosedClaims map[string]interface{}
 	// SelectiveDisclosure is nil for formats with no selective-disclosure
@@ -24,10 +27,10 @@ type CredentialEvidence struct {
 	// property. See SelectiveDisclosureSummary.
 	SelectiveDisclosure *SelectiveDisclosureSummary
 	// IssuedAt and ExpiresAt mirror ParsedCredential's own fields verbatim
-	// (mso_mdoc: MSO ValidityInfo.Signed/ValidUntil; ldp_vc:
-	// issuanceDate/validFrom and expirationDate/validUntil; JWT-based
-	// formats: the exp claim only, since parseJWTCredential does not read
-	// iat). Each is the zero time.Time when the source credential does not
+	// (mso_mdoc: MSO ValidityInfo.Signed/ValidUntil; ldp_vc: issuanceDate
+	// and expirationDate; JWT-based formats: the nbf and exp claims, since
+	// parseJWTCredential does not read iat). Each is the zero time.Time when
+	// the source credential does not
 	// carry that claim -- callers must check IsZero rather than assume
 	// presence, and this must never be back-filled with wall-clock time or
 	// any other value the credential itself did not assert.
@@ -167,16 +170,23 @@ func BuildCredentialEvidence(rawCredential string, lifecycleStage CredentialLife
 			return nil, err
 		}
 	}
-	vcClaims, _ := fullClaims["vc"].(map[string]interface{})
-	aliasVerifiableCredentialClaimsPE(fullClaims, vcClaims)
-	aliasMSOMDocClaimsPE(fullClaims)
-	flattenCredentialSubjectClaimsPE(fullClaims)
+	switch parsed.Format {
+	case "jwt_vc_json", "jwt_vc_json-ld", "ldp_vc":
+		// OID4VP 1.0 Appendix B.1.2: "When used in the context of W3C
+		// Verifiable Credentials, the claims_path parameter always matches on
+		// the root of Verifiable Credential (not the Verifiable
+		// Presentation)." For the JWT encodings that root is the vc claim.
+		fullClaims = deepCopyMapPE(parsed.VCClaims)
+	default:
+		aliasMSOMDocClaimsPE(fullClaims)
+	}
 
 	return &CredentialEvidence{
 		Format:              parsed.Format,
 		VCT:                 parsed.VCT,
 		Doctype:             parsed.Doctype,
 		CredentialTypes:     append([]string{}, parsed.CredentialTypes...),
+		ExpandedTypes:       append([]string{}, parsed.ExpandedTypes...),
 		FullClaims:          fullClaims,
 		DisclosedClaims:     disclosedClaims,
 		SelectiveDisclosure: selectiveDisclosure,
@@ -284,27 +294,6 @@ func mdocSelectiveDisclosureSummaryPE(rawCredential string, lifecycleStage Crede
 	}, nil
 }
 
-func aliasVerifiableCredentialClaimsPE(fullClaims map[string]interface{}, vcClaims map[string]interface{}) {
-	if len(fullClaims) == 0 || len(vcClaims) == 0 {
-		return
-	}
-	if credentialSubject, ok := vcClaims["credentialSubject"]; ok {
-		if _, exists := fullClaims["credentialSubject"]; !exists {
-			fullClaims["credentialSubject"] = deepCopyJSONValuePE(credentialSubject)
-		}
-	}
-	if credentialTypes, ok := vcClaims["type"]; ok {
-		if _, exists := fullClaims["type"]; !exists {
-			fullClaims["type"] = deepCopyJSONValuePE(credentialTypes)
-		}
-	}
-	if contexts, ok := vcClaims["@context"]; ok {
-		if _, exists := fullClaims["@context"]; !exists {
-			fullClaims["@context"] = deepCopyJSONValuePE(contexts)
-		}
-	}
-}
-
 func aliasMSOMDocClaimsPE(fullClaims map[string]interface{}) {
 	if len(fullClaims) == 0 {
 		return
@@ -354,32 +343,6 @@ func looksLikeMSOMDocNamespaceBucketPE(name string) bool {
 		return false
 	}
 	return strings.Contains(normalized, ".") || strings.Contains(normalized, ":") || strings.Contains(normalized, "/")
-}
-
-func flattenCredentialSubjectClaimsPE(fullClaims map[string]interface{}) {
-	if len(fullClaims) == 0 {
-		return
-	}
-	var credentialSubject map[string]interface{}
-	if vcObject, ok := fullClaims["vc"].(map[string]interface{}); ok {
-		if nestedSubject, ok := vcObject["credentialSubject"].(map[string]interface{}); ok {
-			credentialSubject = nestedSubject
-		}
-	}
-	if credentialSubject == nil {
-		if nestedSubject, ok := fullClaims["credentialSubject"].(map[string]interface{}); ok {
-			credentialSubject = nestedSubject
-		}
-	}
-	for claimName, claimValue := range credentialSubject {
-		if claimName == "_sd" || claimName == "_sd_alg" {
-			continue
-		}
-		if _, exists := fullClaims[claimName]; exists {
-			continue
-		}
-		fullClaims[claimName] = deepCopyJSONValuePE(claimValue)
-	}
 }
 
 func deepCopyMapPE(source map[string]interface{}) map[string]interface{} {

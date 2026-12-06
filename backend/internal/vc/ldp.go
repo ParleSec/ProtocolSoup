@@ -25,7 +25,7 @@ import (
 const (
 	vcContextV1              = "https://www.w3.org/2018/credentials/v1"
 	didContextV1             = "https://www.w3.org/ns/did/v1"
-	dataIntegrityContextV2   = "https://w3id.org/security/data-integrity/v2"
+	DataIntegrityContextV2   = "https://w3id.org/security/data-integrity/v2"
 	multikeyContextV1        = "https://w3id.org/security/multikey/v1"
 	jwkContextV1             = "https://w3id.org/security/jwk/v1"
 	ed25519Signature2020V1   = "https://w3id.org/security/suites/ed25519-2020/v1"
@@ -84,7 +84,7 @@ var approvedJSONLDContextFiles embed.FS
 // network.
 var approvedJSONLDContextSources = map[string]string{
 	vcContextV1:               "contexts/credentials-v1.jsonld",
-	dataIntegrityContextV2:    "contexts/data-integrity-v2.jsonld",
+	DataIntegrityContextV2:    "contexts/data-integrity-v2.jsonld",
 	multikeyContextV1:         "contexts/multikey-v1.jsonld",
 	jwkContextV1:              "contexts/jwk-v1.jsonld",
 	ed25519Signature2020V1:    "contexts/ed25519-2020-v1.jsonld",
@@ -556,7 +556,7 @@ func proofSuiteForJWK(jwk intcrypto.JWK) (ldpProofSuite, error) {
 		return ldpProofSuite{
 			ProofType:       dataIntegrityType,
 			Cryptosuite:     cryptosuiteEdDSARDFC2022,
-			RequiredContext: dataIntegrityContextV2,
+			RequiredContext: DataIntegrityContextV2,
 			RequiredKeyType: "OKP",
 			Curve:           "Ed25519",
 		}, nil
@@ -566,7 +566,7 @@ func proofSuiteForJWK(jwk intcrypto.JWK) (ldpProofSuite, error) {
 			return ldpProofSuite{
 				ProofType:       dataIntegrityType,
 				Cryptosuite:     cryptosuiteEcdsaRDFC2019,
-				RequiredContext: dataIntegrityContextV2,
+				RequiredContext: DataIntegrityContextV2,
 				RequiredKeyType: "EC",
 				Curve:           strings.TrimSpace(jwk.Crv),
 			}, nil
@@ -607,14 +607,14 @@ func proofSuiteFromMap(proof map[string]interface{}) (ldpProofSuite, error) {
 		return ldpProofSuite{
 			ProofType:       dataIntegrityType,
 			Cryptosuite:     cryptosuiteEcdsaRDFC2019,
-			RequiredContext: dataIntegrityContextV2,
+			RequiredContext: DataIntegrityContextV2,
 			RequiredKeyType: "EC",
 		}, nil
 	case proofType == dataIntegrityType && cryptosuite == cryptosuiteEdDSARDFC2022:
 		return ldpProofSuite{
 			ProofType:       dataIntegrityType,
 			Cryptosuite:     cryptosuiteEdDSARDFC2022,
-			RequiredContext: dataIntegrityContextV2,
+			RequiredContext: DataIntegrityContextV2,
 			RequiredKeyType: "OKP",
 			Curve:           "Ed25519",
 		}, nil
@@ -760,6 +760,55 @@ func canonicalizeJSONLDDocument(document interface{}) (string, error) {
 		return "", fmt.Errorf("json-ld normalization returned %T, expected string", normalized)
 	}
 	return normalizedString, nil
+}
+
+// ExpandCredentialTypes returns the fully expanded type IRIs of a W3C
+// credential: its type values after its @context is applied (OID4VP 1.0
+// Appendix B.1.1). A type no context defines "remains unchanged, i.e., remains
+// a relative IRI after JSON-LD processing". Contexts resolve only from the
+// approved local files, so a credential that names any other context has no
+// expanded types here.
+func ExpandCredentialTypes(contexts interface{}, types []string) ([]string, error) {
+	if contexts == nil {
+		return nil, fmt.Errorf("credential has no @context")
+	}
+	if len(types) == 0 {
+		return nil, nil
+	}
+	if err := validateJSONLDContextsLDP(map[string]interface{}{"@context": cloneJSONValueLDP(contexts)}); err != nil {
+		return nil, err
+	}
+	options := ld.NewJsonLdOptions("")
+	options.DocumentLoader = approvedContextLoader{}
+	// Each type is expanded on its own, so the result keeps the order of the
+	// credential's type property. A type value is expanded with the active
+	// context before any type-scoped context applies (JSON-LD 1.1 Processing
+	// Algorithms, Expansion Algorithm), so the other types do not change the
+	// result.
+	expandedTypes := make([]string, 0, len(types))
+	for _, credentialType := range types {
+		expanded, err := ld.NewJsonLdProcessor().Expand(map[string]interface{}{
+			"@context": cloneJSONValueLDP(contexts),
+			"@type":    credentialType,
+		}, options)
+		if err != nil {
+			return nil, err
+		}
+		if len(expanded) != 1 {
+			return nil, fmt.Errorf("json-ld expansion of credential type %q returned %d nodes", credentialType, len(expanded))
+		}
+		node, _ := expanded[0].(map[string]interface{})
+		rawTypes, _ := node["@type"].([]interface{})
+		if len(rawTypes) != 1 {
+			return nil, fmt.Errorf("json-ld expansion of credential type %q returned %d types", credentialType, len(rawTypes))
+		}
+		expandedType, ok := rawTypes[0].(string)
+		if !ok || expandedType == "" {
+			return nil, fmt.Errorf("json-ld expansion of credential type %q returned no IRI", credentialType)
+		}
+		expandedTypes = append(expandedTypes, expandedType)
+	}
+	return expandedTypes, nil
 }
 
 // RetrieveVerificationMethodJWK retrieves the public JWK of a verification

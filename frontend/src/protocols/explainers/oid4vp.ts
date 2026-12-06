@@ -415,32 +415,45 @@ export const OID4VP_EXPLAINERS: Record<string, ParameterExplainer> = {
 
   response: {
     purpose:
-      'In `response_mode=direct_post.jwt`, the encrypted JWE the wallet ' +
-      'POSTs to `response_uri`. Wraps a signed inner JWT ' +
-      '(typ=`oauth-authz-resp+jwt`) which carries `vp_token` and `state`. ' +
-      'The JWE is encrypted to a key the verifier published in its client ' +
-      'metadata.',
+      'In `response_mode=direct_post.jwt`, the encrypted JWT the wallet ' +
+      'POSTs to `response_uri`. Its payload is a JSON object carrying ' +
+      '`vp_token` and `state` as top-level members. OID4VP 1.0 §8.3 ' +
+      'requires an unsigned, encrypted JWT, encrypted to a key the ' +
+      'verifier published in its client metadata.',
     attacks: [
       {
-        id: 'response-inner-jwt-validation-skip',
-        name: 'Inner JWT validation skipped after decryption',
+        id: 'response-encryption-treated-as-authentication',
+        name: 'Encryption treated as authentication',
         scenario:
-          'Verifier decrypts the JWE successfully and extracts the inner ' +
-          'JWT, but skips validation of the inner JWT\'s claims — `typ`, ' +
-          '`aud`, `state`, signature. An attacker who can produce a JWE ' +
-          'encrypted to the verifier\'s public key (which is published in ' +
-          'client metadata) could submit a crafted inner JWT.',
+          'The verifier decrypts the JWE successfully and treats that as ' +
+          'proof the response came from the wallet it asked. The JWE is ' +
+          'unsigned and the encryption key is public (it is published in ' +
+          'client metadata), so anyone can produce a response that ' +
+          'decrypts cleanly.',
         impact:
-          'Validation bypass at the inner-token layer despite the JWE ' +
-          'envelope being legitimately encrypted.',
+          'A crafted response is accepted if the checks on `state` and on ' +
+          'each Presentation in `vp_token` are skipped after decryption.',
+      },
+      {
+        id: 'response-plaintext-exposure',
+        name: 'Credential data readable outside the verifier',
+        scenario:
+          'With plain `direct_post` the `vp_token` is ordinary form data. ' +
+          'Anything that terminates TLS in front of the verifier, such as ' +
+          'a proxy, a load balancer or a request log, can read the ' +
+          'presented credential.',
+        impact:
+          'Personal data in the presentation is exposed to components ' +
+          'that are not the verifier.',
       },
     ],
     mitigations: [
       {
         action:
-          'Validate the inner JWT thoroughly: `typ=oauth-authz-resp+jwt`, ' +
-          '`aud=response_uri`, state consistency, signature verification.',
-        mitigates: ['response-inner-jwt-validation-skip'],
+          'After decryption, check `state` against the request and verify ' +
+          'every Presentation in `vp_token` exactly as under `direct_post`: ' +
+          'nonce, audience, holder binding and issuer signature.',
+        mitigates: ['response-encryption-treated-as-authentication'],
       },
       {
         action:
@@ -448,7 +461,7 @@ export const OID4VP_EXPLAINERS: Record<string, ParameterExplainer> = {
           'eIDAS 2 high-assurance regimes), require `direct_post.jwt` — ' +
           'plain `direct_post` may not satisfy data-minimisation or ' +
           'encryption-in-transit requirements.',
-        mitigates: ['response-inner-jwt-validation-skip'],
+        mitigates: ['response-plaintext-exposure'],
       },
     ],
     references: [

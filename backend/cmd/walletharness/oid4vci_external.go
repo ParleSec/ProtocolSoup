@@ -21,7 +21,6 @@ import (
 )
 
 type apiImportRequest struct {
-	WalletSubject      string `json:"wallet_subject,omitempty"`
 	Offer              string `json:"offer,omitempty"`
 	Credential         string `json:"credential,omitempty"`
 	TxCode             string `json:"tx_code,omitempty"`
@@ -145,7 +144,6 @@ type externalIssuerImportResult struct {
 type pendingOID4VCIAuthState struct {
 	State                       string
 	ScopeKey                    string
-	WalletSubject               string
 	WalletBaseURL               string
 	ClientID                    string
 	ClientSecret                string
@@ -209,11 +207,7 @@ func (s *walletHarnessServer) handleAPIImport(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	subject := strings.TrimSpace(req.WalletSubject)
-	if subject == "" {
-		subject = scopedWalletSubject(s.defaultWalletSubject, scopeKey)
-	}
-	wallet, err := s.getOrCreateWallet(scopeKey, subject, requestBaseURL(r))
+	wallet, err := s.getOrCreateWallet(scopeKey, requestBaseURL(r))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{
 			"error":             "server_error",
@@ -495,7 +489,7 @@ func (s *walletHarnessServer) handleAPIOID4VCICallback(w http.ResponseWriter, r 
 		return
 	}
 
-	wallet, err := s.getOrCreateWallet(pending.ScopeKey, pending.WalletSubject, strings.TrimSpace(pending.WalletBaseURL))
+	wallet, err := s.getOrCreateWallet(pending.ScopeKey, strings.TrimSpace(pending.WalletBaseURL))
 	if err != nil {
 		fail(err.Error())
 		return
@@ -889,7 +883,7 @@ func (s *walletHarnessServer) issueFromExternalIssuer(
 	// configuration advertises it (the hosted wallet holder key is P-256);
 	// otherwise switch to RS256/EdDSA so Looking Glass import does not send
 	// an unadvertised proof algorithm.
-	configurationFormat := normalizeCredentialFormat(asString(configurationMetadata["format"]))
+	configurationFormat := strings.TrimSpace(asString(configurationMetadata["format"]))
 	if preferredAlg := preferredCredentialProofSigningAlgorithm(configurationMetadata); preferredAlg != "" &&
 		configurationFormat != credentialFormatMsoMdoc {
 		if err := selectWalletSigningAlgorithm(wallet, preferredAlg); err != nil {
@@ -1128,7 +1122,6 @@ func (s *walletHarnessServer) startExternalAuthorizationCodeImport(
 	s.oid4vciAuthStates[state] = &pendingOID4VCIAuthState{
 		State:                       state,
 		ScopeKey:                    wallet.ScopeKey,
-		WalletSubject:               wallet.Subject,
 		WalletBaseURL:               callbackBaseURL,
 		ClientID:                    clientID,
 		ClientSecret:                strings.TrimSpace(s.oid4vciClientSecret),
@@ -1211,7 +1204,7 @@ func (s *walletHarnessServer) completeExternalCredentialImport(
 		asString(configurationMetadata["format"]),
 		input.CredentialFormat,
 	)
-	isMdoc := strings.EqualFold(normalizeCredentialFormat(credentialFormatForBatch), credentialFormatMsoMdoc)
+	isMdoc := strings.EqualFold(strings.TrimSpace(credentialFormatForBatch), credentialFormatMsoMdoc)
 	proofCount := 1
 	if issuerMetadata != nil {
 		proofCount = batchCredentialProofCount(
@@ -1241,7 +1234,6 @@ func (s *walletHarnessServer) completeExternalCredentialImport(
 		if haipIssuance {
 			proofJWTs, proofThumbprints, err = s.createHAIPCredentialProofJWTs(
 				wallet,
-				wallet.Subject,
 				cNonce,
 				issuerMetadata.CredentialIssuer,
 				selectedConfigurationID,
@@ -1252,6 +1244,7 @@ func (s *walletHarnessServer) completeExternalCredentialImport(
 				return nil, fmt.Errorf("create credential proof jwt: %w", err)
 			}
 		} else {
+			bindingMethods := stringSliceFromValue(configurationMetadata["cryptographic_binding_methods_supported"])
 			for proofIndex := 0; proofIndex < proofCount; proofIndex++ {
 				var proofJWT string
 				var thumbprint string
@@ -1259,12 +1252,12 @@ func (s *walletHarnessServer) completeExternalCredentialImport(
 				case isMdoc && proofIndex == 0:
 					// Non-HAIP mso_mdoc must bind the persistent device key on the
 					// first proof; additional batch proofs use distinct ephemeral keys.
-					proofJWT, err = s.createMdocDeviceProofJWT(wallet.Subject, cNonce, issuerMetadata.CredentialIssuer)
+					proofJWT, err = s.createMdocDeviceProofJWT(cNonce, issuerMetadata.CredentialIssuer)
 					if s.deviceKey != nil {
 						thumbprint = strings.TrimSpace(intcrypto.JWKFromECPublicKey(&s.deviceKey.PublicKey, s.deviceKeyID).Thumbprint())
 					}
 				case proofIndex == 0:
-					proofJWT, err = s.createCredentialProofJWT(wallet, wallet.Subject, cNonce, issuerMetadata.CredentialIssuer)
+					proofJWT, err = s.createCredentialProofJWT(wallet, cNonce, issuerMetadata.CredentialIssuer, bindingMethods)
 					if pubJWK, tp, jwkErr := walletActiveJWK(wallet); jwkErr == nil {
 						_ = pubJWK
 						thumbprint = tp
@@ -1274,6 +1267,7 @@ func (s *walletHarnessServer) completeExternalCredentialImport(
 						wallet.SigningAlgorithm,
 						cNonce,
 						issuerMetadata.CredentialIssuer,
+						bindingMethods,
 					)
 				}
 				if err != nil {
@@ -1413,7 +1407,7 @@ func (s *walletHarnessServer) completeExternalCredentialImport(
 				Description: fmt.Sprintf("validate issuer signature: %v", validateErr),
 			}
 		}
-		isMdocFormat := strings.EqualFold(normalizeCredentialFormat(credentialFormat), credentialFormatMsoMdoc)
+		isMdocFormat := strings.EqualFold(strings.TrimSpace(credentialFormat), credentialFormatMsoMdoc)
 		matchesPrimary := false
 		if isMdocFormat {
 			// mso_mdoc has no JWT cnf; match the wallet device key from MSO
@@ -1439,6 +1433,14 @@ func (s *walletHarnessServer) completeExternalCredentialImport(
 			if primaryThumbprint != "" && holderKeyThumbprintFromCredential(credentialJWT) == primaryThumbprint {
 				matchesPrimary = true
 			}
+			// A W3C credential names its holder in credentialSubject.id. The
+			// one whose DID holds the wallet's own key is the one the wallet
+			// can present; the others are bound to the batch proof keys.
+			if vc.IsW3CCredentialFormat(credentialFormat) {
+				if parsed, parseErr := vc.DefaultCredentialFormatRegistry().ParseAnyCredential(credentialJWT); parseErr == nil && walletControlsDID(wallet, parsed.Subject) {
+					matchesPrimary = true
+				}
+			}
 		}
 		if selectedCredentialJWT == "" {
 			selectedCredentialJWT = credentialJWT
@@ -1459,7 +1461,7 @@ func (s *walletHarnessServer) completeExternalCredentialImport(
 		}
 	}
 	// Ensure the wallet-primary binding is the active credential after reverse-order batches.
-	if strings.EqualFold(normalizeCredentialFormat(selectedFormat), credentialFormatMsoMdoc) {
+	if strings.EqualFold(strings.TrimSpace(selectedFormat), credentialFormatMsoMdoc) {
 		requireDevice := selectedMatchesDevice || s.mdocCredentialMatchesWalletDeviceKey(selectedCredentialJWT)
 		_ = s.bindMdocCredentialWithPolicy(wallet, selectedCredentialJWT, selectedConfigurationID, requireDevice)
 	} else {
@@ -2021,13 +2023,25 @@ func (s *walletHarnessServer) validateImportedCredential(
 	lookingGlassSessionID string,
 ) (*vc.ParsedCredential, error) {
 	registry := vc.DefaultCredentialFormatRegistry()
-	parsedCredential, err := registry.ParseAnyCredential(strings.TrimSpace(credential))
-	if err != nil {
-		return nil, err
-	}
-	if normalizedExpectedFormat := normalizeCredentialFormat(credentialFormat); normalizedExpectedFormat != "" {
-		if normalizedActualFormat := normalizeCredentialFormat(parsedCredential.Format); normalizedActualFormat != "" && normalizedActualFormat != normalizedExpectedFormat {
-			return nil, fmt.Errorf("credential format %q does not match requested format %q", parsedCredential.Format, credentialFormat)
+	// The Credential Configuration says which format the issuer returns, so
+	// the credential is parsed as that format. jwt_vc_json and jwt_vc_json-ld
+	// share one encoding and nothing in the credential tells them apart. The
+	// credential is read for its format only when none was requested.
+	var parsedCredential *vc.ParsedCredential
+	var err error
+	if requestedFormat := strings.TrimSpace(credentialFormat); requestedFormat != "" {
+		requestedHandler, known := registry.Lookup(requestedFormat)
+		if !known {
+			return nil, fmt.Errorf("unsupported credential format %q", requestedFormat)
+		}
+		parsedCredential, err = requestedHandler.ParseCredential(strings.TrimSpace(credential))
+		if err != nil {
+			return nil, fmt.Errorf("credential is not a %s credential: %w", requestedFormat, err)
+		}
+	} else {
+		parsedCredential, err = registry.ParseAnyCredential(strings.TrimSpace(credential))
+		if err != nil {
+			return nil, err
 		}
 	}
 	if issuerMetadata != nil && strings.TrimSpace(issuerMetadata.CredentialIssuer) != "" {
@@ -2046,7 +2060,7 @@ func (s *walletHarnessServer) validateImportedCredential(
 		ParsedCredential:   parsedCredential,
 		IssuerTrustAnchors: s.mdocIssuerRoots,
 	}
-	actualFormat := normalizeCredentialFormat(parsedCredential.Format)
+	actualFormat := strings.TrimSpace(parsedCredential.Format)
 	// mso_mdoc trust is x5chain → IACA, not JWKS. Skip JWKS lookup.
 	if actualFormat != credentialFormatMsoMdoc {
 		issuerKeys, resolveErr := s.resolveExternalIssuerKeys(ctx, parsedCredential, issuerMetadata, authorizationServerMetadata, lookingGlassSessionID)
@@ -2209,15 +2223,6 @@ func (s *walletHarnessServer) fetchJWKS(
 		return nil, fmt.Errorf("decode jwks response: %w", err)
 	}
 	return &payload, nil
-}
-
-func normalizeCredentialFormat(format string) string {
-	switch strings.TrimSpace(format) {
-	case "jwt_vc":
-		return "jwt_vc_json"
-	default:
-		return strings.TrimSpace(format)
-	}
 }
 
 func defaultJWKSURLCandidates(identifier string) []string {

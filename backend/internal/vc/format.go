@@ -1,12 +1,12 @@
 package vc
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -101,13 +101,21 @@ type CredentialValidationInput struct {
 
 // ParsedCredential is a normalized, format-agnostic view of a held credential.
 type ParsedCredential struct {
-	Original         string
-	Format           string
-	Subject          string
-	Issuer           string
-	VCT              string
-	Doctype          string
-	CredentialTypes  []string
+	Original        string
+	Format          string
+	Subject         string
+	Issuer          string
+	VCT             string
+	Doctype         string
+	CredentialTypes []string
+	// ExpandedTypes holds the fully expanded type IRIs of a W3C credential,
+	// "after applying the @context to the Verifiable Credential" (OID4VP 1.0
+	// Appendix B.1.1), in the order of the credential's type property. It is
+	// empty when the types cannot be expanded with the contexts this build
+	// holds, because nothing is loaded from the network. A credential in a
+	// JWT encoding is still readable then, so parsing does not fail; a DCQL
+	// query, which matches on expanded types, refuses it.
+	ExpandedTypes    []string
 	Claims           map[string]interface{}
 	VCClaims         map[string]interface{}
 	IssuerSignedJWT  string
@@ -157,8 +165,12 @@ func DefaultCredentialFormatRegistry() *CredentialFormatRegistry {
 		defaultCredentialFormatRegistry = NewCredentialFormatRegistry(
 			&SDJWTFormat{},
 			&LDPVCFormat{},
-			&JWTVCFormat{formatID: "jwt_vc_json-ld"},
+			// jwt_vc_json and jwt_vc_json-ld are the same on the wire
+			// (OID4VCI 1.0 Appendix A.1.3.4), so detection without a declared
+			// format reports jwt_vc_json. A holder that was issued
+			// jwt_vc_json-ld looks its handler up by that identifier.
 			&JWTVCFormat{formatID: "jwt_vc_json"},
+			&JWTVCFormat{formatID: "jwt_vc_json-ld"},
 			// Registered last: see MSOMdocFormat's doc comment for why
 			// ordering here is defensive rather than load-bearing.
 			&MSOMdocFormat{},
@@ -172,7 +184,7 @@ func (r *CredentialFormatRegistry) Register(format CredentialFormat) {
 	if r == nil || format == nil {
 		return
 	}
-	normalizedID := normalizeCredentialFormatID(format.FormatID())
+	normalizedID := strings.TrimSpace(format.FormatID())
 	if normalizedID == "" {
 		return
 	}
@@ -191,9 +203,6 @@ func (r *CredentialFormatRegistry) Register(format CredentialFormat) {
 		}
 	}
 	r.formats[normalizedID] = format
-	if normalizedID == "jwt_vc_json" {
-		r.formats["jwt_vc"] = format
-	}
 }
 
 // Lookup resolves a format handler by format identifier.
@@ -203,11 +212,14 @@ func (r *CredentialFormatRegistry) Lookup(formatID string) (CredentialFormat, bo
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	format, ok := r.formats[normalizeCredentialFormatID(formatID)]
+	format, ok := r.formats[strings.TrimSpace(formatID)]
 	return format, ok
 }
 
-// ParseAnyCredential attempts to detect and parse a credential with the registered handlers.
+// ParseAnyCredential reads a credential whose format is not known, trying
+// each registered handler in order. When none reads it, the error gives every
+// handler's reason, so a credential refused by the handler of its own
+// encoding is not reported with another format's decoding error.
 func (r *CredentialFormatRegistry) ParseAnyCredential(raw string) (*ParsedCredential, error) {
 	if r == nil {
 		return nil, fmt.Errorf("credential format registry is unavailable")
@@ -221,18 +233,18 @@ func (r *CredentialFormatRegistry) ParseAnyCredential(raw string) (*ParsedCreden
 	formats := append([]CredentialFormat(nil), r.order...)
 	r.mu.RUnlock()
 
-	var lastErr error
+	reasons := make([]string, 0, len(formats))
 	for _, format := range formats {
 		parsed, err := format.ParseCredential(normalized)
 		if err == nil {
 			return parsed, nil
 		}
-		lastErr = err
+		reasons = append(reasons, format.FormatID()+": "+err.Error())
 	}
-	if lastErr == nil {
-		lastErr = fmt.Errorf("unsupported credential format")
+	if len(reasons) == 0 {
+		return nil, fmt.Errorf("unsupported credential format")
 	}
-	return nil, lastErr
+	return nil, fmt.Errorf("credential is not readable as any supported format (%s)", strings.Join(reasons, "; "))
 }
 
 // SDJWTFormat implements dc+sd-jwt parsing and presentation rules.
@@ -335,16 +347,121 @@ func (f *SDJWTFormat) ValidateIssuerSignature(input CredentialValidationInput) (
 	return validateJWTSignature(parsed.IssuerSignedJWT, input.IssuerKeys, input.IssuerTrustAnchors)
 }
 
-// JWTVCFormat implements compact JWS-backed JWT VC formats.
+// CheckW3CVPFormatsSupported applies a Verifier's vp_formats_supported entry to
+// a W3C Presentation and the credentials it carries. OID4VP 1.0 Appendix
+// B.1.3.1.3 says of alg_values for jwt_vc_json: "If present, the alg JOSE
+// header (as defined in [RFC7515]) of the presented Verifiable Credential or
+// Verifiable Presentation MUST match one of the array values." Appendix
+// B.1.3.2.3 says the same for ldp_vc of the proof type and proof_type_values,
+// and of the proof cryptosuite and cryptosuite_values. A parameter the
+// metadata omits constrains nothing. presentation is the compact JWT for
+// jwt_vc_json and the JSON object text for ldp_vc.
+func CheckW3CVPFormatsSupported(format string, vpFormatsSupported map[string]interface{}, presentation string) error {
+	format = strings.TrimSpace(format)
+	formatMetadata, _ := vpFormatsSupported[format].(map[string]interface{})
+	if len(formatMetadata) == 0 {
+		return nil
+	}
+	switch format {
+	case "jwt_vc_json":
+		algValues := metadataStringValues(formatMetadata["alg_values"])
+		if len(algValues) == 0 {
+			return nil
+		}
+		decoded, err := intcrypto.DecodeTokenWithoutValidation(strings.TrimSpace(presentation))
+		if err != nil {
+			return fmt.Errorf("presentation decode failed: %w", err)
+		}
+		if alg := formatString(decoded.Header["alg"]); !containsStringDCQL(algValues, alg) {
+			return fmt.Errorf("presentation alg %q is not one of the alg_values %v in vp_formats_supported (OID4VP 1.0 Appendix B.1.3.1.3)", alg, algValues)
+		}
+		vpClaim, _ := decoded.Payload["vp"].(map[string]interface{})
+		rawCredentials, _ := vpClaim["verifiableCredential"].([]interface{})
+		for _, rawCredential := range rawCredentials {
+			credentialJWT, _ := rawCredential.(string)
+			decodedCredential, err := intcrypto.DecodeTokenWithoutValidation(strings.TrimSpace(credentialJWT))
+			if err != nil {
+				return fmt.Errorf("credential decode failed: %w", err)
+			}
+			if alg := formatString(decodedCredential.Header["alg"]); !containsStringDCQL(algValues, alg) {
+				return fmt.Errorf("credential alg %q is not one of the alg_values %v in vp_formats_supported (OID4VP 1.0 Appendix B.1.3.1.3)", alg, algValues)
+			}
+		}
+	case "ldp_vc":
+		proofTypeValues := metadataStringValues(formatMetadata["proof_type_values"])
+		cryptosuiteValues := metadataStringValues(formatMetadata["cryptosuite_values"])
+		if len(proofTypeValues) == 0 && len(cryptosuiteValues) == 0 {
+			return nil
+		}
+		var presentationObject map[string]interface{}
+		if err := json.Unmarshal([]byte(presentation), &presentationObject); err != nil {
+			return fmt.Errorf("presentation is not a JSON object: %w", err)
+		}
+		checkProofs := func(subject string, document map[string]interface{}) error {
+			proofs, err := proofObjectsFromValue(document["proof"])
+			if err != nil {
+				return fmt.Errorf("%s proof: %w", subject, err)
+			}
+			for _, proof := range proofs {
+				if proofType := formatString(proof["type"]); len(proofTypeValues) > 0 && !containsStringDCQL(proofTypeValues, proofType) {
+					return fmt.Errorf("%s proof type %q is not one of the proof_type_values %v in vp_formats_supported (OID4VP 1.0 Appendix B.1.3.2.3)", subject, proofType, proofTypeValues)
+				}
+				// Only a proof that has a cryptosuite parameter is matched
+				// against cryptosuite_values.
+				if cryptosuite := formatString(proof["cryptosuite"]); cryptosuite != "" && len(cryptosuiteValues) > 0 && !containsStringDCQL(cryptosuiteValues, cryptosuite) {
+					return fmt.Errorf("%s proof cryptosuite %q is not one of the cryptosuite_values %v in vp_formats_supported (OID4VP 1.0 Appendix B.1.3.2.3)", subject, cryptosuite, cryptosuiteValues)
+				}
+			}
+			return nil
+		}
+		if err := checkProofs("presentation", presentationObject); err != nil {
+			return err
+		}
+		rawCredentials, _ := presentationObject["verifiableCredential"].([]interface{})
+		for _, rawCredential := range rawCredentials {
+			credentialObject, _ := rawCredential.(map[string]interface{})
+			if err := checkProofs("credential", credentialObject); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// metadataStringValues reads a metadata array of strings, whether it was built
+// in this process or decoded from JSON.
+func metadataStringValues(raw interface{}) []string {
+	switch typed := raw.(type) {
+	case []string:
+		return typed
+	case []interface{}:
+		values := make([]string, 0, len(typed))
+		for _, item := range typed {
+			if value, ok := item.(string); ok {
+				values = append(values, value)
+			}
+		}
+		return values
+	default:
+		return nil
+	}
+}
+
+// JWTVCFormat implements the two JWT encodings of a VC Data Model 1.1
+// credential: jwt_vc_json and jwt_vc_json-ld (OID4VCI 1.0 Appendix A.1.1 and
+// A.1.3).
 type JWTVCFormat struct {
 	formatID string
 }
 
 func (f *JWTVCFormat) FormatID() string {
-	return normalizeCredentialFormatID(f.formatID)
+	return strings.TrimSpace(f.formatID)
 }
 
-func (f *JWTVCFormat) CanPresent() bool { return true }
+// CanPresent reports whether OID4VP 1.0 defines a way to present the format.
+// Appendix B.1.3.1 defines jwt_vc_json. It defines no identifier for
+// jwt_vc_json-ld, which is an OID4VCI Credential Format only.
+func (f *JWTVCFormat) CanPresent() bool { return f.FormatID() == "jwt_vc_json" }
 
 func (f *JWTVCFormat) ParseCredential(raw string) (*ParsedCredential, error) {
 	if _, err := ParseSDJWTEnvelope(raw); err == nil {
@@ -354,21 +471,188 @@ func (f *JWTVCFormat) ParseCredential(raw string) (*ParsedCredential, error) {
 	if err != nil {
 		return nil, err
 	}
-	switch parsed.Format {
-	case "ldp_vc":
-		return nil, fmt.Errorf("credential format %q does not match %s", parsed.Format, f.FormatID())
-	case "":
-		parsed.Format = "jwt_vc_json"
+	decoded, err := intcrypto.DecodeTokenWithoutValidation(parsed.Original)
+	if err != nil {
+		return nil, err
 	}
+	if err := validateJWTCredentialForm(decoded.Header, decoded.Payload, parsed.VCClaims); err != nil {
+		return nil, err
+	}
+	parsed.Format = f.FormatID()
+	parsed.CredentialTypes = credentialTypesFromValue(parsed.VCClaims["type"])
+	parsed.ExpandedTypes, _ = ExpandCredentialTypes(parsed.VCClaims["@context"], parsed.CredentialTypes)
 	return parsed, nil
 }
 
+// validateCredentialDataModel checks the properties VC Data Model 1.1 requires
+// of every credential, whatever secures it. what names the credential in
+// errors.
+func validateCredentialDataModel(what string, credential map[string]interface{}) error {
+	// Section 4.1: "The value of the @context property MUST be an ordered set
+	// where the first item is a URI with the value
+	// https://www.w3.org/2018/credentials/v1."
+	contexts, _ := credential["@context"].([]interface{})
+	if len(contexts) == 0 || formatString(contexts[0]) != vcContextV1 {
+		return fmt.Errorf("%s @context must be an ordered set whose first item is %s (VC Data Model 1.1 Section 4.1)", what, vcContextV1)
+	}
+	if !containsFormatString(credentialTypesFromValue(credential["type"]), "VerifiableCredential") {
+		return fmt.Errorf("%s type must include VerifiableCredential (VC Data Model 1.1 Section 4.3)", what)
+	}
+	// Section 4.4: "A verifiable credential MUST have a credentialSubject
+	// property." Its value "is defined as a set of objects".
+	subjects, err := credentialSubjectObjects(credential["credentialSubject"])
+	if err != nil {
+		return fmt.Errorf("%s %w (VC Data Model 1.1 Section 4.4)", what, err)
+	}
+	// Section 4.2, of an id that is present: "The value of the id property
+	// MUST be a URI."
+	if id, present := credential["id"]; present && !isURI(formatString(id)) {
+		return fmt.Errorf("%s id must be a URI (VC Data Model 1.1 Section 4.2)", what)
+	}
+	for _, subject := range subjects {
+		if id, present := subject["id"]; present && !isURI(formatString(id)) {
+			return fmt.Errorf("%s credentialSubject.id must be a URI (VC Data Model 1.1 Section 4.2)", what)
+		}
+	}
+	return nil
+}
+
+// credentialSubjectObjects returns the objects of a credentialSubject value:
+// the object itself, or every member of a non-empty array of objects.
+func credentialSubjectObjects(value interface{}) ([]map[string]interface{}, error) {
+	switch typed := value.(type) {
+	case nil:
+		return nil, fmt.Errorf("has no credentialSubject, which a verifiable credential MUST have")
+	case map[string]interface{}:
+		return []map[string]interface{}{typed}, nil
+	case []interface{}:
+		subjects := make([]map[string]interface{}, 0, len(typed))
+		for _, entry := range typed {
+			subject, ok := entry.(map[string]interface{})
+			if !ok {
+				return nil, fmt.Errorf("credentialSubject must be an object or a set of objects")
+			}
+			subjects = append(subjects, subject)
+		}
+		if len(subjects) == 0 {
+			return nil, fmt.Errorf("credentialSubject is empty")
+		}
+		return subjects, nil
+	default:
+		return nil, fmt.Errorf("credentialSubject must be an object or a set of objects")
+	}
+}
+
+// isURI reports whether value is a URI: a scheme followed by a
+// scheme-specific part (RFC 3986 Section 3).
+func isURI(value string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(value))
+	return err == nil && parsed.Scheme != "" && strings.TrimSpace(value) != parsed.Scheme+":"
+}
+
+// parseXMLSchemaDateTime reads an [XMLSCHEMA11-2] dateTime, the type VC Data
+// Model 1.1 gives issuanceDate and expirationDate. The time zone is optional
+// in that type; a value without one is read as UTC.
+func parseXMLSchemaDateTime(value string) (time.Time, error) {
+	trimmed := strings.TrimSpace(value)
+	if parsed, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
+		return parsed.UTC(), nil
+	}
+	parsed, err := time.Parse("2006-01-02T15:04:05", trimmed)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("%q is not an XML Schema dateTime", value)
+	}
+	return parsed.UTC(), nil
+}
+
+// validateJWTCredentialForm checks a JWT against the JWT encoding of VC Data
+// Model 1.1 Section 6.3.1, so a token that is not a credential in that
+// encoding is refused rather than read as one.
+func validateJWTCredentialForm(header map[string]interface{}, payload map[string]interface{}, vcObject map[string]interface{}) error {
+	// "typ, if present, MUST be set to JWT."
+	if typ, present := header["typ"]; present && formatString(typ) != "JWT" {
+		return fmt.Errorf("JWT credential typ is %q: VC Data Model 1.1 Section 6.3.1 says typ, if present, MUST be set to JWT", formatString(typ))
+	}
+	if len(vcObject) == 0 {
+		return fmt.Errorf("JWT has no vc claim, which MUST be present in a JWT verifiable credential (VC Data Model 1.1 Section 6.3.1)")
+	}
+	if err := validateCredentialDataModel("JWT credential vc", vcObject); err != nil {
+		return err
+	}
+
+	// Section 6.3.1: "For backward compatibility with JWT processors, the
+	// following registered JWT claim names MUST be used, instead of or in
+	// addition to, their respective standard verifiable credential
+	// counterparts". Each claim below is therefore required whenever the
+	// property it stands for is required or present, and equal to that
+	// property when the vc claim repeats it.
+
+	// "iss MUST represent the issuer property of a verifiable credential".
+	// Section 4.5: "A verifiable credential MUST have an issuer property."
+	iss := strings.TrimSpace(formatString(payload["iss"]))
+	if !isURI(iss) {
+		return fmt.Errorf("JWT credential iss must be the URI of the issuer, which a verifiable credential MUST have (VC Data Model 1.1 Sections 4.5 and 6.3.1)")
+	}
+	if issuer, present := vcObject["issuer"]; present && jsonLDCredentialIssuer(issuer) != iss {
+		return fmt.Errorf("JWT credential iss does not represent the vc issuer property (VC Data Model 1.1 Section 6.3.1)")
+	}
+
+	// "nbf MUST represent issuanceDate, encoded as a UNIX timestamp
+	// (NumericDate)." Section 4.6: "A credential MUST have an issuanceDate
+	// property."
+	nbf, err := toUnixTimestampFormat(payload["nbf"])
+	if err != nil {
+		return fmt.Errorf("JWT credential nbf must be a NumericDate that represents issuanceDate, which a credential MUST have (VC Data Model 1.1 Sections 4.6 and 6.3.1)")
+	}
+	if issuanceDate, present := vcObject["issuanceDate"]; present {
+		issued, err := parseXMLSchemaDateTime(formatString(issuanceDate))
+		if err != nil || issued.Unix() != nbf {
+			return fmt.Errorf("JWT credential nbf does not represent the vc issuanceDate property (VC Data Model 1.1 Section 6.3.1)")
+		}
+	}
+
+	// "exp MUST represent the expirationDate property, encoded as a UNIX
+	// timestamp (NumericDate)."
+	if expirationDate, present := vcObject["expirationDate"]; present {
+		expires, parseErr := parseXMLSchemaDateTime(formatString(expirationDate))
+		exp, expErr := toUnixTimestampFormat(payload["exp"])
+		if parseErr != nil || expErr != nil || expires.Unix() != exp {
+			return fmt.Errorf("JWT credential exp does not represent the vc expirationDate property (VC Data Model 1.1 Section 6.3.1)")
+		}
+	}
+
+	// "jti MUST represent the id property of the verifiable credential".
+	if id, present := vcObject["id"]; present && formatString(payload["jti"]) != formatString(id) {
+		return fmt.Errorf("JWT credential jti does not represent the vc id property (VC Data Model 1.1 Section 6.3.1)")
+	}
+
+	// "sub MUST represent the id property contained in the
+	// credentialSubject." A credential whose subject has no id is the bearer
+	// credential of the note that follows: "In bearer credentials and
+	// presentations, sub will not be present."
+	subjects, err := credentialSubjectObjects(vcObject["credentialSubject"])
+	if err != nil {
+		return err
+	}
+	sub := strings.TrimSpace(formatString(payload["sub"]))
+	for _, subject := range subjects {
+		subjectID, present := subject["id"]
+		if present && strings.TrimSpace(formatString(subjectID)) != sub {
+			return fmt.Errorf("JWT credential sub does not represent credentialSubject.id (VC Data Model 1.1 Section 6.3.1)")
+		}
+	}
+	return nil
+}
+
 func (f *JWTVCFormat) BuildPresentation(input PresentationBuildInput) (*PresentationBuildResult, error) {
+	if !f.CanPresent() {
+		return nil, fmt.Errorf("%s cannot be presented: OpenID4VP 1.0 Appendix B defines no Credential Format Identifier for it", f.FormatID())
+	}
 	parsed, err := ensureParsedCredential(f, input)
 	if err != nil {
 		return nil, err
 	}
-	return buildWrappedPresentation(input, strings.TrimSpace(parsed.Original), firstNonEmptyFormat(parsed.Format, f.FormatID()))
+	return buildJWTPresentation(input, strings.TrimSpace(parsed.Original), f.FormatID())
 }
 
 func (f *JWTVCFormat) ValidateIssuerSignature(input CredentialValidationInput) (IssuerTrustStatus, error) {
@@ -379,7 +663,9 @@ func (f *JWTVCFormat) ValidateIssuerSignature(input CredentialValidationInput) (
 	return validateJWTSignature(parsed.Original, input.IssuerKeys, input.IssuerTrustAnchors)
 }
 
-// LDPVCFormat implements the current ldp_vc profile and the future raw JSON-LD data model.
+// LDPVCFormat implements ldp_vc: a VC Data Model 1.1 credential secured with
+// a Data Integrity proof (OID4VCI 1.0 Appendix A.1.2, OID4VP 1.0 Appendix
+// B.1.3.2).
 type LDPVCFormat struct{}
 
 func (f *LDPVCFormat) FormatID() string { return "ldp_vc" }
@@ -387,17 +673,7 @@ func (f *LDPVCFormat) FormatID() string { return "ldp_vc" }
 func (f *LDPVCFormat) CanPresent() bool { return true }
 
 func (f *LDPVCFormat) ParseCredential(raw string) (*ParsedCredential, error) {
-	if parsed, err := parseJSONLDCredential(raw, f.FormatID()); err == nil {
-		return parsed, nil
-	}
-	parsed, err := parseJWTCredential(raw)
-	if err != nil {
-		return nil, err
-	}
-	if parsed.Format != f.FormatID() {
-		return nil, fmt.Errorf("credential format %q does not match %s", parsed.Format, f.FormatID())
-	}
-	return parsed, nil
+	return parseJSONLDCredential(raw, f.FormatID())
 }
 
 func (f *LDPVCFormat) BuildPresentation(input PresentationBuildInput) (*PresentationBuildResult, error) {
@@ -405,10 +681,7 @@ func (f *LDPVCFormat) BuildPresentation(input PresentationBuildInput) (*Presenta
 	if err != nil {
 		return nil, err
 	}
-	if strings.HasPrefix(strings.TrimSpace(parsed.Original), "{") {
-		return buildDataIntegrityPresentation(parsed, input)
-	}
-	return buildWrappedPresentation(input, strings.TrimSpace(parsed.Original), parsed.Format)
+	return buildDataIntegrityPresentation(parsed, input)
 }
 
 func (f *LDPVCFormat) ValidateIssuerSignature(input CredentialValidationInput) (IssuerTrustStatus, error) {
@@ -416,19 +689,15 @@ func (f *LDPVCFormat) ValidateIssuerSignature(input CredentialValidationInput) (
 	if err != nil {
 		return IssuerTrustNotEvaluated, err
 	}
-	if strings.HasPrefix(strings.TrimSpace(parsed.Original), "{") {
-		// A Data Integrity credential verifies under the keys the caller
-		// holds for its issuer, as the JWT path below does. None supplied
-		// means nothing was checked.
-		if len(input.IssuerKeys) == 0 {
-			return IssuerTrustNotEvaluated, fmt.Errorf("issuer keys are required")
-		}
-		if err := validateDataIntegrityCredential(parsed, input); err != nil {
-			return IssuerTrustFailed, err
-		}
-		return IssuerTrustVerified, nil
+	// A Data Integrity credential verifies under the keys the caller holds
+	// for its issuer. None supplied means nothing was checked.
+	if len(input.IssuerKeys) == 0 {
+		return IssuerTrustNotEvaluated, fmt.Errorf("issuer keys are required")
 	}
-	return validateJWTSignature(parsed.Original, input.IssuerKeys, input.IssuerTrustAnchors)
+	if err := validateDataIntegrityCredential(parsed, input); err != nil {
+		return IssuerTrustFailed, err
+	}
+	return IssuerTrustVerified, nil
 }
 
 // MSOMdocFormat implements the ISO/IEC 18013-5 mso_mdoc profile: base64url-encoded
@@ -695,7 +964,13 @@ func ensureParsedCredentialForValidation(format CredentialFormat, input Credenti
 	return parsed, nil
 }
 
-func buildWrappedPresentation(input PresentationBuildInput, credentialForVP interface{}, credentialFormat string) (*PresentationBuildResult, error) {
+// buildJWTPresentation builds a VC Data Model 1.1 verifiable presentation in
+// the JWT encoding of Section 6.3.1, signed by the holder. The holder is named
+// by iss ("iss MUST represent ... the holder property of a verifiable
+// presentation") and its key by kid, a verification method of that DID, so a
+// Verifier resolves the key from the DID instead of trusting one sent with the
+// presentation.
+func buildJWTPresentation(input PresentationBuildInput, credentialJWT string, credentialFormat string) (*PresentationBuildResult, error) {
 	if input.Signer == nil {
 		return nil, fmt.Errorf("presentation signer is required")
 	}
@@ -703,37 +978,41 @@ func buildWrappedPresentation(input PresentationBuildInput, credentialForVP inte
 	if holder == "" {
 		return nil, fmt.Errorf("presentation holder is required")
 	}
+	verificationMethod := strings.TrimSpace(input.HolderVerificationMethod)
+	if verificationMethod == "" {
+		verificationMethod = DefaultVerificationMethodID(holder)
+	}
 
 	now := time.Now().UTC()
-	vpClaim := map[string]interface{}{
-		"@context":             []string{"https://www.w3.org/2018/credentials/v1"},
-		"type":                 []string{"VerifiablePresentation"},
-		"verifiableCredential": []interface{}{credentialForVP},
-	}
 	claims := map[string]interface{}{
-		"iss":   holder,
+		"iss": holder,
+		// OID4VP 1.0 Appendix B.1.3.1.5: "the nonce claim MUST be the value of
+		// nonce from the Authorization Request" and "the aud claim MUST be the
+		// value of the Client Identifier, except for requests over the DC API
+		// where it MUST be the Origin prefixed with origin:".
 		"aud":   input.Audience,
 		"nonce": input.Nonce,
 		"iat":   now.Unix(),
 		"exp":   now.Add(5 * time.Minute).Unix(),
-		"jti":   randomFormatValue(20),
+		"vp": map[string]interface{}{
+			"@context":             []string{vcContextV1},
+			"type":                 []string{"VerifiablePresentation"},
+			"verifiableCredential": []interface{}{credentialJWT},
+		},
 	}
-	claims["sub"] = holder
-	claims["cnf"] = map[string]interface{}{
-		"jwk": input.HolderPublicJWK,
-		"jkt": input.HolderJWKThumbprint,
-	}
-	claims["vp"] = vpClaim
-	vpToken, err := input.Signer(claims, map[string]interface{}{"typ": "vp+jwt"})
+	// VC Data Model 1.1 Section 6.3.1: "typ, if present, MUST be set to JWT."
+	vpToken, err := input.Signer(claims, map[string]interface{}{"typ": "JWT", "kid": verificationMethod})
 	if err != nil {
 		return nil, err
 	}
 	return &PresentationBuildResult{
 		VPToken:          vpToken,
-		CredentialFormat: normalizeCredentialFormatID(credentialFormat),
+		CredentialFormat: credentialFormat,
 	}, nil
 }
 
+// parseJWTCredential reads the claims of a JWT-encoded credential. It decides
+// no format: the caller's format handler does.
 func parseJWTCredential(raw string) (*ParsedCredential, error) {
 	normalized := strings.TrimSpace(raw)
 	if normalized == "" {
@@ -745,54 +1024,22 @@ func parseJWTCredential(raw string) (*ParsedCredential, error) {
 	}
 
 	parsed := &ParsedCredential{
-		Original: normalized,
-		Claims:   copyMap(decoded.Payload),
-		Issuer:   strings.TrimSpace(formatString(decoded.Payload["iss"])),
-		Subject:  strings.TrimSpace(formatString(decoded.Payload["sub"])),
-		VCT:      strings.TrimSpace(formatString(decoded.Payload["vct"])),
-		Doctype:  strings.TrimSpace(formatString(decoded.Payload["doctype"])),
+		Original:        normalized,
+		Claims:          copyMap(decoded.Payload),
+		Issuer:          strings.TrimSpace(formatString(decoded.Payload["iss"])),
+		Subject:         strings.TrimSpace(formatString(decoded.Payload["sub"])),
+		VCT:             strings.TrimSpace(formatString(decoded.Payload["vct"])),
+		Doctype:         strings.TrimSpace(formatString(decoded.Payload["doctype"])),
+		IssuerSignedJWT: normalized,
 	}
-
 	if expUnix, err := toUnixTimestampFormat(decoded.Payload["exp"]); err == nil && expUnix > 0 {
 		parsed.ExpiresAt = time.Unix(expUnix, 0).UTC()
 	}
-	if formatClaim := strings.TrimSpace(formatString(decoded.Payload["format"])); formatClaim != "" {
-		parsed.Format = normalizeCredentialFormatID(formatClaim)
+	if nbfUnix, err := toUnixTimestampFormat(decoded.Payload["nbf"]); err == nil && nbfUnix > 0 {
+		parsed.IssuedAt = time.Unix(nbfUnix, 0).UTC()
 	}
-
 	vcObject, _ := decoded.Payload["vc"].(map[string]interface{})
 	parsed.VCClaims = copyMap(vcObject)
-	if len(parsed.VCClaims) > 0 {
-		if parsed.Subject == "" {
-			if credentialSubject, ok := vcObject["credentialSubject"].(map[string]interface{}); ok {
-				parsed.Subject = strings.TrimSpace(formatString(credentialSubject["id"]))
-			}
-		}
-		parsed.CredentialTypes = credentialTypesFromValue(vcObject["type"])
-		if parsed.Format == "" {
-			switch strings.TrimSpace(formatString(decoded.Header["typ"])) {
-			case "vc+ldp-jwt":
-				parsed.Format = "ldp_vc"
-			case "vc+jwt":
-				if _, hasContext := vcObject["@context"]; hasContext {
-					parsed.Format = "jwt_vc_json-ld"
-				} else {
-					parsed.Format = "jwt_vc_json"
-				}
-			}
-		}
-	}
-	if parsed.Format == "" {
-		if strings.TrimSpace(formatString(decoded.Header["typ"])) == "vc+ldp-jwt" {
-			parsed.Format = "ldp_vc"
-		}
-	}
-	if parsed.Format == "" && len(parsed.VCClaims) > 0 {
-		parsed.Format = "jwt_vc_json"
-	}
-	if parsed.IssuerSignedJWT == "" {
-		parsed.IssuerSignedJWT = normalized
-	}
 	return parsed, nil
 }
 
@@ -810,8 +1057,29 @@ func parseJSONLDCredential(raw string, formatID string) (*ParsedCredential, erro
 	if len(credentialTypes) == 0 {
 		return nil, fmt.Errorf("json-ld credential is missing type")
 	}
-	if !containsFormatString(credentialTypes, "VerifiableCredential") {
-		return nil, fmt.Errorf("json-ld credential is missing VerifiableCredential type")
+	if err := validateCredentialDataModel("json-ld credential", payload); err != nil {
+		return nil, err
+	}
+	// VC Data Model 1.1 Section 4.5: "A verifiable credential MUST have an
+	// issuer property", whose value "MUST be either a URI or an object
+	// containing an id property."
+	if !isURI(jsonLDCredentialIssuer(payload["issuer"])) {
+		return nil, fmt.Errorf("json-ld credential issuer must be a URI or an object containing an id that is one (VC Data Model 1.1 Section 4.5)")
+	}
+	// Section 4.6: "A credential MUST have an issuanceDate property. The
+	// value of the issuanceDate property MUST be a string value of an
+	// [XMLSCHEMA11-2] combined date-time string".
+	issuedAt, err := parseXMLSchemaDateTime(formatString(payload["issuanceDate"]))
+	if err != nil {
+		return nil, fmt.Errorf("json-ld credential issuanceDate must be an XML Schema dateTime, which a credential MUST have (VC Data Model 1.1 Section 4.6)")
+	}
+	// Section 4.8: "If present, the value of the expirationDate property MUST
+	// be a string value of an [XMLSCHEMA11-2] date-time".
+	var expiresAt time.Time
+	if expirationDate, present := payload["expirationDate"]; present {
+		if expiresAt, err = parseXMLSchemaDateTime(formatString(expirationDate)); err != nil {
+			return nil, fmt.Errorf("json-ld credential expirationDate must be an XML Schema dateTime (VC Data Model 1.1 Section 4.8)")
+		}
 	}
 	if _, ok := payload["proof"]; !ok {
 		return nil, fmt.Errorf("json-ld credential is missing proof")
@@ -819,26 +1087,18 @@ func parseJSONLDCredential(raw string, formatID string) (*ParsedCredential, erro
 
 	parsed := &ParsedCredential{
 		Original:        normalized,
-		Format:          normalizeCredentialFormatID(formatID),
+		Format:          strings.TrimSpace(formatID),
 		Claims:          copyMap(payload),
 		VCClaims:        copyMap(payload),
 		Issuer:          jsonLDCredentialIssuer(payload["issuer"]),
 		CredentialTypes: credentialTypes,
-		VCT:             strings.TrimSpace(formatString(payload["vct"])),
+		IssuedAt:        issuedAt,
+		ExpiresAt:       expiresAt,
 	}
+	parsed.ExpandedTypes, _ = ExpandCredentialTypes(payload["@context"], credentialTypes)
 
 	if credentialSubject, ok := payload["credentialSubject"].(map[string]interface{}); ok {
 		parsed.Subject = strings.TrimSpace(formatString(credentialSubject["id"]))
-	}
-	if expTime, err := time.Parse(time.RFC3339, strings.TrimSpace(formatString(payload["expirationDate"]))); err == nil {
-		parsed.ExpiresAt = expTime.UTC()
-	} else if expTime, err := time.Parse(time.RFC3339, strings.TrimSpace(formatString(payload["validUntil"]))); err == nil {
-		parsed.ExpiresAt = expTime.UTC()
-	}
-	if issuedTime, err := time.Parse(time.RFC3339, strings.TrimSpace(formatString(payload["issuanceDate"]))); err == nil {
-		parsed.IssuedAt = issuedTime.UTC()
-	} else if issuedTime, err := time.Parse(time.RFC3339, strings.TrimSpace(formatString(payload["validFrom"]))); err == nil {
-		parsed.IssuedAt = issuedTime.UTC()
 	}
 	return parsed, nil
 }
@@ -935,15 +1195,6 @@ func validateJWTSignature(token string, issuerKeys []intcrypto.JWK, trustAnchors
 	return IssuerTrustFailed, lastErr
 }
 
-func normalizeCredentialFormatID(formatID string) string {
-	switch strings.TrimSpace(formatID) {
-	case "jwt_vc":
-		return "jwt_vc_json"
-	default:
-		return strings.TrimSpace(formatID)
-	}
-}
-
 func credentialTypesFromValue(raw interface{}) []string {
 	switch typed := raw.(type) {
 	case []interface{}:
@@ -1034,22 +1285,4 @@ func toUnixTimestampFormat(raw interface{}) (int64, error) {
 	default:
 		return 0, fmt.Errorf("unsupported timestamp type %T", raw)
 	}
-}
-
-func randomFormatValue(size int) string {
-	if size <= 0 {
-		size = 24
-	}
-	raw := make([]byte, size)
-	_, _ = rand.Read(raw)
-	return base64.RawURLEncoding.EncodeToString(raw)[:size]
-}
-
-func firstNonEmptyFormat(values ...string) string {
-	for _, value := range values {
-		if normalized := strings.TrimSpace(value); normalized != "" {
-			return normalized
-		}
-	}
-	return ""
 }

@@ -122,7 +122,8 @@ type LookingGlassFlow struct {
 	// "dpop".
 	TokenMode string `yaml:"token_mode,omitempty" json:"token_mode,omitempty"`
 	// CredentialFormat preselects the Credential format of an OID4VCI or
-	// OID4VP flow, "mso_mdoc" or "dc+sd-jwt".
+	// OID4VP flow: "mso_mdoc", "dc+sd-jwt", "jwt_vc_json", "jwt_vc_json-ld"
+	// or "ldp_vc".
 	CredentialFormat string `yaml:"credential_format,omitempty" json:"credential_format,omitempty"`
 	// HAIP preselects the HAIP profile of an OID4VCI or OID4VP flow.
 	HAIP bool `yaml:"haip,omitempty" json:"haip,omitempty"`
@@ -167,12 +168,12 @@ func (f LookingGlassFlow) issues() []string {
 	}
 	switch f.CredentialFormat {
 	case "":
-	case "mso_mdoc", "dc+sd-jwt":
+	case "mso_mdoc", "dc+sd-jwt", "jwt_vc_json", "jwt_vc_json-ld", "ldp_vc":
 		if !named {
 			issues = append(issues, "looking_glass credential_format needs a flow")
 		}
 	default:
-		issues = append(issues, "looking_glass credential_format must be mso_mdoc or dc+sd-jwt")
+		issues = append(issues, "looking_glass credential_format must be mso_mdoc, dc+sd-jwt, jwt_vc_json, jwt_vc_json-ld or ldp_vc")
 	}
 	if f.HAIP && !named {
 		issues = append(issues, "looking_glass haip needs a flow")

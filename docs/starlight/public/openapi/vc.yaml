@@ -232,8 +232,11 @@ paths:
               type: object
               additionalProperties: true
       responses:
-        "200":
-          description: Offer creation response.
+        "201":
+          description: >
+            Offer creation response. `wallet_user_id` is the Mock IdP user id
+            the offer was created for, which an SD-JWT VC issued from it
+            carries as `sub`.
           content:
             application/json:
               schema:
@@ -258,8 +261,11 @@ paths:
               type: object
               additionalProperties: true
       responses:
-        "200":
-          description: Offer creation response.
+        "201":
+          description: >
+            Offer creation response. `wallet_user_id` is the Mock IdP user id
+            the offer was created for, which an SD-JWT VC issued from it
+            carries as `sub`.
           content:
             application/json:
               schema:
@@ -284,8 +290,11 @@ paths:
               type: object
               additionalProperties: true
       responses:
-        "200":
-          description: Deferred offer creation response.
+        "201":
+          description: >
+            Deferred offer creation response. `wallet_user_id` is the Mock IdP
+            user id the offer was created for, which an SD-JWT VC issued from
+            it carries as `sub`.
           content:
             application/json:
               schema:
@@ -685,6 +694,29 @@ paths:
                       additionalProperties: true
         "404":
           description: Type metadata is unavailable outside certification mode.
+  /oid4vci/contexts/university-degree/v1:
+    get:
+      tags: [OID4VCI]
+      summary: Retrieve the university degree JSON-LD context
+      description: >-
+        The JSON-LD context that defines the terms of the university degree
+        jwt_vc_json, jwt_vc_json-ld and ldp_vc credentials. Credentials name it as
+        https://protocolsoup.com/oid4vci/contexts/university-degree/v1, and the
+        issuer, wallet and verifier process the same bytes from a local copy.
+      operationId: vcGetUniversityDegreeContext
+      security: []
+      responses:
+        "200":
+          description: JSON-LD context document.
+          content:
+            application/ld+json:
+              schema:
+                type: object
+                required: ["@context"]
+                properties:
+                  "@context":
+                    type: object
+                    additionalProperties: true
   /oid4vci/nonce:
     post:
       tags: [OID4VCI]
@@ -713,7 +745,15 @@ paths:
         response is then returned as Content-Type application/jwt instead of
         application/json. Credential configurations that declare
         key_attestations_required additionally require a key_attestation JOSE
-        header on the proof JWT. Authorization accepts Bearer <token> or,
+        header on the proof JWT. The proof JWT names its key with exactly one
+        of the jwk and kid JOSE headers (OID4VCI 1.0 Appendix F.1). A
+        configuration whose cryptographic_binding_methods_supported lists jwk
+        or cose_key takes the key in jwk. A configuration that lists only DID
+        methods (did:jwk and did:key for jwt_vc_json, jwt_vc_json-ld and
+        ldp_vc) takes a kid that is a DID URL of a listed method, and the
+        issued Credential is bound to that DID; a jwk header there, a kid of
+        another method and an x5c header are refused with invalid_proof.
+        Authorization accepts Bearer <token> or,
         when the token carries a DPoP cnf.jkt binding (RFC 9449), DPoP
         <token> plus a matching DPoP proof header -- presenting a
         DPoP-bound token as bare Bearer is rejected outright. The access
@@ -989,7 +1029,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/CreateAuthorizationResponse"
         "400":
-          description: Invalid request contract (missing fields, unsupported scheme, DCQL+scope conflict).
+          description: Invalid request contract (missing fields, unsupported scheme, DCQL+scope conflict, a scope value that is not an alias for a DCQL query (invalid_scope), or a Credential Query without the id, format and meta members of OpenID4VP 1.0 Section 6.1).
           content:
             application/json:
               schema:
@@ -1283,7 +1323,18 @@ components:
           description: Expected origins included in signed DC API requests so the wallet can detect verifier request replay.
         scope:
           type: string
-          description: Scope alias (mutually exclusive with dcql_query; rejected in HAIP mode).
+          description: >
+            A scope value that is an alias for a DCQL query (OpenID4VP 1.0
+            Section 5.5), mutually exclusive with dcql_query and rejected in
+            HAIP mode. The defined
+            values are com.protocolsoup.mobile_driving_licence_presentation,
+            com.protocolsoup.university_degree_sd_jwt_presentation,
+            com.protocolsoup.university_degree_jwt_vc_json_presentation and
+            com.protocolsoup.university_degree_ldp_vc_presentation; several
+            can be sent space-delimited. Any other value is refused with 400
+            invalid_scope. The request object carries scope and no dcql_query,
+            and the response is checked against the aliased query, so vp_token
+            is keyed by its Credential Query id.
         dcql_query:
           type: object
           additionalProperties: true
@@ -1302,7 +1353,13 @@ components:
             `credential_sets` (Section 6.2) are both honored: each expresses
             alternative combinations (of claim `id`s, or of Credential Query
             `id`s respectively) any one of which satisfies the request, with
-            `credential_sets` entries defaulting to `required: true`.
+            `credential_sets` entries defaulting to `required: true`. Each entry
+            of `credentials` must be an object with an `id` of alphanumeric,
+            underscore or hyphen characters that no other entry repeats, a
+            `format` of `dc+sd-jwt`, `mso_mdoc`, `jwt_vc_json` or `ldp_vc`,
+            and a `meta` object (Section 6.1); `jwt_vc_json` and `ldp_vc`
+            queries also carry `meta.type_values` (Appendix B.1.1). A query
+            that fails these is refused with 400 `invalid_request`.
     CreateAuthorizationResponse:
       type: object
       properties:
@@ -1357,7 +1414,7 @@ components:
           description: Request identifier correlating a dc_api.jwt response to its session (the DC API has no state).
         vp_token:
           type: string
-          description: Compact JWS VP token (for direct_post response mode).
+          description: VP Token (for direct_post response mode). A JSON object keyed by Credential Query id, each value an array of Presentations (OpenID4VP 1.0 Section 8.1).
         response:
           type: string
           description: Compact JWE containing the wallet response (for direct_post.jwt and dc_api.jwt response modes).

@@ -35,6 +35,27 @@ func init() {
 		}},
 	})
 
+	capture.Register("CI-026", capture.Entry{
+		Passing: &capture.Scenario{
+			Name:        "did-url-in-kid",
+			Description: "The conformance client reads the jwt_vc_json Credential Configuration, whose cryptographic_binding_methods_supported lists DID methods, and sends /oid4vci/credential a jwt proof whose kid is the DID URL of its own key in a did:jwk and which has no jwk header. The issued credential must name that DID as its subject.",
+			Actor:       conformance.ActorConformanceClient,
+			Expected:    conformance.OutcomeAccepted,
+			Run: func(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
+				return didBoundProof(ctx, env, true)
+			},
+		},
+		Failing: []*capture.Scenario{{
+			Name:        "jwk-for-a-did-bound-configuration",
+			Description: "The conformance client sends /oid4vci/credential, for the same DID-bound Credential Configuration, a jwt proof that carries its key in the jwk header and names no DID.",
+			Actor:       conformance.ActorConformanceClient,
+			Expected:    conformance.OutcomeRejected,
+			Run: func(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
+				return didBoundProof(ctx, env, false)
+			},
+		}},
+	})
+
 	capture.Register("CI-007", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "token-bound-credential-identifier",
@@ -221,6 +242,93 @@ func advertisedNonceEndpoint(ctx context.Context, env *capture.Env) (conformance
 		return "", err
 	}
 	return nonceOutcome(resp)
+}
+
+// didBoundProof requests the DID-bound jwt_vc_json configuration with a
+// proof that names its key by a DID URL in kid, as OID4VCI 1.0 Appendix F.1
+// has it "If the Credential is to be bound to a DID", or by jwk.
+func didBoundProof(ctx context.Context, env *capture.Env, didURL bool) (conformance.ArtefactOutcome, error) {
+	metadataRequest, err := http.NewRequest(http.MethodGet, capture.IssuerMetadataURL(env), nil)
+	if err != nil {
+		return "", err
+	}
+	metadataResponse, err := env.Setup(ctx, metadataRequest)
+	if err != nil {
+		return "", err
+	}
+	metadata, err := metadataResponse.JSON()
+	if err != nil {
+		return "", err
+	}
+	configurations, _ := metadata["credential_configurations_supported"].(map[string]any)
+	configuration, _ := configurations[capture.JWTVCConfiguration].(map[string]any)
+	bindingMethods, _ := configuration["cryptographic_binding_methods_supported"].([]any)
+	listsDIDJWK := false
+	for _, method := range bindingMethods {
+		if method == "jwk" {
+			return "", fmt.Errorf("%s lists jwk in cryptographic_binding_methods_supported, so it is not bound to a DID", capture.JWTVCConfiguration)
+		}
+		listsDIDJWK = listsDIDJWK || method == "did:jwk"
+	}
+	if !listsDIDJWK {
+		return "", fmt.Errorf("%s cryptographic_binding_methods_supported %v does not list did:jwk", capture.JWTVCConfiguration, bindingMethods)
+	}
+
+	issuer, err := capture.DiscoverIssuer(ctx, env)
+	if err != nil {
+		return "", err
+	}
+	grant, err := capture.PreAuthorizedGrant(ctx, env, issuer, capture.GrantOptions{OfferOptions: capture.OfferOptions{ConfigurationID: capture.JWTVCConfiguration}})
+	if err != nil {
+		return "", err
+	}
+	key, err := capture.NewHolderKey()
+	if err != nil {
+		return "", err
+	}
+	nonce, err := capture.FreshNonce(ctx, env, issuer)
+	if err != nil {
+		return "", err
+	}
+	proof, err := key.Proof(issuer.ID, nonce)
+	if didURL {
+		proof, err = key.DIDProof(issuer.ID, nonce)
+	}
+	if err != nil {
+		return "", err
+	}
+	req, err := capture.BearerJSON(issuer.Credential, grant.AccessToken, grant.CredentialRequest(proof))
+	if err != nil {
+		return "", err
+	}
+	resp, err := env.Do(ctx, req)
+	if err != nil {
+		return "", err
+	}
+	outcome, err := credentialOutcome("credential endpoint", resp, "invalid_proof")
+	if err != nil || outcome != conformance.OutcomeAccepted {
+		return outcome, err
+	}
+	body, err := resp.JSON()
+	if err != nil {
+		return "", err
+	}
+	credentials, err := capture.IssuedCredentials(body)
+	if err != nil {
+		return "", err
+	}
+	subject, err := capture.JWTClaim(credentials[0], "sub")
+	if err != nil {
+		return "", err
+	}
+	did, err := key.DID()
+	if err != nil {
+		return "", err
+	}
+	if subject != did {
+		return "", fmt.Errorf("issued credential names %q as its subject, not the DID %q the proof named its key with", subject, did)
+	}
+	return conformance.OutcomeAccepted, nil
 }
 
 // proofWithoutNonce shows the issuer does require a c_nonce: a proof without

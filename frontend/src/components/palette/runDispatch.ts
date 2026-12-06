@@ -18,6 +18,10 @@
 
 import type { PaletteResult } from './types'
 
+/** Credential formats a Looking Glass deep link can select. */
+export const DEEP_LINK_CREDENTIAL_FORMATS = ['mso_mdoc', 'dc+sd-jwt', 'jwt_vc_json', 'jwt_vc_json-ld', 'ldp_vc'] as const
+export type DeepLinkCredentialFormat = (typeof DEEP_LINK_CREDENTIAL_FORMATS)[number]
+
 export interface FlowDeepLink {
   protocolId: string
   flowId: string
@@ -26,7 +30,7 @@ export interface FlowDeepLink {
   /** Optional Client Credentials access-token protection selection. */
   accessTokenMode?: 'bearer' | 'dpop'
   /** Optional OID4VCI / OID4VP credential format selection. */
-  credentialFormat?: 'mso_mdoc' | 'dc+sd-jwt'
+  credentialFormat?: DeepLinkCredentialFormat
   /** Optional HAIP selector: issuance on OID4VCI, issuance plus x509_hash presentation on OID4VP. */
   haip?: boolean
 }
@@ -67,9 +71,7 @@ export function parseFlowDeepLink(params: ReadableSearchParams): FlowDeepLink | 
   const accessTokenMode = tokenModeValue === 'bearer' || tokenModeValue === 'dpop'
     ? tokenModeValue
     : undefined
-  const credentialFormat = credentialFormatValue === 'mso_mdoc' || credentialFormatValue === 'dc+sd-jwt'
-    ? credentialFormatValue
-    : undefined
+  const credentialFormat = DEEP_LINK_CREDENTIAL_FORMATS.find((format) => format === credentialFormatValue)
   const haip = haipValue === '1' || haipValue === 'true' ? true : undefined
   return { protocolId, flowId, clientAuth, accessTokenMode, credentialFormat, haip }
 }
