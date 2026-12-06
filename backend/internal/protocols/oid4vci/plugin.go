@@ -55,7 +55,9 @@ type offerRecord struct {
 }
 
 type accessGrant struct {
-	Token   string
+	Token string
+	// Subject is the End-User the grant was issued for: the Mock IdP user id,
+	// the same value the Mock IdP puts in an ID Token's sub.
 	Subject string
 	// ClientID is the client_id the token was issued to. It is empty only for
 	// a Pre-Authorized Code Token Request sent without a client_id, which
@@ -110,7 +112,6 @@ type issuerInitiatedTransaction struct {
 type walletIdentity struct {
 	ID             string
 	UserID         string
-	Subject        string
 	GivenName      string
 	FamilyName     string
 	Birthdate      string
@@ -264,7 +265,7 @@ func (p *Plugin) Initialize(ctx context.Context, config plugin.PluginConfig) err
 	p.issuerDrivers = map[string]credentialIssuerDriver{
 		credentialFormatDCSdJWT:    &sdJWTCredentialIssuerDriver{plugin: p},
 		credentialFormatJWTVCJSON:  &jwtVCCredentialIssuerDriver{plugin: p},
-		credentialFormatJWTVCJSONL: &jwtVCJSONLDCredentialIssuerDriver{plugin: p},
+		credentialFormatJWTVCJSONL: &jwtVCCredentialIssuerDriver{plugin: p},
 		credentialFormatLDPVC:      &ldpVCCredentialIssuerDriver{plugin: p},
 		credentialFormatMsoMdoc:    &msoMdocCredentialIssuerDriver{plugin: p},
 	}
@@ -1102,7 +1103,6 @@ func (p *Plugin) getOrCreateWallet(userID string) (*walletIdentity, error) {
 	wallet := &walletIdentity{
 		ID:             walletID,
 		UserID:         normalizedUserID,
-		Subject:        "did:example:wallet:" + subjectComponent,
 		GivenName:      givenName,
 		FamilyName:     familyName,
 		Birthdate:      strings.TrimSpace(user.Birthdate),

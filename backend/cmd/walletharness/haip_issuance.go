@@ -530,7 +530,6 @@ func (s *walletHarnessServer) haipProofHolders(
 // (OID4VCI 1.0 Appendix F.1).
 func (s *walletHarnessServer) createHAIPCredentialProofJWTs(
 	wallet *walletMaterial,
-	walletSubject string,
 	cNonce string,
 	audience string,
 	credentialConfigID string,

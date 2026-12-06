@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -54,25 +55,45 @@ func TestParseAnyCredentialDetectsFormats(t *testing.T) {
 		t.Fatalf("unexpected sd-jwt parse result %+v", parsedSDJWT)
 	}
 
-	jwtVC := signedTestJWT(t, jwt.SigningMethodHS256, []byte("jwt-secret"), "vc+jwt", jwt.MapClaims{
-		"sub": "did:example:holder",
-		"vc": map[string]interface{}{
-			"@context": []string{"https://www.w3.org/2018/credentials/v1"},
-			"type":     []string{"VerifiableCredential", "UniversityDegreeCredential"},
-			"credentialSubject": map[string]interface{}{
-				"id": "did:example:holder",
-			},
-		},
-	})
+	// jwt_vc_json and jwt_vc_json-ld are one encoding (OID4VCI 1.0 Appendix
+	// A.1.3.4 applies the jwt_vc_json Credential Response definition to
+	// jwt_vc_json-ld), so nothing in the credential tells them apart. Read
+	// without a format, a JWT VC is jwt_vc_json; the jwt_vc_json-ld handler
+	// reads the same token as its own format.
+	jwtVC := signedTestJWT(t, jwt.SigningMethodHS256, []byte("jwt-secret"), "JWT", testJWTVCClaims("did:example:holder"))
 	parsedJWTVC, err := registry.ParseAnyCredential(jwtVC)
 	if err != nil {
 		t.Fatalf("ParseAnyCredential(jwt-vc): %v", err)
 	}
-	if parsedJWTVC.Format != "jwt_vc_json-ld" {
+	if parsedJWTVC.Format != "jwt_vc_json" {
 		t.Fatalf("unexpected jwt-vc format %q", parsedJWTVC.Format)
 	}
+	if parsedJWTVC.Subject != "did:example:holder" {
+		t.Fatalf("unexpected jwt-vc subject %q", parsedJWTVC.Subject)
+	}
+	if parsedJWTVC.VCT != "" {
+		t.Fatalf("a W3C credential has no vct, got %q", parsedJWTVC.VCT)
+	}
+	wantExpanded := []string{
+		"https://www.w3.org/2018/credentials#VerifiableCredential",
+		UniversityDegreeContextV1 + "#UniversityDegreeCredential",
+	}
+	if !sameStringSet(parsedJWTVC.ExpandedTypes, wantExpanded) {
+		t.Fatalf("jwt-vc expanded types = %v, want %v", parsedJWTVC.ExpandedTypes, wantExpanded)
+	}
+	jwtVCLDHandler, ok := registry.Lookup("jwt_vc_json-ld")
+	if !ok {
+		t.Fatalf("jwt_vc_json-ld format handler not found")
+	}
+	parsedJWTVCLD, err := jwtVCLDHandler.ParseCredential(jwtVC)
+	if err != nil {
+		t.Fatalf("jwt_vc_json-ld.ParseCredential: %v", err)
+	}
+	if parsedJWTVCLD.Format != "jwt_vc_json-ld" {
+		t.Fatalf("unexpected jwt_vc_json-ld format %q", parsedJWTVCLD.Format)
+	}
 
-	ldpVC := `{"@context":["https://www.w3.org/2018/credentials/v1"],"type":["VerifiableCredential","UniversityDegreeCredential"],"credentialSubject":{"id":"did:example:holder"},"proof":{"type":"Ed25519Signature2020"}}`
+	ldpVC := `{"@context":["https://www.w3.org/2018/credentials/v1"],"type":["VerifiableCredential","UniversityDegreeCredential"],"issuer":"did:example:issuer","issuanceDate":"2024-01-01T00:00:00Z","credentialSubject":{"id":"did:example:holder"},"proof":{"type":"Ed25519Signature2020"}}`
 	parsedLDPVC, err := registry.ParseAnyCredential(ldpVC)
 	if err != nil {
 		t.Fatalf("ParseAnyCredential(ldp_vc): %v", err)
@@ -81,30 +102,9 @@ func TestParseAnyCredentialDetectsFormats(t *testing.T) {
 		t.Fatalf("unexpected ldp_vc format %q", parsedLDPVC.Format)
 	}
 
-	// jwt_vc_json is the same vc+jwt envelope as jwt_vc_json-ld above, minus
-	// @context on the vc object -- that absence is the sole discriminant
-	// parseJWTCredential uses to tell the two apart (see format.go), so this
-	// must be its own case rather than assumed to follow from the -ld one.
-	jwtVCJSON := signedTestJWT(t, jwt.SigningMethodHS256, []byte("jwt-secret"), "vc+jwt", jwt.MapClaims{
-		"sub": "did:example:holder",
-		"vc": map[string]interface{}{
-			"type": []string{"VerifiableCredential", "UniversityDegreeCredential"},
-			"credentialSubject": map[string]interface{}{
-				"id": "did:example:holder",
-			},
-		},
-	})
-	parsedJWTVCJSON, err := registry.ParseAnyCredential(jwtVCJSON)
-	if err != nil {
-		t.Fatalf("ParseAnyCredential(jwt_vc_json): %v", err)
-	}
-	if parsedJWTVCJSON.Format != "jwt_vc_json" {
-		t.Fatalf("unexpected jwt_vc_json format %q", parsedJWTVCJSON.Format)
-	}
-
 	// mso_mdoc is the default and lead credential profile, so it must parse
-	// through the same registry dispatch as the four JWT/JSON-LD formats
-	// above -- not through a special-cased path outside ParseAnyCredential.
+	// through the same registry dispatch as the JWT/JSON-LD formats above --
+	// not through a special-cased path outside ParseAnyCredential.
 	mdocFixture := buildTestMdocCredential(t)
 	parsedMdoc, err := registry.ParseAnyCredential(mdocFixture.credential)
 	if err != nil {
@@ -136,10 +136,10 @@ func TestParseAnyCredentialDetectsFormats(t *testing.T) {
 // still happened to run first.
 //
 // This deliberately checks only the mdoc-vs-others pairing, not a full
-// cross product of all five formats: jwt_vc_json and jwt_vc_json-ld share
-// JWTVCFormat.ParseCredential and are disambiguated only by the presence of
-// @context, which is a pre-existing, mdoc-unrelated discrimination detail
-// -- not the regression surface mso_mdoc registration introduces.
+// cross product of all five formats: jwt_vc_json and jwt_vc_json-ld are one
+// encoding read by one handler type, so each accepts the other's credential
+// by design. That is not the regression surface mso_mdoc registration
+// introduces.
 func TestCredentialFormatHandlersRejectForeignInput(t *testing.T) {
 	registry := DefaultCredentialFormatRegistry()
 	samples := buildCredentialFormatSamples(t)
@@ -220,35 +220,18 @@ func buildCredentialFormatSamples(t *testing.T) map[string]string {
 		"",
 	)
 
-	jwtVCLD := signedTestJWT(t, jwt.SigningMethodHS256, []byte("jwt-secret"), "vc+jwt", jwt.MapClaims{
-		"sub": "did:example:holder",
-		"vc": map[string]interface{}{
-			"@context": []string{"https://www.w3.org/2018/credentials/v1"},
-			"type":     []string{"VerifiableCredential", "UniversityDegreeCredential"},
-			"credentialSubject": map[string]interface{}{
-				"id": "did:example:holder",
-			},
-		},
-	})
+	// jwt_vc_json and jwt_vc_json-ld share one encoding, so one credential is
+	// a valid sample of both.
+	jwtVC := signedTestJWT(t, jwt.SigningMethodHS256, []byte("jwt-secret"), "JWT", testJWTVCClaims("did:example:holder"))
 
-	jwtVCJSON := signedTestJWT(t, jwt.SigningMethodHS256, []byte("jwt-secret"), "vc+jwt", jwt.MapClaims{
-		"sub": "did:example:holder",
-		"vc": map[string]interface{}{
-			"type": []string{"VerifiableCredential", "UniversityDegreeCredential"},
-			"credentialSubject": map[string]interface{}{
-				"id": "did:example:holder",
-			},
-		},
-	})
-
-	ldpVC := `{"@context":["https://www.w3.org/2018/credentials/v1"],"type":["VerifiableCredential","UniversityDegreeCredential"],"credentialSubject":{"id":"did:example:holder"},"proof":{"type":"Ed25519Signature2020"}}`
+	ldpVC := `{"@context":["https://www.w3.org/2018/credentials/v1"],"type":["VerifiableCredential","UniversityDegreeCredential"],"issuer":"did:example:issuer","issuanceDate":"2024-01-01T00:00:00Z","credentialSubject":{"id":"did:example:holder"},"proof":{"type":"Ed25519Signature2020"}}`
 
 	mdocFixture := buildTestMdocCredential(t)
 
 	return map[string]string{
 		"dc+sd-jwt":      sdJWT,
-		"jwt_vc_json-ld": jwtVCLD,
-		"jwt_vc_json":    jwtVCJSON,
+		"jwt_vc_json-ld": jwtVC,
+		"jwt_vc_json":    jwtVC,
 		"ldp_vc":         ldpVC,
 		"mso_mdoc":       mdocFixture.credential,
 	}
@@ -370,12 +353,7 @@ func TestJWTVCFormatValidateIssuerSignatureWithEdDSA(t *testing.T) {
 		t.Fatalf("NewKeySet: %v", err)
 	}
 	issuerJWK := intcrypto.JWKFromEd25519PublicKey(keySet.Ed25519PublicKey(), keySet.Ed25519KeyID())
-	credential := signedTestJWT(t, jwt.SigningMethodEdDSA, keySet.Ed25519PrivateKey(), "vc+jwt", jwt.MapClaims{
-		"sub": "did:example:holder",
-		"vc": map[string]interface{}{
-			"type": []string{"VerifiableCredential", "UniversityDegreeCredential"},
-		},
-	})
+	credential := signedTestJWT(t, jwt.SigningMethodEdDSA, keySet.Ed25519PrivateKey(), "JWT", testJWTVCClaims("did:example:holder"))
 
 	trustStatus, err := format.ValidateIssuerSignature(CredentialValidationInput{
 		Credential: credential,
@@ -386,6 +364,19 @@ func TestJWTVCFormatValidateIssuerSignatureWithEdDSA(t *testing.T) {
 	}
 	if trustStatus != IssuerTrustVerified {
 		t.Fatalf("ValidateIssuerSignature(EdDSA) trust status = %v, want IssuerTrustVerified", trustStatus)
+	}
+
+	otherKeySet, err := intcrypto.NewKeySet()
+	if err != nil {
+		t.Fatalf("NewKeySet: %v", err)
+	}
+	otherJWK := intcrypto.JWKFromEd25519PublicKey(otherKeySet.Ed25519PublicKey(), otherKeySet.Ed25519KeyID())
+	trustStatus, err = format.ValidateIssuerSignature(CredentialValidationInput{
+		Credential: credential,
+		IssuerKeys: []intcrypto.JWK{otherJWK},
+	})
+	if err == nil || trustStatus != IssuerTrustFailed {
+		t.Fatalf("signature under another issuer key: status=%v err=%v, want IssuerTrustFailed", trustStatus, err)
 	}
 }
 
@@ -451,29 +442,6 @@ func TestMSOMdocFormatValidateIssuerSignatureTriState(t *testing.T) {
 			t.Fatalf("trust status = %v, want IssuerTrustNotEvaluated", trustStatus)
 		}
 	})
-}
-
-func TestParseAnyCredentialFallsBackToCredentialSubjectID(t *testing.T) {
-	registry := DefaultCredentialFormatRegistry()
-
-	credential := signedTestJWT(t, jwt.SigningMethodHS256, []byte("jwt-secret"), "vc+jwt", jwt.MapClaims{
-		"iss": "https://issuer.example",
-		"vc": map[string]interface{}{
-			"@context": []string{"https://www.w3.org/2018/credentials/v1"},
-			"type":     []string{"VerifiableCredential", "UniversityDegreeCredential"},
-			"credentialSubject": map[string]interface{}{
-				"id": "did:key:z6Mkexampleholder",
-			},
-		},
-	})
-
-	parsed, err := registry.ParseAnyCredential(credential)
-	if err != nil {
-		t.Fatalf("ParseAnyCredential(jwt-vc subject fallback): %v", err)
-	}
-	if parsed.Subject != "did:key:z6Mkexampleholder" {
-		t.Fatalf("unexpected parsed subject %q", parsed.Subject)
-	}
 }
 
 func TestLDPVCFormatBuildPresentationSupportsEd25519Proofs(t *testing.T) {
@@ -783,6 +751,46 @@ func TestLDPVCFormatBuildPresentationSupportsECDSAP384Proofs(t *testing.T) {
 	}
 	if err := VerifyDataIntegrityPresentation(vpDocument, nil); err != nil {
 		t.Fatalf("VerifyDataIntegrityPresentation(P-384): %v", err)
+	}
+}
+
+// sameStringSet reports whether two string slices hold the same values,
+// whatever their order. Expanded types are a set: OID4VP 1.0 Appendix B.1.1
+// matches them "regardless of order".
+func sameStringSet(got []string, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	gotSorted := append([]string{}, got...)
+	wantSorted := append([]string{}, want...)
+	sort.Strings(gotSorted)
+	sort.Strings(wantSorted)
+	for index := range gotSorted {
+		if gotSorted[index] != wantSorted[index] {
+			return false
+		}
+	}
+	return true
+}
+
+// testJWTVCClaims returns the claims of a credential in the JWT encoding of
+// VC Data Model 1.1 Section 6.3.1: a vc claim whose @context starts with the
+// credentials v1 context, a type that includes VerifiableCredential, and sub
+// equal to credentialSubject.id.
+func testJWTVCClaims(subject string) jwt.MapClaims {
+	return jwt.MapClaims{
+		"iss": "https://issuer.example",
+		"sub": subject,
+		"nbf": time.Now().Add(-time.Minute).Unix(),
+		"exp": time.Now().Add(5 * time.Minute).Unix(),
+		"vc": map[string]interface{}{
+			"@context": []string{vcContextV1, UniversityDegreeContextV1},
+			"type":     []string{"VerifiableCredential", "UniversityDegreeCredential"},
+			"credentialSubject": map[string]interface{}{
+				"id":     subject,
+				"degree": "BSc Computer Science",
+			},
+		},
 	}
 }
 
@@ -1147,7 +1155,7 @@ func TestRetrieveDataIntegrityIssuerKeysThroughIssuerDocument(t *testing.T) {
 // the files www.w3.org and w3id.org served on 6 December 2026.
 func TestApprovedJSONLDContextsMatchPublishedFiles(t *testing.T) {
 	digests := map[string]string{
-		dataIntegrityContextV2: "67f21e6e33a6c14e5ccfd2fc7865f7474fb71a04af7e94136cb399dfac8ae8f4",
+		DataIntegrityContextV2: "67f21e6e33a6c14e5ccfd2fc7865f7474fb71a04af7e94136cb399dfac8ae8f4",
 		multikeyContextV1:      "ba2c182de2d92f7e47184bcca8fcf0beaee6d3986c527bf664c195bbc7c58597",
 		jwkContextV1:           "0f14b62f6071aafe00df265770ea0c7508e118247d79b7d861a406d2aa00bece",
 		vcContextV1:            "ab4ddd9a531758807a79a5b450510d61ae8d147eab966cc9a200c07095b0cdcc",
@@ -1361,5 +1369,654 @@ func TestControlledIdentifierDocumentRetrievalIsGuarded(t *testing.T) {
 	_, err = retrieveVerificationMethod(secure.URL+"/oversized#key-1", "authentication", secure.Client())
 	if err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Fatalf("expected an oversized document to be refused, got %v", err)
+	}
+}
+
+// TestExpandCredentialTypes pins the fully expanded types DCQL type_values is
+// matched against. OID4VP 1.0 Appendix B.1.1: "If a type value in a Verifiable
+// Credential is not defined in any @context, it remains unchanged, i.e.,
+// remains a relative IRI after JSON-LD processing."
+func TestExpandCredentialTypes(t *testing.T) {
+	types := []string{"VerifiableCredential", "UniversityDegreeCredential"}
+	cases := []struct {
+		name     string
+		contexts interface{}
+		want     []string
+		wantErr  bool
+	}{
+		{
+			name:     "types the contexts define expand to their IRIs",
+			contexts: []interface{}{vcContextV1, UniversityDegreeContextV1},
+			want: []string{
+				"https://www.w3.org/2018/credentials#VerifiableCredential",
+				UniversityDegreeContextV1 + "#UniversityDegreeCredential",
+			},
+		},
+		{
+			name:     "a type no context defines stays a relative IRI",
+			contexts: []interface{}{vcContextV1},
+			want: []string{
+				"https://www.w3.org/2018/credentials#VerifiableCredential",
+				"UniversityDegreeCredential",
+			},
+		},
+		{
+			name:     "a credential with no context is refused",
+			contexts: nil,
+			wantErr:  true,
+		},
+		{
+			name:     "a context this build does not hold is refused",
+			contexts: []interface{}{vcContextV1, "https://contexts.example/unknown/v1"},
+			wantErr:  true,
+		},
+		{
+			name:     "an inline context is refused",
+			contexts: []interface{}{vcContextV1, map[string]interface{}{"UniversityDegreeCredential": "https://attacker.example/Degree"}},
+			wantErr:  true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			expanded, err := ExpandCredentialTypes(tc.contexts, types)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected an error, got %v", expanded)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ExpandCredentialTypes: %v", err)
+			}
+			if !sameStringSet(expanded, tc.want) {
+				t.Fatalf("expanded types = %v, want %v", expanded, tc.want)
+			}
+		})
+	}
+
+	expanded, err := ExpandCredentialTypes([]interface{}{vcContextV1}, nil)
+	if err != nil || len(expanded) != 0 {
+		t.Fatalf("no types: expanded=%v err=%v, want none and no error", expanded, err)
+	}
+}
+
+// TestJWTVCFormatRequiresTheJWTEncodingOfVCDataModel pins VC Data Model 1.1
+// Section 6.3.1 and Section 4.1 on a JWT read as a credential: "typ, if
+// present, MUST be set to JWT."; "vc: JSON object, which MUST be present in a
+// JWT verifiable credential"; "The value of the @context property MUST be an
+// ordered set where the first item is a URI with the value
+// https://www.w3.org/2018/credentials/v1."; "sub MUST represent the id
+// property contained in the credentialSubject."
+func TestJWTVCFormatRequiresTheJWTEncodingOfVCDataModel(t *testing.T) {
+	sign := func(header map[string]interface{}, claims jwt.MapClaims) string {
+		t.Helper()
+		token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+		delete(token.Header, "typ")
+		for name, value := range header {
+			token.Header[name] = value
+		}
+		signed, err := token.SignedString([]byte("jwt-secret"))
+		if err != nil {
+			t.Fatalf("SignedString: %v", err)
+		}
+		return signed
+	}
+	vcClaim := func(claims jwt.MapClaims) map[string]interface{} {
+		return claims["vc"].(map[string]interface{})
+	}
+	cases := []struct {
+		name    string
+		header  map[string]interface{}
+		mutate  func(claims jwt.MapClaims)
+		wantErr string
+	}{
+		{name: "typ JWT", header: map[string]interface{}{"typ": "JWT"}},
+		{name: "no typ", header: nil},
+		{
+			name:   "vc repeats issuer, issuanceDate, expirationDate and id",
+			header: map[string]interface{}{"typ": "JWT"},
+			mutate: func(claims jwt.MapClaims) {
+				claims["jti"] = "urn:uuid:3978344f-8596-4c3a-a978-8fcaba3903c5"
+				vcClaim(claims)["id"] = "urn:uuid:3978344f-8596-4c3a-a978-8fcaba3903c5"
+				vcClaim(claims)["issuer"] = map[string]interface{}{"id": "https://issuer.example"}
+				vcClaim(claims)["issuanceDate"] = time.Unix(claims["nbf"].(int64), 0).UTC().Format(time.RFC3339)
+				vcClaim(claims)["expirationDate"] = time.Unix(claims["exp"].(int64), 0).UTC().Format(time.RFC3339)
+			},
+		},
+		{
+			name:    "credentialSubject.id without sub",
+			header:  map[string]interface{}{"typ": "JWT"},
+			mutate:  func(claims jwt.MapClaims) { delete(claims, "sub") },
+			wantErr: "sub",
+		},
+		{
+			name:    "no credentialSubject",
+			header:  map[string]interface{}{"typ": "JWT"},
+			mutate:  func(claims jwt.MapClaims) { delete(vcClaim(claims), "credentialSubject") },
+			wantErr: "credentialSubject",
+		},
+		{
+			name:    "credentialSubject is a string",
+			header:  map[string]interface{}{"typ": "JWT"},
+			mutate:  func(claims jwt.MapClaims) { vcClaim(claims)["credentialSubject"] = "did:example:holder" },
+			wantErr: "credentialSubject",
+		},
+		{
+			name:   "credentialSubject.id is not a URI",
+			header: map[string]interface{}{"typ": "JWT"},
+			mutate: func(claims jwt.MapClaims) {
+				claims["sub"] = "holder"
+				vcClaim(claims)["credentialSubject"] = map[string]interface{}{"id": "holder"}
+			},
+			wantErr: "URI",
+		},
+		{
+			name:    "no iss",
+			header:  map[string]interface{}{"typ": "JWT"},
+			mutate:  func(claims jwt.MapClaims) { delete(claims, "iss") },
+			wantErr: "iss",
+		},
+		{
+			name:    "iss is not the vc issuer",
+			header:  map[string]interface{}{"typ": "JWT"},
+			mutate:  func(claims jwt.MapClaims) { vcClaim(claims)["issuer"] = "https://another-issuer.example" },
+			wantErr: "iss",
+		},
+		{
+			name:    "no nbf",
+			header:  map[string]interface{}{"typ": "JWT"},
+			mutate:  func(claims jwt.MapClaims) { delete(claims, "nbf") },
+			wantErr: "nbf",
+		},
+		{
+			name:    "nbf is not the vc issuanceDate",
+			header:  map[string]interface{}{"typ": "JWT"},
+			mutate:  func(claims jwt.MapClaims) { vcClaim(claims)["issuanceDate"] = "2010-01-01T19:23:24Z" },
+			wantErr: "nbf",
+		},
+		{
+			name:   "vc expirationDate without exp",
+			header: map[string]interface{}{"typ": "JWT"},
+			mutate: func(claims jwt.MapClaims) {
+				delete(claims, "exp")
+				vcClaim(claims)["expirationDate"] = "2040-01-01T19:23:24Z"
+			},
+			wantErr: "exp",
+		},
+		{
+			name:    "vc id without jti",
+			header:  map[string]interface{}{"typ": "JWT"},
+			mutate:  func(claims jwt.MapClaims) { vcClaim(claims)["id"] = "urn:uuid:3978344f-8596-4c3a-a978-8fcaba3903c5" },
+			wantErr: "jti",
+		},
+		{name: "typ vc+jwt", header: map[string]interface{}{"typ": "vc+jwt"}, wantErr: "typ"},
+		{name: "typ vc+ldp-jwt", header: map[string]interface{}{"typ": "vc+ldp-jwt"}, wantErr: "typ"},
+		{
+			name:    "no vc claim",
+			header:  map[string]interface{}{"typ": "JWT"},
+			mutate:  func(claims jwt.MapClaims) { delete(claims, "vc") },
+			wantErr: "vc claim",
+		},
+		{
+			name:    "no @context",
+			header:  map[string]interface{}{"typ": "JWT"},
+			mutate:  func(claims jwt.MapClaims) { delete(vcClaim(claims), "@context") },
+			wantErr: "@context",
+		},
+		{
+			name:   "credentials v1 context is not first",
+			header: map[string]interface{}{"typ": "JWT"},
+			mutate: func(claims jwt.MapClaims) {
+				vcClaim(claims)["@context"] = []string{UniversityDegreeContextV1, vcContextV1}
+			},
+			wantErr: "@context",
+		},
+		{
+			name:   "@context is a string, not an ordered set",
+			header: map[string]interface{}{"typ": "JWT"},
+			mutate: func(claims jwt.MapClaims) {
+				vcClaim(claims)["@context"] = vcContextV1
+			},
+			wantErr: "@context",
+		},
+		{
+			name:   "type without VerifiableCredential",
+			header: map[string]interface{}{"typ": "JWT"},
+			mutate: func(claims jwt.MapClaims) {
+				vcClaim(claims)["type"] = []string{"UniversityDegreeCredential"}
+			},
+			wantErr: "VerifiableCredential",
+		},
+		{
+			name:    "sub is not credentialSubject.id",
+			header:  map[string]interface{}{"typ": "JWT"},
+			mutate:  func(claims jwt.MapClaims) { claims["sub"] = "did:example:someone-else" },
+			wantErr: "sub",
+		},
+	}
+	registry := DefaultCredentialFormatRegistry()
+	for _, formatID := range []string{"jwt_vc_json", "jwt_vc_json-ld"} {
+		handler, ok := registry.Lookup(formatID)
+		if !ok {
+			t.Fatalf("%s format handler not found", formatID)
+		}
+		for _, tc := range cases {
+			t.Run(formatID+"/"+tc.name, func(t *testing.T) {
+				claims := testJWTVCClaims("did:example:holder")
+				if tc.mutate != nil {
+					tc.mutate(claims)
+				}
+				credential := sign(tc.header, claims)
+				parsed, err := handler.ParseCredential(credential)
+				if tc.wantErr == "" {
+					if err != nil {
+						t.Fatalf("ParseCredential refused a well-formed credential: %v", err)
+					}
+					if parsed.Format != formatID || parsed.Subject != "did:example:holder" {
+						t.Fatalf("parsed format=%q subject=%q", parsed.Format, parsed.Subject)
+					}
+					return
+				}
+				if err == nil {
+					t.Fatalf("ParseCredential accepted the credential as %s", parsed.Format)
+				}
+				if !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("error = %q, want it to name %q", err.Error(), tc.wantErr)
+				}
+				// A token that is not a credential in this encoding is read
+				// as no other format either.
+				if other, anyErr := registry.ParseAnyCredential(credential); anyErr == nil {
+					t.Fatalf("ParseAnyCredential read the refused token as %s", other.Format)
+				}
+			})
+		}
+	}
+}
+
+// The W3C handlers each read one encoding. An ldp_vc is a JSON object with a
+// proof (OID4VCI 1.0 Appendix A.1.2.4: "The value of the credential claim in
+// the Credential Response MUST be a JSON object."), never a JWT that wraps
+// one, and the registry knows no jwt_vc alias.
+func TestW3CFormatHandlersReadOnlyTheirOwnEncoding(t *testing.T) {
+	registry := DefaultCredentialFormatRegistry()
+	samples := buildCredentialFormatSamples(t)
+
+	ldpHandler, ok := registry.Lookup("ldp_vc")
+	if !ok {
+		t.Fatalf("ldp_vc format handler not found")
+	}
+	if _, err := ldpHandler.ParseCredential(samples["jwt_vc_json"]); err == nil {
+		t.Fatal("ldp_vc.ParseCredential accepted a JWT credential")
+	}
+	wrapped := signedTestJWT(t, jwt.SigningMethodHS256, []byte("jwt-secret"), "vc+ldp-jwt", jwt.MapClaims{
+		"sub": "did:example:holder",
+		"vc": map[string]interface{}{
+			"@context":          []string{vcContextV1},
+			"type":              []string{"VerifiableCredential", "UniversityDegreeCredential"},
+			"credentialSubject": map[string]interface{}{"id": "did:example:holder"},
+			"proof":             map[string]interface{}{"type": "DataIntegrityProof"},
+		},
+	})
+	if _, err := ldpHandler.ParseCredential(wrapped); err == nil {
+		t.Fatal("ldp_vc.ParseCredential accepted a JWT that wraps a JSON-LD credential")
+	}
+	if parsed, err := registry.ParseAnyCredential(wrapped); err == nil {
+		t.Fatalf("a JWT that wraps a JSON-LD credential was read as %s", parsed.Format)
+	}
+
+	for _, jwtFormatID := range []string{"jwt_vc_json", "jwt_vc_json-ld"} {
+		jwtHandler, ok := registry.Lookup(jwtFormatID)
+		if !ok {
+			t.Fatalf("%s format handler not found", jwtFormatID)
+		}
+		if _, err := jwtHandler.ParseCredential(samples["ldp_vc"]); err == nil {
+			t.Fatalf("%s.ParseCredential accepted a JSON-LD credential", jwtFormatID)
+		}
+		if _, err := jwtHandler.ParseCredential(samples["dc+sd-jwt"]); err == nil {
+			t.Fatalf("%s.ParseCredential accepted an SD-JWT VC", jwtFormatID)
+		}
+	}
+
+	if _, known := registry.Lookup("jwt_vc"); known {
+		t.Fatal("the registry resolved jwt_vc, which is not a Credential Format Identifier")
+	}
+
+	parsedLDP, err := ldpHandler.ParseCredential(samples["ldp_vc"])
+	if err != nil {
+		t.Fatalf("ldp_vc.ParseCredential: %v", err)
+	}
+	if parsedLDP.VCT != "" {
+		t.Fatalf("a W3C credential has no vct, got %q", parsedLDP.VCT)
+	}
+	// The sample names only the credentials v1 context, which does not
+	// define UniversityDegreeCredential.
+	if !sameStringSet(parsedLDP.ExpandedTypes, []string{"https://www.w3.org/2018/credentials#VerifiableCredential", "UniversityDegreeCredential"}) {
+		t.Fatalf("ldp_vc expanded types = %v", parsedLDP.ExpandedTypes)
+	}
+}
+
+// TestJWTVCFormatBuildPresentation pins the jwt_vc_json Presentation: a VC
+// Data Model 1.1 verifiable presentation in the JWT encoding, signed by the
+// holder. OID4VP 1.0 Appendix B.1.3.1.5: "the nonce claim MUST be the value of
+// nonce from the Authorization Request; the aud claim MUST be the value of the
+// Client Identifier". VC Data Model 1.1 Section 6.3.1: "iss MUST represent the
+// issuer property of a verifiable credential or the holder property of a
+// verifiable presentation." The holder's key is named by kid and is not
+// carried in the presentation.
+func TestJWTVCFormatBuildPresentation(t *testing.T) {
+	format, ok := DefaultCredentialFormatRegistry().Lookup("jwt_vc_json")
+	if !ok {
+		t.Fatalf("jwt_vc_json format handler not found")
+	}
+	if !format.CanPresent() {
+		t.Fatal("jwt_vc_json must be presentable")
+	}
+	const holder = "did:jwk:eyJrdHkiOiJFQyJ9"
+	credential := signedTestJWT(t, jwt.SigningMethodHS256, []byte("jwt-secret"), "JWT", testJWTVCClaims(holder))
+
+	cases := []struct {
+		name               string
+		verificationMethod string
+		wantKID            string
+	}{
+		{name: "named verification method", verificationMethod: holder + "#key-7", wantKID: holder + "#key-7"},
+		{name: "default verification method of the holder", wantKID: DefaultVerificationMethodID(holder)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				capturedClaims  map[string]interface{}
+				capturedHeaders map[string]interface{}
+			)
+			before := time.Now().UTC().Unix()
+			result, err := format.BuildPresentation(PresentationBuildInput{
+				Credential:               credential,
+				Holder:                   holder,
+				HolderVerificationMethod: tc.verificationMethod,
+				Audience:                 "x509_san_dns:verifier.example",
+				Nonce:                    "nonce-123",
+				Signer: func(claims map[string]interface{}, headerOverrides map[string]interface{}) (string, error) {
+					capturedClaims = claims
+					capturedHeaders = headerOverrides
+					return "vp.jwt.token", nil
+				},
+			})
+			if err != nil {
+				t.Fatalf("BuildPresentation(jwt_vc_json): %v", err)
+			}
+			if result.VPToken != "vp.jwt.token" || result.CredentialFormat != "jwt_vc_json" {
+				t.Fatalf("unexpected result %+v", result)
+			}
+
+			if len(capturedHeaders) != 2 || capturedHeaders["typ"] != "JWT" || capturedHeaders["kid"] != tc.wantKID {
+				t.Fatalf("presentation header = %#v, want typ JWT and kid %q only", capturedHeaders, tc.wantKID)
+			}
+
+			wantClaimNames := []string{"iss", "aud", "nonce", "iat", "exp", "vp"}
+			gotClaimNames := make([]string, 0, len(capturedClaims))
+			for name := range capturedClaims {
+				gotClaimNames = append(gotClaimNames, name)
+			}
+			if !sameStringSet(gotClaimNames, wantClaimNames) {
+				t.Fatalf("presentation claims = %v, want exactly %v", gotClaimNames, wantClaimNames)
+			}
+			for _, absent := range []string{"cnf", "sub", "jti"} {
+				if _, present := capturedClaims[absent]; present {
+					t.Fatalf("presentation carries %q", absent)
+				}
+			}
+			if capturedClaims["iss"] != holder {
+				t.Fatalf("iss = %v, want the holder %q", capturedClaims["iss"], holder)
+			}
+			if capturedClaims["aud"] != "x509_san_dns:verifier.example" {
+				t.Fatalf("aud = %v", capturedClaims["aud"])
+			}
+			if capturedClaims["nonce"] != "nonce-123" {
+				t.Fatalf("nonce = %v", capturedClaims["nonce"])
+			}
+			issuedAt, _ := capturedClaims["iat"].(int64)
+			expiresAt, _ := capturedClaims["exp"].(int64)
+			if issuedAt < before || expiresAt <= issuedAt {
+				t.Fatalf("iat = %v exp = %v, want iat now and exp after it", capturedClaims["iat"], capturedClaims["exp"])
+			}
+
+			serializedVP, err := json.Marshal(capturedClaims["vp"])
+			if err != nil {
+				t.Fatalf("marshal vp claim: %v", err)
+			}
+			var vpClaim map[string]interface{}
+			if err := json.Unmarshal(serializedVP, &vpClaim); err != nil {
+				t.Fatalf("unmarshal vp claim: %v", err)
+			}
+			if len(vpClaim) != 3 {
+				t.Fatalf("vp claim = %s, want @context, type and verifiableCredential only", serializedVP)
+			}
+			contexts, _ := vpClaim["@context"].([]interface{})
+			if len(contexts) != 1 || contexts[0] != vcContextV1 {
+				t.Fatalf("vp @context = %#v", vpClaim["@context"])
+			}
+			presentationTypes, _ := vpClaim["type"].([]interface{})
+			if len(presentationTypes) != 1 || presentationTypes[0] != "VerifiablePresentation" {
+				t.Fatalf("vp type = %#v", vpClaim["type"])
+			}
+			credentials, _ := vpClaim["verifiableCredential"].([]interface{})
+			if len(credentials) != 1 || credentials[0] != credential {
+				t.Fatalf("vp verifiableCredential = %#v, want the credential JWT unchanged", vpClaim["verifiableCredential"])
+			}
+		})
+	}
+
+	if _, err := format.BuildPresentation(PresentationBuildInput{
+		Credential: credential,
+		Holder:     holder,
+	}); err == nil {
+		t.Fatal("BuildPresentation succeeded without a signer")
+	}
+	if _, err := format.BuildPresentation(PresentationBuildInput{
+		Credential: credential,
+		Signer: func(map[string]interface{}, map[string]interface{}) (string, error) {
+			return "vp.jwt.token", nil
+		},
+	}); err == nil {
+		t.Fatal("BuildPresentation succeeded without a holder")
+	}
+}
+
+// OpenID4VP 1.0 Appendix B defines no Credential Format Identifier for
+// jwt_vc_json-ld, so a credential issued in that format is not presented.
+func TestJWTVCJSONLDFormatCannotBePresented(t *testing.T) {
+	format, ok := DefaultCredentialFormatRegistry().Lookup("jwt_vc_json-ld")
+	if !ok {
+		t.Fatalf("jwt_vc_json-ld format handler not found")
+	}
+	if format.CanPresent() {
+		t.Fatal("jwt_vc_json-ld reports that it can be presented")
+	}
+	credential := signedTestJWT(t, jwt.SigningMethodHS256, []byte("jwt-secret"), "JWT", testJWTVCClaims("did:example:holder"))
+	signed := false
+	result, err := format.BuildPresentation(PresentationBuildInput{
+		Credential: credential,
+		Holder:     "did:example:holder",
+		Audience:   "x509_san_dns:verifier.example",
+		Nonce:      "nonce-123",
+		Signer: func(map[string]interface{}, map[string]interface{}) (string, error) {
+			signed = true
+			return "vp.jwt.token", nil
+		},
+	})
+	if err == nil {
+		t.Fatalf("BuildPresentation(jwt_vc_json-ld) produced %+v", result)
+	}
+	if signed {
+		t.Fatal("BuildPresentation(jwt_vc_json-ld) signed a presentation before refusing")
+	}
+}
+
+// TestCheckW3CVPFormatsSupported applies a Verifier's vp_formats_supported to
+// a W3C Presentation and the credentials it carries. OID4VP 1.0 Appendix
+// B.1.3.1.3: "If present, the alg JOSE header (as defined in [RFC7515]) of the
+// presented Verifiable Credential or Verifiable Presentation MUST match one of
+// the array values." Appendix B.1.3.2.3 says the same of the proof type for
+// proof_type_values and of the proof cryptosuite for cryptosuite_values.
+func TestCheckW3CVPFormatsSupported(t *testing.T) {
+	credentialJWT := signedTestJWT(t, jwt.SigningMethodHS384, []byte("issuer-secret"), "JWT", testJWTVCClaims("did:example:holder"))
+	presentationJWT := signedTestJWT(t, jwt.SigningMethodHS256, []byte("holder-secret"), "JWT", jwt.MapClaims{
+		"iss": "did:example:holder",
+		"vp": map[string]interface{}{
+			"@context":             []string{"https://www.w3.org/2018/credentials/v1"},
+			"type":                 []string{"VerifiablePresentation"},
+			"verifiableCredential": []string{credentialJWT},
+		},
+	})
+	ldpPresentation, err := json.Marshal(map[string]interface{}{
+		"type": []string{"VerifiablePresentation"},
+		"verifiableCredential": []interface{}{
+			map[string]interface{}{
+				"type":  []string{"VerifiableCredential"},
+				"proof": map[string]interface{}{"type": "Ed25519Signature2020"},
+			},
+		},
+		"proof": map[string]interface{}{"type": "DataIntegrityProof", "cryptosuite": "ecdsa-rdfc-2019"},
+	})
+	if err != nil {
+		t.Fatalf("encode ldp_vc presentation: %v", err)
+	}
+
+	testCases := []struct {
+		name         string
+		format       string
+		presentation string
+		metadata     map[string]interface{}
+		wantError    string
+	}{
+		{name: "no vp_formats_supported", format: "jwt_vc_json", presentation: presentationJWT},
+		{name: "no entry for the format", format: "jwt_vc_json", presentation: presentationJWT, metadata: map[string]interface{}{"ldp_vc": map[string]interface{}{"proof_type_values": []string{"DataIntegrityProof"}}}},
+		{name: "entry without alg_values", format: "jwt_vc_json", presentation: presentationJWT, metadata: map[string]interface{}{"jwt_vc_json": map[string]interface{}{"other": true}}},
+		{name: "both algs listed", format: "jwt_vc_json", presentation: presentationJWT, metadata: map[string]interface{}{"jwt_vc_json": map[string]interface{}{"alg_values": []string{"HS256", "HS384"}}}},
+		{name: "both algs listed in decoded JSON", format: "jwt_vc_json", presentation: presentationJWT, metadata: map[string]interface{}{"jwt_vc_json": map[string]interface{}{"alg_values": []interface{}{"HS256", "HS384"}}}},
+		{name: "presentation alg not listed", format: "jwt_vc_json", presentation: presentationJWT, metadata: map[string]interface{}{"jwt_vc_json": map[string]interface{}{"alg_values": []string{"HS384"}}}, wantError: `presentation alg "HS256"`},
+		{name: "credential alg not listed", format: "jwt_vc_json", presentation: presentationJWT, metadata: map[string]interface{}{"jwt_vc_json": map[string]interface{}{"alg_values": []string{"HS256"}}}, wantError: `credential alg "HS384"`},
+		{name: "both proof types listed", format: "ldp_vc", presentation: string(ldpPresentation), metadata: map[string]interface{}{"ldp_vc": map[string]interface{}{"proof_type_values": []string{"DataIntegrityProof", "Ed25519Signature2020"}}}},
+		{name: "presentation proof type not listed", format: "ldp_vc", presentation: string(ldpPresentation), metadata: map[string]interface{}{"ldp_vc": map[string]interface{}{"proof_type_values": []string{"Ed25519Signature2020"}}}, wantError: `presentation proof type "DataIntegrityProof"`},
+		{name: "credential proof type not listed", format: "ldp_vc", presentation: string(ldpPresentation), metadata: map[string]interface{}{"ldp_vc": map[string]interface{}{"proof_type_values": []string{"DataIntegrityProof"}}}, wantError: `credential proof type "Ed25519Signature2020"`},
+		// A proof with no cryptosuite parameter, here the credential's
+		// Ed25519Signature2020, is not matched against cryptosuite_values.
+		{name: "cryptosuite listed", format: "ldp_vc", presentation: string(ldpPresentation), metadata: map[string]interface{}{"ldp_vc": map[string]interface{}{"cryptosuite_values": []string{"ecdsa-rdfc-2019"}}}},
+		{name: "cryptosuite not listed", format: "ldp_vc", presentation: string(ldpPresentation), metadata: map[string]interface{}{"ldp_vc": map[string]interface{}{"cryptosuite_values": []string{"eddsa-rdfc-2022"}}}, wantError: `presentation proof cryptosuite "ecdsa-rdfc-2019"`},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			err := CheckW3CVPFormatsSupported(testCase.format, testCase.metadata, testCase.presentation)
+			if testCase.wantError == "" {
+				if err != nil {
+					t.Fatalf("CheckW3CVPFormatsSupported: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), testCase.wantError) {
+				t.Fatalf("CheckW3CVPFormatsSupported error = %v, want it to name %s", err, testCase.wantError)
+			}
+		})
+	}
+}
+
+// TestLDPVCFormatRequiresTheDataModelProperties proves that a JSON-LD
+// credential is read as ldp_vc only when it has the properties VC Data Model
+// 1.1 says a verifiable credential MUST have: the credentials v1 context
+// first (Section 4.1), credentialSubject (4.4), issuer (4.5) and issuanceDate
+// (4.6), with identifiers that are URIs (4.2) and dates that are XML Schema
+// dateTime values (4.6, 4.8).
+func TestLDPVCFormatRequiresTheDataModelProperties(t *testing.T) {
+	handler, ok := DefaultCredentialFormatRegistry().Lookup("ldp_vc")
+	if !ok {
+		t.Fatalf("ldp_vc format handler not found")
+	}
+	cases := []struct {
+		name    string
+		mutate  func(credential map[string]interface{})
+		wantErr string
+	}{
+		{name: "complete"},
+		{
+			name:   "issuer is an object with an id",
+			mutate: func(c map[string]interface{}) { c["issuer"] = map[string]interface{}{"id": "https://issuer.example"} },
+		},
+		{
+			name:   "issuanceDate without a time zone",
+			mutate: func(c map[string]interface{}) { c["issuanceDate"] = "2024-01-01T00:00:00" },
+		},
+		{
+			name: "several subjects",
+			mutate: func(c map[string]interface{}) {
+				c["credentialSubject"] = []interface{}{
+					map[string]interface{}{"id": "did:example:holder"},
+					map[string]interface{}{"id": "did:example:spouse"},
+				}
+			},
+		},
+		{
+			name:    "credentials v1 context is not first",
+			mutate:  func(c map[string]interface{}) { c["@context"] = []interface{}{UniversityDegreeContextV1, vcContextV1} },
+			wantErr: "@context",
+		},
+		{name: "no credentialSubject", mutate: func(c map[string]interface{}) { delete(c, "credentialSubject") }, wantErr: "credentialSubject"},
+		{name: "empty credentialSubject set", mutate: func(c map[string]interface{}) { c["credentialSubject"] = []interface{}{} }, wantErr: "credentialSubject"},
+		{
+			name:    "credentialSubject.id is not a URI",
+			mutate:  func(c map[string]interface{}) { c["credentialSubject"] = map[string]interface{}{"id": "holder"} },
+			wantErr: "URI",
+		},
+		{name: "id is not a URI", mutate: func(c map[string]interface{}) { c["id"] = "credential-1" }, wantErr: "URI"},
+		{name: "no issuer", mutate: func(c map[string]interface{}) { delete(c, "issuer") }, wantErr: "issuer"},
+		{name: "issuer is not a URI", mutate: func(c map[string]interface{}) { c["issuer"] = "the issuer" }, wantErr: "issuer"},
+		{
+			name:    "issuer object without an id",
+			mutate:  func(c map[string]interface{}) { c["issuer"] = map[string]interface{}{"name": "Example University"} },
+			wantErr: "issuer",
+		},
+		{name: "no issuanceDate", mutate: func(c map[string]interface{}) { delete(c, "issuanceDate") }, wantErr: "issuanceDate"},
+		{name: "issuanceDate is not a dateTime", mutate: func(c map[string]interface{}) { c["issuanceDate"] = "1 January 2024" }, wantErr: "issuanceDate"},
+		{
+			name:    "validFrom in place of issuanceDate",
+			mutate:  func(c map[string]interface{}) { delete(c, "issuanceDate"); c["validFrom"] = "2024-01-01T00:00:00Z" },
+			wantErr: "issuanceDate",
+		},
+		{name: "expirationDate is not a dateTime", mutate: func(c map[string]interface{}) { c["expirationDate"] = "never" }, wantErr: "expirationDate"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			credential := map[string]interface{}{
+				"@context":          []interface{}{vcContextV1, UniversityDegreeContextV1},
+				"type":              []interface{}{"VerifiableCredential", "UniversityDegreeCredential"},
+				"issuer":            "did:example:issuer",
+				"issuanceDate":      "2024-01-01T00:00:00Z",
+				"expirationDate":    "2040-01-01T00:00:00Z",
+				"credentialSubject": map[string]interface{}{"id": "did:example:holder", "degree": "BSc Computer Science"},
+				"proof":             map[string]interface{}{"type": "DataIntegrityProof"},
+			}
+			if tc.mutate != nil {
+				tc.mutate(credential)
+			}
+			raw, err := json.Marshal(credential)
+			if err != nil {
+				t.Fatalf("marshal credential: %v", err)
+			}
+			parsed, err := handler.ParseCredential(string(raw))
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("ParseCredential refused a well-formed credential: %v", err)
+				}
+				if parsed.IssuedAt.IsZero() || parsed.ExpiresAt.IsZero() {
+					t.Fatalf("issued at %v, expires at %v: both dates must be read", parsed.IssuedAt, parsed.ExpiresAt)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("ParseCredential accepted the credential")
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error = %q, want it to name %q", err.Error(), tc.wantErr)
+			}
+		})
 	}
 }

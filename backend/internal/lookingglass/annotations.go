@@ -301,6 +301,14 @@ func (l *AnnotationLibrary) OID4VPAnnotations() map[string][]Annotation {
 				Reference:   "OpenID4VP 1.0 Section 5.1",
 			},
 		},
+		"scope_alias": {
+			{
+				Type:        AnnotationTypeExplanation,
+				Title:       "scope Is an Alias for a DCQL Query",
+				Description: "A scope value stands for a DCQL query the Verifier and the Wallet both know. The request object carries only scope; the response is built and checked for the aliased query, so vp_token is keyed by that query's Credential Query ids.",
+				Reference:   "OpenID4VP 1.0 Section 5.5",
+			},
+		},
 		"direct_post": {
 			{
 				Type:        AnnotationTypeSecurityHint,
@@ -335,6 +343,27 @@ func (l *AnnotationLibrary) OID4VPAnnotations() map[string][]Annotation {
 				Description: "Nonce values must be fresh per transaction and bound to verifier session state for replay resistance.",
 				Reference:   "OpenID4VP 1.0 Section 5.2",
 				Severity:    "warning",
+			},
+		},
+		"w3c_presentation": {
+			{
+				Type:        AnnotationTypeRFCReference,
+				Title:       "W3C Presentation Binding",
+				Description: "For jwt_vc_json, \"the nonce claim MUST be the value of nonce from the Authorization Request; the aud claim MUST be the value of the Client Identifier\". For ldp_vc the same values are the proof's challenge and domain (Appendix B.1.3.2.5).",
+				Reference:   "OpenID4VP 1.0 Appendix B.1.3.1.5",
+			},
+			{
+				Type:        AnnotationTypeSecurityHint,
+				Title:       "Holder Key Comes From The Holder's DID",
+				Description: "\"iss MUST represent the issuer property of a verifiable credential or the holder property of a verifiable presentation.\" The Verifier retrieves the signing key from that DID and accepts the credential only when its credentialSubject.id is the same DID. A key sent inside the presentation is not used.",
+				Reference:   "VC Data Model 1.1 Section 6.3.1",
+				Severity:    "warning",
+			},
+			{
+				Type:        AnnotationTypeRFCReference,
+				Title:       "type_values Matching",
+				Description: "\"Each inner array specifies a set of fully expanded types that MUST be present in the fully expanded types in the type property of the Verifiable Credential, regardless of order or the presence of additional types.\"",
+				Reference:   "OpenID4VP 1.0 Appendix B.1.1",
 			},
 		},
 	}

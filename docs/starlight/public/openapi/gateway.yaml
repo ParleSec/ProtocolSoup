@@ -871,6 +871,17 @@ components:
           type: array
           items:
             type: string
+        expanded_types:
+          type: array
+          items:
+            type: string
+          description: >-
+            The fully expanded type IRIs of a W3C credential (jwt_vc_json,
+            jwt_vc_json-ld, ldp_vc), in the order of its type property, after
+            applying its @context. A DCQL type_values query matches on these
+            (OpenID4VP 1.0 Appendix B.1.1). Absent for other formats, and when
+            the types cannot be expanded with the JSON-LD contexts this build
+            holds.
         full_claims:
           type: object
           additionalProperties: true

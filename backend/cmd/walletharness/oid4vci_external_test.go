@@ -262,7 +262,7 @@ func TestValidateImportedCredentialAcceptsMdocWithIACA(t *testing.T) {
 	if err != nil {
 		t.Fatalf("validateImportedCredential with IACA: %v", err)
 	}
-	if parsed == nil || normalizeCredentialFormat(parsed.Format) != "mso_mdoc" {
+	if parsed == nil || parsed.Format != "mso_mdoc" {
 		t.Fatalf("unexpected parsed credential: %+v", parsed)
 	}
 }
@@ -555,8 +555,11 @@ func TestIssueFromExternalIssuerImportsCredential(t *testing.T) {
 	}
 }
 
-func TestImportDirectCredentialValidatesIssuerJWKS(t *testing.T) {
-	t.Parallel()
+// newDirectImportIssuer starts a Credential Issuer that publishes its metadata
+// and JWKS, and returns a wallet that reaches it, the issuer's keys and its
+// Credential Issuer Identifier.
+func newDirectImportIssuer(t *testing.T) (*walletHarnessServer, *intcrypto.KeySet, string) {
+	t.Helper()
 
 	issuerKeySet, err := intcrypto.NewKeySet()
 	if err != nil {
@@ -565,7 +568,7 @@ func TestImportDirectCredentialValidatesIssuerJWKS(t *testing.T) {
 
 	mux := http.NewServeMux()
 	testServer := httptest.NewServer(mux)
-	defer testServer.Close()
+	t.Cleanup(testServer.Close)
 
 	credentialIssuer := testServer.URL + "/issuer"
 	mux.HandleFunc("/.well-known/openid-credential-issuer/issuer", func(w http.ResponseWriter, r *http.Request) {
@@ -597,6 +600,13 @@ func TestImportDirectCredentialValidatesIssuerJWKS(t *testing.T) {
 		walletSessionTTL: 10 * time.Minute,
 		wallets:          make(map[string]*walletMaterial),
 	}
+	return server, issuerKeySet, credentialIssuer
+}
+
+func TestImportDirectCredentialValidatesIssuerJWKS(t *testing.T) {
+	t.Parallel()
+
+	server, issuerKeySet, credentialIssuer := newDirectImportIssuer(t)
 	credential := signedCredentialJWT(
 		t,
 		credentialIssuer,
@@ -621,6 +631,81 @@ func TestImportDirectCredentialValidatesIssuerJWKS(t *testing.T) {
 	}
 	if result.CredentialIssuer != credentialIssuer {
 		t.Fatalf("unexpected credential issuer %q", result.CredentialIssuer)
+	}
+}
+
+// TestImportDirectCredentialParsesAsTheRequestedFormat proves an imported
+// credential is parsed as the format that was requested, not as whatever
+// format its bytes happen to fit first. jwt_vc_json and jwt_vc_json-ld share
+// one encoding (OID4VCI 1.0 Appendix A.1.3.4 applies the A.1.1.4 response
+// definition), so the same JWT is accepted and recorded under either, while a
+// request for dc+sd-jwt refuses it.
+func TestImportDirectCredentialParsesAsTheRequestedFormat(t *testing.T) {
+	t.Parallel()
+
+	server, issuerKeySet, credentialIssuer := newDirectImportIssuer(t)
+	credential := signedCredentialJWT(
+		t,
+		credentialIssuer,
+		jwt.SigningMethodRS256,
+		issuerKeySet.RSAPrivateKey(),
+		issuerKeySet.RSAKeyID(),
+		"did:key:zExampleHolder",
+	)
+
+	for _, requestedFormat := range []string{"jwt_vc_json", "jwt_vc_json-ld"} {
+		result, err := server.importDirectCredential(context.Background(), externalIssuerImportRequest{CredentialFormat: requestedFormat}, credential)
+		if err != nil {
+			t.Fatalf("import as %s: %v", requestedFormat, err)
+		}
+		if result == nil || result.IssuedCredential == nil || result.IssuedCredential.CredentialFormat != requestedFormat {
+			t.Fatalf("import as %s recorded %+v", requestedFormat, result)
+		}
+		parsed, err := server.validateImportedCredential(context.Background(), credential, requestedFormat, nil, nil, "")
+		if err != nil {
+			t.Fatalf("validateImportedCredential as %s: %v", requestedFormat, err)
+		}
+		if parsed.Format != requestedFormat {
+			t.Fatalf("validateImportedCredential as %s parsed format %q", requestedFormat, parsed.Format)
+		}
+	}
+
+	for requestedFormat, wantError := range map[string]string{
+		"dc+sd-jwt": "credential is not a dc+sd-jwt credential",
+		"ldp_vc":    "credential is not a ldp_vc credential",
+		"mso_mdoc":  "credential is not a mso_mdoc credential",
+		"jwt_vc":    `unsupported credential format "jwt_vc"`,
+	} {
+		_, err := server.importDirectCredential(context.Background(), externalIssuerImportRequest{CredentialFormat: requestedFormat}, credential)
+		if err == nil {
+			t.Fatalf("expected a JWT credential requested as %s to be refused", requestedFormat)
+		}
+		if !strings.Contains(err.Error(), wantError) {
+			t.Fatalf("import as %s: expected an error containing %q, got %v", requestedFormat, wantError, err)
+		}
+	}
+
+	// A credential that is not in the JWT encoding of VC Data Model 1.1 is
+	// refused under the format it was requested as, with the reason.
+	legacy := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+		"iss": credentialIssuer,
+		"sub": "did:key:zExampleHolder",
+		"exp": time.Now().Add(5 * time.Minute).Unix(),
+		"vc": map[string]interface{}{
+			"@context":          []string{"https://www.w3.org/2018/credentials/v1"},
+			"type":              []string{"VerifiableCredential", "UniversityDegreeCredential"},
+			"credentialSubject": map[string]interface{}{"id": "did:key:zExampleHolder"},
+		},
+	})
+	legacy.Header["typ"] = "vc+jwt"
+	legacy.Header["kid"] = issuerKeySet.RSAKeyID()
+	legacyCredential, err := legacy.SignedString(issuerKeySet.RSAPrivateKey())
+	if err != nil {
+		t.Fatalf("SignedString(legacy credential): %v", err)
+	}
+	if _, err := server.importDirectCredential(context.Background(), externalIssuerImportRequest{CredentialFormat: "jwt_vc_json"}, legacyCredential); err == nil ||
+		!strings.Contains(err.Error(), "typ, if present, MUST be set to JWT") {
+		t.Fatalf("expected typ vc+jwt to be refused with the VC Data Model rule, got %v", err)
 	}
 }
 
@@ -1055,43 +1140,66 @@ func TestOID4VCICallbackRedirectStaysSameOriginWhenStateMissing(t *testing.T) {
 	}
 }
 
-func TestBindCredentialAcceptsSDJWTCNFWithoutSub(t *testing.T) {
+// TestBindCredentialTakesAnSDJWTVCBindingFromCNF proves the wallet stores an
+// SD-JWT VC on the strength of its cnf claim and never compares sub with its
+// own identifier. SD-JWT VC draft 11 Section 3.2.2.2: "sub OPTIONAL. The
+// identifier of the Subject of the Verifiable Credential. The Issuer MAY use
+// it to provide the Subject identifier known by the Issuer. There is no
+// requirement for a binding to exist between sub and cnf claims."
+func TestBindCredentialTakesAnSDJWTVCBindingFromCNF(t *testing.T) {
 	t.Parallel()
 
-	server := &walletHarnessServer{
-		walletSessionTTL: 10 * time.Minute,
-		wallets:          make(map[string]*walletMaterial),
-	}
-	wallet, err := server.getOrCreateWallet("req:sdjwt-cnf", "did:example:wallet:holder", "")
-	if err != nil {
-		t.Fatalf("getOrCreateWallet: %v", err)
-	}
-	holderJWK, _, err := walletActiveJWK(wallet)
-	if err != nil {
-		t.Fatalf("walletActiveJWK: %v", err)
-	}
-	issuerKeySet, err := intcrypto.NewKeySet()
-	if err != nil {
-		t.Fatalf("NewKeySet: %v", err)
-	}
-	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
-		"iss": "https://issuer.example/sdjwt",
-		"vct": "urn:eu.europa.ec.eudi:pid:1",
-		"cnf": map[string]interface{}{"jwk": holderJWK},
-		"exp": time.Now().Add(5 * time.Minute).Unix(),
-	})
-	token.Header["typ"] = "dc+sd-jwt"
-	token.Header["kid"] = issuerKeySet.RSAKeyID()
-	signed, err := token.SignedString(issuerKeySet.RSAPrivateKey())
-	if err != nil {
-		t.Fatalf("SignedString: %v", err)
-	}
-	credential := vc.BuildSDJWTSerialization(signed, nil, "")
-	if err := server.bindCredential(wallet, credential, "pid", "dc+sd-jwt"); err != nil {
-		t.Fatalf("bindCredential: %v", err)
-	}
-	if strings.TrimSpace(wallet.CredentialJWT) == "" {
-		t.Fatal("expected stored credential")
+	for _, testCase := range []struct {
+		name string
+		sub  string
+	}{
+		{"no sub", ""},
+		{"sub is the identifier the issuer knows the subject by", "alice"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			server := &walletHarnessServer{
+				walletSessionTTL: 10 * time.Minute,
+				wallets:          make(map[string]*walletMaterial),
+			}
+			wallet, err := server.getOrCreateWallet("req:sdjwt-cnf", "did:example:wallet:holder", "")
+			if err != nil {
+				t.Fatalf("getOrCreateWallet: %v", err)
+			}
+			holderJWK, _, err := walletActiveJWK(wallet)
+			if err != nil {
+				t.Fatalf("walletActiveJWK: %v", err)
+			}
+			issuerKeySet, err := intcrypto.NewKeySet()
+			if err != nil {
+				t.Fatalf("NewKeySet: %v", err)
+			}
+			claims := jwt.MapClaims{
+				"iss": "https://issuer.example/sdjwt",
+				"vct": "urn:eu.europa.ec.eudi:pid:1",
+				"cnf": map[string]interface{}{"jwk": holderJWK},
+				"exp": time.Now().Add(5 * time.Minute).Unix(),
+			}
+			if testCase.sub != "" {
+				if testCase.sub == wallet.Subject {
+					t.Fatalf("the case needs a sub that is not the wallet's own identifier %q", wallet.Subject)
+				}
+				claims["sub"] = testCase.sub
+			}
+			token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+			token.Header["typ"] = "dc+sd-jwt"
+			token.Header["kid"] = issuerKeySet.RSAKeyID()
+			signed, err := token.SignedString(issuerKeySet.RSAPrivateKey())
+			if err != nil {
+				t.Fatalf("SignedString: %v", err)
+			}
+			credential := vc.BuildSDJWTSerialization(signed, nil, "")
+			if err := server.bindCredential(wallet, credential, "pid", "dc+sd-jwt"); err != nil {
+				t.Fatalf("bindCredential: %v", err)
+			}
+			if strings.TrimSpace(wallet.CredentialJWT) == "" {
+				t.Fatal("expected stored credential")
+			}
+		})
 	}
 }
 
@@ -1118,20 +1226,30 @@ func TestBindCredentialRejectsJWTWithoutSubOrCNF(t *testing.T) {
 	}
 }
 
+// signedCredentialJWT signs a credential in the JWT encoding of VC Data Model
+// 1.1 Section 6.3.1: typ JWT, iss for the issuer, nbf for issuanceDate, a vc
+// claim whose @context starts with the credentials v1 context, and sub equal
+// to credentialSubject.id. An empty subject makes the bearer credential of
+// that section, which has neither.
 func signedCredentialJWT(t *testing.T, issuer string, method jwt.SigningMethod, key interface{}, kid string, subject string) string {
 	t.Helper()
-	token := jwt.NewWithClaims(method, jwt.MapClaims{
+	credentialSubject := map[string]interface{}{"degree": "BSc Computer Science"}
+	claims := jwt.MapClaims{
 		"iss": issuer,
-		"sub": subject,
+		"nbf": time.Now().Add(-time.Minute).Unix(),
 		"exp": time.Now().Add(5 * time.Minute).Unix(),
 		"vc": map[string]interface{}{
-			"type": []string{"VerifiableCredential", "UniversityDegreeCredential"},
-			"credentialSubject": map[string]interface{}{
-				"id": subject,
-			},
+			"@context":          []string{"https://www.w3.org/2018/credentials/v1"},
+			"type":              []string{"VerifiableCredential", "UniversityDegreeCredential"},
+			"credentialSubject": credentialSubject,
 		},
-	})
-	token.Header["typ"] = "vc+jwt"
+	}
+	if subject != "" {
+		claims["sub"] = subject
+		credentialSubject["id"] = subject
+	}
+	token := jwt.NewWithClaims(method, claims)
+	token.Header["typ"] = "JWT"
 	if strings.TrimSpace(kid) != "" {
 		token.Header["kid"] = kid
 	}
@@ -1258,13 +1376,15 @@ func TestAPIRefreshReissuesCredentialWithRefreshToken(t *testing.T) {
 			"iss": credentialIssuer,
 			"sub": walletSubject,
 			"jti": "credential-for-" + accessToken,
+			"nbf": time.Now().Add(-time.Minute).Unix(),
 			"exp": time.Now().Add(5 * time.Minute).Unix(),
 			"vc": map[string]interface{}{
+				"@context":          []string{"https://www.w3.org/2018/credentials/v1"},
 				"type":              []string{"VerifiableCredential", "UniversityDegreeCredential"},
 				"credentialSubject": map[string]interface{}{"id": walletSubject},
 			},
 		})
-		token.Header["typ"] = "vc+jwt"
+		token.Header["typ"] = "JWT"
 		token.Header["kid"] = issuerKeySet.RSAKeyID()
 		credential, err := token.SignedString(issuerKeySet.RSAPrivateKey())
 		if err != nil {

@@ -57,7 +57,7 @@ func TestIssuerKeepsNoIssuedCredential(t *testing.T) {
 	})
 	assertStatus(t, offerResp, http.StatusCreated)
 	offerPayload := decodeJSONMap(t, offerResp)
-	walletSubject := asString(t, offerPayload["wallet_subject"])
+	walletUserID := asString(t, offerPayload["wallet_user_id"])
 	tokenResp, err := http.PostForm(server.URL+"/oid4vci/token", url.Values{
 		"grant_type":          {"urn:ietf:params:oauth:grant-type:pre-authorized_code"},
 		"pre-authorized_code": {asString(t, offerPayload["pre_authorized_code"])},
@@ -78,7 +78,7 @@ func TestIssuerKeepsNoIssuedCredential(t *testing.T) {
 			"credential_configuration_id": mdocConfigurationID,
 			"format":                      "mso_mdoc",
 			"proofs": map[string]interface{}{
-				"jwt": []string{createECDeviceProof(t, deviceKey, fetchCNonce(t, server.URL, accessToken), walletSubject, testIssuerAudience)},
+				"jwt": []string{createECDeviceProof(t, deviceKey, fetchCNonce(t, server.URL, accessToken), walletUserID, testIssuerAudience)},
 			},
 		},
 		map[string]string{"Authorization": "Bearer " + accessToken},

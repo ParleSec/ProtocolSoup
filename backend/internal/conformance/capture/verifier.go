@@ -39,15 +39,20 @@ type RequestOptions struct {
 	HAIP         bool
 	ResponseMode string
 	Credential   map[string]any
+	// Scope, when set, asks with this scope parameter in place of a
+	// dcql_query holding Credential (OID4VP 1.0 Section 5.5).
+	Scope string
 }
 
 // CreateRequest has the verifier create an Authorization Request and returns
 // its request_id and request_uri. It is preparation; the wallet-facing
 // exchange is the request_uri retrieval.
 func CreateRequest(ctx context.Context, env *Env, opts RequestOptions) (requestID, requestURI string, err error) {
-	body := map[string]any{
-		"response_mode": opts.ResponseMode,
-		"dcql_query":    map[string]any{"credentials": []map[string]any{opts.Credential}},
+	body := map[string]any{"response_mode": opts.ResponseMode}
+	if opts.Scope != "" {
+		body["scope"] = opts.Scope
+	} else {
+		body["dcql_query"] = map[string]any{"credentials": []map[string]any{opts.Credential}}
 	}
 	if opts.HAIP {
 		body["profile"] = "haip"

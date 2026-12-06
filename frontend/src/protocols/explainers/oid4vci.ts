@@ -267,8 +267,11 @@ export const OID4VCI_EXPLAINERS: Record<string, ParameterExplainer> = {
       'wallet\'s public key in the JWS header as `jwk`, `kid`, or `x5c`. ' +
       'Payload MUST contain `aud` (credential issuer identifier), `iat`, ' +
       'and `nonce` (equal to current `c_nonce`); `iss` is REQUIRED only ' +
-      'when the wallet is a registered OAuth client. The issuer copies ' +
-      'the proof key into the issued credential as `cnf` (RFC 7800).',
+      'when the wallet is a registered OAuth client. For a configuration ' +
+      'bound to key material the issuer copies the proof key into the ' +
+      'issued credential (`cnf` per RFC 7800 for an SD-JWT VC). For one ' +
+      'bound to a DID the proof\'s `kid` is a DID URL and the credential ' +
+      'names that DID in `credentialSubject.id`.',
     attacks: [
       {
         id: 'credential-lift-and-replay',
@@ -300,9 +303,10 @@ export const OID4VCI_EXPLAINERS: Record<string, ParameterExplainer> = {
       {
         action:
           'Issuer MUST verify the proof JWT signature against the key in ' +
-          'the JWS header (`jwk` / `kid` / `x5c`), then copy that key into ' +
-          'the issued credential as the `cnf` claim (RFC 7800) so ' +
-          'verifiers can later check holder binding.',
+          'the JWS header (`jwk` / `kid` / `x5c`), then bind the issued ' +
+          'credential to it: as the `cnf` claim (RFC 7800) of an SD-JWT VC, ' +
+          'or as the holder DID of a W3C credential, so verifiers can ' +
+          'later check holder binding.',
         mitigates: ['credential-lift-and-replay'],
       },
       {

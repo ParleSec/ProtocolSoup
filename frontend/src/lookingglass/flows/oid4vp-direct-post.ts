@@ -231,7 +231,11 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
 
     if (!response.ok) {
       const errorData = data as Record<string, unknown>
-      throw new Error(String(errorData.error_description || errorData.error || `Request creation failed (${response.status})`))
+      const wireError = [errorData.error, errorData.error_description]
+        .map((part) => String(part || '').trim())
+        .filter(Boolean)
+        .join(': ')
+      throw new Error(wireError || `Request creation failed (${response.status})`)
     }
 
     const requestData = data as Record<string, unknown>

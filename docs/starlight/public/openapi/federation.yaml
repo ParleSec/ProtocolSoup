@@ -1623,7 +1623,15 @@ paths:
         response is then returned as Content-Type application/jwt instead of
         application/json. Credential configurations that declare
         key_attestations_required additionally require a key_attestation JOSE
-        header on the proof JWT. Authorization accepts Bearer <token> or,
+        header on the proof JWT. The proof JWT names its key with exactly one
+        of the jwk and kid JOSE headers (OID4VCI 1.0 Appendix F.1). A
+        configuration whose cryptographic_binding_methods_supported lists jwk
+        or cose_key takes the key in jwk. A configuration that lists only DID
+        methods (did:jwk and did:key for jwt_vc_json, jwt_vc_json-ld and
+        ldp_vc) takes a kid that is a DID URL of a listed method, and the
+        issued Credential is bound to that DID; a jwk header there, a kid of
+        another method and an x5c header are refused with invalid_proof.
+        Authorization accepts Bearer <token> or,
         when the token carries a DPoP cnf.jkt binding (RFC 9449), DPoP
         <token> plus a matching DPoP proof header -- presenting a
         DPoP-bound token as bare Bearer is rejected outright. The access
@@ -1848,7 +1856,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/CreateAuthorizationResponse"
         "400":
-          description: Invalid request contract (missing fields, unsupported scheme, DCQL+scope conflict).
+          description: Invalid request contract (missing fields, unsupported scheme, DCQL+scope conflict, a scope value that is not an alias for a DCQL query (invalid_scope), or a Credential Query without the id, format and meta members of OpenID4VP 1.0 Section 6.1).
           content:
             application/json:
               schema:
@@ -2067,11 +2075,21 @@ components:
           description: Must be absent when response_mode is direct_post or direct_post.jwt.
         scope:
           type: string
-          description: Scope alias (mutually exclusive with dcql_query).
+          description: >
+            A scope value that is an alias for a DCQL query (OpenID4VP 1.0
+            Section 5.5), mutually exclusive with dcql_query. The defined
+            values are com.protocolsoup.mobile_driving_licence_presentation,
+            com.protocolsoup.university_degree_sd_jwt_presentation,
+            com.protocolsoup.university_degree_jwt_vc_json_presentation and
+            com.protocolsoup.university_degree_ldp_vc_presentation; several
+            can be sent space-delimited. Any other value is refused with 400
+            invalid_scope. The request object carries scope and no dcql_query,
+            and the response is checked against the aliased query, so vp_token
+            is keyed by its Credential Query id.
         dcql_query:
           type: object
           additionalProperties: true
-          description: Digital Credentials Query Language object specifying required credentials and claim paths.
+          description: Digital Credentials Query Language object specifying required credentials and claim paths. Each entry of credentials must be an object with an id of alphanumeric, underscore or hyphen characters that no other entry repeats, a format of dc+sd-jwt, mso_mdoc, jwt_vc_json or ldp_vc, and a meta object (OpenID4VP 1.0 Section 6.1); a query that fails these is refused with 400 invalid_request.
     CreateAuthorizationResponse:
       type: object
       properties:
@@ -2112,10 +2130,10 @@ components:
           description: Opaque state value matching the authorization request.
         vp_token:
           type: string
-          description: Compact JWS VP token (for direct_post response mode).
+          description: VP Token (for direct_post response mode). A JSON object keyed by Credential Query id, each value an array of Presentations (OpenID4VP 1.0 Section 8.1).
         response:
           type: string
-          description: Compact JWE containing signed inner JWT (for direct_post.jwt response mode).
+          description: Compact JWE containing the wallet response (for direct_post.jwt and dc_api.jwt response modes). An unsigned, encrypted JWT whose payload carries vp_token and state (OpenID4VP 1.0 Section 8.3).
     ApiIndexResponse:
       type: object
       required: [service, version, protocols, endpoints]

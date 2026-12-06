@@ -9,12 +9,18 @@ import (
 
 // DCQLCredentialRequirement represents a single credential requirement from a DCQL query.
 type DCQLCredentialRequirement struct {
-	ID                   string
-	Format               string
-	VCTValues            []string
-	DoctypeValues        []string
-	CredentialTypeValues []string
-	RequiredClaimPaths   []string
+	ID            string
+	Format        string
+	VCTValues     []string
+	DoctypeValues []string
+	// TypeValues is the W3C Verifiable Credentials meta parameter type_values
+	// (OID4VP 1.0 Appendix B.1.1): "A non-empty array of string arrays", each
+	// inner array one alternative set of fully expanded types.
+	TypeValues [][]string
+	// Multiple is the Credential Query's multiple parameter (OID4VP 1.0
+	// Section 6.1), false when omitted.
+	Multiple           bool
+	RequiredClaimPaths []string
 	// RequiredClaimPathSegments preserves each claim path as its raw component
 	// segments, which mdoc requires: an mdoc claim path is [namespace,
 	// elementIdentifier] and the namespace itself contains dots (e.g.
@@ -272,6 +278,7 @@ func parseDCQLCredentialRequirement(credentialObject map[string]interface{}) DCQ
 		ID:     strings.TrimSpace(stringValue(credentialObject["id"])),
 		Format: strings.TrimSpace(stringValue(credentialObject["format"])),
 	}
+	requirement.Multiple, _ = credentialObject["multiple"].(bool)
 	if meta, ok := credentialObject["meta"].(map[string]interface{}); ok {
 		requirement.VCTValues = normalizeStringSliceDCQL(meta["vct_values"])
 		// OID4VP 1.0 Final Section B.2.2 defines the mso_mdoc metadata
@@ -279,7 +286,16 @@ func parseDCQLCredentialRequirement(credentialObject map[string]interface{}) DCQ
 		if doctypeValue := strings.TrimSpace(stringValue(meta["doctype_value"])); doctypeValue != "" {
 			requirement.DoctypeValues = []string{doctypeValue}
 		}
-		requirement.CredentialTypeValues = normalizeStringSliceDCQL(meta["type_values"])
+		if alternatives, ok := meta["type_values"].([]interface{}); ok {
+			for _, alternative := range alternatives {
+				if _, isArray := alternative.([]interface{}); !isArray {
+					continue
+				}
+				if types := normalizeStringSliceDCQL(alternative); len(types) > 0 {
+					requirement.TypeValues = append(requirement.TypeValues, types)
+				}
+			}
+		}
 	}
 	rawClaims, _ := credentialObject["claims"].([]interface{})
 	requiredPaths := make([]string, 0, len(rawClaims))
@@ -377,8 +393,10 @@ func RequirementMatchesEvidence(requirement DCQLCredentialRequirement, evidence 
 	if len(requirement.DoctypeValues) > 0 && !containsStringDCQL(requirement.DoctypeValues, strings.TrimSpace(evidence.Doctype)) {
 		return false, "dcql_meta_mismatch", "credential doctype does not satisfy dcql doctype_value"
 	}
-	if len(requirement.CredentialTypeValues) > 0 && !intersectsStringSliceDCQL(requirement.CredentialTypeValues, evidence.CredentialTypes) {
-		return false, "dcql_meta_mismatch", "credential type does not satisfy dcql type_values"
+	if IsW3CCredentialFormat(requirement.Format) {
+		if ok, message := typeValuesSatisfied(requirement.TypeValues, evidence.ExpandedTypes); !ok {
+			return false, "dcql_meta_mismatch", message
+		}
 	}
 	if len(requirement.ClaimSets) == 0 {
 		for _, claimPath := range requirement.RequiredClaimPaths {
@@ -403,6 +421,45 @@ func RequirementMatchesEvidence(requirement DCQLCredentialRequirement, evidence 
 		}
 	}
 	return false, "missing_required_claim_set", fmt.Sprintf("no claim_sets alternative is fully disclosed (attempted %v)", requirement.ClaimSets)
+}
+
+// IsW3CCredentialFormat reports whether a Credential Format Identifier is one
+// OID4VP 1.0 Appendix B.1 defines for W3C Verifiable Credentials.
+func IsW3CCredentialFormat(format string) bool {
+	switch strings.TrimSpace(format) {
+	case "jwt_vc_json", "ldp_vc":
+		return true
+	default:
+		return false
+	}
+}
+
+// typeValuesSatisfied applies OID4VP 1.0 Appendix B.1.1: "Each of the
+// top-level arrays specifies one alternative to match the fully expanded type
+// values of the Verifiable Credential against. Each inner array specifies a
+// set of fully expanded types that MUST be present in the fully expanded types
+// in the type property of the Verifiable Credential, regardless of order or
+// the presence of additional types."
+func typeValuesSatisfied(typeValues [][]string, expandedTypes []string) (bool, string) {
+	if len(typeValues) == 0 {
+		return false, "dcql meta type_values is REQUIRED for a W3C Verifiable Credential query (OID4VP 1.0 Appendix B.1.1)"
+	}
+	if len(expandedTypes) == 0 {
+		return false, "credential types could not be expanded with the JSON-LD contexts this build holds"
+	}
+	for _, alternative := range typeValues {
+		satisfied := true
+		for _, requiredType := range alternative {
+			if !containsStringDCQL(expandedTypes, requiredType) {
+				satisfied = false
+				break
+			}
+		}
+		if satisfied {
+			return true, ""
+		}
+	}
+	return false, "credential type does not satisfy dcql type_values"
 }
 
 // claimSetSatisfiesEvidence reports whether every claim id in claimSet
@@ -596,21 +653,120 @@ func containsStringDCQL(haystack []string, needle string) bool {
 	return false
 }
 
-func intersectsStringSliceDCQL(left []string, right []string) bool {
-	if len(left) == 0 || len(right) == 0 {
-		return false
+// UniversityDegreeVCT is the vct of the university degree SD-JWT VC.
+const UniversityDegreeVCT = "https://protocolsoup.com/credentials/university_degree"
+
+// PresentationScope is one scope value for requesting Presentations and the
+// Credential Query it stands for (OID4VP 1.0 Section 5.5).
+type PresentationScope struct {
+	// Value is the scope value as it appears in the Authorization Request.
+	Value string
+	// Credential is the Credential Query of the DCQL query Value is an alias for.
+	Credential map[string]interface{}
+}
+
+// presentationScopes are the scope values the ProtocolSoup verifier sends and
+// the hosted wallet understands. OID4VP 1.0 Section 5.5: "Wallets MAY support
+// requesting Presentations using OAuth 2.0 scope values. Such a scope
+// parameter value MUST be an alias for a well-defined DCQL query." The
+// specification leaves the values and their queries to "normative text in a
+// separate specification" or to wallet metadata, and adds "It is RECOMMENDED
+// to use collision-resistant scopes values", so each value is under the
+// reversed protocolsoup.com domain.
+//
+// "Since multiple scope values can be used at the same time, the identifiers
+// for Credentials (see Section 6.1) and claims (see Section 6.3) within the
+// DCQL queries associated with scope values MUST be unique." Every Credential
+// Query here has an id no other has, and no claim carries an id.
+var presentationScopes = []PresentationScope{
+	{
+		Value: "com.protocolsoup.mobile_driving_licence_presentation",
+		Credential: map[string]interface{}{
+			"id":     "mobile_driving_licence",
+			"format": "mso_mdoc",
+			"meta":   map[string]interface{}{"doctype_value": "org.iso.18013.5.1.mDL"},
+			"claims": []interface{}{
+				map[string]interface{}{"path": []interface{}{"org.iso.18013.5.1", "family_name"}},
+				map[string]interface{}{"path": []interface{}{"org.iso.18013.5.1", "document_number"}},
+			},
+		},
+	},
+	{
+		Value: "com.protocolsoup.university_degree_sd_jwt_presentation",
+		Credential: map[string]interface{}{
+			"id":     "university_degree_sd_jwt",
+			"format": "dc+sd-jwt",
+			"meta":   map[string]interface{}{"vct_values": []interface{}{UniversityDegreeVCT}},
+			"claims": []interface{}{
+				map[string]interface{}{"path": []interface{}{"degree"}},
+				map[string]interface{}{"path": []interface{}{"graduation_year"}},
+			},
+		},
+	},
+	{
+		Value: "com.protocolsoup.university_degree_jwt_vc_json_presentation",
+		Credential: map[string]interface{}{
+			"id":     "university_degree_jwt_vc_json",
+			"format": "jwt_vc_json",
+			"meta": map[string]interface{}{"type_values": []interface{}{
+				[]interface{}{UniversityDegreeContextV1 + "#UniversityDegreeCredential"},
+			}},
+		},
+	},
+	{
+		Value: "com.protocolsoup.university_degree_ldp_vc_presentation",
+		Credential: map[string]interface{}{
+			"id":     "university_degree_ldp_vc",
+			"format": "ldp_vc",
+			"meta": map[string]interface{}{"type_values": []interface{}{
+				[]interface{}{UniversityDegreeContextV1 + "#UniversityDegreeCredential"},
+			}},
+		},
+	},
+}
+
+// PresentationScopeValues lists the defined scope values, in order.
+func PresentationScopeValues() []string {
+	values := make([]string, 0, len(presentationScopes))
+	for _, scope := range presentationScopes {
+		values = append(values, scope.Value)
 	}
-	lookup := make(map[string]struct{}, len(right))
-	for _, value := range right {
-		normalized := strings.TrimSpace(value)
-		if normalized != "" {
-			lookup[normalized] = struct{}{}
+	return values
+}
+
+// DCQLQueryForScope returns the DCQL query a scope parameter is an alias for
+// (OID4VP 1.0 Section 5.5). The parameter is the space-delimited list of RFC
+// 6749 Section 3.3; the query asks for the Credential of every value in it. A
+// value that is not defined here is an error, which a Wallet reports as
+// invalid_scope: "Requested scope value is invalid, unknown, or malformed"
+// (Section 8.5).
+func DCQLQueryForScope(scope string) (string, error) {
+	values := strings.Fields(scope)
+	if len(values) == 0 {
+		return "", fmt.Errorf("scope is empty")
+	}
+	credentials := make([]map[string]interface{}, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, value := range values {
+		if seen[value] {
+			continue
 		}
-	}
-	for _, value := range left {
-		if _, ok := lookup[strings.TrimSpace(value)]; ok {
-			return true
+		seen[value] = true
+		var credential map[string]interface{}
+		for _, defined := range presentationScopes {
+			if defined.Value == value {
+				credential = defined.Credential
+				break
+			}
 		}
+		if credential == nil {
+			return "", fmt.Errorf("scope value %q is not an alias for a DCQL query (OpenID4VP 1.0 Section 5.5); the defined values are %s", value, strings.Join(PresentationScopeValues(), ", "))
+		}
+		credentials = append(credentials, credential)
 	}
-	return false
+	encoded, err := json.Marshal(map[string]interface{}{"credentials": credentials})
+	if err != nil {
+		return "", fmt.Errorf("encode the DCQL query of scope %q: %w", scope, err)
+	}
+	return string(encoded), nil
 }

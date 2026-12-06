@@ -46,8 +46,11 @@ func TestLookingGlassOID4VPRequestCreatePermutations(t *testing.T) {
 			{
 				"id":     "university_degree",
 				"format": "jwt_vc_json",
-				"meta":   map[string]interface{}{"vct_values": []string{"https://protocolsoup.com/credentials/university_degree"}},
-				"claims": []map[string]interface{}{{"path": []string{"degree"}}},
+				"meta": map[string]interface{}{"type_values": [][]string{{
+					"https://www.w3.org/2018/credentials#VerifiableCredential",
+					"https://protocolsoup.com/oid4vci/contexts/university-degree/v1#UniversityDegreeCredential",
+				}}},
+				"claims": []map[string]interface{}{{"path": []string{"credentialSubject", "degree"}}},
 			},
 		},
 	}
@@ -61,7 +64,7 @@ func TestLookingGlassOID4VPRequestCreatePermutations(t *testing.T) {
 		{name: "dcql-mdl", dcql: mdlDCQL},
 		{name: "dcql-sdjwt", dcql: sdjwtDCQL},
 		{name: "dcql-jwt-vc-json-paste", dcql: jwtVCDCQL},
-		{name: "scope-openid", scope: "openid"},
+		{name: "scope-mdl", scope: "com.protocolsoup.mobile_driving_licence_presentation"},
 	}
 	schemes := []string{"redirect_uri", "verifier_attestation", "x509_san_dns", "x509_hash"}
 	modes := []string{"direct_post", "direct_post.jwt"}

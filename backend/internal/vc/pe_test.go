@@ -13,11 +13,10 @@ import (
 // site) must be rejected rather than silently accepted and rendered with
 // the wrong "issued" vs "presented" wording downstream.
 func TestBuildCredentialEvidenceRejectsZeroValueLifecycleStage(t *testing.T) {
-	rawCredential := signedTestJWT(t, jwt.SigningMethodHS256, []byte("jwt-secret"), "vc+jwt", jwt.MapClaims{
-		"vc": map[string]interface{}{
-			"type": []string{"VerifiableCredential", "UniversityDegreeCredential"},
-		},
-	})
+	rawCredential := signedTestJWT(t, jwt.SigningMethodHS256, []byte("jwt-secret"), "JWT", testJWTVCClaims("did:example:holder"))
+	if _, err := BuildCredentialEvidence(rawCredential, LifecycleStageIssued); err != nil {
+		t.Fatalf("BuildCredentialEvidence rejected the credential with a valid lifecycle stage: %v", err)
+	}
 	if _, err := BuildCredentialEvidence(rawCredential, ""); err == nil {
 		t.Fatalf("BuildCredentialEvidence accepted a zero-value lifecycle stage")
 	}
@@ -201,14 +200,23 @@ func TestBuildCredentialEvidenceUsesProcessedSDJWTClaimTree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildCredentialEvidence: %v", err)
 	}
-	subject := evidence.FullClaims["credentialSubject"].(map[string]interface{})
-	departmentValue := subject["department"].(map[string]interface{})
-	roles := departmentValue["roles"].([]interface{})
+	// The processed payload keeps every claim where the issuer put it: the
+	// nested object stays under vc.credentialSubject and is not copied to the
+	// root or flattened.
+	vcClaim, _ := evidence.FullClaims["vc"].(map[string]interface{})
+	subject, _ := vcClaim["credentialSubject"].(map[string]interface{})
+	departmentValue, _ := subject["department"].(map[string]interface{})
+	roles, _ := departmentValue["roles"].([]interface{})
 	if len(roles) != 2 || roles[0] != "reader" || roles[1] != "admin" {
 		t.Fatalf("processed roles = %#v", roles)
 	}
-	if _, flattened := evidence.FullClaims["roles"]; flattened {
-		t.Fatal("nested roles array was globally flattened")
+	for _, moved := range []string{"credentialSubject", "department", "roles"} {
+		if _, present := evidence.FullClaims[moved]; present {
+			t.Fatalf("processed evidence copied nested claim %q to the root", moved)
+		}
+	}
+	if !HasClaimPath(evidence.FullClaims, "vc.credentialSubject.department.name") {
+		t.Fatal("processed evidence lost the nested department name")
 	}
 	if _, retained := evidence.FullClaims["_sd_alg"]; retained {
 		t.Fatal("processed evidence retained _sd_alg")
@@ -223,15 +231,10 @@ func TestBuildCredentialEvidenceUsesProcessedSDJWTClaimTree(t *testing.T) {
 // committed to nothing", the same shape of false claim mdoc's old
 // disclosureCount:0 made.
 func TestBuildCredentialEvidenceOmitsSelectiveDisclosureForFullDisclosureFormats(t *testing.T) {
-	rawCredential := signedTestJWT(t, jwt.SigningMethodHS256, []byte("jwt-secret"), "vc+jwt", jwt.MapClaims{
-		"vc": map[string]interface{}{
-			"@context": []string{"https://www.w3.org/2018/credentials/v1"},
-			"type":     []string{"VerifiableCredential", "UniversityDegreeCredential"},
-		},
-	})
+	rawCredential := signedTestJWT(t, jwt.SigningMethodHS256, []byte("jwt-secret"), "JWT", testJWTVCClaims("did:example:holder"))
 	evidence, err := BuildCredentialEvidence(rawCredential, LifecycleStageIssued)
 	if err != nil {
-		t.Fatalf("BuildCredentialEvidence(jwt_vc_json-ld): %v", err)
+		t.Fatalf("BuildCredentialEvidence(jwt_vc_json): %v", err)
 	}
 	if evidence.SelectiveDisclosure != nil {
 		t.Fatalf("evidence.SelectiveDisclosure = %+v, want nil for a format with no selective-disclosure mechanism", evidence.SelectiveDisclosure)

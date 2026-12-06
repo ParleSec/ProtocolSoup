@@ -125,7 +125,7 @@ The default and lead `credential_configurations_supported` entry is the ISO/IEC 
 | `/status-lists/{listID}` | `GET` | Retrieve the signed OAuth Status List Token used by HAIP SD-JWT VC credentials |
 | `/crl/mdl-iaca.crl` | `GET` | Retrieve the DER-encoded CRL signed by the IACA, at the URI the IACA and document-signer certificates carry in `cRLDistributionPoints` (RFC 5280 Section 4.2.1.13) |
 | `/credential-types/university-degree` | `GET` | Retrieve ProtocolSoup's HAIP SD-JWT VC Type Metadata |
-| `/contexts/university-degree/v1` | `GET` | Retrieve the JSON-LD context (`application/ld+json`) that defines the terms of the university degree `ldp_vc` and `jwt_vc_json-ld` credentials |
+| `/contexts/university-degree/v1` | `GET` | Retrieve the JSON-LD context (`application/ld+json`) that defines the terms of the university degree `jwt_vc_json`, `jwt_vc_json-ld` and `ldp_vc` credentials |
 | `/offers/pre-authorized` | `POST` | Create pre-authorized offer |
 | `/offers/pre-authorized/by-value` | `POST` | Create by-value pre-authorized offer |
 | `/offers/pre-authorized/deferred` | `POST` | Create deferred pre-authorized offer |
@@ -134,7 +134,7 @@ The default and lead `credential_configurations_supported` entry is the ISO/IEC 
 
 ## Real Execution Guarantees
 
-- Access tokens are issued by issuer keys; proof JWTs are signed by wallet keys and verified against the proof JOSE header `jwk`.
+- Access tokens are issued by issuer keys; proof JWTs are signed by wallet keys and verified against the key the proof names: the JOSE header `jwk`, or, for a configuration bound to a DID, the key retrieved from the `did:jwk` or `did:key` DID URL in `kid`.
 - Credential Issuer Metadata advertises only HAIP-recognized formats
   (`dc+sd-jwt`, `mso_mdoc`), with claims nested under `credential_metadata`
   per OID4VCI 1.0 Final. W3C formats remain issuable by explicit configuration
@@ -161,6 +161,7 @@ The default and lead `credential_configurations_supported` entry is the ISO/IEC 
   session present the OP shows a Continue confirmation instead.
 - Proof JWT header `typ` is validated as `openid4vci-proof+jwt` before credential issuance.
 - `credential` responses return real artifacts in the negotiated format (`dc+sd-jwt`, `jwt_vc_json`, `jwt_vc_json-ld`, `ldp_vc`, or `mso_mdoc`) from live handler execution using wallet-bound subject data.
+- An SD-JWT VC (`dc+sd-jwt`) names its subject in `sub` with the Mock IdP user id the grant was issued for, the same value the Mock IdP puts in an ID Token's `sub` (SD-JWT VC draft 11 Section 3.2.2.2: "The Issuer MAY use it to provide the Subject identifier known by the Issuer. There is no requirement for a binding to exist between sub and cnf claims."). The holder's key is in `cnf`; `sub` is not a DID and nothing binds it to that key. The offer-creation response and the token events name the same user as `wallet_user_id`.
 - Credential time claims (`iat`/`nbf`/`exp` and mdoc MSO `validityInfo.signed`/`validFrom`/`validUntil`) are rounded to the start of the UTC day per RFC 9901 Section 10.1 so same-dataset credentials issued seconds apart are not linkable by precise issuance time. JWT/SD-JWT lifetime is measured from that rounded instant.
 - `mso_mdoc` metadata uses numeric COSE algorithm identifier `-7` for
   credential signing; JWT holder proofs continue to use JOSE `ES256`.

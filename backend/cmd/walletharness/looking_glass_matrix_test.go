@@ -116,10 +116,16 @@ func TestLookingGlassOID4VCIAndOID4VPPermutations(t *testing.T) {
 		configID string
 		subject  string
 		dcql     map[string]interface{}
+		scope    string
+		// credentialJWT is a credential the Looking Glass wallet is handed to
+		// present. The mDL is bound to the device key every wallet session of
+		// this process shares. An SD-JWT VC is bound to the key of the session
+		// that imported it, so the Looking Glass wallet obtains its own.
+		credentialJWT string
 	}
 	credentials := []vpCredential{
-		{name: "mdl", format: "mso_mdoc", configID: "MobileDrivingLicenceMsoMdoc", subject: mdlSubject, dcql: mdlDCQL},
-		{name: "sdjwt", format: "dc+sd-jwt", configID: "UniversityDegreeCredential", subject: sdjwtSubject, dcql: sdjwtDCQL},
+		{name: "mdl", format: "mso_mdoc", configID: "MobileDrivingLicenceMsoMdoc", subject: mdlSubject, dcql: mdlDCQL, scope: "com.protocolsoup.mobile_driving_licence_presentation", credentialJWT: issued["MobileDrivingLicenceMsoMdoc"]},
+		{name: "sdjwt", format: "dc+sd-jwt", configID: "UniversityDegreeCredential", subject: sdjwtSubject, dcql: sdjwtDCQL, scope: "com.protocolsoup.university_degree_sd_jwt_presentation"},
 	}
 	schemes := []string{"redirect_uri", "verifier_attestation", "x509_san_dns", "x509_hash"}
 	modes := []string{"direct_post", "direct_post.jwt"}
@@ -142,7 +148,7 @@ func TestLookingGlassOID4VCIAndOID4VPPermutations(t *testing.T) {
 								subject:       cred.subject,
 								format:        cred.format,
 								configID:      cred.configID,
-								credentialJWT: issued[cred.configID],
+								credentialJWT: cred.credentialJWT,
 								stepwise:      walletMode == "stepwise",
 							})
 						})
@@ -163,11 +169,11 @@ func TestLookingGlassOID4VCIAndOID4VPPermutations(t *testing.T) {
 						scheme:        scheme,
 						mode:          mode,
 						method:        "get",
-						scope:         "openid",
+						scope:         cred.scope,
 						subject:       cred.subject,
 						format:        cred.format,
 						configID:      cred.configID,
-						credentialJWT: issued[cred.configID],
+						credentialJWT: cred.credentialJWT,
 					})
 				})
 			}
@@ -353,6 +359,7 @@ func (env *lookingGlassMatrixEnv) submitLookingGlassVP(t *testing.T, tc lookingG
 				requireAuthorizationResponseHop(t, submitted)
 			}
 		}
+		env.requirePresentationAllowed(t, requestID)
 		return
 	}
 	body := map[string]interface{}{}
@@ -365,6 +372,34 @@ func (env *lookingGlassMatrixEnv) submitLookingGlassVP(t *testing.T, tc lookingG
 		t.Fatalf("wallet submit status %d: %v", status, submitted)
 	}
 	requireAuthorizationResponseHop(t, submitted)
+	env.requirePresentationAllowed(t, requestID)
+}
+
+// requirePresentationAllowed checks the verifier's own decision on the
+// response the wallet posted: an Authorization Response that reached the
+// verifier and was denied is not a working flow.
+func (env *lookingGlassMatrixEnv) requirePresentationAllowed(t *testing.T, requestID string) {
+	t.Helper()
+	resp, err := env.httpClient.Get(env.baseURL + "/oid4vp/result/" + requestID)
+	if err != nil {
+		t.Fatalf("GET result: %v", err)
+	}
+	defer resp.Body.Close()
+	var decoded struct {
+		Result struct {
+			Policy struct {
+				Allowed     bool     `json:"allowed"`
+				ReasonCodes []string `json:"reason_codes"`
+				Reasons     []string `json:"reasons"`
+			} `json:"policy"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&decoded); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	if !decoded.Result.Policy.Allowed {
+		t.Fatalf("verifier denied the presentation: %v %v", decoded.Result.Policy.ReasonCodes, decoded.Result.Policy.Reasons)
+	}
 }
 
 // requireAuthorizationResponseHop checks that the wallet returned its own

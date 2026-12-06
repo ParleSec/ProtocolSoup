@@ -296,7 +296,6 @@ func (p *Plugin) handleCreateOffer(w http.ResponseWriter, r *http.Request, byVal
 		"credential_configuration_ids": credentialIDs,
 		"deferred":                     req.Deferred,
 		"wallet_id":                    wallet.ID,
-		"wallet_subject":               wallet.Subject,
 		"wallet_user_id":               wallet.UserID,
 	}
 	if req.TxCodeRequired {
@@ -1175,7 +1174,7 @@ func (p *Plugin) handlePreAuthorizedTokenGrant(w http.ResponseWriter, r *http.Re
 	p.mu.Lock()
 	p.accessGrants[accessToken] = &accessGrant{
 		Token:                      accessToken,
-		Subject:                    wallet.Subject,
+		Subject:                    wallet.UserID,
 		ClientID:                   tokenClientID,
 		WalletID:                   wallet.ID,
 		CredentialConfigurationIDs: allowedCredentialIDs,
@@ -1208,7 +1207,7 @@ func (p *Plugin) handlePreAuthorizedTokenGrant(w http.ResponseWriter, r *http.Re
 		"credential_ids":         requestedCredentialIDs,
 		"deferred":               record.Deferred,
 		"wallet_id":              wallet.ID,
-		"wallet_subject":         wallet.Subject,
+		"wallet_user_id":         wallet.UserID,
 		"c_nonce_expires_in":     int(nonceTTL.Seconds()),
 		"access_token_expires":   int(tokenTTL.Seconds()),
 		"access_token_issued_at": time.Now().UTC().Format(time.RFC3339),
@@ -1398,7 +1397,7 @@ func (p *Plugin) handleAuthorizationCodeTokenGrant(w http.ResponseWriter, r *htt
 	p.mu.Lock()
 	p.accessGrants[accessToken] = &accessGrant{
 		Token:                      accessToken,
-		Subject:                    wallet.Subject,
+		Subject:                    wallet.UserID,
 		ClientID:                   clientID,
 		WalletID:                   wallet.ID,
 		CredentialConfigurationIDs: authorizedCredentialConfigurations,
@@ -1413,7 +1412,7 @@ func (p *Plugin) handleAuthorizationCodeTokenGrant(w http.ResponseWriter, r *htt
 		JKT:                        dpopJKT,
 	}
 	p.refreshGrants[refreshToken] = &refreshGrant{
-		Subject:                    wallet.Subject,
+		Subject:                    wallet.UserID,
 		WalletID:                   wallet.ID,
 		CredentialConfigurationIDs: cloneStringSet(authorizedCredentialConfigurations),
 		CredentialIdentifiers:      cloneStringMap(credentialIdentifiers),
@@ -1430,7 +1429,6 @@ func (p *Plugin) handleAuthorizationCodeTokenGrant(w http.ResponseWriter, r *htt
 		"client_id":                            clientID,
 		"user_id":                              authCode.UserID,
 		"wallet_id":                            wallet.ID,
-		"wallet_subject":                       wallet.Subject,
 		"scope":                                scope,
 		"c_nonce":                              nonce.Value,
 		"expires_in":                           int(tokenTTL.Seconds()),
@@ -1806,6 +1804,7 @@ func (p *Plugin) handleCredential(w http.ResponseWriter, r *http.Request) {
 			p.issuerID(),
 			grant.ClientID,
 			credentialConfiguration.ProofSigningAlgsSupported,
+			credentialConfiguration.BindingMethodsSupported,
 		)
 		if err != nil {
 			p.emitEvent(
@@ -1892,9 +1891,10 @@ func (p *Plugin) handleCredential(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The credential is issued to the subject the access token was granted
-	// for. A proof's iss names the client (OID4VCI 1.0 Appendix F.1), not the
-	// holder, so it never chooses whose credential this is.
+	// The credential is issued about the End-User the access token was granted
+	// for, named by the Mock IdP user id. A proof's iss names the client
+	// (OID4VCI 1.0 Appendix F.1), not the holder, so it never chooses whose
+	// credential this is.
 	effectiveSubject := grant.Subject
 
 	wallet, ok := p.getWalletByID(grant.WalletID)
@@ -2451,7 +2451,7 @@ func (p *Plugin) collectProofs(req credentialRequest) ([]credentialProof, error)
 // key_attestation JOSE header value (Appendix F.1) for the caller to validate
 // separately against a credential configuration's key_attestations_required
 // (registry.go, key_attestation.go).
-func (p *Plugin) validateProofJWT(proof credentialProof, expectedAudience string, expectedClientID string, supportedAlgorithms []string) (nonce string, holderJWK crypto.JWK, keyAttestationJWT string, err error) {
+func (p *Plugin) validateProofJWT(proof credentialProof, expectedAudience string, expectedClientID string, supportedAlgorithms []string, bindingMethods []string) (nonce string, holderJWK crypto.JWK, keyAttestationJWT string, err error) {
 	emptyJWK := crypto.JWK{}
 	if strings.TrimSpace(proof.JWT) == "" {
 		return "", emptyJWK, "", fmt.Errorf("proof jwt is required")
@@ -2468,7 +2468,7 @@ func (p *Plugin) validateProofJWT(proof credentialProof, expectedAudience string
 		return "", emptyJWK, "", err
 	}
 	keyAttestationHeader, _ := decodedToken.Header["key_attestation"].(string)
-	verificationKey, expectedAlgPrefix, proofJWK, err := proofVerificationKeyFromHeader(decodedToken.Header)
+	verificationKey, expectedAlgPrefix, proofJWK, err := proofVerificationKeyFromHeader(decodedToken.Header, bindingMethods)
 	if err != nil {
 		return "", emptyJWK, "", err
 	}
@@ -2483,11 +2483,7 @@ func (p *Plugin) validateProofJWT(proof credentialProof, expectedAudience string
 			return nil, fmt.Errorf("proof jwt algorithm %q is not supported for this Credential Configuration", token.Method.Alg())
 		}
 		if jwkAlg := strings.TrimSpace(proofJWK.Alg); jwkAlg != "" && jwkAlg != token.Method.Alg() {
-			return nil, fmt.Errorf("proof jwk alg does not match proof jwt alg")
-		}
-		kid, _ := token.Header["kid"].(string)
-		if strings.TrimSpace(proofJWK.Kid) != "" && strings.TrimSpace(kid) != "" && strings.TrimSpace(proofJWK.Kid) != strings.TrimSpace(kid) {
-			return nil, fmt.Errorf("proof kid does not match jwk kid")
+			return nil, fmt.Errorf("proof key alg does not match proof jwt alg")
 		}
 		return verificationKey, nil
 	})
@@ -2559,8 +2555,23 @@ func validateProofIssuer(payload map[string]interface{}, clientID string) error 
 	return nil
 }
 
-func proofVerificationKeyFromHeader(header map[string]interface{}) (interface{}, string, crypto.JWK, error) {
-	_, hasKID := header["kid"]
+// proofVerificationKeyFromHeader returns the key a jwt proof names. OID4VCI 1.0
+// Appendix F.1 defines the references: "jwk: OPTIONAL. JOSE Header containing
+// the key material the new Credential is to be bound to. It MUST NOT be
+// present if kid or x5c is present." and "kid: OPTIONAL. JOSE Header
+// containing the key ID. If the Credential is to be bound to a DID, the kid
+// refers to a DID URL which identifies a particular key in the DID Document
+// that the Credential is to be bound to. It MUST NOT be present if jwk or x5c
+// is present." Which of them a Credential Configuration takes follows from its
+// cryptographic_binding_methods_supported (Section 12.2.4). A configuration
+// that lists only DID methods binds the Credential to a DID, so its proof
+// names the key with kid, in a DID of a listed method. One that lists jwk or
+// cose_key binds the Credential to the key material itself, which the proof
+// carries in jwk. A key named by kid is returned with that DID URL as its
+// kid, which is how a credential comes to be bound to the DID. Only a DID of
+// a method the configuration lists is resolved.
+func proofVerificationKeyFromHeader(header map[string]interface{}, bindingMethods []string) (interface{}, string, crypto.JWK, error) {
+	rawKID, hasKID := header["kid"]
 	jwkRaw, hasJWK := header["jwk"]
 	_, hasX5C := header["x5c"]
 	keyReferences := 0
@@ -2572,18 +2583,59 @@ func proofVerificationKeyFromHeader(header map[string]interface{}) (interface{},
 	if keyReferences != 1 {
 		return nil, "", crypto.JWK{}, fmt.Errorf("proof JOSE header must contain exactly one of kid, jwk, or x5c")
 	}
-	if !hasJWK {
-		return nil, "", crypto.JWK{}, fmt.Errorf("proof JOSE key reference is not supported; use jwk")
-	}
-	jwk, err := parseProofJWK(jwkRaw)
-	if err != nil {
-		return nil, "", crypto.JWK{}, err
+	var jwk crypto.JWK
+	switch {
+	case hasJWK:
+		if bindsOnlyToDID(bindingMethods) {
+			return nil, "", crypto.JWK{}, fmt.Errorf("this Credential Configuration binds the Credential to a DID (cryptographic_binding_methods_supported %v): the proof names its key with a kid that is a DID URL, not with jwk (OID4VCI 1.0 Appendix F.1)", bindingMethods)
+		}
+		parsed, err := parseProofJWK(jwkRaw)
+		if err != nil {
+			return nil, "", crypto.JWK{}, err
+		}
+		jwk = parsed
+	case hasKID:
+		kid, _ := rawKID.(string)
+		kid = strings.TrimSpace(kid)
+		if !stringSliceContains(bindingMethods, didMethodPrefix(kid)) {
+			return nil, "", crypto.JWK{}, fmt.Errorf("proof kid %q is not a DID URL of a method in cryptographic_binding_methods_supported %v (OID4VCI 1.0 Appendix F.1)", kid, bindingMethods)
+		}
+		resolved, err := vc.RetrieveVerificationMethodJWK(kid, "authentication", nil)
+		if err != nil {
+			return nil, "", crypto.JWK{}, fmt.Errorf("proof kid: %w", err)
+		}
+		resolved.Kid = kid
+		jwk = resolved
+	default:
+		return nil, "", crypto.JWK{}, fmt.Errorf("proof x5c key reference is not supported; name the key with jwk or kid")
 	}
 	key, algPrefix, err := verificationKeyFromJWK(jwk)
 	if err != nil {
-		return nil, "", crypto.JWK{}, fmt.Errorf("proof jwk: %w", err)
+		return nil, "", crypto.JWK{}, fmt.Errorf("proof key: %w", err)
 	}
 	return key, algPrefix, jwk, nil
+}
+
+// bindsOnlyToDID reports whether every Cryptographic Key Binding method a
+// Credential Configuration lists is a DID method.
+func bindsOnlyToDID(bindingMethods []string) bool {
+	for _, method := range bindingMethods {
+		if !strings.HasPrefix(method, "did:") {
+			return false
+		}
+	}
+	return len(bindingMethods) > 0
+}
+
+// didMethodPrefix returns the "did:" prefix and method-name of a DID or DID
+// URL, the form cryptographic_binding_methods_supported lists a DID method in,
+// or "" when the value is not a DID.
+func didMethodPrefix(didURL string) string {
+	parts := strings.SplitN(didURL, ":", 3)
+	if len(parts) != 3 || parts[0] != "did" || parts[1] == "" || parts[2] == "" {
+		return ""
+	}
+	return "did:" + parts[1]
 }
 
 func parseProofJWK(raw interface{}) (crypto.JWK, error) {

@@ -58,8 +58,9 @@ const result = await fetch('/oid4vp/result/' + createRequest.request_id)
   'oid4vp-direct-post-jwt': {
     language: 'typescript',
     label: 'TypeScript (direct_post.jwt)',
-    code: `// OID4VP direct_post.jwt (OpenID4VP 1.0 §8.3.1)
-// Wallet sends encrypted "response" containing signed inner JWT.
+    code: `// OID4VP direct_post.jwt (OpenID4VP 1.0 §8.3, §8.3.1)
+// Wallet sends "response": an unsigned, encrypted JWT whose payload is the
+// Authorization Response parameters (vp_token and state).
 import * as jose from 'jose';
 
 const createRequest = await fetch('/oid4vp/request/create', {
@@ -69,41 +70,44 @@ const createRequest = await fetch('/oid4vp/request/create', {
     response_mode: 'direct_post.jwt',
     response_uri: window.location.origin + '/oid4vp/response',
     dcql_query: {
-      credentials: [{ id: 'university_degree', claims: [{ path: ['degree'] }] }],
+      credentials: [
+        {
+          id: 'university_degree',
+          format: 'dc+sd-jwt',
+          meta: { vct_values: ['https://protocolsoup.com/credentials/university_degree'] },
+          claims: [{ path: ['degree'] }],
+        },
+      ],
     },
   }),
 }).then(r => r.json());
 
-// Build signed inner response JWT (typ=oauth-authz-resp+jwt)
-const innerResponseJWT = await new jose.SignJWT({
-  iss: walletSubjectDid,
-  sub: walletSubjectDid,
-  aud: createRequest.response_uri,
-  state: createRequest.state,
-  vp_token: walletVPToken,
-  iat: Math.floor(Date.now() / 1000),
-  exp: Math.floor(Date.now() / 1000) + 120,
-})
-  .setProtectedHeader({ alg: 'RS256', typ: 'oauth-authz-resp+jwt', kid: walletKeyID })
-  .sign(walletPrivateKey);
+// The request object's client_metadata carries the Verifier's ephemeral
+// ECDH-ES key in jwks and the content encryption algorithms it accepts in
+// encrypted_response_enc_values_supported.
+const requestObject = jose.decodeJwt(createRequest.request);
+const verifierKey = requestObject.client_metadata.jwks.keys[0];
+const enc = requestObject.client_metadata.encrypted_response_enc_values_supported[0];
 
-// Encrypt inner JWT for verifier (RSA-OAEP + A256GCM in this implementation)
+// §8.3: the JWE alg equals the alg of the chosen key, and its kid is copied
+// into the JWE header. The payload is a JSON object, not a signed JWT.
 const encryptedResponse = await new jose.CompactEncrypt(
-  new TextEncoder().encode(innerResponseJWT),
+  new TextEncoder().encode(JSON.stringify({
+    vp_token: { university_degree: [sdJwtWithKeyBinding] },
+    state: createRequest.state,
+  })),
 )
-  .setProtectedHeader({ alg: 'RSA-OAEP', enc: 'A256GCM' })
-  .encrypt(verifierEncryptionPublicKey);
+  .setProtectedHeader({ alg: verifierKey.alg, enc, kid: verifierKey.kid, typ: 'JWT' })
+  .encrypt(await jose.importJWK(verifierKey, verifierKey.alg));
 
-// Wallet callback payload
+// §8.3.1: the form carries only "response".
 await fetch(createRequest.response_uri, {
   method: 'POST',
   headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-  body: new URLSearchParams({
-    state: createRequest.state,
-    response: encryptedResponse,
-  }),
+  body: new URLSearchParams({ response: encryptedResponse }),
 });
 
-// Verifier decrypts, validates inner typ/aud/sub/exp, then evaluates vp_token policy.`,
+// Verifier decrypts with the key of this request, checks state, then verifies
+// each Presentation in vp_token.`,
   },
 }

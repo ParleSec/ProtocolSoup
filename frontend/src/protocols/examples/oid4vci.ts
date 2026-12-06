@@ -22,7 +22,7 @@ const offerResponse = await fetch('/oid4vci/offers/pre-authorized', {
 // - credential_offer_uri
 // - pre_authorized_code
 // - offer_id
-// - wallet_subject
+// - wallet_user_id (the Mock IdP user id the credential is issued about)
 
 // 2) Resolve credential offer by reference
 const credentialOffer = await fetch(offerResponse.credential_offer_uri)
@@ -47,8 +47,11 @@ const nonceResponse = await fetch('/oid4vci/nonce', {
 //    mso_mdoc binds an EC P-256 device key via an ES256 proof; the issuer
 //    copies cnf.jwk into the MSO deviceKeyInfo.deviceKey. (SD-JWT VC and the
 //    JOSE formats accept any wallet-supported algorithm, e.g. RS256.)
+//    The token request above sent no client_id, so the proof carries no iss:
+//    OID4VCI 1.0 Appendix F.1, "This claim MUST be omitted if the access token
+//    authorizing the issuance call was obtained from a Pre-Authorized Code Flow
+//    through anonymous access to the token endpoint."
 const proofJWT = await createOID4VCIProofJWT({
-  issuer: offerResponse.wallet_subject,         // wallet subject
   audience: window.location.origin + '/oid4vci',
   nonce: nonceResponse.c_nonce,
   typ: 'openid4vci-proof+jwt',
@@ -139,8 +142,9 @@ const nonce = await fetch('/oid4vci/nonce', {
   headers: { 'Authorization': 'Bearer ' + token.access_token },
 }).then(r => r.json());
 
+// No iss: the access token came from anonymous access to the token endpoint
+// (OID4VCI 1.0 Appendix F.1).
 const proofJWT = await createOID4VCIProofJWT({
-  issuer: offer.wallet_subject,
   audience: window.location.origin + '/oid4vci',
   nonce: nonce.c_nonce,
   typ: 'openid4vci-proof+jwt',

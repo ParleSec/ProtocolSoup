@@ -43,7 +43,7 @@ const credentialFormatMsoMdoc = "mso_mdoc"
 // with ES256. The issuer binds the proof key into the MSO deviceKeyInfo.deviceKey
 // (ISO/IEC 18013-5 clause 9.1.2), so the holder can later authenticate the
 // device with the same persistent key.
-func (s *walletHarnessServer) createMdocDeviceProofJWT(_ string, cNonce, audience string) (string, error) {
+func (s *walletHarnessServer) createMdocDeviceProofJWT(cNonce, audience string) (string, error) {
 	if s.deviceKey == nil {
 		return "", fmt.Errorf("wallet device key is unavailable")
 	}
@@ -534,23 +534,26 @@ func selectMdocResponseEnc(encValues []string) jose.ContentEncryption {
 // re-encrypting to a different key is detectable as a device-authentication
 // failure (OID4VP 1.0 Appendix B.2.6 anti-substitution). This is the wallet
 // parallel of the verifier's own encrypt/decrypt pair.
-func encryptMdocResponseForVerifier(encJWK intcrypto.JWK, vpToken string, state string, enc jose.ContentEncryption) (string, error) {
+//
+// vpToken is the JSON object keyed by Credential Query id (Section 8.1) and
+// goes into the payload byte for byte. The second return value is the JWE
+// plaintext, so the Authorization Response hop can show what was encrypted.
+func encryptMdocResponseForVerifier(encJWK intcrypto.JWK, vpToken string, state string, enc jose.ContentEncryption) (string, []byte, error) {
 	pub, err := intcrypto.ParseECPublicKeyFromJWK(encJWK)
 	if err != nil {
-		return "", fmt.Errorf("parse verifier response-encryption key: %w", err)
+		return "", nil, fmt.Errorf("parse verifier response-encryption key: %w", err)
 	}
-	var vpTokenValue interface{}
-	if err := json.Unmarshal([]byte(vpToken), &vpTokenValue); err != nil {
-		// A bare base64url DeviceResponse is not JSON; carry it as a string.
-		vpTokenValue = vpToken
+	var keyed map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(vpToken), &keyed); err != nil || keyed == nil {
+		return "", nil, fmt.Errorf("vp_token must be a JSON object keyed by Credential Query id (OpenID4VP 1.0 Section 8.1)")
 	}
-	payload := map[string]interface{}{"vp_token": vpTokenValue}
-	if strings.TrimSpace(state) != "" {
-		payload["state"] = state
-	}
+	payload := struct {
+		VPToken json.RawMessage `json:"vp_token"`
+		State   string          `json:"state,omitempty"`
+	}{VPToken: json.RawMessage(vpToken), State: strings.TrimSpace(state)}
 	plaintext, err := json.Marshal(payload)
 	if err != nil {
-		return "", fmt.Errorf("marshal mso_mdoc response payload: %w", err)
+		return "", nil, fmt.Errorf("marshal Authorization Response payload: %w", err)
 	}
 	recipient := jose.Recipient{Algorithm: jose.ECDH_ES, Key: pub}
 	if kid := strings.TrimSpace(encJWK.Kid); kid != "" {
@@ -558,13 +561,17 @@ func encryptMdocResponseForVerifier(encJWK intcrypto.JWK, vpToken string, state 
 	}
 	encrypter, err := jose.NewEncrypter(enc, recipient, (&jose.EncrypterOptions{}).WithType("JWT"))
 	if err != nil {
-		return "", fmt.Errorf("build mso_mdoc response encrypter: %w", err)
+		return "", nil, fmt.Errorf("build Authorization Response encrypter: %w", err)
 	}
 	object, err := encrypter.Encrypt(plaintext)
 	if err != nil {
-		return "", fmt.Errorf("encrypt mso_mdoc response: %w", err)
+		return "", nil, fmt.Errorf("encrypt Authorization Response: %w", err)
 	}
-	return object.CompactSerialize()
+	compact, err := object.CompactSerialize()
+	if err != nil {
+		return "", nil, fmt.Errorf("serialize Authorization Response JWE: %w", err)
+	}
+	return compact, plaintext, nil
 }
 
 // createMdocVPToken builds the mso_mdoc vp_token: a base64url CBOR DeviceResponse
@@ -593,7 +600,7 @@ func (s *walletHarnessServer) createMdocVPToken(wallet *walletMaterial, requestC
 
 	requirements := vc.ParseDCQLCredentialRequirements(requestContext.DCQLQuery)
 	if len(requirements) == 0 {
-		return encodedResponse, credentialFormatMsoMdoc, nil
+		return "", "", fmt.Errorf("the request has no Credential Query to key the vp_token by (OpenID4VP 1.0 Section 8.1)")
 	}
 	evidence, err := mdocMatchEvidence(credential)
 	if err != nil {

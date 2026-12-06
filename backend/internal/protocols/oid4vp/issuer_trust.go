@@ -83,11 +83,11 @@ func (p *Plugin) initSDJWTIssuerTrustAnchors(dataDir string) error {
 //     Section 3.5. "If a recipient cannot validate that the public
 //     verification key corresponds the Issuer of the Issuer-signed JWT using
 //     a permitted Issuer Signature Mechanism, the SD-JWT VC MUST be rejected."
-//   - jwt_vc_json, jwt_vc_json-ld and ldp_vc: the one issuer this verifier
-//     trusts for those formats, by the keys it publishes (trustedW3CIssuerKeys).
+//   - jwt_vc_json and ldp_vc: the one issuer this verifier trusts for those
+//     formats, by the keys it publishes (trustedW3CIssuerKeys).
 //
 // An mso_mdoc is presented as a DeviceResponse and verified against the IACA
-// roots in evaluateMdocPresentation; it has no place in this path.
+// roots in verifyMdocPresentation; it has no place in this path.
 func (p *Plugin) trustedIssuerKeys(credentialFormat string, rawCredential string, parsedCredential *vc.ParsedCredential) ([]crypto.JWK, error) {
 	switch credentialFormat {
 	case credentialFormatDCSdJWT:
@@ -96,7 +96,7 @@ func (p *Plugin) trustedIssuerKeys(credentialFormat string, rawCredential string
 			return nil, newVerifierPolicyError("credential_signature_invalid", "SD-JWT VC issuer key validation failed", err)
 		}
 		return []crypto.JWK{issuerKey}, nil
-	case credentialFormatJWTVCJSON, credentialFormatJWTVCJSONL, credentialFormatLDPVC:
+	case credentialFormatJWTVCJSON, credentialFormatLDPVC:
 		issuerKeys, err := p.trustedW3CIssuerKeys(parsedCredential)
 		if err != nil {
 			return nil, newVerifierPolicyError("credential_issuer_untrusted", "presented credential issuer is not an issuer this verifier trusts", err)

@@ -403,6 +403,40 @@ func (k *HolderKey) Proof(audience, nonce string) (string, error) {
 	return token.SignedString(k.PrivateKey)
 }
 
+// DID is the did:jwk of the key: the method-specific identifier is the
+// base64url encoding of the public JWK (did:jwk Method Specification).
+func (k *HolderKey) DID() (string, error) {
+	jwk, err := k.PublicJWK()
+	if err != nil {
+		return "", err
+	}
+	encoded, err := json.Marshal(jwk)
+	if err != nil {
+		return "", err
+	}
+	return "did:jwk:" + base64.RawURLEncoding.EncodeToString(encoded), nil
+}
+
+// DIDProof builds a jwt key proof for a Credential Configuration bound to a
+// DID. Appendix F.1: "If the Credential is to be bound to a DID, the kid
+// refers to a DID URL which identifies a particular key in the DID Document
+// that the Credential is to be bound to. It MUST NOT be present if jwk or x5c
+// is present." The kid is the one verification method of the key's did:jwk.
+func (k *HolderKey) DIDProof(audience, nonce string) (string, error) {
+	did, err := k.DID()
+	if err != nil {
+		return "", err
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{
+		"aud":   audience,
+		"iat":   time.Now().Unix(),
+		"nonce": nonce,
+	})
+	token.Header["typ"] = "openid4vci-proof+jwt"
+	token.Header["kid"] = did + "#0"
+	return token.SignedString(k.PrivateKey)
+}
+
 // BearerJSON is a JSON POST carrying the Access Token as a Bearer token
 // (RFC 6750 Section 2.1).
 func BearerJSON(target, accessToken string, body any) (*http.Request, error) {

@@ -317,6 +317,158 @@ requirements:
         file: backend/cmd/walletharness/main_test.go
         name: TestFetchRequestObjectPOSTChecksWalletNonce
 
+  - id: VP-013
+    specification: oid4vp
+    section: "8.1"
+    level: MUST
+    title: vp_token keyed by Credential Query id
+    question: "What shape must an OpenID4VP vp_token have?"
+    statement: >-
+      vp_token is a JSON-encoded object containing entries where the key is the
+      id value used for a Credential Query in the DCQL query and the value is
+      an array of one or more Presentations that match the respective
+      Credential Query. When multiple is omitted, or set to false, the array
+      MUST contain only one Presentation.
+    roles: [verifier, wallet]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vp
+      flow: oid4vp-direct-post
+    implementation:
+      - backend/internal/protocols/oid4vp/handlers.go
+      - backend/cmd/walletharness/main.go
+    tests:
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/plugin_test.go
+        name: TestSDJWTVPTokenIsKeyedByCredentialQueryID
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/mdoc_presentation_test.go
+        name: TestMdocVPTokenIsKeyedByCredentialQueryID
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/w3c_presentation_test.go
+        name: TestW3CVPTokenIsKeyedByCredentialQueryID
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/w3c_presentation_test.go
+        name: TestW3CVPTokenAcceptsSeveralPresentationsWhenMultipleIsSet
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/plugin_test.go
+        name: TestVPTokenWithPresentationsInTwoFormatsVerifiesEach
+
+  - id: VP-014
+    specification: oid4vp
+    section: "Appendix B.1.3.1.5 and B.1.3.2.5"
+    level: MUST
+    title: W3C presentation carries the request nonce and Client Identifier
+    question: "How is a jwt_vc_json or ldp_vc presentation bound to the OpenID4VP request?"
+    statement: >-
+      The nonce claim of a jwt_vc_json Verifiable Presentation is the value of
+      nonce from the Authorization Request and its aud claim is the Client
+      Identifier; an ldp_vc Verifiable Presentation carries the same values as
+      the challenge and domain of its proof.
+    roles: [verifier, wallet]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vp
+      flow: oid4vp-direct-post
+      credential_format: jwt_vc_json
+    implementation:
+      - backend/internal/protocols/oid4vp/handlers.go
+      - backend/internal/vc/format.go
+      - backend/cmd/walletharness/main.go
+    tests:
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/w3c_presentation_test.go
+        name: TestJWTPresentationIsVerifiedUnderItsHolderDID
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/w3c_presentation_test.go
+        name: TestLDPPresentationProofIsBoundToTheRequest
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestCreateVPTokenPresentsJWTVCJSONAsItsHolderDID
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestCreateVPTokenPresentsLDPVCAsAnObject
+
+  - id: VP-015
+    specification: oid4vp
+    section: "6.1"
+    level: MUST
+    title: DCQL Credential Query carries id, format and meta
+    question: "Which members must every DCQL Credential Query have?"
+    statement: >-
+      Each entry in credentials MUST be an object with an id of alphanumeric,
+      underscore or hyphen characters that is not present more than once in
+      the Authorization Request, a format, and a meta object.
+    roles: [verifier]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vp
+      flow: oid4vp-direct-post
+    implementation:
+      - backend/internal/protocols/oid4vp/contracts.go
+      - backend/internal/protocols/oid4vp/handlers.go
+    tests:
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/plugin_test.go
+        name: TestCreateAuthorizationRequestValidatesCredentialQueries
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/w3c_presentation_test.go
+        name: TestCreateAuthorizationRequestValidatesW3CCredentialQueries
+
+  - id: VP-016
+    specification: oid4vp
+    section: "5.5"
+    level: MUST
+    title: scope value is an alias for a DCQL query
+    question: "What does a scope value that requests a Presentation stand for?"
+    statement: >-
+      Such a scope parameter value MUST be an alias for a well-defined DCQL
+      query.
+    roles: [verifier, wallet]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vp
+      flow: oid4vp-direct-post
+    implementation:
+      - backend/internal/vc/dcql.go
+      - backend/internal/protocols/oid4vp/handlers.go
+      - backend/cmd/walletharness/main.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/dcql_w3c_test.go
+        name: TestPresentationScopesAreAliasesForDCQLQueries
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/plugin_test.go
+        name: TestScopeValueIsAnAliasForADCQLQuery
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestScopeRequestIsAnsweredAsTheDCQLQueryItStandsFor
+
+  - id: VP-017
+    specification: oid4vp
+    section: "5.5"
+    level: MUST
+    title: Identifiers unique across the DCQL queries of scope values
+    question: "Can the DCQL queries behind two scope values reuse a Credential or claim identifier?"
+    statement: >-
+      Since multiple scope values can be used at the same time, the identifiers
+      for Credentials (see Section 6.1) and claims (see Section 6.3) within the
+      DCQL queries associated with scope values MUST be unique.
+    roles: [verifier, wallet]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vp
+      flow: oid4vp-direct-post
+    implementation:
+      - backend/internal/vc/dcql.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/dcql_w3c_test.go
+        name: TestPresentationScopesAreAliasesForDCQLQueries
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestScopeRequestIsAnsweredAsTheDCQLQueryItStandsFor
+
   - id: CI-005
     specification: oid4vci
     section: "8.2"
@@ -533,6 +685,12 @@ requirements:
       - package: ./internal/protocols/oid4vci
         file: backend/internal/protocols/oid4vci/plugin_test.go
         name: TestProofJOSEHeaderRequiresExactlyOneSupportedKeyReference
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/plugin_test.go
+        name: TestProofKeyReferenceFollowsBindingMethods
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestCredentialProofNamesItsKeyAsTheIssuerBinds
       - package: ./internal/protocols/oid4vci
         file: backend/internal/protocols/oid4vci/plugin_test.go
         name: TestProofAlgorithmMustBeAdvertisedForConfiguration
@@ -843,6 +1001,42 @@ requirements:
       - package: ./internal/protocols/oid4vci
         file: backend/internal/protocols/oid4vci/issued_credential_storage_test.go
         name: TestIssuerKeepsNoIssuedCredential
+
+  - id: CI-026
+    specification: oid4vci
+    section: "12.2.4 and Appendix F.1"
+    level: MUST
+    title: DID-bound configurations take a DID URL in the proof kid
+    question: "How does an OID4VCI jwt proof name its key when the Credential is bound to a DID?"
+    statement: >-
+      A Credential Configuration bound to a DID lists its DID methods in
+      cryptographic_binding_methods_supported as a did: prefix followed by a
+      method-name, and its jwt proof names the key with a kid that is a DID
+      URL identifying a particular key in the DID Document, without jwk.
+    roles: [issuer, wallet]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vci
+      flow: oid4vci-pre-authorized
+      credential_format: jwt_vc_json
+    implementation:
+      - backend/internal/protocols/oid4vci/registry.go
+      - backend/internal/protocols/oid4vci/handlers.go
+      - backend/internal/protocols/oid4vci/issuance_drivers.go
+      - backend/cmd/walletharness/main.go
+    tests:
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/plugin_test.go
+        name: TestProofKeyReferenceFollowsBindingMethods
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/plugin_test.go
+        name: TestW3CConfigurationsAreBoundToADID
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/plugin_test.go
+        name: TestCredentialIssuanceSupportsMultipleFormats
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestCredentialProofNamesItsKeyAsTheIssuerBinds
 
   - id: DP-001
     specification: rfc9449
@@ -3097,6 +3291,9 @@ requirements:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/main_test.go
         name: TestCreateCredentialProofJWTUsesFinalAnonymousProofShape
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestCredentialProofNamesItsKeyAsTheIssuerBinds
 
   - id: CW-070
     specification: oid4vci

@@ -1,7 +1,9 @@
 package oid4vp
 
 import (
+	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -88,6 +90,15 @@ func ValidateSupportedClientIDScheme(clientID string, supported map[ClientIDSche
 	return nil
 }
 
+// credentialQueryIDPattern is the id of a Credential Query (OID4VP 1.0 Section
+// 6.1): "a non-empty string consisting of alphanumeric, underscore (_), or
+// hyphen (-) characters".
+var credentialQueryIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// compactJWSPattern is the JWS Compact Serialization (RFC 7515 Section 7.1):
+// three base64url parts separated by periods.
+var compactJWSPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$`)
+
 // ValidateDCQLQueryContract enforces OpenID4VP's dcql_query vs scope alias XOR rule.
 func ValidateDCQLQueryContract(dcqlQuery string, scopeAlias string) error {
 	hasDCQL := strings.TrimSpace(dcqlQuery) != ""
@@ -137,18 +148,81 @@ func ValidateRequestObjectType(typ string) error {
 	return nil
 }
 
-// ValidateResponseJWTType enforces the direct_post.jwt response typ header value.
-func ValidateResponseJWTType(typ string) error {
-	if strings.TrimSpace(typ) != "oauth-authz-resp+jwt" {
-		return fmt.Errorf("direct_post.jwt typ must be oauth-authz-resp+jwt")
+// ValidateCredentialQueries enforces OID4VP 1.0 Section 6 and 6.1 on a
+// dcql_query, and Appendix B.1 on its W3C Verifiable Credential queries.
+// Section 6 makes credentials "REQUIRED. A non-empty array of Credential
+// Queries". Section 6.1: "Each entry in credentials MUST be an object with the
+// following properties": id, "REQUIRED. [...] The value MUST be a non-empty
+// string consisting of alphanumeric, underscore (_), or hyphen (-) characters.
+// Within the Authorization Request, the same id MUST NOT be present more than
+// once."; format, "REQUIRED. A string that specifies the format of the
+// requested Credential. Valid Credential Format Identifier values are defined
+// in Appendix B."; and meta, "REQUIRED. An object". Appendix B defines
+// jwt_vc_json and ldp_vc for W3C credentials and no jwt_vc_json-ld, and B.1.1
+// makes the meta parameter type_values "REQUIRED. A non-empty array of string
+// arrays."
+func ValidateCredentialQueries(dcqlQuery string) error {
+	if strings.TrimSpace(dcqlQuery) == "" {
+		return nil
 	}
-	return nil
-}
-
-// ValidateVPTokenType enforces VP token typ header value.
-func ValidateVPTokenType(typ string) error {
-	if strings.TrimSpace(typ) != "vp+jwt" {
-		return fmt.Errorf("vp_token typ must be vp+jwt")
+	var query struct {
+		Credentials []json.RawMessage `json:"credentials"`
+	}
+	if err := json.Unmarshal([]byte(dcqlQuery), &query); err != nil {
+		return fmt.Errorf("dcql_query must be a JSON object whose credentials is an array (OpenID4VP 1.0 Section 6)")
+	}
+	if len(query.Credentials) == 0 {
+		return fmt.Errorf("dcql_query credentials is REQUIRED, a non-empty array of Credential Queries (OpenID4VP 1.0 Section 6)")
+	}
+	seenIDs := make(map[string]struct{}, len(query.Credentials))
+	for index, rawCredential := range query.Credentials {
+		var credential map[string]interface{}
+		if err := json.Unmarshal(rawCredential, &credential); err != nil || credential == nil {
+			return fmt.Errorf("dcql_query credentials[%d] must be an object (OpenID4VP 1.0 Section 6.1)", index)
+		}
+		id, _ := credential["id"].(string)
+		if !credentialQueryIDPattern.MatchString(id) {
+			return fmt.Errorf("dcql_query credentials[%d]: id is REQUIRED, a non-empty string of alphanumeric, underscore or hyphen characters (OpenID4VP 1.0 Section 6.1)", index)
+		}
+		if _, duplicate := seenIDs[id]; duplicate {
+			return fmt.Errorf("dcql_query credential %q: the same id must not be present more than once (OpenID4VP 1.0 Section 6.1)", id)
+		}
+		seenIDs[id] = struct{}{}
+		format, _ := credential["format"].(string)
+		switch format {
+		case credentialFormatDCSdJWT, credentialFormatMsoMdoc, credentialFormatJWTVCJSON, credentialFormatLDPVC:
+		case "":
+			return fmt.Errorf("dcql_query credential %q: format is REQUIRED (OpenID4VP 1.0 Section 6.1)", id)
+		case "jwt_vc_json-ld":
+			return fmt.Errorf("dcql_query credential %q: jwt_vc_json-ld is not a Credential Format Identifier OpenID4VP 1.0 Appendix B defines", id)
+		default:
+			return fmt.Errorf("dcql_query credential %q: this Verifier verifies dc+sd-jwt, mso_mdoc, jwt_vc_json and ldp_vc presentations, not format %q", id, format)
+		}
+		if _, isObject := credential["meta"].(map[string]interface{}); !isObject {
+			return fmt.Errorf("dcql_query credential %q: meta is REQUIRED, an object (OpenID4VP 1.0 Section 6.1)", id)
+		}
+		if format != credentialFormatJWTVCJSON && format != credentialFormatLDPVC {
+			continue
+		}
+		if binding, present := credential["require_cryptographic_holder_binding"].(bool); present && !binding {
+			return fmt.Errorf("dcql_query credential %q: this Verifier verifies Verifiable Presentations, so require_cryptographic_holder_binding must not be false for %s", id, format)
+		}
+		meta, _ := credential["meta"].(map[string]interface{})
+		alternatives, _ := meta["type_values"].([]interface{})
+		if len(alternatives) == 0 {
+			return fmt.Errorf("dcql_query credential %q: meta.type_values is REQUIRED for %s, a non-empty array of string arrays (OpenID4VP 1.0 Appendix B.1.1)", id, format)
+		}
+		for _, alternative := range alternatives {
+			types, isArray := alternative.([]interface{})
+			if !isArray || len(types) == 0 {
+				return fmt.Errorf("dcql_query credential %q: each meta.type_values element is a non-empty array of fully expanded types (OpenID4VP 1.0 Appendix B.1.1)", id)
+			}
+			for _, expandedType := range types {
+				if value, isString := expandedType.(string); !isString || strings.TrimSpace(value) == "" {
+					return fmt.Errorf("dcql_query credential %q: each meta.type_values type is a non-empty string (OpenID4VP 1.0 Appendix B.1.1)", id)
+				}
+			}
+		}
 	}
 	return nil
 }

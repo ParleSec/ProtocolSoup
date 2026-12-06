@@ -51,14 +51,17 @@ var defaultDCQLQuery = map[string]interface{}{
 }
 
 type requestSession struct {
-	ID               string
-	ClientID         string
-	ClientIDScheme   ClientIDScheme
-	Nonce            string
-	State            string
-	ResponseMode     string
-	ResponseURI      string
-	RedirectURI      string
+	ID             string
+	ClientID       string
+	ClientIDScheme ClientIDScheme
+	Nonce          string
+	State          string
+	ResponseMode   string
+	ResponseURI    string
+	RedirectURI    string
+	// ScopeAlias is the scope value of a request made with one, and
+	// DCQLQuery the DCQL query the request asks for: the dcql_query it
+	// carries, or the query ScopeAlias stands for (OID4VP 1.0 Section 5.5).
 	ScopeAlias       string
 	DCQLQuery        string
 	RequestJWT       string
@@ -72,14 +75,16 @@ type requestSession struct {
 	// encryption key thumbprint via reconstructSessionHandover, so this field is
 	// normally empty and is retained only so tests can pin an exact handover.
 	MdocHandover []byte
+	// VPFormatsSupported is the vp_formats_supported value this request sent in
+	// client_metadata. A W3C Presentation is checked against it (OID4VP 1.0
+	// Appendix B.1.3.1.3 and B.1.3.2.3).
+	VPFormatsSupported map[string]interface{} `json:",omitempty"`
 	// ResponseEncryptionJWK is the verifier's ephemeral EC response-encryption
-	// key for the mso_mdoc OID4VP online profile (direct_post.jwt). It carries
-	// the private d so the verifier can decrypt the JWE response, and its RFC
-	// 7638 thumbprint is bound into the OpenID4VPHandover. Presence of this key
-	// marks an mdoc online-profile session and routes the encrypted response to
-	// the ECDH-ES path rather than the SD-JWT RSA-OAEP path. It is persisted with
-	// the short-lived (requestObjectTTL) request session under 0600 and never
-	// leaves the verifier.
+	// key for an encrypted response mode (direct_post.jwt, dc_api.jwt). It
+	// carries the private d so the verifier can decrypt the JWE response, and
+	// for mso_mdoc its RFC 7638 thumbprint is bound into the OpenID4VPHandover.
+	// It is persisted with the short-lived (requestObjectTTL) request session
+	// under 0600 and never leaves the verifier.
 	ResponseEncryptionJWK *crypto.JWK `json:",omitempty"`
 	// Profile narrows the allowed option set when set to "haip". In
 	// HAIP mode the verifier requires DCQL, an encrypted response mode, ES256,
@@ -341,20 +346,20 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 				{
 					Order:       3,
 					Name:        "Wallet Presentation Submission",
-					Description: "Wallet evaluates the DCQL query, selects matching credentials, creates a signed vp_token (typ=vp+jwt), and posts vp_token + state to the Verifier's response_uri (OID4VP §8.2).",
+					Description: "Wallet evaluates the DCQL query, selects matching credentials, builds a Presentation in each credential's format, and posts vp_token + state to the Verifier's response_uri (OID4VP §8.1, §8.2).",
 					From:        "Wallet",
 					To:          "Verifier",
 					Type:        "request",
 					Parameters: map[string]string{
-						"vp_token": "Signed VP token JWT containing presented credential (REQUIRED)",
+						"vp_token": "JSON object keyed by Credential Query id; each value is an array of Presentations in that query's format (REQUIRED)",
 						"state":    "State value from original authorization request (REQUIRED)",
 					},
 					Security: []string{
-						"VP token header typ must be vp+jwt",
-						"VP token must include nonce matching the request's nonce",
-						"VP token audience must match the Verifier's client_id",
-						"VP token must include holder binding via iss/sub and cnf.jkt (key thumbprint)",
-						"Presented credential must satisfy DCQL required claim paths",
+						"dc+sd-jwt: the Key Binding JWT carries the request nonce and the Verifier's Client Identifier as aud, and is signed by the cnf key (Appendix B.3.6)",
+						"jwt_vc_json: the presentation JWT carries nonce and aud, and is signed by a verification method of the holder DID in iss (Appendix B.1.3.1.5)",
+						"ldp_vc: the Data Integrity proof carries the request nonce as challenge and the Client Identifier as domain (Appendix B.1.3.2.5)",
+						"mso_mdoc: the DeviceResponse is bound to the request through the SessionTranscript (Appendix B.2.6)",
+						"Presented credential must satisfy the Credential Query it is keyed under",
 					},
 				},
 				{
@@ -365,10 +370,10 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 					To:          "Verifier",
 					Type:        "internal",
 					Parameters: map[string]string{
-						"nonce_binding":       "VP token nonce must match request nonce",
-						"audience_binding":    "VP token audience must include client_id",
-						"expiry_check":        "VP token must not be expired",
-						"holder_binding":      "iss/sub must match wallet identity, cnf.jkt must match key thumbprint",
+						"nonce_binding":       "Each Presentation must carry the request nonce",
+						"audience_binding":    "Each Presentation must name the Verifier's Client Identifier",
+						"expiry_check":        "Presentation and credential must not be expired",
+						"holder_binding":      "Presentation must be signed by the key the credential is bound to: cnf for dc+sd-jwt, the DID in credentialSubject.id for jwt_vc_json and ldp_vc, the device key for mso_mdoc",
 						"credential_evidence": "Presented credential issuer, signature, subject, and disclosed claims must satisfy verifier trust policy",
 						"dcql_claims":         "All required claim paths from DCQL query must be present in disclosed claims",
 					},
@@ -383,7 +388,7 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 		{
 			ID:          "oid4vp-direct-post-jwt",
 			Name:        "OID4VP DCQL + direct_post.jwt",
-			Description: "Verifier creates a signed authorization request and publishes request_uri. Wallet fetches it, creates an encrypted JWE response containing a signed inner JWT (typ=oauth-authz-resp+jwt) with vp_token, and posts to response_uri. Verifier decrypts and validates (OID4VP §5, §8.3.1).",
+			Description: "Verifier creates a signed authorization request and publishes request_uri. Wallet fetches it, encrypts the Authorization Response (vp_token and state) as an unsigned JWE to the Verifier's ephemeral ECDH-ES key, and posts it to response_uri. Verifier decrypts and validates (OID4VP §5, §8.3, §8.3.1).",
 			Executable:  true,
 			Category:    "verification",
 			Steps: []plugin.FlowStep{
@@ -428,39 +433,35 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 				{
 					Order:       3,
 					Name:        "Wallet Encrypted Response",
-					Description: "Wallet creates a signed inner response JWT (typ=oauth-authz-resp+jwt) containing vp_token and state, encrypts it as a JWE using verifier-supported alg/enc parameters, and posts the encrypted response to response_uri (OID4VP §8.3.1).",
+					Description: "Wallet builds the Authorization Response parameters (vp_token and state) as the JSON payload of an unsigned, encrypted JWT, encrypts it to the ECDH-ES key in client_metadata.jwks with an enc from encrypted_response_enc_values_supported, and posts it as the response parameter to response_uri (OID4VP §8.3, §8.3.1).",
 					From:        "Wallet",
 					To:          "Verifier",
 					Type:        "request",
 					Parameters: map[string]string{
-						"response": "Compact JWE containing signed inner response JWT (REQUIRED)",
-						"state":    "State value from original authorization request (REQUIRED)",
+						"response": "Compact JWE whose payload is a JSON object with vp_token and state as top-level members (REQUIRED)",
 					},
 					Security: []string{
-						"Inner response JWT typ must be oauth-authz-resp+jwt",
-						"Inner JWT audience must match the Verifier's response_uri",
-						"Inner JWT must include iss/sub matching wallet identity",
-						"JWE alg/enc must match verifier-published response encryption metadata",
-						"VP token within inner JWT must have typ=vp+jwt with nonce and audience binding",
+						"The Authorization Response is an unsigned, encrypted JWT (OID4VP §8.3)",
+						"JWE alg must equal the alg of the chosen key in client_metadata.jwks, and the JWE kid must equal that key's kid",
+						"JWE enc must be one of encrypted_response_enc_values_supported",
+						"state travels inside the JWE payload; the form carries only response",
+						"Each Presentation in vp_token carries the same nonce and audience binding as under direct_post",
 					},
 				},
 				{
 					Order:       4,
 					Name:        "Decrypt + Validate + Policy Decision",
-					Description: "Verifier decrypts the JWE response, validates the inner JWT signature/type/audience/subject/expiry, extracts vp_token, verifies credential evidence, and evaluates verifier policy (OID4VP §6, §8.3.1).",
+					Description: "Verifier decrypts the JWE response with the ephemeral key of this request, checks state, extracts vp_token, verifies each Presentation and its credential, and evaluates verifier policy (OID4VP §8.3, §8.3.1, §8.6).",
 					From:        "Verifier",
 					To:          "Verifier",
 					Type:        "internal",
 					Parameters: map[string]string{
-						"jwe_decryption":    "Decrypt response JWE using verifier private key and negotiated alg/enc",
-						"inner_jwt_typ":     "Must be oauth-authz-resp+jwt",
-						"inner_jwt_aud":     "Must match response_uri",
-						"state_consistency": "State in inner JWT must match state from request",
+						"jwe_decryption":    "Decrypt response JWE with the ephemeral ECDH-ES private key kept on the request session",
+						"state_consistency": "state in the JWE payload must match state from the request",
 						"vp_token_checks":   "nonce binding, audience binding, expiry, holder binding, issuer signature against the verifier's trust anchors and trusted issuer keys",
 					},
 					Security: []string{
 						"Decryption failure rejects the entire response",
-						"Inner JWT subject must be bound to wallet identity (iss/sub match)",
 						"All VP token validation checks from direct_post apply after decryption",
 						"Policy decision is stored as allowed/denied with reason codes",
 					},

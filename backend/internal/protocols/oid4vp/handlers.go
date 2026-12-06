@@ -17,15 +17,13 @@ import (
 	"github.com/ParleSec/ProtocolSoup/internal/vc"
 	"github.com/ParleSec/ProtocolSoup/pkg/models"
 	"github.com/go-chi/chi/v5"
-	jose "github.com/go-jose/go-jose/v4"
 	"github.com/golang-jwt/jwt/v5"
 )
 
 const (
-	credentialFormatDCSdJWT    = "dc+sd-jwt"
-	credentialFormatJWTVCJSON  = "jwt_vc_json"
-	credentialFormatJWTVCJSONL = "jwt_vc_json-ld"
-	credentialFormatLDPVC      = "ldp_vc"
+	credentialFormatDCSdJWT   = "dc+sd-jwt"
+	credentialFormatJWTVCJSON = "jwt_vc_json"
+	credentialFormatLDPVC     = "ldp_vc"
 
 	// kbJWTFreshnessSkew bounds how far from "now" a Key Binding JWT's iat may
 	// be (SD-JWT RFC 9901 §7.3 step 5.e: the Verifier MUST "check that the
@@ -188,6 +186,24 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 		writeOID4VPError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	// requestedQuery is the DCQL query this request asks for: the dcql_query
+	// it carries, or the query its scope value stands for. OID4VP 1.0 Section
+	// 5.5: "Such a scope parameter value MUST be an alias for a well-defined
+	// DCQL query." A scope request carries only the scope value; the query is
+	// what the response is checked against.
+	requestedQuery := dcqlQuery
+	if requestedQuery == "" {
+		aliased, err := vc.DCQLQueryForScope(req.Scope)
+		if err != nil {
+			writeOID4VPError(w, http.StatusBadRequest, "invalid_scope", err.Error())
+			return
+		}
+		requestedQuery = aliased
+	}
+	if err := ValidateCredentialQueries(requestedQuery); err != nil {
+		writeOID4VPError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
 	if err := ValidateDirectPostContract(req.ResponseMode, req.ResponseURI, req.RedirectURI); err != nil {
 		writeOID4VPError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
@@ -288,6 +304,7 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 	if _, hasFormats := clientMetadata["vp_formats_supported"]; !hasFormats {
 		clientMetadata["vp_formats_supported"] = defaultVPFormatsSupported()
 	}
+	vpFormatsSupported, _ := clientMetadata["vp_formats_supported"].(map[string]interface{})
 
 	// ECDH-ES response encryption (OID4VP 1.0 Section 8.3): provision an
 	// ephemeral EC P-256 key, advertise its public half in client_metadata.jwks,
@@ -334,9 +351,10 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 		ResponseURI:           req.ResponseURI,
 		RedirectURI:           req.RedirectURI,
 		ScopeAlias:            req.Scope,
-		DCQLQuery:             dcqlQuery,
+		DCQLQuery:             requestedQuery,
 		RequestJWT:            requestJWT,
 		RequestURIMethod:      requestURIMethod,
+		VPFormatsSupported:    vpFormatsSupported,
 		ResponseEncryptionJWK: responseEncKey,
 		Profile:               req.Profile,
 		Origin:                verifierOrigin,
@@ -384,6 +402,14 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 	if (clientIDScheme == ClientIDSchemeX509SANDNS || clientIDScheme == ClientIDSchemeX509Hash) && p.x509SANDNSSigner != nil {
 		eventData["x509_chain"] = p.describeX509Chain()
 	}
+	queryAnnotations := p.vpAnnotation("dcql_contract")
+	if dcqlQuery == "" {
+		// The request object carries only scope, so the event shows the DCQL
+		// query that scope is an alias for: the one the response is checked
+		// against (OID4VP 1.0 Section 5.5).
+		eventData["scope_dcql_query"] = json.RawMessage(requestedQuery)
+		queryAnnotations = append(queryAnnotations, p.vpAnnotation("scope_alias")...)
+	}
 
 	p.emitEvent(
 		sessionID,
@@ -393,7 +419,7 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 		append(
 			append(
 				append(
-					p.vpAnnotation("dcql_contract"),
+					queryAnnotations,
 					p.vpAnnotation("direct_post")...,
 				),
 				p.vpAnnotation("request_object_typ")...,
@@ -627,40 +653,31 @@ func (p *Plugin) handleWalletResponse(w http.ResponseWriter, r *http.Request) {
 			writeOID4VPError(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("response is required for %s", session.ResponseMode))
 			return
 		}
-		// ECDH-ES path: the response is an encrypted JWT (JWE) whose payload
-		// carries the (DCQL-keyed) vp_token directly. This covers the mdoc
-		// direct_post.jwt online profile and every dc_api.jwt response. Routed
-		// only when the session provisioned an
-		// ECDH-ES response-encryption key, so the SD-JWT RSA-OAEP redirect path
-		// (the else branch) is untouched.
-		if session.ResponseEncryptionJWK != nil {
-			extractedVPToken, extractedState, err := decryptMdocResponse(payload.Response, *session.ResponseEncryptionJWK)
-			if err != nil {
-				writeOID4VPError(w, http.StatusBadRequest, "invalid_request", err.Error())
-				return
-			}
-			if session.isDCAPI() {
-				if extractedState != "" {
-					writeOID4VPError(w, http.StatusBadRequest, "invalid_request", "state must be omitted from DC API response payload")
-					return
-				}
-			} else if extractedState != session.State {
-				writeOID4VPError(w, http.StatusBadRequest, "invalid_request", "state mismatch in encrypted response payload")
-				return
-			}
-			vpToken = extractedVPToken
-		} else {
-			extractedVPToken, extractedState, err := p.decryptAndExtractDirectPostJWT(payload.Response, session)
-			if err != nil {
-				writeOID4VPError(w, http.StatusBadRequest, "invalid_request", err.Error())
-				return
-			}
-			if extractedState != state {
-				writeOID4VPError(w, http.StatusBadRequest, "invalid_request", "state mismatch in direct_post.jwt payload")
-				return
-			}
-			vpToken = extractedVPToken
+		// OID4VP 1.0 Section 8.3: "To encrypt the Authorization Response,
+		// implementations MUST use an unsigned, encrypted JWT" whose payload
+		// carries the response parameters "as top-level JSON members". Every
+		// encrypted-response session is created with an ephemeral ECDH-ES key
+		// advertised in client_metadata.jwks, and the response is decrypted
+		// with that key.
+		if session.ResponseEncryptionJWK == nil {
+			writeOID4VPError(w, http.StatusBadRequest, "invalid_request", "request session has no response encryption key")
+			return
 		}
+		extractedVPToken, extractedState, err := decryptMdocResponse(payload.Response, *session.ResponseEncryptionJWK)
+		if err != nil {
+			writeOID4VPError(w, http.StatusBadRequest, "invalid_request", err.Error())
+			return
+		}
+		if session.isDCAPI() {
+			if extractedState != "" {
+				writeOID4VPError(w, http.StatusBadRequest, "invalid_request", "state must be omitted from DC API response payload")
+				return
+			}
+		} else if extractedState != session.State {
+			writeOID4VPError(w, http.StatusBadRequest, "invalid_request", "state mismatch in encrypted response payload")
+			return
+		}
+		vpToken = extractedVPToken
 	}
 	if strings.TrimSpace(vpToken) == "" {
 		writeOID4VPError(w, http.StatusBadRequest, "invalid_request", "vp_token is required")
@@ -689,30 +706,41 @@ func (p *Plugin) handleWalletResponse(w http.ResponseWriter, r *http.Request) {
 		eventTitle = "OID4VP Policy Denied"
 	}
 
-	p.emitEvent(
-		sessionID,
-		eventType,
-		eventTitle,
-		map[string]interface{}{
-			"request_id":                session.ID,
-			"response_mode":             session.ResponseMode,
-			"nonce_validated":           result.NonceValidated,
-			"audience_validated":        result.AudienceValidated,
-			"expiry_validated":          result.ExpiryValidated,
-			"holder_binding_verified":   result.HolderBindingVerified,
-			"policy_allowed":            result.Policy.Allowed,
-			"policy_code":               result.Policy.Code,
-			"policy_reasons":            result.Policy.Reasons,
-			"policy_reason_codes":       result.Policy.ReasonCodes,
-			"vp_token_present":          vpToken != "",
-			"direct_post_jwt_encrypted": isEncryptedResponseMode(session.ResponseMode),
-			"invocation":                map[bool]string{true: "w3c_digital_credentials_api", false: "redirect"}[session.isDCAPI()],
-		},
-		append(
-			p.vpAnnotation("nonce_binding"),
-			p.vpAnnotation("direct_post")...,
-		)...,
+	eventData := map[string]interface{}{
+		"request_id":                session.ID,
+		"response_mode":             session.ResponseMode,
+		"nonce_validated":           result.NonceValidated,
+		"audience_validated":        result.AudienceValidated,
+		"expiry_validated":          result.ExpiryValidated,
+		"holder_binding_verified":   result.HolderBindingVerified,
+		"policy_allowed":            result.Policy.Allowed,
+		"policy_code":               result.Policy.Code,
+		"policy_reasons":            result.Policy.Reasons,
+		"policy_reason_codes":       result.Policy.ReasonCodes,
+		"vp_token_present":          vpToken != "",
+		"direct_post_jwt_encrypted": isEncryptedResponseMode(session.ResponseMode),
+		"invocation":                map[bool]string{true: "w3c_digital_credentials_api", false: "redirect"}[session.isDCAPI()],
+	}
+	annotations := append(
+		p.vpAnnotation("nonce_binding"),
+		p.vpAnnotation("direct_post")...,
 	)
+	if requestsW3CCredential(session.DCQLQuery) {
+		// What the W3C checks established: the holder DID each presentation
+		// was verified under, and the expanded types matched to type_values.
+		verified := make([]map[string]interface{}, 0, len(result.CredentialEvidenceSet))
+		for _, evidence := range result.CredentialEvidenceSet {
+			verified = append(verified, map[string]interface{}{
+				"format":         evidence.Format,
+				"holder":         evidence.Subject,
+				"issuer":         evidence.Issuer,
+				"expanded_types": evidence.ExpandedTypes,
+			})
+		}
+		eventData["verified_credentials"] = verified
+		annotations = append(annotations, p.vpAnnotation("w3c_presentation")...)
+	}
+	p.emitEvent(sessionID, eventType, eventTitle, eventData, annotations...)
 
 	// The browser-mediated direct_post response endpoint is an
 	// authorization-response receiver, not a result API. Keep the full
@@ -733,6 +761,17 @@ func (p *Plugin) handleWalletResponse(w http.ResponseWriter, r *http.Request) {
 		"policy":     result.Policy,
 		"result":     result,
 	})
+}
+
+// requestsW3CCredential reports whether a dcql_query asks for a W3C Verifiable
+// Credential format.
+func requestsW3CCredential(dcqlQuery string) bool {
+	for _, requirement := range vc.ParseDCQLQuery(dcqlQuery).Credentials {
+		if vc.IsW3CCredentialFormat(requirement.Format) {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *Plugin) directPostAcknowledgement(session *requestSession) map[string]interface{} {
@@ -861,112 +900,64 @@ func (p *Plugin) evaluateVPToken(session *requestSession, vpToken string) *model
 		},
 	}
 
-	// OID4VP 1.0 Appendix B.2 keys the vp_token by DCQL credential id for every
-	// format. For SD-JWT VC (e.g. the HAIP DC API path) unwrap the keyed object
-	// to the bare compact serialization the SD-JWT evaluator expects. mdoc and
-	// JSON-LD tokens are never matched (they contain no "~").
-	if normalized, ok := extractDCQLKeyedSDJWT(vpToken); ok {
-		vpToken = normalized
-	}
-
-	if strings.Contains(vpToken, "~") {
-		return p.evaluateSDJWTPresentation(session, vpToken, result)
-	}
-	// mso_mdoc (ISO/IEC 18013-5) vp_tokens are base64url CBOR DeviceResponses,
-	// carried either bare or inside the OID4VP 1.0 DCQL-keyed object. This is
-	// checked before the JSON-LD '{' branch because the DCQL-keyed mdoc vp_token
-	// is also a JSON object; the discriminator only matches when a DeviceResponse
-	// actually decodes, so JSON-LD VPs are unaffected. A keyed token whose
-	// Credential Queries all ask for mso_mdoc is verified as mdoc even when its
-	// DeviceResponse does not decode, so the refusal names the mdoc failure.
-	if looksLikeMdocDeviceResponse(vpToken) || dcqlKeyedForMdoc(session.DCQLQuery, vpToken) {
-		return p.evaluateMdocPresentation(session, vpToken, result)
-	}
-	if strings.HasPrefix(strings.TrimSpace(vpToken), "{") {
-		return p.evaluateJSONLDPresentation(session, vpToken, result)
-	}
-
-	walletContext, err := p.resolvePresentedWalletContext(vpToken, "")
-	if err != nil {
-		addPolicyReason(result, "vp_token_invalid", err.Error())
-		finalizePolicyDecision(result)
-		return result
-	}
-
-	parsed, err := jwt.Parse(vpToken, func(token *jwt.Token) (interface{}, error) {
-		if err := crypto.RejectCriticalHeader(token.Header); err != nil {
-			return nil, err
-		}
-		if !strings.HasPrefix(token.Method.Alg(), walletContext.VerificationAlgPrefix) {
-			return nil, fmt.Errorf("vp_token uses unexpected algorithm")
-		}
-		if strings.TrimSpace(walletContext.JWK.Kid) != "" {
-			kid, _ := token.Header["kid"].(string)
-			if strings.TrimSpace(kid) != "" && strings.TrimSpace(kid) != strings.TrimSpace(walletContext.JWK.Kid) {
-				return nil, fmt.Errorf("vp_token kid does not match wallet cnf.jwk kid")
-			}
-		}
-		return walletContext.VerificationKey, nil
-	}, jwt.WithoutClaimsValidation())
-	if err != nil || !parsed.Valid {
-		addPolicyReason(result, "vp_token_signature_invalid", "vp_token signature validation failed")
-		finalizePolicyDecision(result)
-		return result
-	}
-	if err := ValidateVPTokenType(fmt.Sprint(parsed.Header["typ"])); err != nil {
-		addPolicyReason(result, "vp_token_type_invalid", err.Error())
-		finalizePolicyDecision(result)
-		return result
-	}
-
-	claims, ok := parsed.Claims.(jwt.MapClaims)
+	presentations, ok := keyedPresentations(session, vpToken, result)
 	if !ok {
-		addPolicyReason(result, "vp_token_claims_invalid", "vp_token claims are invalid")
 		finalizePolicyDecision(result)
 		return result
 	}
 
-	issuer, _ := claims["iss"].(string)
-	subject, _ := claims["sub"].(string)
-	cnfMap, _ := claims["cnf"].(map[string]interface{})
-	cnfJKT, _ := cnfMap["jkt"].(string)
-	if strings.TrimSpace(issuer) != walletContext.Subject || strings.TrimSpace(subject) != walletContext.Subject {
-		addPolicyReason(result, "holder_binding_mismatch", "holder subject does not match wallet identity")
-	}
-	if strings.TrimSpace(cnfJKT) != walletContext.BindingThumbprint {
-		addPolicyReason(result, "holder_binding_mismatch", "holder key thumbprint mismatch")
-	}
-	if strings.TrimSpace(issuer) == walletContext.Subject && strings.TrimSpace(subject) == walletContext.Subject && strings.TrimSpace(cnfJKT) == walletContext.BindingThumbprint {
-		result.HolderBindingVerified = true
+	total := presentationOutcome{nonce: true, audience: true, expiry: true, holderBound: true}
+	for _, presentation := range presentations {
+		var outcome presentationOutcome
+		verified := false
+		switch presentation.format {
+		case credentialFormatDCSdJWT:
+			outcome, verified = p.verifySDJWTPresentation(session, presentation.raw, result)
+		case credentialFormatMsoMdoc:
+			outcome, verified = p.verifyMdocPresentation(session, presentation.raw, result)
+		case credentialFormatJWTVCJSON:
+			outcome, verified = p.verifyJWTPresentation(session, presentation.raw, result)
+		case credentialFormatLDPVC:
+			outcome, verified = p.verifyLDPPresentation(session, presentation.raw, result)
+		default:
+			addPolicyReason(result, "vp_token_invalid", fmt.Sprintf("vp_token entry %q answers a Credential Query for format %q, which this Verifier does not verify", presentation.queryID, presentation.format))
+		}
+		if !verified {
+			finalizePolicyDecision(result)
+			return result
+		}
+		for idx := range outcome.credentials {
+			outcome.credentials[idx].QueryID = presentation.queryID
+		}
+		for idx := range outcome.mdocs {
+			outcome.mdocs[idx].DCQLID = presentation.queryID
+		}
+		total.nonce = total.nonce && outcome.nonce
+		total.audience = total.audience && outcome.audience
+		total.expiry = total.expiry && outcome.expiry
+		total.holderBound = total.holderBound && outcome.holderBound
+		total.credentials = append(total.credentials, outcome.credentials...)
+		total.mdocs = append(total.mdocs, outcome.mdocs...)
+		total.unvalidatedEvidence = append(total.unvalidatedEvidence, outcome.unvalidatedEvidence...)
 	}
 
-	if nonceClaim, _ := claims["nonce"].(string); nonceClaim == session.Nonce {
-		result.NonceValidated = true
-	} else {
-		addPolicyReason(result, "nonce_mismatch", "nonce mismatch")
-	}
+	result.NonceValidated = total.nonce
+	result.AudienceValidated = total.audience
+	result.ExpiryValidated = total.expiry
+	result.HolderBindingVerified = total.holderBound
 
-	if audienceIncludes(claims["aud"], session.expectedResponseAudience()) {
-		result.AudienceValidated = true
-	} else {
-		addPolicyReason(result, "audience_mismatch", "audience mismatch")
-	}
-
-	expiryValid := claimExpiryIsValid(claims["exp"])
-	result.ExpiryValidated = expiryValid
-	if !expiryValid {
-		addPolicyReason(result, "vp_token_expired", "vp_token expired")
-	}
-
-	credentialEvidenceSet, credentialErr := p.validatePresentedCredentials(claims, walletContext.Subject, session)
+	credentialEvidenceSet, credentialErr := p.validatePresentedCredentials(session, total.credentials, total.mdocs)
 	if credentialErr != nil {
 		addPresentedCredentialPolicyError(result, credentialErr)
-		result.HolderBindingVerified = false
-	} else {
-		if len(credentialEvidenceSet) > 0 {
-			result.CredentialEvidence = &credentialEvidenceSet[0]
-			result.CredentialEvidenceSet = credentialEvidenceSet
+		if policyErr, isPolicyErr := asVerifierPolicyError(credentialErr); isPolicyErr && (policyErr.Code == "credential_subject_mismatch" || policyErr.Code == "holder_binding_mismatch") {
+			result.HolderBindingVerified = false
 		}
+		// What was presented stays visible when it is refused.
+		credentialEvidenceSet = total.unvalidatedEvidence
+	}
+	if len(credentialEvidenceSet) > 0 {
+		result.CredentialEvidence = &credentialEvidenceSet[0]
+		result.CredentialEvidenceSet = credentialEvidenceSet
 	}
 
 	result.Policy.Allowed = result.NonceValidated &&
@@ -985,19 +976,104 @@ func (p *Plugin) evaluateVPToken(session *requestSession, vpToken string) *model
 	return result
 }
 
-func (p *Plugin) evaluateSDJWTPresentation(session *requestSession, vpToken string, result *models.OID4VPVerificationResult) *models.OID4VPVerificationResult {
+// keyedPresentation is one Presentation of a vp_token, with the Credential
+// Query it is keyed under and the format that query asks for.
+type keyedPresentation struct {
+	queryID string
+	format  string
+	raw     json.RawMessage
+}
+
+// presentationOutcome is what one verified Presentation established.
+type presentationOutcome struct {
+	nonce       bool
+	audience    bool
+	expiry      bool
+	holderBound bool
+	// credentials are the credentials of a dc+sd-jwt, jwt_vc_json or ldp_vc
+	// Presentation, to be validated against the verifier's issuer trust.
+	credentials []presentedCredentialEnvelope
+	// mdocs are the documents of an mso_mdoc Presentation, whose issuer was
+	// validated with the DeviceResponse.
+	mdocs []verifiedMdocPresentation
+	// unvalidatedEvidence describes a presented SD-JWT VC before its issuer
+	// is validated, so a refused credential is still shown.
+	unvalidatedEvidence []models.OID4VPCredentialEvidence
+}
+
+// keyedPresentations reads a vp_token as OID4VP 1.0 Section 8.1 defines it:
+// "This is a JSON-encoded object containing entries where the key is the id
+// value used for a Credential Query in the DCQL query and the value is an
+// array of one or more Presentations that match the respective Credential
+// Query. When multiple is omitted, or set to false, the array MUST contain
+// only one Presentation." Section 8.6 has the Verifier "Validate the format of
+// the VP Token as defined in Section 8.1", so a token of any other shape, an
+// entry under an id the request did not use, and an entry with more
+// Presentations than its query allows are each refused. Every Presentation
+// is returned with the format of its Credential Query, in key order.
+func keyedPresentations(session *requestSession, vpToken string, result *models.OID4VPVerificationResult) ([]keyedPresentation, bool) {
+	var keyed map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(strings.TrimSpace(vpToken)), &keyed); err != nil || len(keyed) == 0 {
+		addPolicyReason(result, "vp_token_invalid", "vp_token must be a JSON object keyed by Credential Query id, each value an array of Presentations (OID4VP 1.0 Section 8.1)")
+		return nil, false
+	}
+	queriesByID := make(map[string]vc.DCQLCredentialRequirement)
+	for _, requirement := range vc.ParseDCQLQuery(session.DCQLQuery).Credentials {
+		queriesByID[strings.TrimSpace(requirement.ID)] = requirement
+	}
+	queryIDs := make([]string, 0, len(keyed))
+	for queryID := range keyed {
+		queryIDs = append(queryIDs, queryID)
+	}
+	sort.Strings(queryIDs)
+
+	presentations := make([]keyedPresentation, 0, len(keyed))
+	for _, queryID := range queryIDs {
+		var entries []json.RawMessage
+		if err := json.Unmarshal(keyed[queryID], &entries); err != nil {
+			addPolicyReason(result, "vp_token_invalid", fmt.Sprintf("vp_token entry %q is not an array of Presentations (OID4VP 1.0 Section 8.1)", queryID))
+			return nil, false
+		}
+		if len(entries) == 0 {
+			addPolicyReason(result, "vp_token_invalid", fmt.Sprintf("vp_token entry %q carries no Presentation", queryID))
+			return nil, false
+		}
+		query, known := queriesByID[queryID]
+		if !known {
+			addPolicyReason(result, "vp_token_invalid", fmt.Sprintf("vp_token key %q is not the id of a Credential Query in the request", queryID))
+			return nil, false
+		}
+		if len(entries) > 1 && !query.Multiple {
+			addPolicyReason(result, "vp_token_invalid", fmt.Sprintf("vp_token entry %q carries %d Presentations, but its Credential Query does not set multiple (OID4VP 1.0 Section 8.1)", queryID, len(entries)))
+			return nil, false
+		}
+		for _, entry := range entries {
+			presentations = append(presentations, keyedPresentation{queryID: queryID, format: strings.TrimSpace(query.Format), raw: entry})
+		}
+	}
+	return presentations, true
+}
+
+// verifySDJWTPresentation verifies a dc+sd-jwt Presentation: an SD-JWT VC with
+// its Key Binding JWT (OID4VP 1.0 Appendix B.3.6).
+func (p *Plugin) verifySDJWTPresentation(session *requestSession, rawPresentation json.RawMessage, result *models.OID4VPVerificationResult) (presentationOutcome, bool) {
+	outcome := presentationOutcome{}
+	var vpToken string
+	if err := json.Unmarshal(rawPresentation, &vpToken); err != nil || strings.TrimSpace(vpToken) == "" {
+		addPolicyReason(result, "vp_token_invalid", "a dc+sd-jwt Presentation is an SD-JWT string (OID4VP 1.0 Appendix B.3.6)")
+		return outcome, false
+	}
+	vpToken = strings.TrimSpace(vpToken)
 	envelope, err := vc.ParseSDJWTEnvelope(vpToken)
 	if err != nil {
 		addPolicyReason(result, "vp_token_invalid", fmt.Sprintf("sd-jwt parse: %v", err))
-		finalizePolicyDecision(result)
-		return result
+		return outcome, false
 	}
 
 	issuerToken, err := crypto.DecodeTokenWithoutValidation(envelope.IssuerSignedJWT)
 	if err != nil {
 		addPolicyReason(result, "vp_token_invalid", fmt.Sprintf("issuer jwt decode: %v", err))
-		finalizePolicyDecision(result)
-		return result
+		return outcome, false
 	}
 	processedPayload, decodedDisclosures, err := vc.ProcessSDJWTDisclosures(
 		map[string]interface{}(issuerToken.Payload),
@@ -1042,8 +1118,7 @@ func (p *Plugin) evaluateSDJWTPresentation(session *requestSession, vpToken stri
 
 	if !envelope.HasKeyBindingJWT() {
 		addPolicyReason(result, "kb_jwt_missing", "sd-jwt presentation requires key binding jwt")
-		finalizePolicyDecision(result)
-		return result
+		return outcome, false
 	}
 
 	// Validate KB-JWT
@@ -1069,12 +1144,12 @@ func (p *Plugin) evaluateSDJWTPresentation(session *requestSession, vpToken stri
 				if kbAud, _ := kbClaims["aud"].(string); strings.TrimSpace(kbAud) != session.expectedResponseAudience() {
 					addPolicyReason(result, "audience_mismatch", "kb-jwt audience mismatch")
 				} else {
-					result.AudienceValidated = true
+					outcome.audience = true
 				}
 				if kbNonce, _ := kbClaims["nonce"].(string); strings.TrimSpace(kbNonce) != session.Nonce {
 					addPolicyReason(result, "nonce_mismatch", "kb-jwt nonce mismatch")
 				} else {
-					result.NonceValidated = true
+					outcome.nonce = true
 				}
 				if issuedAt, err := kbClaims.GetIssuedAt(); err != nil || issuedAt == nil {
 					addPolicyReason(result, "kb_jwt_invalid", "kb-jwt missing iat")
@@ -1091,17 +1166,17 @@ func (p *Plugin) evaluateSDJWTPresentation(session *requestSession, vpToken stri
 				if sdHash, _ := kbClaims["sd_hash"].(string); strings.TrimSpace(sdHash) != expectedSDHash {
 					addPolicyReason(result, "kb_jwt_invalid", "kb-jwt sd_hash mismatch")
 				}
-				result.HolderBindingVerified = len(result.Policy.ReasonCodes) == 0
+				outcome.holderBound = len(result.Policy.ReasonCodes) == 0
 			}
 		}
 	} else {
 		addPolicyReason(result, "holder_binding_missing", "credential cnf.jwk not found for kb-jwt verification")
 	}
 
-	result.ExpiryValidated = true
+	outcome.expiry = true
 	if expRaw, ok := issuerToken.Payload["exp"]; ok {
-		result.ExpiryValidated = claimExpiryIsValid(expRaw)
-		if !result.ExpiryValidated {
+		outcome.expiry = claimExpiryIsValid(expRaw)
+		if !outcome.expiry {
 			addPolicyReason(result, "credential_expired", "issuer credential expired")
 		}
 	}
@@ -1111,225 +1186,193 @@ func (p *Plugin) evaluateSDJWTPresentation(session *requestSession, vpToken stri
 		fullClaims = map[string]interface{}{}
 	}
 
-	evidence := models.OID4VPCredentialEvidence{
+	outcome.unvalidatedEvidence = []models.OID4VPCredentialEvidence{{
 		Format:          credentialFormatDCSdJWT,
 		VCT:             strings.TrimSpace(asString(issuerToken.Payload["vct"])),
 		Subject:         credSubject,
 		Issuer:          strings.TrimSpace(asString(issuerToken.Payload["iss"])),
 		FullClaims:      fullClaims,
 		DisclosedClaims: disclosedClaims,
-	}
-	validatedEvidence, credentialErr := p.validatePresentedCredentialEnvelopes(
-		[]presentedCredentialEnvelope{{
-			Format:     credentialFormatDCSdJWT,
-			Credential: vpToken,
-		}},
-		credSubject,
-		session,
-	)
-	if credentialErr != nil {
-		addPresentedCredentialPolicyError(result, credentialErr)
-	} else if len(validatedEvidence) > 0 {
-		evidence = validatedEvidence[0]
-	}
-	result.CredentialEvidence = &evidence
-	result.CredentialEvidenceSet = []models.OID4VPCredentialEvidence{evidence}
-
-	result.Policy.Allowed = result.NonceValidated &&
-		result.AudienceValidated &&
-		result.ExpiryValidated &&
-		result.HolderBindingVerified &&
-		len(result.Policy.ReasonCodes) == 0
-	if result.Policy.Allowed {
-		result.Policy.Code = "allowed"
-		result.Policy.Message = "Presentation accepted"
-		result.Policy.Reasons = nil
-		result.Policy.ReasonCodes = nil
-		return result
-	}
-	finalizePolicyDecision(result)
-	return result
+	}}
+	outcome.credentials = []presentedCredentialEnvelope{{
+		Format:     credentialFormatDCSdJWT,
+		Credential: vpToken,
+		Holder:     credSubject,
+	}}
+	return outcome, true
 }
 
-func (p *Plugin) evaluateJSONLDPresentation(session *requestSession, vpToken string, result *models.OID4VPVerificationResult) *models.OID4VPVerificationResult {
-	trimmedToken := strings.TrimSpace(vpToken)
-	var vpObject map[string]interface{}
-	if err := json.Unmarshal([]byte(trimmedToken), &vpObject); err != nil {
-		addPolicyReason(result, "vp_token_invalid", fmt.Sprintf("json-ld parse: %v", err))
-		finalizePolicyDecision(result)
-		return result
+// verifyJWTPresentation verifies a jwt_vc_json Presentation: a VC Data Model
+// 1.1 verifiable presentation in the JWT encoding (Section 6.3.1), signed by
+// the holder. The signature is checked under the key retrieved from the
+// holder's DID, so a presentation signed with any other key is refused.
+func (p *Plugin) verifyJWTPresentation(session *requestSession, rawPresentation json.RawMessage, result *models.OID4VPVerificationResult) (presentationOutcome, bool) {
+	outcome := presentationOutcome{}
+	var vpJWT string
+	if err := json.Unmarshal(rawPresentation, &vpJWT); err != nil || strings.TrimSpace(vpJWT) == "" {
+		addPolicyReason(result, "vp_token_invalid", "a jwt_vc_json Presentation is a JWT string (OID4VP 1.0 Appendix B.1.3.1)")
+		return outcome, false
 	}
-	if err := vc.VerifyDataIntegrityPresentation(vpObject, externalHTTPSClient("verification method")); err != nil {
-		addPolicyReason(result, "vp_token_signature_invalid", err.Error())
-		finalizePolicyDecision(result)
-		return result
+	vpJWT = strings.TrimSpace(vpJWT)
+	if !compactJWSPattern.MatchString(vpJWT) {
+		addPolicyReason(result, "vp_token_invalid", "a jwt_vc_json Presentation is a JWT in the JWS Compact Serialization (OID4VP 1.0 Appendix B.1.3.1)")
+		return outcome, false
 	}
-
-	walletContext, err := p.resolvePresentedWalletContext(trimmedToken, "")
+	if err := vc.CheckW3CVPFormatsSupported(credentialFormatJWTVCJSON, session.VPFormatsSupported, vpJWT); err != nil {
+		addPolicyReason(result, "vp_format_unsupported", err.Error())
+		return outcome, false
+	}
+	holder, holderKey, holderAlgPrefix, err := resolveJWTPresentationHolder(vpJWT)
 	if err != nil {
 		addPolicyReason(result, "holder_binding_mismatch", err.Error())
-		finalizePolicyDecision(result)
-		return result
+		return outcome, false
 	}
-	holder := strings.TrimSpace(asString(vpObject["holder"]))
-	if holder == "" {
-		addPolicyReason(result, "holder_binding_mismatch", "presentation holder is missing")
-	} else if holder != walletContext.Subject {
-		addPolicyReason(result, "holder_binding_mismatch", "presentation holder does not match wallet identity")
-	}
-
-	proofs, err := extractProofObjectsOID4VP(vpObject["proof"])
-	if err != nil || len(proofs) == 0 {
-		addPolicyReason(result, "vp_token_invalid", "presentation proof is missing")
-		finalizePolicyDecision(result)
-		return result
-	}
-	for _, proof := range proofs {
-		if challenge := strings.TrimSpace(asString(proof["challenge"])); challenge == session.Nonce {
-			result.NonceValidated = true
-		}
-		if audienceIncludes(proof["domain"], session.ClientID) {
-			result.AudienceValidated = true
-		}
-		if expiresAt, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(asString(proof["expires"]))); parseErr == nil && !expiresAt.IsZero() {
-			if expiresAt.Before(time.Now().UTC()) {
-				addPolicyReason(result, "vp_token_expired", "presentation proof expired")
-			}
-		}
-		verificationMethodID := proofVerificationMethodID(proof["verificationMethod"])
-		if verificationMethodBoundToHolder(verificationMethodID, walletContext.Subject) {
-			result.HolderBindingVerified = true
-		}
-	}
-	if !result.NonceValidated {
-		addPolicyReason(result, "nonce_mismatch", "no presentation proof matched the expected challenge")
-	}
-	if !result.AudienceValidated {
-		addPolicyReason(result, "audience_mismatch", "no presentation proof matched the expected domain")
-	}
-	if !result.HolderBindingVerified {
-		addPolicyReason(result, "holder_binding_mismatch", "no presentation proof verificationMethod is bound to the holder")
-	}
-	result.ExpiryValidated = !containsPolicyCode(result, "vp_token_expired")
-
-	presentedCredentials, err := extractPresentedCredentialEnvelopes(vpObject)
-	if err != nil {
-		addPolicyReason(result, "credential_missing", err.Error())
-		result.HolderBindingVerified = false
-		finalizePolicyDecision(result)
-		return result
-	}
-	credentialEvidenceSet, credentialErr := p.validatePresentedCredentialEnvelopes(presentedCredentials, walletContext.Subject, session)
-	if credentialErr != nil {
-		addPresentedCredentialPolicyError(result, credentialErr)
-		result.HolderBindingVerified = false
-	} else if len(credentialEvidenceSet) > 0 {
-		result.CredentialEvidence = &credentialEvidenceSet[0]
-		result.CredentialEvidenceSet = credentialEvidenceSet
-	}
-
-	result.Policy.Allowed = result.NonceValidated &&
-		result.AudienceValidated &&
-		result.ExpiryValidated &&
-		result.HolderBindingVerified &&
-		len(result.Policy.ReasonCodes) == 0
-	if result.Policy.Allowed {
-		result.Policy.Code = "allowed"
-		result.Policy.Message = "Presentation accepted"
-		result.Policy.Reasons = nil
-		result.Policy.ReasonCodes = nil
-		return result
-	}
-	finalizePolicyDecision(result)
-	return result
-}
-
-func (p *Plugin) decryptAndExtractDirectPostJWT(compactJWE string, session *requestSession) (string, string, error) {
-	if p.keySet == nil {
-		return "", "", fmt.Errorf("keyset is unavailable")
-	}
-	if session == nil {
-		return "", "", fmt.Errorf("request session is required")
-	}
-	encrypted, err := jose.ParseEncrypted(compactJWE, []jose.KeyAlgorithm{jose.RSA_OAEP}, []jose.ContentEncryption{jose.A256GCM})
-	if err != nil {
-		return "", "", fmt.Errorf("invalid JWE response: %w", err)
-	}
-	plaintext, err := encrypted.Decrypt(p.keySet.RSAPrivateKey())
-	if err != nil {
-		return "", "", fmt.Errorf("failed to decrypt direct_post.jwt payload: %w", err)
-	}
-
-	innerJWT := strings.TrimSpace(string(plaintext))
-	if innerJWT == "" {
-		return "", "", fmt.Errorf("decrypted response payload is empty")
-	}
-
-	decodedInner, err := crypto.DecodeTokenWithoutValidation(innerJWT)
-	if err != nil {
-		return "", "", fmt.Errorf("decode direct_post.jwt payload failed: %w", err)
-	}
-	if err := ValidateResponseJWTType(fmt.Sprint(decodedInner.Header["typ"])); err != nil {
-		return "", "", err
-	}
-	vpTokenHint, _ := decodedInner.Payload["vp_token"].(string)
-	if strings.TrimSpace(vpTokenHint) == "" {
-		return "", "", fmt.Errorf("direct_post.jwt payload must contain vp_token")
-	}
-	subjectHint, _ := decodedInner.Payload["sub"].(string)
-	if strings.TrimSpace(subjectHint) == "" {
-		subjectHint, _ = decodedInner.Payload["iss"].(string)
-	}
-	walletContext, err := p.resolvePresentedWalletContext(vpTokenHint, subjectHint)
-	if err != nil {
-		return "", "", err
-	}
-
-	parsed, err := jwt.Parse(innerJWT, func(token *jwt.Token) (interface{}, error) {
+	parsed, err := jwt.Parse(vpJWT, func(token *jwt.Token) (interface{}, error) {
 		if err := crypto.RejectCriticalHeader(token.Header); err != nil {
 			return nil, err
 		}
-		if !strings.HasPrefix(token.Method.Alg(), walletContext.VerificationAlgPrefix) {
-			return nil, fmt.Errorf("response jwt uses unexpected algorithm")
+		if !strings.HasPrefix(token.Method.Alg(), holderAlgPrefix) {
+			return nil, fmt.Errorf("vp_token uses unexpected algorithm")
 		}
-		if strings.TrimSpace(walletContext.JWK.Kid) != "" {
-			kid, _ := token.Header["kid"].(string)
-			if strings.TrimSpace(kid) != "" && strings.TrimSpace(kid) != strings.TrimSpace(walletContext.JWK.Kid) {
-				return nil, fmt.Errorf("response jwt kid does not match wallet key")
-			}
-		}
-		return walletContext.VerificationKey, nil
+		return holderKey, nil
 	}, jwt.WithoutClaimsValidation())
 	if err != nil || !parsed.Valid {
-		return "", "", fmt.Errorf("invalid direct_post.jwt response signature")
+		addPolicyReason(result, "vp_token_signature_invalid", "presentation signature does not verify under the key of its holder")
+		return outcome, false
 	}
-	if err := ValidateResponseJWTType(fmt.Sprint(parsed.Header["typ"])); err != nil {
-		return "", "", err
+	// VC Data Model 1.1 Section 6.3.1: "typ, if present, MUST be set to JWT."
+	if typ, present := parsed.Header["typ"]; present && asString(typ) != "JWT" {
+		addPolicyReason(result, "vp_token_type_invalid", fmt.Sprintf("presentation typ is %q: VC Data Model 1.1 Section 6.3.1 says typ, if present, MUST be set to JWT", asString(typ)))
+		return outcome, false
 	}
 	claims, ok := parsed.Claims.(jwt.MapClaims)
 	if !ok {
-		return "", "", fmt.Errorf("invalid direct_post.jwt claims")
+		addPolicyReason(result, "vp_token_claims_invalid", "presentation claims are invalid")
+		return outcome, false
 	}
-	issuer, _ := claims["iss"].(string)
-	subject, _ := claims["sub"].(string)
-	if strings.TrimSpace(issuer) != walletContext.Subject || strings.TrimSpace(subject) != walletContext.Subject {
-		return "", "", fmt.Errorf("direct_post.jwt subject is not bound to wallet identity")
+	outcome.holderBound = true
+	// OID4VP 1.0 Appendix B.1.3.1.5: "the nonce claim MUST be the value of
+	// nonce from the Authorization Request" and "the aud claim MUST be the
+	// value of the Client Identifier, except for requests over the DC API
+	// where it MUST be the Origin prefixed with origin:".
+	nonceClaim, _ := claims["nonce"].(string)
+	outcome.nonce = nonceClaim == session.Nonce
+	outcome.audience = audienceIncludes(claims["aud"], session.expectedResponseAudience())
+	outcome.expiry = claimExpiryIsValid(claims["exp"])
+	if !outcome.nonce {
+		addPolicyReason(result, "nonce_mismatch", "presentation nonce is not the nonce of the Authorization Request")
+	}
+	if !outcome.audience {
+		addPolicyReason(result, "audience_mismatch", "presentation aud is not this Verifier")
+	}
+	if !outcome.expiry {
+		addPolicyReason(result, "vp_token_expired", "presentation has expired")
 	}
 
-	if !audienceIncludes(claims["aud"], session.ResponseURI) {
-		return "", "", fmt.Errorf("direct_post.jwt audience does not match response_uri")
+	vpObject, _ := claims["vp"].(map[string]interface{})
+	rawCredentials, _ := vpObject["verifiableCredential"].([]interface{})
+	if len(rawCredentials) == 0 {
+		addPolicyReason(result, "credential_missing", "presentation vp claim carries no verifiableCredential")
+		return outcome, false
 	}
-	expiryValid := claimExpiryIsValid(claims["exp"])
-	if !expiryValid {
-		return "", "", fmt.Errorf("direct_post.jwt response is expired")
+	for _, rawCredential := range rawCredentials {
+		credentialJWT, isString := rawCredential.(string)
+		if !isString || strings.TrimSpace(credentialJWT) == "" {
+			addPolicyReason(result, "credential_malformed", "a jwt_vc_json presentation carries each credential as a JWT string")
+			return outcome, false
+		}
+		outcome.credentials = append(outcome.credentials, presentedCredentialEnvelope{
+			Format:     credentialFormatJWTVCJSON,
+			Credential: strings.TrimSpace(credentialJWT),
+			Holder:     holder,
+		})
+	}
+	return outcome, true
+}
+
+// verifyLDPPresentation verifies an ldp_vc Presentation: a verifiable
+// presentation secured with a Data Integrity proof made by the holder.
+func (p *Plugin) verifyLDPPresentation(session *requestSession, rawPresentation json.RawMessage, result *models.OID4VPVerificationResult) (presentationOutcome, bool) {
+	outcome := presentationOutcome{}
+	var vpObject map[string]interface{}
+	if err := json.Unmarshal(rawPresentation, &vpObject); err != nil {
+		addPolicyReason(result, "vp_token_invalid", "an ldp_vc Presentation is a JSON object (OID4VP 1.0 Appendix B.1.3.2)")
+		return outcome, false
+	}
+	if err := vc.CheckW3CVPFormatsSupported(credentialFormatLDPVC, session.VPFormatsSupported, string(rawPresentation)); err != nil {
+		addPolicyReason(result, "vp_format_unsupported", err.Error())
+		return outcome, false
+	}
+	if err := vc.VerifyDataIntegrityPresentation(vpObject, externalHTTPSClient("verification method")); err != nil {
+		addPolicyReason(result, "vp_token_signature_invalid", err.Error())
+		return outcome, false
+	}
+	proofs, err := extractProofObjectsOID4VP(vpObject["proof"])
+	if err != nil || len(proofs) == 0 {
+		addPolicyReason(result, "vp_token_invalid", "presentation proof is missing")
+		return outcome, false
+	}
+	holder := ldpPresentationHolder(vpObject, proofs)
+	if holder == "" {
+		addPolicyReason(result, "holder_binding_mismatch", "presentation names no holder and its proof names no verification method")
+		return outcome, false
+	}
+	outcome.expiry = true
+	for _, proof := range proofs {
+		// OID4VP 1.0 Appendix B.1.3.2.5: "the challenge claim MUST be the
+		// value of nonce from the Authorization Request" and "the domain
+		// claim MUST be the value of the Client Identifier, except for
+		// requests over the DC API where it MUST be the Origin prefixed with
+		// origin:".
+		if strings.TrimSpace(asString(proof["challenge"])) == session.Nonce {
+			outcome.nonce = true
+		}
+		if audienceIncludes(proof["domain"], session.expectedResponseAudience()) {
+			outcome.audience = true
+		}
+		if expiresAt, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(asString(proof["expires"]))); parseErr == nil && expiresAt.Before(time.Now().UTC()) {
+			outcome.expiry = false
+		}
+		if verificationMethodBoundToHolder(proofVerificationMethodID(proof["verificationMethod"]), holder) {
+			outcome.holderBound = true
+		}
+	}
+	if !outcome.nonce {
+		addPolicyReason(result, "nonce_mismatch", "presentation proof challenge is not the nonce of the Authorization Request")
+	}
+	if !outcome.audience {
+		addPolicyReason(result, "audience_mismatch", "presentation proof domain is not this Verifier")
+	}
+	if !outcome.expiry {
+		addPolicyReason(result, "vp_token_expired", "presentation proof has expired")
+	}
+	if !outcome.holderBound {
+		addPolicyReason(result, "holder_binding_mismatch", "presentation proof is not made by a verification method of its holder")
 	}
 
-	vpToken, _ := claims["vp_token"].(string)
-	state, _ := claims["state"].(string)
-	if strings.TrimSpace(vpToken) == "" || strings.TrimSpace(state) == "" {
-		return "", "", fmt.Errorf("direct_post.jwt payload must contain vp_token and state")
+	rawCredentials, _ := vpObject["verifiableCredential"].([]interface{})
+	if len(rawCredentials) == 0 {
+		addPolicyReason(result, "credential_missing", "presentation carries no verifiableCredential")
+		return outcome, false
 	}
-	return vpToken, state, nil
+	for _, rawCredential := range rawCredentials {
+		credentialObject, isObject := rawCredential.(map[string]interface{})
+		if !isObject {
+			addPolicyReason(result, "credential_malformed", "an ldp_vc presentation carries each credential as a JSON object")
+			return outcome, false
+		}
+		serialized, err := json.Marshal(credentialObject)
+		if err != nil {
+			addPolicyReason(result, "credential_malformed", err.Error())
+			return outcome, false
+		}
+		outcome.credentials = append(outcome.credentials, presentedCredentialEnvelope{
+			Format:     credentialFormatLDPVC,
+			Credential: string(serialized),
+			Holder:     holder,
+		})
+	}
+	return outcome, true
 }
 
 func validateRequestObjectTyp(requestJWT string) error {
@@ -1352,15 +1395,15 @@ func defaultVPFormatsSupported() map[string]interface{} {
 		credentialFormatJWTVCJSON: map[string]interface{}{
 			"alg_values": []string{"ES256", "RS256", "EdDSA"},
 		},
-		// jwt_vc_json-ld is an OpenID4VCI 1.0 Credential Format Identifier, but
-		// OID4VP 1.0 defines no metadata parameters for it, so its entry says
-		// only that the format is accepted rather than inventing any.
-		credentialFormatJWTVCJSONL: map[string]interface{}{},
 		// Appendix B.1.3.2.3: the ldp_vc value is built from proof_type_values
-		// and cryptosuite_values.
+		// and cryptosuite_values. These are the proof types the Data
+		// Integrity verifier accepts (internal/vc/ldp.go). jwt_vc_json-ld has
+		// no entry: OID4VP 1.0 Appendix B defines no such Credential Format
+		// Identifier.
 		credentialFormatLDPVC: map[string]interface{}{
 			"proof_type_values": []string{
 				"DataIntegrityProof",
+				"Ed25519Signature2020",
 			},
 		},
 		credentialFormatMsoMdoc: map[string]interface{}{
@@ -1394,149 +1437,69 @@ func claimExpiryIsValid(rawExp interface{}) bool {
 	return time.Unix(unix, 0).After(time.Now().UTC())
 }
 
-type presentedWalletContext struct {
-	Subject               string
-	JWK                   crypto.JWK
-	VerificationKey       interface{}
-	VerificationAlgPrefix string
-	BindingThumbprint     string
+// resolveJWTPresentationHolder resolves the holder of a JWT verifiable
+// presentation and the key that signs it. The holder is the DID in iss (VC
+// Data Model 1.1 Section 6.3.1: "iss MUST represent the issuer property of a
+// verifiable credential or the holder property of a verifiable
+// presentation"). Its key is retrieved from that DID for the authentication
+// relationship (Controlled Identifiers v1.0 Section 3.3). A key sent with the
+// presentation is never used.
+func resolveJWTPresentationHolder(presentationJWT string) (holder string, verificationKey interface{}, algPrefix string, err error) {
+	decoded, err := crypto.DecodeTokenWithoutValidation(presentationJWT)
+	if err != nil {
+		return "", nil, "", fmt.Errorf("presentation decode failed: %w", err)
+	}
+	holder = strings.TrimSpace(asString(decoded.Payload["iss"]))
+	if holder == "" {
+		return "", nil, "", fmt.Errorf("presentation iss, which names the holder, is missing")
+	}
+	verificationMethod := strings.TrimSpace(asString(decoded.Header["kid"]))
+	if verificationMethod == "" {
+		verificationMethod = vc.DefaultVerificationMethodID(holder)
+	}
+	if !verificationMethodBoundToHolder(verificationMethod, holder) {
+		return "", nil, "", fmt.Errorf("presentation kid %q is not a verification method of its holder %q", verificationMethod, holder)
+	}
+	holderJWK, err := vc.RetrieveVerificationMethodJWK(verificationMethod, "authentication", externalHTTPSClient("verification method"))
+	if err != nil {
+		return "", nil, "", fmt.Errorf("retrieve presentation verification method: %w", err)
+	}
+	if strings.EqualFold(strings.TrimSpace(holderJWK.Kty), "OKP") {
+		holderKey, err := crypto.ParseEd25519PublicKeyFromJWK(holderJWK)
+		if err != nil {
+			return "", nil, "", fmt.Errorf("parse holder okp jwk: %w", err)
+		}
+		return holder, holderKey, "EdDSA", nil
+	}
+	verificationKey, algPrefix, err = credentialVerificationKeyFromJWK(holderJWK)
+	if err != nil {
+		return "", nil, "", err
+	}
+	return holder, verificationKey, algPrefix, nil
 }
 
-func (p *Plugin) resolvePresentedWalletContext(token string, subjectHint string) (*presentedWalletContext, error) {
-	trimmedToken := strings.TrimSpace(token)
-	if trimmedToken == "" {
-		return nil, fmt.Errorf("token is required")
+// ldpPresentationHolder returns the holder of a Data Integrity presentation:
+// its holder property, or, because VC Data Model 1.1 makes that property
+// optional, the DID whose verification method made the first proof.
+func ldpPresentationHolder(presentation map[string]interface{}, proofs []map[string]interface{}) string {
+	if holder := strings.TrimSpace(asString(presentation["holder"])); holder != "" {
+		return holder
 	}
-	if strings.HasPrefix(trimmedToken, "{") {
-		return p.resolveJSONLDPresentedWalletContext(trimmedToken, subjectHint)
+	if len(proofs) == 0 {
+		return ""
 	}
-
-	var payload map[string]interface{}
-
-	if strings.Contains(trimmedToken, "~") {
-		envelope, err := vc.ParseSDJWTEnvelope(trimmedToken)
-		if err != nil {
-			return nil, fmt.Errorf("sd-jwt envelope parse failed: %w", err)
-		}
-		decoded, err := crypto.DecodeTokenWithoutValidation(envelope.IssuerSignedJWT)
-		if err != nil {
-			return nil, fmt.Errorf("sd-jwt issuer jwt decode failed: %w", err)
-		}
-		payload = decoded.Payload
-	} else {
-		decoded, err := crypto.DecodeTokenWithoutValidation(trimmedToken)
-		if err != nil {
-			return nil, fmt.Errorf("token decode failed: %w", err)
-		}
-		payload = decoded.Payload
-	}
-
-	subject := ""
-	if claimSub, ok := payload["sub"].(string); ok {
-		subject = strings.TrimSpace(claimSub)
-	}
-	if subject == "" {
-		if claimIss, ok := payload["iss"].(string); ok {
-			subject = strings.TrimSpace(claimIss)
-		}
-	}
-	hint := strings.TrimSpace(subjectHint)
-	if subject == "" {
-		subject = hint
-	}
-	if subject == "" {
-		return nil, fmt.Errorf("wallet subject is missing from token")
-	}
-	if hint != "" && subject != hint {
-		return nil, fmt.Errorf("token subject does not match expected wallet subject")
-	}
-
-	cnfMap, _ := payload["cnf"].(map[string]interface{})
-	if cnfMap == nil {
-		return nil, fmt.Errorf("token cnf claim is required")
-	}
-	jwkRaw, hasJWK := cnfMap["jwk"]
-	if !hasJWK {
-		return nil, fmt.Errorf("token cnf.jwk claim is required")
-	}
-	jwkBytes, err := json.Marshal(jwkRaw)
-	if err != nil {
-		return nil, fmt.Errorf("token cnf.jwk marshal failed: %w", err)
-	}
-	var walletJWK crypto.JWK
-	if err := json.Unmarshal(jwkBytes, &walletJWK); err != nil {
-		return nil, fmt.Errorf("token cnf.jwk parse failed: %w", err)
-	}
-	if strings.TrimSpace(walletJWK.Kty) == "" {
-		return nil, fmt.Errorf("token cnf.jwk kty is required")
-	}
-	verificationKey, algPrefix, err := credentialVerificationKeyFromJWK(walletJWK)
-	if err != nil {
-		return nil, err
-	}
-	thumbprint := strings.TrimSpace(walletJWK.Thumbprint())
-	if thumbprint == "" {
-		return nil, fmt.Errorf("token cnf.jwk thumbprint could not be derived")
-	}
-	cnfJKT, _ := cnfMap["jkt"].(string)
-	if strings.TrimSpace(cnfJKT) != "" && strings.TrimSpace(cnfJKT) != thumbprint {
-		return nil, fmt.Errorf("token cnf.jkt does not match cnf.jwk thumbprint")
-	}
-
-	return &presentedWalletContext{
-		Subject:               subject,
-		JWK:                   walletJWK,
-		VerificationKey:       verificationKey,
-		VerificationAlgPrefix: algPrefix,
-		BindingThumbprint:     thumbprint,
-	}, nil
+	holder, _, _ := strings.Cut(proofVerificationMethodID(proofs[0]["verificationMethod"]), "#")
+	return strings.TrimSpace(holder)
 }
 
-func (p *Plugin) resolveJSONLDPresentedWalletContext(token string, subjectHint string) (*presentedWalletContext, error) {
-	var presentation map[string]interface{}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(token)), &presentation); err != nil {
-		return nil, fmt.Errorf("json-ld presentation parse failed: %w", err)
-	}
-	subject := strings.TrimSpace(asString(presentation["holder"]))
-	hint := strings.TrimSpace(subjectHint)
-	if subject == "" {
-		subject = hint
-	}
-	if subject == "" {
-		return nil, fmt.Errorf("wallet subject is missing from presentation")
-	}
-	if hint != "" && subject != hint {
-		return nil, fmt.Errorf("presentation holder does not match expected wallet subject")
-	}
-	proofs, err := extractProofObjectsOID4VP(presentation["proof"])
-	if err != nil || len(proofs) == 0 {
-		return nil, fmt.Errorf("presentation proof is missing")
-	}
-	vmIdentifier, _ := proofs[0]["verificationMethod"].(string)
-	walletJWK, err := vc.RetrieveVerificationMethodJWK(vmIdentifier, "authentication", externalHTTPSClient("verification method"))
-	if err != nil {
-		return nil, fmt.Errorf("retrieve presentation verification method: %w", err)
-	}
-	verificationKey, algPrefix, err := credentialVerificationKeyFromJWK(walletJWK)
-	if err != nil {
-		return nil, err
-	}
-	thumbprint := strings.TrimSpace(walletJWK.Thumbprint())
-	if thumbprint == "" {
-		return nil, fmt.Errorf("presentation verification key thumbprint could not be derived")
-	}
-	return &presentedWalletContext{
-		Subject:               subject,
-		JWK:                   walletJWK,
-		VerificationKey:       verificationKey,
-		VerificationAlgPrefix: algPrefix,
-		BindingThumbprint:     thumbprint,
-	}, nil
-}
-
+// presentedCredentialEnvelope is one credential taken from a verified
+// presentation: its format, the holder that presentation was signed by, and
+// the id of the Credential Query it was presented for.
 type presentedCredentialEnvelope struct {
 	Format     string
 	Credential string
+	Holder     string
+	QueryID    string
 }
 
 type dcqlCredentialRequirement = vc.DCQLCredentialRequirement
@@ -1568,33 +1531,18 @@ func parsePresentedCredential(registry *vc.CredentialFormatRegistry, declaredFor
 	return nil, newVerifierPolicyError("credential_malformed", fmt.Sprintf("presented %s credential parse failed", declaredFormat), err)
 }
 
+// validatePresentedCredentials validates the issuer of each presented
+// credential and checks the presented credentials against the DCQL query of
+// the request. An mso_mdoc document arrives with its issuer already validated
+// by the DeviceResponse check; the other formats are validated here.
 func (p *Plugin) validatePresentedCredentials(
-	vpClaims jwt.MapClaims,
-	walletSubject string,
 	session *requestSession,
-) ([]models.OID4VPCredentialEvidence, error) {
-	vpObject, ok := vpClaims["vp"].(map[string]interface{})
-	if !ok {
-		return nil, newVerifierPolicyError("credential_missing", "vp claim is missing", nil)
-	}
-	presentedCredentials, err := extractPresentedCredentialEnvelopes(vpObject)
-	if err != nil {
-		return nil, newVerifierPolicyError("credential_missing", err.Error(), nil)
-	}
-	return p.validatePresentedCredentialEnvelopes(presentedCredentials, walletSubject, session)
-}
-
-func (p *Plugin) validatePresentedCredentialEnvelopes(
 	presentedCredentials []presentedCredentialEnvelope,
-	walletSubject string,
-	session *requestSession,
+	presentedMdocs []verifiedMdocPresentation,
 ) ([]models.OID4VPCredentialEvidence, error) {
-	normalizedSubject := strings.TrimSpace(walletSubject)
-	if normalizedSubject == "" {
-		return nil, newVerifierPolicyError("holder_binding_mismatch", "wallet subject is missing", nil)
-	}
 	registry := vc.DefaultCredentialFormatRegistry()
-	evidenceSet := make([]models.OID4VPCredentialEvidence, 0, len(presentedCredentials))
+	evidenceSet := make([]models.OID4VPCredentialEvidence, 0, len(presentedCredentials)+len(presentedMdocs))
+	evidenceQueryIDs := make([]string, 0, len(presentedCredentials)+len(presentedMdocs))
 	for _, presented := range presentedCredentials {
 		rawCredential := strings.TrimSpace(presented.Credential)
 		if rawCredential == "" {
@@ -1612,9 +1560,22 @@ func (p *Plugin) validatePresentedCredentialEnvelopes(
 		if strings.TrimSpace(presented.Format) != "" && strings.TrimSpace(parsedCredential.Format) != "" && strings.TrimSpace(presented.Format) != strings.TrimSpace(parsedCredential.Format) {
 			return nil, newVerifierPolicyError("credential_format_mismatch", "presented credential format does not match actual credential format", nil)
 		}
-		credentialSubject := strings.TrimSpace(parsedCredential.Subject)
-		if credentialSubject != "" && credentialSubject != normalizedSubject {
-			return nil, newVerifierPolicyError("credential_subject_mismatch", "presented credential subject mismatch", nil)
+		// A W3C credential is bound to its holder by credentialSubject.id:
+		// the presentation is accepted only when the DID that signed it is
+		// the one the issuer named as the subject. An SD-JWT VC is bound by
+		// its cnf claim instead, which the Key Binding JWT check enforces.
+		if vc.IsW3CCredentialFormat(credentialFormat) {
+			holder := strings.TrimSpace(presented.Holder)
+			if holder == "" {
+				return nil, newVerifierPolicyError("holder_binding_mismatch", "presentation holder is missing", nil)
+			}
+			credentialSubject := strings.TrimSpace(parsedCredential.Subject)
+			if credentialSubject == "" {
+				return nil, newVerifierPolicyError("credential_subject_mismatch", "presented credential names no credentialSubject.id, so it is not bound to the holder of the presentation", nil)
+			}
+			if credentialSubject != holder {
+				return nil, newVerifierPolicyError("credential_subject_mismatch", "presented credential subject is not the holder that signed the presentation", nil)
+			}
 		}
 
 		credentialEvidence, err := vc.BuildCredentialEvidence(rawCredential, vc.LifecycleStagePresented)
@@ -1667,17 +1628,28 @@ func (p *Plugin) validatePresentedCredentialEnvelopes(
 		}
 
 		evidence := models.OID4VPCredentialEvidence{
-			Subject:            normalizedSubject,
+			Subject:            strings.TrimSpace(presented.Holder),
 			Format:             credentialFormat,
 			VCT:                strings.TrimSpace(parsedCredential.VCT),
 			Doctype:            strings.TrimSpace(parsedCredential.Doctype),
 			CredentialTypes:    dedupeStrings(parsedCredential.CredentialTypes),
+			ExpandedTypes:      dedupeStrings(parsedCredential.ExpandedTypes),
 			Issuer:             strings.TrimSpace(parsedCredential.Issuer),
 			RequiredClaimPaths: nil,
 			DisclosedClaims:    credentialEvidence.DisclosedClaims,
 			FullClaims:         credentialEvidence.FullClaims,
 		}
 		evidenceSet = append(evidenceSet, evidence)
+		evidenceQueryIDs = append(evidenceQueryIDs, strings.TrimSpace(presented.QueryID))
+	}
+	// mdocEvidence holds, by evidence index, the view a Credential Query is
+	// matched against for an mso_mdoc document.
+	mdocEvidence := make(map[int]vc.MdocCredentialEvidence, len(presentedMdocs))
+	for _, presented := range presentedMdocs {
+		evidence, matchable := mdocCredentialEvidence(presented.Document)
+		mdocEvidence[len(evidenceSet)] = matchable
+		evidenceSet = append(evidenceSet, evidence)
+		evidenceQueryIDs = append(evidenceQueryIDs, strings.TrimSpace(presented.DCQLID))
 	}
 	if len(evidenceSet) == 0 {
 		return nil, newVerifierPolicyError("credential_missing", "presented credential is missing", nil)
@@ -1699,9 +1671,25 @@ func (p *Plugin) validatePresentedCredentialEnvelopes(
 		failureCode := "dcql_format_mismatch"
 		failureMessage := "presented credential does not satisfy requested dcql constraints"
 		for idx := range evidenceSet {
-			ok, code, message := requirementMatchesEvidence(requirement, evidenceSet[idx])
+			// A Presentation answers the Credential Query whose id it is
+			// keyed under (OID4VP 1.0 Section 8.1), and no other.
+			if evidenceQueryIDs[idx] != "" && evidenceQueryIDs[idx] != strings.TrimSpace(requirement.ID) {
+				continue
+			}
+			var ok bool
+			var code, message string
+			if mdocView, isMdoc := mdocEvidence[idx]; isMdoc {
+				ok, code, message = vc.RequirementMatchesMdoc(requirement, mdocView)
+				if ok {
+					evidenceSet[idx].RequiredClaimPaths = mergeMdocClaimPaths(evidenceSet[idx].RequiredClaimPaths, requirement.RequiredClaimPathSegments)
+				}
+			} else {
+				ok, code, message = requirementMatchesEvidence(requirement, evidenceSet[idx])
+				if ok {
+					evidenceSet[idx].RequiredClaimPaths = mergeClaimPaths(evidenceSet[idx].RequiredClaimPaths, requirement.RequiredClaimPaths)
+				}
+			}
 			if ok {
-				evidenceSet[idx].RequiredClaimPaths = mergeClaimPaths(evidenceSet[idx].RequiredClaimPaths, requirement.RequiredClaimPaths)
 				matched = true
 				break
 			}
@@ -1733,78 +1721,6 @@ func (p *Plugin) validatePresentedCredentialEnvelopes(
 	}
 
 	return evidenceSet, nil
-}
-
-func extractPresentedCredentialEnvelopes(vpObject map[string]interface{}) ([]presentedCredentialEnvelope, error) {
-	result := make([]presentedCredentialEnvelope, 0, 2)
-	rawCredentials, hasCredentials := vpObject["credentials"].([]interface{})
-	if hasCredentials {
-		for _, rawCredential := range rawCredentials {
-			credentialObject, _ := rawCredential.(map[string]interface{})
-			format, _ := credentialObject["format"].(string)
-			rawCredentialValue := strings.TrimSpace(asString(credentialObject["credential"]))
-			if rawCredentialValue == "" {
-				rawCredentialValue = strings.TrimSpace(asString(credentialObject["credential_jwt"]))
-			}
-			if rawCredentialValue == "" {
-				continue
-			}
-			result = append(result, presentedCredentialEnvelope{
-				Format:     strings.TrimSpace(format),
-				Credential: rawCredentialValue,
-			})
-		}
-	}
-	if len(result) == 0 {
-		if vcArray, ok := vpObject["verifiableCredential"].([]interface{}); ok {
-			format, _ := vpObject["format"].(string)
-			for _, rawVC := range vcArray {
-				vcStr, err := normalizePresentedCredentialValueOID4VP(rawVC)
-				if err != nil || vcStr == "" {
-					continue
-				}
-				result = append(result, presentedCredentialEnvelope{
-					Format:     strings.TrimSpace(asString(format)),
-					Credential: vcStr,
-				})
-			}
-		}
-	}
-	if len(result) == 0 {
-		credentialJWT, _ := vpObject["credential_jwt"].(string)
-		credentialJWT = strings.TrimSpace(credentialJWT)
-		if credentialJWT == "" {
-			return nil, fmt.Errorf("presented credential is missing")
-		}
-		format, _ := vpObject["format"].(string)
-		result = append(result, presentedCredentialEnvelope{
-			Format:     strings.TrimSpace(format),
-			Credential: credentialJWT,
-		})
-	}
-	return result, nil
-}
-
-func normalizePresentedCredentialValueOID4VP(raw interface{}) (string, error) {
-	switch typed := raw.(type) {
-	case string:
-		return strings.TrimSpace(typed), nil
-	case map[string]interface{}, []interface{}:
-		serialized, err := json.Marshal(typed)
-		if err != nil {
-			return "", err
-		}
-		return strings.TrimSpace(string(serialized)), nil
-	default:
-		if raw == nil {
-			return "", nil
-		}
-		serialized, err := json.Marshal(raw)
-		if err != nil {
-			return "", err
-		}
-		return strings.TrimSpace(string(serialized)), nil
-	}
 }
 
 func extractProofObjectsOID4VP(raw interface{}) ([]map[string]interface{}, error) {
@@ -1853,6 +1769,7 @@ func requirementMatchesEvidence(requirement dcqlCredentialRequirement, evidence 
 		VCT:             evidence.VCT,
 		Doctype:         evidence.Doctype,
 		CredentialTypes: evidence.CredentialTypes,
+		ExpandedTypes:   evidence.ExpandedTypes,
 		FullClaims:      evidence.FullClaims,
 	})
 }

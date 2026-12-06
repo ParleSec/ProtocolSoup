@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
+	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
 	"github.com/ParleSec/ProtocolSoup/internal/plugin"
 	"github.com/ParleSec/ProtocolSoup/internal/protocols/oid4vci"
@@ -50,6 +51,11 @@ type walletFixture struct {
 	Subject       string
 	KeySet        *crypto.KeySet
 	CredentialJWT string
+	// Format is the Credential Format Identifier the credential was issued in.
+	Format string
+	// ProofAlgorithm is the algorithm of the key the wallet proved possession
+	// of at issuance, which is the key the credential is bound to.
+	ProofAlgorithm string
 }
 
 const testIssuerAudience = "http://localhost:8080/oid4vci"
@@ -373,23 +379,9 @@ func presentRawJSONLDCredentialWith(
 		holderVerificationMethod = vc.DefaultVerificationMethodID(holderDID)
 	}
 
-	createPayload := createVPRequestWithDCQL(t, env.Server.URL, "direct_post.jwt", map[string]interface{}{
-		"credentials": []map[string]interface{}{
-			{
-				"id":     "credential_requirement",
-				"format": "ldp_vc",
-				"meta": map[string]interface{}{
-					"type_values": []string{"UniversityDegreeCredential"},
-				},
-				"claims": []map[string]interface{}{
-					{
-						"path": []string{"degree"},
-					},
-				},
-			},
-		},
-	})
-	vpToken := createRawLDPPresentationToken(t, createPayload, holderKeySet, holderDID, holderVerificationMethod, rawCredential)
+	createPayload := createW3CVPRequest(t, env.Server.URL, "direct_post.jwt", "ldp_vc")
+	presentation := createRawLDPPresentation(t, createPayload, holderKeySet, holderDID, holderVerificationMethod, rawCredential)
+	vpToken := keyedVPToken(t, "credential_requirement", json.RawMessage(presentation))
 	form := url.Values{}
 	form.Set("response", encryptDirectPostJWTResponse(t, createPayload, vpToken))
 
@@ -421,7 +413,7 @@ func TestCreateAuthorizationRequestRejectsDCQLAndScopeTogether(t *testing.T) {
 	createResp := postVPJSON(t, env.Server.URL+"/oid4vp/request/create", map[string]interface{}{
 		"response_mode": "direct_post",
 		"response_uri":  env.Server.URL + "/oid4vp/response",
-		"scope":         "openid",
+		"scope":         "com.protocolsoup.university_degree_sd_jwt_presentation",
 		"dcql_query": map[string]interface{}{
 			"credentials": []map[string]interface{}{
 				{
@@ -435,6 +427,158 @@ func TestCreateAuthorizationRequestRejectsDCQLAndScopeTogether(t *testing.T) {
 	if asVPString(errorPayload["error"]) != "invalid_request" {
 		t.Fatalf("expected invalid_request error")
 	}
+}
+
+// TestScopeValueIsAnAliasForADCQLQuery covers OID4VP 1.0 Section 5.5: "Such a
+// scope parameter value MUST be an alias for a well-defined DCQL query." The
+// verifier sends only scope values it defines a query for, sends the scope
+// and no dcql_query, and checks the response against the query the scope
+// stands for: the vp_token is keyed by that query's Credential Query id.
+func TestScopeValueIsAnAliasForADCQLQuery(t *testing.T) {
+	env := newCombinedVCServer(t)
+	defer env.Server.Close()
+
+	const scope = "com.protocolsoup.university_degree_sd_jwt_presentation"
+	const aliasedQueryID = "university_degree_sd_jwt"
+	createWithScope := func(t *testing.T, value string) *http.Response {
+		t.Helper()
+		return postVPJSON(t, env.Server.URL+"/oid4vp/request/create", map[string]interface{}{
+			"response_mode": "direct_post",
+			"response_uri":  env.Server.URL + "/oid4vp/response",
+			"scope":         value,
+		})
+	}
+
+	for _, undefined := range []string{"openid", scope + " openid", "com.protocolsoup.university_degree"} {
+		resp := createWithScope(t, undefined)
+		assertVPStatus(t, resp, http.StatusBadRequest)
+		if got := asVPString(decodeVPJSONMap(t, resp)["error"]); got != "invalid_scope" {
+			t.Fatalf("scope %q: error = %q, want invalid_scope", undefined, got)
+		}
+	}
+
+	t.Run("Looking Glass shows the DCQL query the scope stands for", func(t *testing.T) {
+		engine := lookingglass.NewEngine()
+		env.vpPlugin.lookingGlass = engine
+		defer func() { env.vpPlugin.lookingGlass = nil }()
+		session, _, err := engine.CreateSession("oid4vp", "oid4vp-direct-post")
+		if err != nil {
+			t.Fatalf("create Looking Glass session: %v", err)
+		}
+		resp := postVPJSONWithHeaders(t, env.Server.URL+"/oid4vp/request/create", map[string]interface{}{
+			"response_mode": "direct_post",
+			"response_uri":  env.Server.URL + "/oid4vp/response",
+			"scope":         scope,
+		}, map[string]string{"X-Looking-Glass-Session": session.ID})
+		assertVPStatus(t, resp, http.StatusCreated)
+		_ = resp.Body.Close()
+
+		recorded, _ := engine.GetSession(session.ID)
+		var created *lookingglass.Event
+		for index := range recorded.Events {
+			if recorded.Events[index].Title == "OID4VP Authorization Request Created" {
+				created = &recorded.Events[index]
+			}
+		}
+		if created == nil {
+			t.Fatalf("no request-created event among %d events", len(recorded.Events))
+		}
+		encoded, err := json.Marshal(created.Data["scope_dcql_query"])
+		if err != nil {
+			t.Fatalf("encode scope_dcql_query: %v", err)
+		}
+		requirements := vc.ParseDCQLCredentialRequirements(string(encoded))
+		if len(requirements) != 1 || requirements[0].ID != aliasedQueryID {
+			t.Fatalf("scope_dcql_query = %s, want the Credential Query %s", encoded, aliasedQueryID)
+		}
+		referenced := false
+		for _, annotation := range created.Annotations {
+			if annotation.Reference == "OpenID4VP 1.0 Section 5.5" {
+				referenced = true
+			}
+		}
+		if !referenced {
+			t.Fatalf("request-created event carries no OpenID4VP 1.0 Section 5.5 annotation: %+v", created.Annotations)
+		}
+	})
+
+	t.Run("request object carries the scope and no dcql_query", func(t *testing.T) {
+		resp := createWithScope(t, scope)
+		assertVPStatus(t, resp, http.StatusCreated)
+		created := decodeVPJSONMap(t, resp)
+		parts := strings.Split(asVPString(created["request"]), ".")
+		if len(parts) != 3 {
+			t.Fatalf("request is not a compact JWS")
+		}
+		payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+		if err != nil {
+			t.Fatalf("decode request object: %v", err)
+		}
+		var claims map[string]interface{}
+		if err := json.Unmarshal(payload, &claims); err != nil {
+			t.Fatalf("decode request object claims: %v", err)
+		}
+		if got := asVPString(claims["scope"]); got != scope {
+			t.Fatalf("request object scope = %q, want %q", got, scope)
+		}
+		if _, present := claims["dcql_query"]; present {
+			t.Fatalf("a scope request must not also carry dcql_query (OID4VP 1.0 Section 5.1)")
+		}
+	})
+
+	wallet := issueCredentialForWallet(t, env.Server.URL, "alice")
+	testCases := []struct {
+		name     string
+		vpToken  func(t *testing.T, presentation string) string
+		wantCode string
+	}{
+		{
+			name: "keyed by the Credential Query id of the aliased query",
+			vpToken: func(t *testing.T, presentation string) string {
+				return keyedVPToken(t, aliasedQueryID, presentation)
+			},
+		},
+		{
+			name: "Presentation with no Credential Query id",
+			vpToken: func(_ *testing.T, presentation string) string {
+				return presentation
+			},
+			wantCode: "vp_token_invalid",
+		},
+		{
+			name: "key that is not an id of the aliased query",
+			vpToken: func(t *testing.T, presentation string) string {
+				return keyedVPToken(t, "university_degree", presentation)
+			},
+			wantCode: "vp_token_invalid",
+		},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			createPayload := createVPRequestPayload(t, env.Server.URL, map[string]interface{}{
+				"response_mode": "direct_post",
+				"response_uri":  env.Server.URL + "/oid4vp/response",
+				"scope":         scope,
+			})
+			presentation := buildRawSDJWTKBVPToken(t, createPayload, wallet, time.Now().UTC())
+			resultPayload := postVPTokenForResult(t, env.Server.URL, createPayload, testCase.vpToken(t, presentation))
+			assertPolicyDecision(t, resultPayload, testCase.wantCode)
+		})
+	}
+
+	t.Run("a credential of another type does not answer the aliased query", func(t *testing.T) {
+		createPayload := createVPRequestPayload(t, env.Server.URL, map[string]interface{}{
+			"response_mode": "direct_post",
+			"response_uri":  env.Server.URL + "/oid4vp/response",
+			"scope":         "com.protocolsoup.university_degree_jwt_vc_json_presentation",
+		})
+		presentation := buildRawSDJWTKBVPToken(t, createPayload, wallet, time.Now().UTC())
+		resultPayload := postVPTokenForResult(t, env.Server.URL, createPayload, keyedVPToken(t, "university_degree_jwt_vc_json", presentation))
+		policyObj := extractVPPolicy(t, resultPayload)
+		if allowed, _ := policyObj["allowed"].(bool); allowed {
+			t.Fatalf("an SD-JWT VC must not satisfy a scope that stands for a jwt_vc_json query")
+		}
+	})
 }
 
 func TestCreateAuthorizationRequestRejectsUnsupportedResponseMode(t *testing.T) {
@@ -832,8 +976,8 @@ func TestDirectPostPolicyDenialForNonceMismatch(t *testing.T) {
 		t.Fatalf("expected denied policy decision")
 	}
 	reasons, _ := policyObj["reasons"].([]interface{})
-	if !containsVPReason(reasons, "nonce mismatch") {
-		t.Fatalf("expected nonce mismatch reason, got %v", reasons)
+	if !containsVPReason(reasons, "kb-jwt nonce mismatch") {
+		t.Fatalf("expected kb-jwt nonce mismatch reason, got %v", reasons)
 	}
 }
 
@@ -857,32 +1001,23 @@ func TestDirectPostPolicyDenialForNonceFromDifferentRequest(t *testing.T) {
 	}
 }
 
+// TestDirectPostPolicyDenialForExpiredVPToken presents a jwt_vc_json
+// Presentation whose exp has passed. An SD-JWT presentation carries no exp of
+// its own: its Key Binding JWT is judged by iat
+// (TestDirectPostPolicyDeniesStaleKBJWTIat).
 func TestDirectPostPolicyDenialForExpiredVPToken(t *testing.T) {
 	env := newCombinedVCServer(t)
 	defer env.Server.Close()
 
-	wallet := issueCredentialForWallet(t, env.Server.URL, "alice")
-	createPayload := createVPRequest(t, env.Server.URL, "direct_post")
-	expiredVPToken := createVPTokenWithExpiry(t, createPayload, wallet, time.Now().UTC().Add(-1*time.Minute))
-
-	formResp, err := http.PostForm(env.Server.URL+"/oid4vp/response", url.Values{
-		"state":    {asVPString(createPayload["state"])},
-		"vp_token": {expiredVPToken},
+	wallet := issueCredentialForWalletWithSelection(t, env.Server.URL, "alice", "UniversityDegreeCredentialJWT", "jwt_vc_json")
+	createPayload := createW3CVPRequest(t, env.Server.URL, "direct_post", "jwt_vc_json")
+	expired := buildJWTPresentation(t, createPayload, wallet, nil, func(_ map[string]interface{}, claims jwt.MapClaims) {
+		claims["iat"] = time.Now().UTC().Add(-2 * time.Minute).Unix()
+		claims["exp"] = time.Now().UTC().Add(-1 * time.Minute).Unix()
 	})
-	if err != nil {
-		t.Fatalf("post wallet response failed: %v", err)
-	}
-	assertVPStatus(t, formResp, http.StatusOK)
 
-	resultPayload := fetchVerificationResult(t, env.Server.URL, asVPString(createPayload["request_id"]))
-	policyObj := extractVPPolicy(t, resultPayload)
-	if allowed, ok := policyObj["allowed"].(bool); !ok || allowed {
-		t.Fatalf("expected denied policy decision")
-	}
-	reasonCodes, _ := policyObj["reason_codes"].([]interface{})
-	if !containsVPReasonCode(reasonCodes, "vp_token_expired") {
-		t.Fatalf("expected vp_token_expired reason code, got %v", reasonCodes)
-	}
+	resultPayload := postVPTokenForResult(t, env.Server.URL, createPayload, keyedVPToken(t, "credential_requirement", expired))
+	assertPolicyDeniedWithCode(t, resultPayload, "vp_token_expired")
 }
 
 func TestWalletResponseRejectsReplayAfterCompletion(t *testing.T) {
@@ -920,7 +1055,8 @@ func TestDirectPostPolicyAllowsSelectiveDisclosureSubsetForMatchingDCQL(t *testi
 	createPayload := createVPRequestWithDCQL(t, env.Server.URL, "direct_post", map[string]interface{}{
 		"credentials": []map[string]interface{}{
 			{
-				"id": "degree_only",
+				"id":     "degree_only",
+				"format": "dc+sd-jwt",
 				"meta": map[string]interface{}{
 					"vct_values": []string{testCredentialVCT},
 				},
@@ -973,26 +1109,17 @@ func TestDirectPostPolicyDeniesMissingRequiredDisclosureClaim(t *testing.T) {
 	}
 }
 
+// TestDirectPostPolicyDeniesDCQLFormatMismatch presents an SD-JWT VC under a
+// jwt_vc_json Credential Query. A Presentation is verified in the format of
+// the query it is keyed under (OID4VP 1.0 Section 8.6), and an SD-JWT is not
+// the JWT a jwt_vc_json Presentation is (Appendix B.1.3.1).
 func TestDirectPostPolicyDeniesDCQLFormatMismatch(t *testing.T) {
 	env := newCombinedVCServer(t)
 	defer env.Server.Close()
 
 	wallet := issueCredentialForWallet(t, env.Server.URL, "alice")
 	createPayload := createVPRequestWithDCQL(t, env.Server.URL, "direct_post", map[string]interface{}{
-		"credentials": []map[string]interface{}{
-			{
-				"id":     "university_degree_jwt",
-				"format": "jwt_vc_json",
-				"meta": map[string]interface{}{
-					"vct_values": []string{testCredentialVCT},
-				},
-				"claims": []map[string]interface{}{
-					{
-						"path": []string{"degree"},
-					},
-				},
-			},
-		},
+		"credentials": []map[string]interface{}{w3cDegreeQuery("university_degree_jwt", "jwt_vc_json")},
 	})
 	postWalletResponse(t, env.Server.URL, env.KeySet, createPayload, wallet, "")
 
@@ -1002,8 +1129,8 @@ func TestDirectPostPolicyDeniesDCQLFormatMismatch(t *testing.T) {
 		t.Fatalf("expected denied policy decision")
 	}
 	reasonCodes, _ := policyObj["reason_codes"].([]interface{})
-	if !containsVPReasonCode(reasonCodes, "dcql_format_mismatch") {
-		t.Fatalf("expected dcql_format_mismatch reason code, got %v", reasonCodes)
+	if len(reasonCodes) != 1 || !containsVPReasonCode(reasonCodes, "vp_token_invalid") {
+		t.Fatalf("expected only the vp_token_invalid reason code, got %v", reasonCodes)
 	}
 }
 
@@ -1017,7 +1144,8 @@ func credentialSetsDCQLQuery(credentialSets []map[string]interface{}) map[string
 	return map[string]interface{}{
 		"credentials": []map[string]interface{}{
 			{
-				"id": "degree_sd_jwt",
+				"id":     "degree_sd_jwt",
+				"format": "dc+sd-jwt",
 				"meta": map[string]interface{}{
 					"vct_values": []string{testCredentialVCT},
 				},
@@ -1029,7 +1157,7 @@ func credentialSetsDCQLQuery(credentialSets []map[string]interface{}) map[string
 				"id":     "unused_ldp_vc",
 				"format": "ldp_vc",
 				"meta": map[string]interface{}{
-					"type_values": []string{"UniversityDegreeCredential"},
+					"type_values": [][]string{{testExpandedVerifiableCredentialType, testExpandedUniversityDegreeType}},
 				},
 			},
 		},
@@ -1103,24 +1231,29 @@ func TestDirectPostPolicyAllowsUnsatisfiedOptionalCredentialSet(t *testing.T) {
 	assertPolicyAllowed(t, resultPayload)
 }
 
+// TestDirectPostPolicyAllowsDCQLAcrossSupportedFormats issues a credential in
+// each format OID4VP 1.0 Appendix B defines a Presentation for, presents it
+// over direct_post and over direct_post.jwt, and checks what the verifier
+// established about it.
 func TestDirectPostPolicyAllowsDCQLAcrossSupportedFormats(t *testing.T) {
 	testCases := []struct {
 		name                      string
 		credentialConfigurationID string
 		format                    string
-		meta                      map[string]interface{}
-		claims                    []map[string]interface{}
+		query                     map[string]interface{}
 	}{
 		{
 			name:                      "dc-sd-jwt",
 			credentialConfigurationID: "UniversityDegreeCredential",
 			format:                    "dc+sd-jwt",
-			meta: map[string]interface{}{
-				"vct_values": []string{testCredentialVCT},
-			},
-			claims: []map[string]interface{}{
-				{
-					"path": []string{"degree"},
+			query: map[string]interface{}{
+				"id":     "credential_requirement",
+				"format": "dc+sd-jwt",
+				"meta": map[string]interface{}{
+					"vct_values": []string{testCredentialVCT},
+				},
+				"claims": []map[string]interface{}{
+					{"path": []string{"degree"}},
 				},
 			},
 		},
@@ -1128,75 +1261,62 @@ func TestDirectPostPolicyAllowsDCQLAcrossSupportedFormats(t *testing.T) {
 			name:                      "jwt-vc-json",
 			credentialConfigurationID: "UniversityDegreeCredentialJWT",
 			format:                    "jwt_vc_json",
-			meta: map[string]interface{}{
-				"type_values": []string{"UniversityDegreeCredential"},
-			},
-			claims: []map[string]interface{}{
-				{
-					"path": []string{"degree"},
-				},
-			},
-		},
-		{
-			name:                      "jwt-vc-json-ld",
-			credentialConfigurationID: "UniversityDegreeCredentialJWTLD",
-			format:                    "jwt_vc_json-ld",
-			meta: map[string]interface{}{
-				"type_values": []string{"UniversityDegreeCredential"},
-			},
-			claims: []map[string]interface{}{
-				{
-					"path": []string{"degree"},
-				},
-			},
+			query:                     w3cDegreeQuery("credential_requirement", "jwt_vc_json"),
 		},
 		{
 			name:                      "ldp-vc",
 			credentialConfigurationID: "UniversityDegreeCredentialLDP",
 			format:                    "ldp_vc",
-			meta: map[string]interface{}{
-				"type_values": []string{"UniversityDegreeCredential"},
-			},
-			claims: []map[string]interface{}{
-				{
-					"path": []string{"degree"},
-				},
-			},
+			query:                     w3cDegreeQuery("credential_requirement", "ldp_vc"),
 		},
 	}
 
 	for _, testCase := range testCases {
-		testCase := testCase
-		t.Run(testCase.name, func(t *testing.T) {
-			env := newCombinedVCServer(t)
-			defer env.Server.Close()
+		for _, responseMode := range []string{"direct_post", "direct_post.jwt"} {
+			testCase, responseMode := testCase, responseMode
+			t.Run(testCase.name+"/"+responseMode, func(t *testing.T) {
+				env := newCombinedVCServer(t)
+				defer env.Server.Close()
 
-			wallet := issueCredentialForWalletWithSelection(
-				t,
-				env.Server.URL,
-				"alice",
-				testCase.credentialConfigurationID,
-				testCase.format,
-			)
+				wallet := issueCredentialForWalletWithSelection(
+					t,
+					env.Server.URL,
+					"alice",
+					testCase.credentialConfigurationID,
+					testCase.format,
+				)
+				createPayload := createVPRequestWithDCQL(t, env.Server.URL, responseMode, map[string]interface{}{
+					"credentials": []map[string]interface{}{testCase.query},
+				})
+				postWalletResponse(t, env.Server.URL, env.KeySet, createPayload, wallet, "")
 
-			credentialRequirement := map[string]interface{}{
-				"id":     "credential_requirement",
-				"format": testCase.format,
-			}
-			if len(testCase.meta) > 0 {
-				credentialRequirement["meta"] = testCase.meta
-			}
-			if len(testCase.claims) > 0 {
-				credentialRequirement["claims"] = testCase.claims
-			}
-			createPayload := createVPRequestWithDCQL(t, env.Server.URL, "direct_post", map[string]interface{}{
-				"credentials": []map[string]interface{}{credentialRequirement},
+				resultPayload := fetchVerificationResult(t, env.Server.URL, asVPString(createPayload["request_id"]))
+				assertPolicyAllowed(t, resultPayload)
+
+				evidence, ok := extractVPResult(t, resultPayload)["credential_evidence"].(map[string]interface{})
+				if !ok {
+					t.Fatalf("expected credential evidence in verification result")
+				}
+				if got := asVPString(evidence["format"]); got != testCase.format {
+					t.Fatalf("evidence format = %q, want %q", got, testCase.format)
+				}
+				if testCase.format == "dc+sd-jwt" {
+					return
+				}
+				// A W3C credential is verified as held by the DID that signed
+				// the presentation, and matched on its fully expanded types.
+				if got, want := asVPString(evidence["subject"]), walletHolderDID(t, wallet); got != want {
+					t.Fatalf("evidence subject = %q, want the holder DID %q", got, want)
+				}
+				// The expanded types are a set, compared without regard to order.
+				expandedTypes, _ := evidence["expanded_types"].([]interface{})
+				if len(expandedTypes) != 2 ||
+					!containsVPReason(expandedTypes, testExpandedVerifiableCredentialType) ||
+					!containsVPReason(expandedTypes, testExpandedUniversityDegreeType) {
+					t.Fatalf("evidence expanded_types = %v", expandedTypes)
+				}
 			})
-			postWalletResponse(t, env.Server.URL, env.KeySet, createPayload, wallet, "")
-
-			resultPayload := fetchVerificationResult(t, env.Server.URL, asVPString(createPayload["request_id"]))
-			assertPolicyAllowed(t, resultPayload)
-		})
+		}
 	}
 }
 
@@ -1430,7 +1550,8 @@ func createVPRequest(t *testing.T, serverURL string, responseMode string) map[st
 	return createVPRequestWithDCQL(t, serverURL, responseMode, map[string]interface{}{
 		"credentials": []map[string]interface{}{
 			{
-				"id": "university_degree",
+				"id":     "university_degree",
+				"format": "dc+sd-jwt",
 				"meta": map[string]interface{}{
 					"vct_values": []string{"https://protocolsoup.com/credentials/university_degree"},
 				},
@@ -1555,6 +1676,9 @@ func issueCredentialForWalletWithSelection(
 		credentialConfigurationID = "UniversityDegreeCredential"
 	}
 	credentialFormat = strings.TrimSpace(credentialFormat)
+	if credentialFormat == "" {
+		credentialFormat = "dc+sd-jwt"
+	}
 
 	offerRequestPayload := map[string]interface{}{
 		"wallet_user_id": walletUserID,
@@ -1585,27 +1709,30 @@ func issueCredentialForWalletWithSelection(
 	if err != nil {
 		t.Fatalf("new wallet key set: %v", err)
 	}
+	// The W3C credentials are presented with a proof made by the key they
+	// are bound to, so they are issued to the wallet's P-256 key. The SD-JWT
+	// VC tests sign their Key Binding JWT with the wallet's RSA key.
 	proofAlgorithm := "RS256"
-	if credentialConfigurationID == "UniversityDegreeCredentialLDP" {
+	if credentialFormat != "dc+sd-jwt" {
 		proofAlgorithm = "ES256"
 	}
 	proofJWT := createProofJWT(t, walletKeySet, walletSubject, fetchVPNonce(t, serverURL, accessToken), testIssuerAudience, proofAlgorithm)
+	if vc.IsW3CCredentialFormat(credentialFormat) {
+		// The W3C configurations bind the credential to a DID, so the proof
+		// names the wallet key with a DID URL in kid (OID4VCI 1.0 Appendix
+		// F.1) in place of the jwk header.
+		proofJWT = createDIDProofJWT(t, walletKeySet, fetchVPNonce(t, serverURL, accessToken), testIssuerAudience)
+	}
 
 	credentialResp := postVPJSONWithHeaders(
 		t,
 		serverURL+"/oid4vci/credential",
-		func() map[string]interface{} {
-			payload := map[string]interface{}{
-				"credential_configuration_id": credentialConfigurationID,
-				"proofs": map[string]interface{}{
-					"jwt": []string{proofJWT},
-				},
-			}
-			if credentialFormat != "" {
-				payload["format"] = credentialFormat
-			}
-			return payload
-		}(),
+		map[string]interface{}{
+			"credential_configuration_id": credentialConfigurationID,
+			"proofs": map[string]interface{}{
+				"jwt": []string{proofJWT},
+			},
+		},
 		map[string]string{
 			"Authorization": "Bearer " + accessToken,
 		},
@@ -1618,9 +1745,11 @@ func issueCredentialForWalletWithSelection(
 	}
 
 	return &walletFixture{
-		Subject:       walletSubject,
-		KeySet:        walletKeySet,
-		CredentialJWT: credentialJWT,
+		Subject:        walletSubject,
+		KeySet:         walletKeySet,
+		CredentialJWT:  credentialJWT,
+		Format:         credentialFormat,
+		ProofAlgorithm: proofAlgorithm,
 	}
 }
 
@@ -1659,6 +1788,29 @@ func runExternalWalletFlow(
 
 	resultPayload := fetchVerificationResultWithTimeout(t, baseURL, requestID, 45*time.Second)
 	assertPolicyAllowed(t, resultPayload)
+}
+
+// createDIDProofJWT builds an ES256 jwt proof whose kid is the DID URL of the
+// wallet's P-256 key in its did:jwk.
+func createDIDProofJWT(t *testing.T, keySet *crypto.KeySet, nonce string, audience string) string {
+	t.Helper()
+	publicJWK, found := keySet.GetJWKByID(keySet.ECKeyID())
+	if !found {
+		t.Fatalf("wallet ec jwk is unavailable")
+	}
+	did := holderDIDOfKey(t, publicJWK)
+	token := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{
+		"aud":   audience,
+		"nonce": nonce,
+		"iat":   time.Now().UTC().Unix(),
+	})
+	token.Header["typ"] = "openid4vci-proof+jwt"
+	token.Header["kid"] = vc.DefaultVerificationMethodID(did)
+	signed, err := token.SignedString(keySet.ECPrivateKey())
+	if err != nil {
+		t.Fatalf("sign proof jwt: %v", err)
+	}
+	return signed
 }
 
 func createProofJWT(t *testing.T, keySet *crypto.KeySet, subject string, nonce string, audience string, algorithm string) string {
@@ -1734,86 +1886,226 @@ func postWalletResponse(
 	}
 }
 
-func createVPToken(t *testing.T, createPayload map[string]interface{}, wallet *walletFixture, nonceOverride string) string {
-	t.Helper()
-	pubJWK, found := wallet.KeySet.GetJWKByID(wallet.KeySet.RSAKeyID())
-	if !found {
-		t.Fatalf("wallet public jwk is unavailable")
-	}
-	nonce := asVPString(createPayload["nonce"])
-	if strings.TrimSpace(nonceOverride) != "" {
-		nonce = strings.TrimSpace(nonceOverride)
-	}
-	now := time.Now().UTC()
-	claims := jwt.MapClaims{
-		"iss":   wallet.Subject,
-		"sub":   wallet.Subject,
-		"aud":   asVPString(createPayload["client_id"]),
-		"nonce": nonce,
-		"iat":   now.Unix(),
-		"exp":   now.Add(5 * time.Minute).Unix(),
-		"jti":   "vp-" + wallet.Subject,
-		"cnf": map[string]interface{}{
-			"jwk": pubJWK,
-			"jkt": pubJWK.Thumbprint(),
+// The fully expanded types of the university degree credential, "after
+// applying the @context to the Verifiable Credential" (OID4VP 1.0 Appendix
+// B.1.1).
+const (
+	testExpandedVerifiableCredentialType = "https://www.w3.org/2018/credentials#VerifiableCredential"
+	testExpandedUniversityDegreeType     = "https://protocolsoup.com/oid4vci/contexts/university-degree/v1#UniversityDegreeCredential"
+)
+
+// w3cDegreeQuery is a Credential Query for the university degree in a W3C
+// format: type_values is an array of string arrays of fully expanded types,
+// and the claims path matches on the root of the Verifiable Credential
+// (OID4VP 1.0 Appendix B.1.1, B.1.2).
+func w3cDegreeQuery(id string, format string) map[string]interface{} {
+	return map[string]interface{}{
+		"id":     id,
+		"format": format,
+		"meta": map[string]interface{}{
+			"type_values": [][]string{{testExpandedVerifiableCredentialType, testExpandedUniversityDegreeType}},
 		},
-		"vp": map[string]interface{}{
-			"credential_jwt": wallet.CredentialJWT,
+		"claims": []map[string]interface{}{
+			{"path": []string{"credentialSubject", "degree"}},
 		},
 	}
-	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
-	token.Header["typ"] = "vp+jwt"
-	token.Header["kid"] = wallet.KeySet.RSAKeyID()
-	signed, err := token.SignedString(wallet.KeySet.RSAPrivateKey())
-	if err != nil {
-		t.Fatalf("sign vp token: %v", err)
-	}
-	return signed
 }
 
-func createVPTokenWithExpiry(
+func createW3CVPRequest(t *testing.T, serverURL string, responseMode string, format string) map[string]interface{} {
+	t.Helper()
+	return createVPRequestWithDCQL(t, serverURL, responseMode, map[string]interface{}{
+		"credentials": []map[string]interface{}{w3cDegreeQuery("credential_requirement", format)},
+	})
+}
+
+// withRequestValue returns a copy of a create response with one value
+// replaced, for presentations built against a deliberately wrong nonce or
+// audience.
+func withRequestValue(createPayload map[string]interface{}, name string, value interface{}) map[string]interface{} {
+	replaced := make(map[string]interface{}, len(createPayload))
+	for key, existing := range createPayload {
+		replaced[key] = existing
+	}
+	replaced[name] = value
+	return replaced
+}
+
+// credentialQueryID returns the id of the Credential Query in the request
+// that a credential of the given format answers: the first query of that
+// format, else the first query that names no format, else the first query.
+func credentialQueryID(t *testing.T, createPayload map[string]interface{}, format string) string {
+	t.Helper()
+	decoded, err := crypto.DecodeTokenWithoutValidation(asVPString(createPayload["request"]))
+	if err != nil {
+		t.Fatalf("decode request object: %v", err)
+	}
+	query, _ := decoded.Payload["dcql_query"].(map[string]interface{})
+	credentials, _ := query["credentials"].([]interface{})
+	firstID, formatlessID := "", ""
+	for _, rawCredential := range credentials {
+		credential, _ := rawCredential.(map[string]interface{})
+		id, _ := credential["id"].(string)
+		queryFormat, _ := credential["format"].(string)
+		if queryFormat == format {
+			return id
+		}
+		if firstID == "" {
+			firstID = id
+		}
+		if formatlessID == "" && queryFormat == "" {
+			formatlessID = id
+		}
+	}
+	if formatlessID != "" {
+		return formatlessID
+	}
+	if firstID == "" {
+		t.Fatalf("request object carries no Credential Query")
+	}
+	return firstID
+}
+
+// keyedVPToken builds a vp_token as OID4VP 1.0 Section 8.1 defines it: a JSON
+// object whose key is a Credential Query id and whose value is an array of
+// Presentations, each "a string or object, depending on the format".
+func keyedVPToken(t *testing.T, queryID string, presentations ...interface{}) string {
+	t.Helper()
+	encoded, err := json.Marshal(map[string][]interface{}{queryID: presentations})
+	if err != nil {
+		t.Fatalf("encode vp_token: %v", err)
+	}
+	return string(encoded)
+}
+
+// walletProofKey returns the key the wallet fixture proved possession of at
+// issuance, which is the key its credential is bound to.
+func walletProofKey(t *testing.T, wallet *walletFixture) (crypto.JWK, jwt.SigningMethod, interface{}) {
+	t.Helper()
+	keyID := wallet.KeySet.RSAKeyID()
+	var method jwt.SigningMethod = jwt.SigningMethodRS256
+	var signingKey interface{} = wallet.KeySet.RSAPrivateKey()
+	if wallet.ProofAlgorithm == "ES256" {
+		keyID = wallet.KeySet.ECKeyID()
+		method = jwt.SigningMethodES256
+		signingKey = wallet.KeySet.ECPrivateKey()
+	}
+	publicJWK, found := wallet.KeySet.GetJWKByID(keyID)
+	if !found {
+		t.Fatalf("wallet proof jwk is unavailable")
+	}
+	return publicJWK, method, signingKey
+}
+
+// holderDIDOfKey returns the DID these tests' wallets name a key in, and so
+// the DID the issuer binds a W3C credential to: the did:jwk of the public
+// members of the key.
+func holderDIDOfKey(t *testing.T, publicJWK crypto.JWK) string {
+	t.Helper()
+	members := map[string]interface{}{"kty": publicJWK.Kty}
+	switch publicJWK.Kty {
+	case "EC":
+		members["crv"], members["x"], members["y"] = publicJWK.Crv, publicJWK.X, publicJWK.Y
+	case "RSA":
+		members["n"], members["e"] = publicJWK.N, publicJWK.E
+	default:
+		t.Fatalf("proof key type %q has no did:jwk in these tests", publicJWK.Kty)
+	}
+	did, err := vc.DIDJWKFromJSON(members)
+	if err != nil {
+		t.Fatalf("derive holder did:jwk: %v", err)
+	}
+	return did
+}
+
+func walletHolderDID(t *testing.T, wallet *walletFixture) string {
+	t.Helper()
+	publicJWK, _, _ := walletProofKey(t, wallet)
+	return holderDIDOfKey(t, publicJWK)
+}
+
+// buildJWTPresentation builds a jwt_vc_json Presentation: a VC Data Model 1.1
+// verifiable presentation in the JWT encoding (Section 6.3.1), whose iss is
+// the holder DID and whose kid is a verification method of that DID. customize
+// edits the header and claims before signing; signer, when set, signs with its
+// P-256 key in place of the key the credential is bound to.
+func buildJWTPresentation(
 	t *testing.T,
 	createPayload map[string]interface{},
 	wallet *walletFixture,
-	expiry time.Time,
+	signer *crypto.KeySet,
+	customize func(header map[string]interface{}, claims jwt.MapClaims),
 ) string {
 	t.Helper()
-	pubJWK, found := wallet.KeySet.GetJWKByID(wallet.KeySet.RSAKeyID())
-	if !found {
-		t.Fatalf("wallet public jwk is unavailable")
+	holderDID := walletHolderDID(t, wallet)
+	_, method, signingKey := walletProofKey(t, wallet)
+	if signer != nil {
+		method = jwt.SigningMethodES256
+		signingKey = signer.ECPrivateKey()
 	}
 	now := time.Now().UTC()
 	claims := jwt.MapClaims{
-		"iss":   wallet.Subject,
-		"sub":   wallet.Subject,
+		"iss":   holderDID,
 		"aud":   asVPString(createPayload["client_id"]),
 		"nonce": asVPString(createPayload["nonce"]),
-		"iat":   now.Add(-2 * time.Minute).Unix(),
-		"exp":   expiry.Unix(),
-		"jti":   "vp-expired-" + wallet.Subject,
-		"cnf": map[string]interface{}{
-			"jwk": pubJWK,
-			"jkt": pubJWK.Thumbprint(),
-		},
+		"iat":   now.Unix(),
+		"exp":   now.Add(5 * time.Minute).Unix(),
 		"vp": map[string]interface{}{
-			"credential_jwt": wallet.CredentialJWT,
+			"@context":             []string{"https://www.w3.org/2018/credentials/v1"},
+			"type":                 []string{"VerifiablePresentation"},
+			"verifiableCredential": []string{wallet.CredentialJWT},
 		},
 	}
-	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
-	token.Header["typ"] = "vp+jwt"
-	token.Header["kid"] = wallet.KeySet.RSAKeyID()
-	signed, err := token.SignedString(wallet.KeySet.RSAPrivateKey())
+	header := map[string]interface{}{
+		"typ": "JWT",
+		"kid": vc.DefaultVerificationMethodID(holderDID),
+	}
+	if customize != nil {
+		customize(header, claims)
+	}
+	token := jwt.NewWithClaims(method, claims)
+	for name, value := range header {
+		token.Header[name] = value
+	}
+	signed, err := token.SignedString(signingKey)
 	if err != nil {
-		t.Fatalf("sign vp token: %v", err)
+		t.Fatalf("sign jwt presentation: %v", err)
 	}
 	return signed
 }
 
-// buildRawSDJWTKBVPToken builds a genuine SD-JWT+KB compact serialization
-// ("issuer-signed-jwt~disclosure~...~kb-jwt") signed over the wallet's real
-// credential, for tests that need to exercise the raw KB-JWT validation path
-// in evaluateSDJWTPresentation (aud/nonce/iat/sd_hash) directly, rather than
-// the vp+jwt-wrapped credential_jwt path createVPToken produces.
+// createVPToken builds the vp_token a wallet returns for its credential: a
+// JSON object keyed by the id of the Credential Query it answers (OID4VP 1.0
+// Section 8.1), holding the Presentation in the credential's own format. A
+// dc+sd-jwt is presented as an SD-JWT with a Key Binding JWT, a jwt_vc_json
+// as a JWT verifiable presentation, and an ldp_vc as a verifiable
+// presentation object with a Data Integrity proof.
+func createVPToken(t *testing.T, createPayload map[string]interface{}, wallet *walletFixture, nonceOverride string) string {
+	t.Helper()
+	request := createPayload
+	if strings.TrimSpace(nonceOverride) != "" {
+		request = withRequestValue(createPayload, "nonce", strings.TrimSpace(nonceOverride))
+	}
+	queryID := credentialQueryID(t, createPayload, wallet.Format)
+	switch wallet.Format {
+	case "jwt_vc_json":
+		return keyedVPToken(t, queryID, buildJWTPresentation(t, request, wallet, nil, nil))
+	case "ldp_vc":
+		holderDID := walletHolderDID(t, wallet)
+		presentation := createRawLDPPresentation(t, request, wallet.KeySet, holderDID, vc.DefaultVerificationMethodID(holderDID), wallet.CredentialJWT)
+		return keyedVPToken(t, queryID, json.RawMessage(presentation))
+	case "dc+sd-jwt":
+		return keyedVPToken(t, queryID, buildRawSDJWTKBVPToken(t, request, wallet, time.Now().UTC()))
+	default:
+		t.Fatalf("credential format %q has no Presentation in OID4VP 1.0 Appendix B", wallet.Format)
+		return ""
+	}
+}
+
+// buildRawSDJWTKBVPToken builds the SD-JWT+KB compact serialization
+// ("issuer-signed-jwt~disclosure~...~kb-jwt") of the wallet's issued
+// credential, with a Key Binding JWT issued at kbIssuedAt. Tests that check
+// the KB-JWT rules of verifySDJWTPresentation (aud, nonce, iat, sd_hash)
+// post it as it is.
 func buildRawSDJWTKBVPToken(t *testing.T, createPayload map[string]interface{}, wallet *walletFixture, kbIssuedAt time.Time) string {
 	t.Helper()
 	envelope, err := vc.ParseSDJWTEnvelope(wallet.CredentialJWT)
@@ -1866,11 +2158,30 @@ func buildRawSDJWTKBVPTokenFromParts(
 	return vc.BuildSDJWTSerialization(issuerSignedJWT, disclosures, signedKB)
 }
 
-func postRawSDJWTKBResponse(t *testing.T, serverURL string, createPayload map[string]interface{}, vpToken string) {
+// postVPTokenForResult posts a vp_token to the response endpoint over
+// direct_post and returns the verification result the verifier stored.
+func postVPTokenForResult(t *testing.T, serverURL string, createPayload map[string]interface{}, vpToken string) map[string]interface{} {
 	t.Helper()
 	formResp, err := http.PostForm(serverURL+"/oid4vp/response", url.Values{
 		"state":    {asVPString(createPayload["state"])},
 		"vp_token": {vpToken},
+	})
+	if err != nil {
+		t.Fatalf("post wallet response failed: %v", err)
+	}
+	assertVPStatus(t, formResp, http.StatusOK)
+	_ = formResp.Body.Close()
+	return fetchVerificationResult(t, serverURL, asVPString(createPayload["request_id"]))
+}
+
+// postRawSDJWTKBResponse posts an SD-JWT+KB as the Presentation for the
+// request's dc+sd-jwt Credential Query, keyed by that query's id (OID4VP 1.0
+// Section 8.1).
+func postRawSDJWTKBResponse(t *testing.T, serverURL string, createPayload map[string]interface{}, sdJWTKB string) {
+	t.Helper()
+	formResp, err := http.PostForm(serverURL+"/oid4vp/response", url.Values{
+		"state":    {asVPString(createPayload["state"])},
+		"vp_token": {keyedVPToken(t, credentialQueryID(t, createPayload, "dc+sd-jwt"), sdJWTKB)},
 	})
 	if err != nil {
 		t.Fatalf("post raw sd-jwt+kb wallet response failed: %v", err)
@@ -1878,9 +2189,8 @@ func postRawSDJWTKBResponse(t *testing.T, serverURL string, createPayload map[st
 	assertVPStatus(t, formResp, http.StatusOK)
 }
 
-// TestDirectPostPolicyAllowsFreshKBJWTIat proves a raw SD-JWT+KB presentation
-// (as opposed to the vp+jwt-wrapped credential_jwt path most tests in this
-// file exercise) with a KB-JWT iat inside the freshness window is accepted.
+// TestDirectPostPolicyAllowsFreshKBJWTIat proves an SD-JWT+KB presentation
+// with a KB-JWT iat inside the freshness window is accepted.
 func TestDirectPostPolicyAllowsFreshKBJWTIat(t *testing.T) {
 	env := newCombinedVCServer(t)
 	defer env.Server.Close()
@@ -2164,7 +2474,11 @@ func createRawLDPCredential(
 	return string(serialized)
 }
 
-func createRawLDPPresentationToken(
+// createRawLDPPresentation builds an ldp_vc Presentation: a verifiable
+// presentation object whose Data Integrity proof carries the request nonce as
+// challenge and the Client Identifier as domain (OID4VP 1.0 Appendix
+// B.1.3.2.5). It returns the object as JSON text.
+func createRawLDPPresentation(
 	t *testing.T,
 	createPayload map[string]interface{},
 	holderKeySet *crypto.KeySet,
@@ -2794,7 +3108,7 @@ func TestRequestObjectContainsClientMetadataWithVPFormats(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected vp_formats_supported in client_metadata")
 	}
-	for _, format := range []string{"dc+sd-jwt", "jwt_vc_json", "jwt_vc_json-ld", "ldp_vc"} {
+	for _, format := range []string{"dc+sd-jwt", "jwt_vc_json", "ldp_vc"} {
 		if _, ok := vpFormats[format]; !ok {
 			t.Fatalf("expected %q in vp_formats_supported", format)
 		}
@@ -2815,8 +3129,18 @@ func TestRequestObjectContainsClientMetadataWithVPFormats(t *testing.T) {
 			}
 		}
 	}
-	if entry, ok := vpFormats["jwt_vc_json-ld"].(map[string]interface{}); !ok || len(entry) != 0 {
-		t.Fatalf("jwt_vc_json-ld must be an empty object (OID4VP 1.0 defines no parameters for it), got %v", vpFormats["jwt_vc_json-ld"])
+	// OID4VP 1.0 Appendix B defines jwt_vc_json and ldp_vc for W3C credentials
+	// and no jwt_vc_json-ld Credential Format Identifier.
+	if entry, present := vpFormats["jwt_vc_json-ld"]; present {
+		t.Fatalf("vp_formats_supported lists jwt_vc_json-ld, which OID4VP 1.0 Appendix B does not define: %v", entry)
+	}
+	// Appendix B.1.3.2.3: "If present, the proof type parameter ... MUST match
+	// one of the array values", so the list names every proof type the
+	// verifier accepts.
+	ldpMetadata, _ := vpFormats["ldp_vc"].(map[string]interface{})
+	proofTypes, _ := ldpMetadata["proof_type_values"].([]interface{})
+	if len(proofTypes) != 2 || proofTypes[0] != "DataIntegrityProof" || proofTypes[1] != "Ed25519Signature2020" {
+		t.Fatalf("ldp_vc proof_type_values = %v, want DataIntegrityProof and Ed25519Signature2020", proofTypes)
 	}
 	mdocMetadata, ok := vpFormats["mso_mdoc"].(map[string]interface{})
 	if !ok {
@@ -3064,4 +3388,239 @@ func encodeECDSAPrivateKeyPEM(t *testing.T, key *ecdsa.PrivateKey) string {
 		t.Fatalf("x509.MarshalECPrivateKey: %v", err)
 	}
 	return string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: privateKeyDER}))
+}
+
+// TestSDJWTVPTokenIsKeyedByCredentialQueryID posts a valid SD-JWT with its Key
+// Binding JWT in the vp_token shape OID4VP 1.0 Section 8.1 defines, and in each
+// shape it rules out: "a JSON-encoded object containing entries where the key
+// is the id value used for a Credential Query in the DCQL query and the value
+// is an array of one or more Presentations [...] When multiple is omitted, or
+// set to false, the array MUST contain only one Presentation."
+func TestSDJWTVPTokenIsKeyedByCredentialQueryID(t *testing.T) {
+	env := newCombinedVCServer(t)
+	defer env.Server.Close()
+
+	wallet := issueCredentialForWallet(t, env.Server.URL, "alice")
+
+	testCases := []struct {
+		name     string
+		vpToken  func(t *testing.T, presentation string) string
+		wantCode string
+	}{
+		{
+			name: "one Presentation under the Credential Query id",
+			vpToken: func(t *testing.T, presentation string) string {
+				return keyedVPToken(t, "university_degree", presentation)
+			},
+		},
+		{
+			name: "bare SD-JWT with no Credential Query id",
+			vpToken: func(_ *testing.T, presentation string) string {
+				return presentation
+			},
+			wantCode: "vp_token_invalid",
+		},
+		{
+			name: "key that is not a Credential Query id of the request",
+			vpToken: func(t *testing.T, presentation string) string {
+				return keyedVPToken(t, "not_in_the_request", presentation)
+			},
+			wantCode: "vp_token_invalid",
+		},
+		{
+			name: "two Presentations for a query that does not set multiple",
+			vpToken: func(t *testing.T, presentation string) string {
+				return keyedVPToken(t, "university_degree", presentation, presentation)
+			},
+			wantCode: "vp_token_invalid",
+		},
+		{
+			name: "empty Presentation array",
+			vpToken: func(t *testing.T, _ string) string {
+				return keyedVPToken(t, "university_degree")
+			},
+			wantCode: "vp_token_invalid",
+		},
+		{
+			name: "Presentation that is not in an array",
+			vpToken: func(t *testing.T, presentation string) string {
+				encoded, err := json.Marshal(map[string]string{"university_degree": presentation})
+				if err != nil {
+					t.Fatalf("encode vp_token: %v", err)
+				}
+				return string(encoded)
+			},
+			wantCode: "vp_token_invalid",
+		},
+		{
+			name: "a second entry under an id the request did not use",
+			vpToken: func(t *testing.T, presentation string) string {
+				encoded, err := json.Marshal(map[string][]string{
+					"university_degree":  {presentation},
+					"not_in_the_request": {"unverified"},
+				})
+				if err != nil {
+					t.Fatalf("encode vp_token: %v", err)
+				}
+				return string(encoded)
+			},
+			wantCode: "vp_token_invalid",
+		},
+		{
+			// Appendix B.3.6 makes a dc+sd-jwt Presentation an SD-JWT string.
+			name: "object where the format defines a string",
+			vpToken: func(t *testing.T, presentation string) string {
+				return keyedVPToken(t, "university_degree", map[string]string{"sd_jwt": presentation})
+			},
+			wantCode: "vp_token_invalid",
+		},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			createPayload := createVPRequest(t, env.Server.URL, "direct_post")
+			presentation := buildRawSDJWTKBVPToken(t, createPayload, wallet, time.Now().UTC())
+			resultPayload := postVPTokenForResult(t, env.Server.URL, createPayload, testCase.vpToken(t, presentation))
+			assertPolicyDecision(t, resultPayload, testCase.wantCode)
+		})
+	}
+}
+
+// TestVPTokenWithPresentationsInTwoFormatsVerifiesEach requests an SD-JWT VC
+// and a jwt_vc_json credential in one DCQL query. OID4VP 1.0 Section 8.6 has
+// the Verifier "Check the individual Presentations according to the specific
+// Credential Format requested", so both are verified: the response is accepted
+// when both are sound and refused when the second one is not.
+func TestVPTokenWithPresentationsInTwoFormatsVerifiesEach(t *testing.T) {
+	env := newCombinedVCServer(t)
+	defer env.Server.Close()
+
+	sdJWTWallet := issueCredentialForWallet(t, env.Server.URL, "alice")
+	jwtWallet := issueCredentialForWalletWithSelection(t, env.Server.URL, "alice", "UniversityDegreeCredentialJWT", "jwt_vc_json")
+	dcqlQuery := map[string]interface{}{
+		"credentials": []map[string]interface{}{
+			{
+				"id":     "degree_sd_jwt",
+				"format": "dc+sd-jwt",
+				"meta":   map[string]interface{}{"vct_values": []string{testCredentialVCT}},
+				"claims": []map[string]interface{}{{"path": []string{"degree"}}},
+			},
+			w3cDegreeQuery("degree_jwt", "jwt_vc_json"),
+		},
+	}
+	twoFormatToken := func(t *testing.T, createPayload map[string]interface{}, jwtPresentation string) string {
+		t.Helper()
+		encoded, err := json.Marshal(map[string][]string{
+			"degree_sd_jwt": {buildRawSDJWTKBVPToken(t, createPayload, sdJWTWallet, time.Now().UTC())},
+			"degree_jwt":    {jwtPresentation},
+		})
+		if err != nil {
+			t.Fatalf("encode vp_token: %v", err)
+		}
+		return string(encoded)
+	}
+
+	t.Run("both Presentations are sound", func(t *testing.T) {
+		createPayload := createVPRequestWithDCQL(t, env.Server.URL, "direct_post", dcqlQuery)
+		vpToken := twoFormatToken(t, createPayload, buildJWTPresentation(t, createPayload, jwtWallet, nil, nil))
+		resultPayload := postVPTokenForResult(t, env.Server.URL, createPayload, vpToken)
+		assertPolicyDecision(t, resultPayload, "")
+		resultObj, _ := resultPayload["result"].(map[string]interface{})
+		evidenceSet, _ := resultObj["credential_evidence_set"].([]interface{})
+		formats := map[string]bool{}
+		for _, rawEvidence := range evidenceSet {
+			evidence, _ := rawEvidence.(map[string]interface{})
+			formats[asVPString(evidence["format"])] = true
+		}
+		if len(evidenceSet) != 2 || !formats["dc+sd-jwt"] || !formats["jwt_vc_json"] {
+			t.Fatalf("credential evidence formats = %v, want one dc+sd-jwt and one jwt_vc_json", formats)
+		}
+	})
+
+	t.Run("the jwt_vc_json Presentation is bound to another nonce", func(t *testing.T) {
+		createPayload := createVPRequestWithDCQL(t, env.Server.URL, "direct_post", dcqlQuery)
+		jwtPresentation := buildJWTPresentation(t, createPayload, jwtWallet, nil, func(_ map[string]interface{}, claims jwt.MapClaims) {
+			claims["nonce"] = "nonce-of-another-request"
+		})
+		resultPayload := postVPTokenForResult(t, env.Server.URL, createPayload, twoFormatToken(t, createPayload, jwtPresentation))
+		assertPolicyDecision(t, resultPayload, "nonce_mismatch")
+	})
+
+	t.Run("the jwt_vc_json Presentation is missing", func(t *testing.T) {
+		createPayload := createVPRequestWithDCQL(t, env.Server.URL, "direct_post", dcqlQuery)
+		vpToken := keyedVPToken(t, "degree_sd_jwt", buildRawSDJWTKBVPToken(t, createPayload, sdJWTWallet, time.Now().UTC()))
+		resultPayload := postVPTokenForResult(t, env.Server.URL, createPayload, vpToken)
+		policyObj := extractVPPolicy(t, resultPayload)
+		if allowed, _ := policyObj["allowed"].(bool); allowed {
+			t.Fatal("a response that answers one of two required Credential Queries must be refused")
+		}
+	})
+}
+
+// TestCreateAuthorizationRequestValidatesCredentialQueries checks the members
+// OID4VP 1.0 Section 6 and 6.1 require of a DCQL query: credentials is
+// "REQUIRED. A non-empty array of Credential Queries", and each entry has id
+// ("a non-empty string consisting of alphanumeric, underscore (_), or hyphen
+// (-) characters", present once), format and meta, each REQUIRED.
+func TestCreateAuthorizationRequestValidatesCredentialQueries(t *testing.T) {
+	env := newCombinedVCServer(t)
+	defer env.Server.Close()
+
+	sdJWTQuery := func(id string) map[string]interface{} {
+		return map[string]interface{}{
+			"id":     id,
+			"format": "dc+sd-jwt",
+			"meta":   map[string]interface{}{"vct_values": []string{testCredentialVCT}},
+		}
+	}
+	without := func(query map[string]interface{}, member string) map[string]interface{} {
+		delete(query, member)
+		return query
+	}
+	with := func(query map[string]interface{}, member string, value interface{}) map[string]interface{} {
+		query[member] = value
+		return query
+	}
+	testCases := []struct {
+		name        string
+		credentials []interface{}
+		wantStatus  int
+	}{
+		{"dc+sd-jwt query", []interface{}{sdJWTQuery("degree")}, http.StatusCreated},
+		{"empty meta", []interface{}{with(sdJWTQuery("degree"), "meta", map[string]interface{}{})}, http.StatusCreated},
+		{"mso_mdoc query", []interface{}{map[string]interface{}{
+			"id":     "mdl-1",
+			"format": "mso_mdoc",
+			"meta":   map[string]interface{}{"doctype_value": "org.iso.18013.5.1.mDL"},
+		}}, http.StatusCreated},
+		{"no Credential Query", []interface{}{}, http.StatusBadRequest},
+		{"Credential Query that is not an object", []interface{}{"degree"}, http.StatusBadRequest},
+		{"no id", []interface{}{without(sdJWTQuery("degree"), "id")}, http.StatusBadRequest},
+		{"empty id", []interface{}{sdJWTQuery("")}, http.StatusBadRequest},
+		{"id with a character outside the allowed set", []interface{}{sdJWTQuery("degree.1")}, http.StatusBadRequest},
+		{"the same id twice", []interface{}{sdJWTQuery("degree"), sdJWTQuery("degree")}, http.StatusBadRequest},
+		{"no format", []interface{}{without(sdJWTQuery("degree"), "format")}, http.StatusBadRequest},
+		{"format this Verifier does not verify", []interface{}{with(sdJWTQuery("degree"), "format", "vc+sd-jwt")}, http.StatusBadRequest},
+		{"no meta", []interface{}{without(sdJWTQuery("degree"), "meta")}, http.StatusBadRequest},
+		{"meta that is not an object", []interface{}{with(sdJWTQuery("degree"), "meta", "none")}, http.StatusBadRequest},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			createResp := postVPJSON(t, env.Server.URL+"/oid4vp/request/create", map[string]interface{}{
+				"response_mode": "direct_post",
+				"response_uri":  env.Server.URL + "/oid4vp/response",
+				"dcql_query":    map[string]interface{}{"credentials": testCase.credentials},
+			})
+			assertVPStatus(t, createResp, testCase.wantStatus)
+			payload := decodeVPJSONMap(t, createResp)
+			if testCase.wantStatus == http.StatusCreated {
+				if asVPString(payload["request_id"]) == "" {
+					t.Fatalf("expected request_id")
+				}
+				return
+			}
+			if got := asVPString(payload["error"]); got != "invalid_request" {
+				t.Fatalf("error = %q, want invalid_request", got)
+			}
+		})
+	}
 }

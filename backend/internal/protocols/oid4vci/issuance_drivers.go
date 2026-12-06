@@ -64,11 +64,10 @@ type sdJWTCredentialIssuerDriver struct {
 	plugin *Plugin
 }
 
+// jwtVCCredentialIssuerDriver issues both JWT encodings of a W3C credential,
+// jwt_vc_json and jwt_vc_json-ld (OID4VCI 1.0 Appendix A.1.1 and A.1.3). The
+// two differ in how a Wallet processes the credential, not in how it is built.
 type jwtVCCredentialIssuerDriver struct {
-	plugin *Plugin
-}
-
-type jwtVCJSONLDCredentialIssuerDriver struct {
 	plugin *Plugin
 }
 
@@ -136,6 +135,12 @@ func (d *sdJWTCredentialIssuerDriver) IssueCredential(subject string, configurat
 	}
 
 	credentialID := d.plugin.randomValue(24)
+	// SD-JWT VC draft 11 Section 3.2.2.2: "sub OPTIONAL. The identifier of the
+	// Subject of the Verifiable Credential. The Issuer MAY use it to provide
+	// the Subject identifier known by the Issuer. There is no requirement for
+	// a binding to exist between sub and cnf claims." The identifier this
+	// issuer knows the Subject by is the Mock IdP user id. The holder's key is
+	// in cnf.
 	claims := jwt.MapClaims{
 		"_sd_alg": "sha-256",
 		"_sd":     disclosureDigests,
@@ -202,15 +207,81 @@ func (d *sdJWTCredentialIssuerDriver) IssueCredential(subject string, configurat
 	}, nil
 }
 
-func (d *jwtVCCredentialIssuerDriver) IssueCredential(subject string, configuration credentialConfiguration, wallet *walletIdentity, _ *crypto.JWK) (*issuedCredential, error) {
-	return issueJWTBackedCredential(d.plugin, "vc+jwt", subject, configuration, wallet, false, false)
+// IssueCredential issues a VC Data Model 1.1 credential in the JWT encoding of
+// Section 6.3.1. The credential is bound to the key the Wallet proved
+// possession of: credentialSubject.id, and so sub, is the DID whose key the
+// proof's kid named.
+func (d *jwtVCCredentialIssuerDriver) IssueCredential(_ string, configuration credentialConfiguration, wallet *walletIdentity, holderJWK *crypto.JWK) (*issuedCredential, error) {
+	if d == nil || d.plugin == nil {
+		return nil, fmt.Errorf("jwt credential issuer driver is unavailable")
+	}
+	p := d.plugin
+	if p.keySet == nil {
+		return nil, fmt.Errorf("keyset is unavailable")
+	}
+	if wallet == nil {
+		return nil, fmt.Errorf("wallet context is required")
+	}
+	holderDID, err := holderDIDFromProofKey(holderJWK)
+	if err != nil {
+		return nil, err
+	}
+
+	issuedAt := roundCredentialIssuanceTime(time.Now().UTC())
+	// VC Data Model 1.1 Section 6.3.1: "iss MUST represent the issuer
+	// property", "sub MUST represent the id property contained in the
+	// credentialSubject", "nbf MUST represent issuanceDate" and "exp MUST
+	// represent the expirationDate property". The credential carries no id, so
+	// there is no jti.
+	claims := jwt.MapClaims{
+		"iss": nowIssuer(p.issuerID()),
+		"sub": holderDID,
+		"nbf": issuedAt.Unix(),
+		"exp": issuedAt.Add(jwtCredentialLifetime).Unix(),
+		"vc": map[string]interface{}{
+			// Section 4.1: "Verifiable credentials and verifiable
+			// presentations MUST include a @context property."
+			"@context":          credentialContexts(configuration),
+			"type":              credentialTypes(configuration),
+			"credentialSubject": walletFullCredentialSubject(holderDID, wallet),
+		},
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+	// Section 6.3.1: "typ, if present, MUST be set to JWT."
+	token.Header["typ"] = "JWT"
+	token.Header["kid"] = p.keySet.RSAKeyID()
+	signed, err := token.SignedString(p.keySet.RSAPrivateKey())
+	if err != nil {
+		return nil, err
+	}
+	return &issuedCredential{
+		Format:       configuration.Format,
+		Credential:   signed,
+		CredentialID: p.randomValue(24),
+	}, nil
 }
 
-func (d *jwtVCJSONLDCredentialIssuerDriver) IssueCredential(subject string, configuration credentialConfiguration, wallet *walletIdentity, _ *crypto.JWK) (*issuedCredential, error) {
-	return issueJWTBackedCredential(d.plugin, "vc+jwt", subject, configuration, wallet, true, false)
+// holderDIDFromProofKey returns the DID a W3C credential is bound to: the DID
+// of the DID URL the Wallet's proof named its key with. OID4VCI 1.0 Appendix
+// F.1: "If the Credential is to be bound to a DID, the kid refers to a DID URL
+// which identifies a particular key in the DID Document that the Credential is
+// to be bound to." A W3C credential names its holder in credentialSubject.id,
+// which VC Data Model 1.1 Section 4.2 requires to be a URI.
+func holderDIDFromProofKey(holderJWK *crypto.JWK) (string, error) {
+	if holderJWK == nil {
+		return "", fmt.Errorf("a proof key is required to bind the credential to its holder")
+	}
+	holderDID, _, _ := strings.Cut(strings.TrimSpace(holderJWK.Kid), "#")
+	if !strings.HasPrefix(holderDID, "did:") {
+		return "", fmt.Errorf("the proof did not name its key with a DID URL, so there is no holder DID to bind the credential to")
+	}
+	return holderDID, nil
 }
 
-func (d *ldpVCCredentialIssuerDriver) IssueCredential(subject string, configuration credentialConfiguration, wallet *walletIdentity, _ *crypto.JWK) (*issuedCredential, error) {
+// IssueCredential issues a VC Data Model 1.1 credential secured with a Data
+// Integrity proof. Like the JWT encodings, it is bound to the key the Wallet
+// proved possession of, through credentialSubject.id.
+func (d *ldpVCCredentialIssuerDriver) IssueCredential(_ string, configuration credentialConfiguration, wallet *walletIdentity, holderJWK *crypto.JWK) (*issuedCredential, error) {
 	if d == nil || d.plugin == nil {
 		return nil, fmt.Errorf("ldp_vc credential issuer driver is unavailable")
 	}
@@ -221,9 +292,12 @@ func (d *ldpVCCredentialIssuerDriver) IssueCredential(subject string, configurat
 		return nil, fmt.Errorf("wallet context is required")
 	}
 
-	now := time.Now().UTC()
-	issuedAt := roundCredentialIssuanceTime(now)
-	credentialID := d.plugin.randomValue(24)
+	holderDID, err := holderDIDFromProofKey(holderJWK)
+	if err != nil {
+		return nil, err
+	}
+
+	issuedAt := roundCredentialIssuanceTime(time.Now().UTC())
 	issuerJWK, ok := d.plugin.keySet.GetJWKByID(d.plugin.keySet.ECKeyID())
 	if !ok {
 		return nil, fmt.Errorf("issuer ec jwk is unavailable")
@@ -235,17 +309,14 @@ func (d *ldpVCCredentialIssuerDriver) IssueCredential(subject string, configurat
 	expiry := issuedAt.Add(jwtCredentialLifetime)
 	credential := map[string]interface{}{
 		"@context": credentialContexts(configuration),
-		"id":       strings.TrimRight(d.plugin.issuerID(), "/") + "/credentials/" + credentialID,
 		"type":     credentialTypes(configuration),
 		"issuer": map[string]interface{}{
 			"id":   issuerDID,
 			"name": "ProtocolSoup Issuer",
 		},
 		"issuanceDate":      issuedAt.Format(time.RFC3339),
-		"validFrom":         issuedAt.Format(time.RFC3339),
 		"expirationDate":    expiry.Format(time.RFC3339),
-		"validUntil":        expiry.Format(time.RFC3339),
-		"credentialSubject": walletFullCredentialSubject(subject, wallet),
+		"credentialSubject": walletFullCredentialSubject(holderDID, wallet),
 	}
 	securedCredential, err := vc.SecureDataIntegrityDocument(
 		credential,
@@ -276,70 +347,7 @@ func (d *ldpVCCredentialIssuerDriver) IssueCredential(subject string, configurat
 	return &issuedCredential{
 		Format:       configuration.Format,
 		Credential:   securedCredential,
-		CredentialID: credentialID,
-	}, nil
-}
-
-func issueJWTBackedCredential(
-	p *Plugin,
-	tokenType string,
-	subject string,
-	configuration credentialConfiguration,
-	wallet *walletIdentity,
-	includeContext bool,
-	includeLDPProof bool,
-) (*issuedCredential, error) {
-	if p == nil {
-		return nil, fmt.Errorf("plugin is unavailable")
-	}
-	if p.keySet == nil {
-		return nil, fmt.Errorf("keyset is unavailable")
-	}
-	if wallet == nil {
-		return nil, fmt.Errorf("wallet context is required")
-	}
-
-	now := time.Now().UTC()
-	issuedAt := roundCredentialIssuanceTime(now)
-	credentialID := p.randomValue(24)
-	credentialSubject := walletFullCredentialSubject(subject, wallet)
-	vcClaim := map[string]interface{}{
-		"type":              credentialTypes(configuration),
-		"credentialSubject": credentialSubject,
-	}
-	if includeContext {
-		vcClaim["@context"] = credentialContexts(configuration)
-	}
-	if includeLDPProof {
-		vcClaim["proof"] = map[string]interface{}{
-			"type":               "JsonWebSignature2020",
-			"proofPurpose":       "assertionMethod",
-			"verificationMethod": p.issuerID() + "#keys-1",
-			"created":            issuedAt.Format(time.RFC3339),
-		}
-	}
-
-	claims := jwt.MapClaims{
-		"iss": nowIssuer(p.issuerID()),
-		"sub": subject,
-		"iat": issuedAt.Unix(),
-		"nbf": issuedAt.Unix(),
-		"exp": issuedAt.Add(jwtCredentialLifetime).Unix(),
-		"jti": credentialID,
-		"vct": configuration.VCT,
-		"vc":  vcClaim,
-	}
-	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
-	token.Header["typ"] = tokenType
-	token.Header["kid"] = p.keySet.RSAKeyID()
-	signed, err := token.SignedString(p.keySet.RSAPrivateKey())
-	if err != nil {
-		return nil, err
-	}
-	return &issuedCredential{
-		Format:       configuration.Format,
-		Credential:   signed,
-		CredentialID: credentialID,
+		CredentialID: d.plugin.randomValue(24),
 	}, nil
 }
 

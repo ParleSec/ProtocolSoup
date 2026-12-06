@@ -212,7 +212,6 @@ func untrustedIssuerHolder() (*capture.SDJWTHolder, error) {
 	}
 	issuerJWT := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{
 		"iss":     "https://" + untrustedIssuerHost,
-		"sub":     "did:example:conformance-client:" + uuid.NewString(),
 		"vct":     capture.UniversityDegreeVCT,
 		"iat":     now.Unix(),
 		"exp":     now.Add(time.Hour).Unix(),

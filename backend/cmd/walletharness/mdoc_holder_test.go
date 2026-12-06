@@ -97,7 +97,7 @@ func TestCredentialRefreshRequiredReadsMdocValidityInfo(t *testing.T) {
 
 func TestHarnessCreateMdocDeviceProof(t *testing.T) {
 	s := newMdocTestHarness(t)
-	proof, err := s.createMdocDeviceProofJWT("did:example:wallet:alice", "nonce-1", s.issuerBaseURL+"/oid4vci")
+	proof, err := s.createMdocDeviceProofJWT("nonce-1", s.issuerBaseURL+"/oid4vci")
 	if err != nil {
 		t.Fatalf("createMdocDeviceProofJWT: %v", err)
 	}
@@ -523,9 +523,12 @@ func TestHarnessCreateMdocVPTokenEncrypted(t *testing.T) {
 	if enc != jose.A256GCM {
 		t.Fatalf("selectMdocResponseEnc preferred %v, want A256GCM when advertised", enc)
 	}
-	compactJWE, err := encryptMdocResponseForVerifier(encJWK, vpToken, requestContext.State, enc)
+	compactJWE, encrypted, err := encryptMdocResponseForVerifier(encJWK, vpToken, requestContext.State, enc)
 	if err != nil {
 		t.Fatalf("encryptMdocResponseForVerifier: %v", err)
+	}
+	if _, _, err := encryptMdocResponseForVerifier(encJWK, "bare-presentation", requestContext.State, enc); err == nil {
+		t.Fatal("a vp_token that is not a JSON object keyed by Credential Query id must not be encrypted")
 	}
 	object, err := jose.ParseEncrypted(compactJWE, []jose.KeyAlgorithm{jose.ECDH_ES}, []jose.ContentEncryption{jose.A128GCM, jose.A256GCM})
 	if err != nil {
@@ -544,6 +547,9 @@ func TestHarnessCreateMdocVPTokenEncrypted(t *testing.T) {
 	}
 	if string(decrypted.VPToken) != vpToken {
 		t.Fatal("decrypted vp_token does not match the submitted DeviceResponse")
+	}
+	if string(plaintext) != string(encrypted) {
+		t.Fatal("the plaintext returned for the Authorization Response hop is not what the JWE decrypts to")
 	}
 	if decrypted.State != requestContext.State {
 		t.Fatalf("decrypted state = %q, want %q", decrypted.State, requestContext.State)

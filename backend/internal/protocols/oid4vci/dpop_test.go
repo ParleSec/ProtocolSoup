@@ -143,14 +143,14 @@ func accessTokenCnfJKT(t *testing.T, accessToken string) string {
 	return jkt
 }
 
-func requestPreAuthorizedOffer(t *testing.T, server *dpopOID4VCITestServer) (preAuthCode, walletSubject string) {
+func requestPreAuthorizedOffer(t *testing.T, server *dpopOID4VCITestServer) (preAuthCode, walletUserID string) {
 	t.Helper()
 	offerResp := postJSON(t, server.server.URL+"/oid4vci/offers/pre-authorized", map[string]interface{}{
 		"credential_configuration_ids": []string{"UniversityDegreeCredential"},
 	})
 	assertStatus(t, offerResp, http.StatusCreated)
 	offerPayload := decodeJSONMap(t, offerResp)
-	return asString(t, offerPayload["pre_authorized_code"]), asString(t, offerPayload["wallet_subject"])
+	return asString(t, offerPayload["pre_authorized_code"]), asString(t, offerPayload["wallet_user_id"])
 }
 
 func postTokenRequestForm(t *testing.T, serverURL string, form url.Values, dpopProof string) (int, map[string]interface{}) {
@@ -312,7 +312,7 @@ func (failingOID4VCIDPoPReplayStore) Close() error { return nil }
 
 // issueDPoPBoundCredentialGrant runs the pre-authorized token grant bound to
 // key and returns the resulting access token, for resource-endpoint tests.
-func issueDPoPBoundCredentialGrant(t *testing.T, server *dpopOID4VCITestServer, key dpopOID4VCITestKey) (accessToken, walletSubject string) {
+func issueDPoPBoundCredentialGrant(t *testing.T, server *dpopOID4VCITestServer, key dpopOID4VCITestKey) (accessToken, walletUserID string) {
 	t.Helper()
 	preAuthCode, subject := requestPreAuthorizedOffer(t, server)
 	tokenURL := server.server.URL + "/oid4vci/token"
@@ -517,7 +517,7 @@ func TestNonceEndpointUnboundTokenStaysUnchangedWithoutProof(t *testing.T) {
 func TestCredentialEndpointEnforcesDPoPBinding(t *testing.T) {
 	server := newDPoPOID4VCITestServer(t)
 	key := newDPoPOID4VCITestKey(t)
-	accessToken, walletSubject := issueDPoPBoundCredentialGrant(t, server, key)
+	accessToken, walletUserID := issueDPoPBoundCredentialGrant(t, server, key)
 
 	// Fetch the c_nonce from the Nonce Endpoint using the DPoP-bound token.
 	nonceURL := server.server.URL + "/oid4vci/nonce"
@@ -535,7 +535,7 @@ func TestCredentialEndpointEnforcesDPoPBinding(t *testing.T) {
 	noncePayload := decodeJSONMap(t, nonceResponse)
 	cNonce := asString(t, noncePayload["c_nonce"])
 
-	walletProofJWT := createWalletProofJWT(t, cNonce, walletSubject, server.plugin.issuerID())
+	walletProofJWT := createWalletProofJWT(t, cNonce, walletUserID, server.plugin.issuerID())
 	credentialURL := server.server.URL + "/oid4vci/credential"
 
 	// Without a DPoP proof at all: the bound token must be rejected outright.
@@ -661,7 +661,7 @@ func TestDeferredCredentialEndpointEnforcesDPoPBinding(t *testing.T) {
 	server := newDPoPOID4VCITestServer(t)
 	key := newDPoPOID4VCITestKey(t)
 
-	preAuthCode, walletSubject := requestDeferredOffer(t, server)
+	preAuthCode, walletUserID := requestDeferredOffer(t, server)
 	tokenURL := server.server.URL + "/oid4vci/token"
 	tokenProof := key.proof(t, http.MethodPost, tokenURL, nil)
 	form := url.Values{
@@ -687,7 +687,7 @@ func TestDeferredCredentialEndpointEnforcesDPoPBinding(t *testing.T) {
 	}
 	noncePayload := decodeJSONMap(t, nonceResponse)
 	cNonce := asString(t, noncePayload["c_nonce"])
-	walletProofJWT := createWalletProofJWT(t, cNonce, walletSubject, server.plugin.issuerID())
+	walletProofJWT := createWalletProofJWT(t, cNonce, walletUserID, server.plugin.issuerID())
 
 	credentialURL := server.server.URL + "/oid4vci/credential"
 	credentialProof := key.proof(t, http.MethodPost, credentialURL, jwt.MapClaims{"ath": computeTestATH(accessToken)})
@@ -955,14 +955,14 @@ func TestPublicNonceEndpointSucceedsWithoutDPoPRetry(t *testing.T) {
 	}
 }
 
-func requestDeferredOffer(t *testing.T, server *dpopOID4VCITestServer) (preAuthCode, walletSubject string) {
+func requestDeferredOffer(t *testing.T, server *dpopOID4VCITestServer) (preAuthCode, walletUserID string) {
 	t.Helper()
 	offerResp := postJSON(t, server.server.URL+"/oid4vci/offers/pre-authorized/deferred", map[string]interface{}{
 		"credential_configuration_ids": []string{"UniversityDegreeCredential"},
 	})
 	assertStatus(t, offerResp, http.StatusCreated)
 	offerPayload := decodeJSONMap(t, offerResp)
-	return asString(t, offerPayload["pre_authorized_code"]), asString(t, offerPayload["wallet_subject"])
+	return asString(t, offerPayload["pre_authorized_code"]), asString(t, offerPayload["wallet_user_id"])
 }
 
 // TestAccessTokenNamesTheCredentialIssuer covers RFC 7519 Section 4.1.3,

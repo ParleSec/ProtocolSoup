@@ -2,6 +2,7 @@ package oid4vp
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -112,18 +113,26 @@ func appendPEM(destination, pemBytes []byte) []byte {
 	return append(destination, pemBytes...)
 }
 
-// looksLikeMdocDeviceResponse reports whether a vp_token carries an mso_mdoc
-// DeviceResponse, in either the OID4VP 1.0 DCQL-keyed object form
-// ({"<id>": ["<base64url DeviceResponse>"]}) or a bare base64url DeviceResponse.
-// It only returns true when a DeviceResponse actually decodes, so it is a safe
-// dispatch discriminator that never misclassifies SD-JWT or JSON-LD VP tokens.
-func looksLikeMdocDeviceResponse(vpToken string) bool {
-	_, ok := extractMdocPresentations(vpToken)
-	return ok
+// decodeMdocDeviceResponse decodes an mso_mdoc Presentation: "the
+// base64url-encoded DeviceResponse" (OID4VP 1.0 Appendix B.2), which carries at
+// least one document.
+func decodeMdocDeviceResponse(encoded string) (mdoc.DeviceResponse, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(encoded))
+	if err != nil {
+		return mdoc.DeviceResponse{}, fmt.Errorf("presentation is not base64url: %w", err)
+	}
+	response, err := mdoc.DecodeDeviceResponse(raw)
+	if err != nil {
+		return mdoc.DeviceResponse{}, err
+	}
+	if len(response.Documents) == 0 {
+		return mdoc.DeviceResponse{}, fmt.Errorf("DeviceResponse carries no documents")
+	}
+	return response, nil
 }
 
-// evaluateMdocPresentation verifies an mso_mdoc DeviceResponse vp_token (ISO/IEC
-// 18013-5 clauses 9.3.1 and 9.1.3.4), parallel to evaluateSDJWTPresentation:
+// verifyMdocPresentation verifies one mso_mdoc Presentation, a DeviceResponse
+// (ISO/IEC 18013-5 clauses 9.3.1 and 9.1.3.4):
 //
 //  1. Decode the base64url CBOR DeviceResponse.
 //  2. Reconstruct the shared SessionTranscript from the handover bound to this
@@ -134,19 +143,24 @@ func looksLikeMdocDeviceResponse(vpToken string) bool {
 //     recompute + validityInfo (VerifyIssuerSigned), then the detached
 //     deviceSignature over the reconstructed DeviceAuthenticationBytes against the
 //     MSO-bound device key (VerifyDeviceResponse).
-//  4. Evaluate the session DCQL query against the disclosed namespace/element
-//     values.
-func (p *Plugin) evaluateMdocPresentation(session *requestSession, vpToken string, result *models.OID4VPVerificationResult) *models.OID4VPVerificationResult {
-	presentations, ok := extractMdocPresentations(vpToken)
-	if !ok {
-		addPolicyReason(result, "vp_token_invalid", fmt.Sprintf("mso_mdoc vp_token did not contain a decodable DeviceResponse: %v", mdocDecodeError(vpToken)))
-		finalizePolicyDecision(result)
-		return result
+//
+// The documents are matched against the DCQL query of the request with the
+// credentials of every other Presentation (validatePresentedCredentials).
+func (p *Plugin) verifyMdocPresentation(session *requestSession, rawPresentation json.RawMessage, result *models.OID4VPVerificationResult) (presentationOutcome, bool) {
+	outcome := presentationOutcome{}
+	var encoded string
+	if err := json.Unmarshal(rawPresentation, &encoded); err != nil || strings.TrimSpace(encoded) == "" {
+		addPolicyReason(result, "vp_token_invalid", "an mso_mdoc Presentation is a base64url-encoded DeviceResponse string (OID4VP 1.0 Appendix B.2)")
+		return outcome, false
+	}
+	deviceResponse, err := decodeMdocDeviceResponse(encoded)
+	if err != nil {
+		addPolicyReason(result, "vp_token_invalid", fmt.Sprintf("mso_mdoc vp_token did not contain a decodable DeviceResponse: %v", err))
+		return outcome, false
 	}
 	if p.mdocTrustAnchors == nil {
 		addPolicyReason(result, "mdoc_trust_anchor_unavailable", "no ISO/IEC 18013-5 IACA trust anchor is configured for mso_mdoc verification")
-		finalizePolicyDecision(result)
-		return result
+		return outcome, false
 	}
 
 	// Reconstruct the shared SessionTranscript handover. The verifier rebuilds
@@ -159,40 +173,30 @@ func (p *Plugin) evaluateMdocPresentation(session *requestSession, vpToken strin
 		reconstructed, herr := reconstructSessionHandover(session)
 		if herr != nil {
 			addPolicyReason(result, "mdoc_handover_unavailable", fmt.Sprintf("cannot reconstruct OpenID4VPHandover for this request: %v", herr))
-			finalizePolicyDecision(result)
-			return result
+			return outcome, false
 		}
 		handover = reconstructed
 	}
 	transcript, err := mdoc.NewOID4VPSessionTranscript(handover)
 	if err != nil {
 		addPolicyReason(result, "vp_token_invalid", fmt.Sprintf("build SessionTranscript: %v", err))
-		finalizePolicyDecision(result)
-		return result
+		return outcome, false
 	}
 	transcriptBytes, err := transcript.Encode()
 	if err != nil {
 		addPolicyReason(result, "vp_token_invalid", fmt.Sprintf("encode SessionTranscript: %v", err))
-		finalizePolicyDecision(result)
-		return result
+		return outcome, false
 	}
 
-	verified := make([]verifiedMdocPresentation, 0, len(presentations))
-	for _, presentation := range presentations {
-		docs, verr := mdoc.VerifyDeviceResponse(presentation.Response, transcriptBytes, p.mdocTrustAnchors, time.Now().UTC())
-		if verr != nil {
-			// A device-authentication failure is most often a SessionTranscript
-			// mismatch; the error chain distinguishes issuer vs device failures.
-			addPolicyReason(result, "device_auth_invalid", verr.Error())
-			finalizePolicyDecision(result)
-			return result
-		}
-		for _, document := range docs {
-			verified = append(verified, verifiedMdocPresentation{
-				DCQLID:   presentation.DCQLID,
-				Document: document,
-			})
-		}
+	docs, verr := mdoc.VerifyDeviceResponse(deviceResponse, transcriptBytes, p.mdocTrustAnchors, time.Now().UTC())
+	if verr != nil {
+		// A device-authentication failure is most often a SessionTranscript
+		// mismatch; the error chain distinguishes issuer vs device failures.
+		addPolicyReason(result, "device_auth_invalid", verr.Error())
+		return outcome, false
+	}
+	for _, document := range docs {
+		outcome.mdocs = append(outcome.mdocs, verifiedMdocPresentation{Document: document})
 	}
 
 	// Issuer verification (chain + digests + validityInfo) and device
@@ -200,141 +204,45 @@ func (p *Plugin) evaluateMdocPresentation(session *requestSession, vpToken strin
 	// the session-bound SessionTranscript, so holder binding, request binding
 	// (nonce/audience via the handover), and validity are all established by the
 	// mdoc proof itself rather than by JWT claims.
-	result.HolderBindingVerified = true
-	result.NonceValidated = true
-	result.AudienceValidated = true
-	result.ExpiryValidated = true
-
-	evidenceSet, dcqlErr := p.matchMdocAgainstDCQL(session, verified)
-	if dcqlErr != nil {
-		addPresentedCredentialPolicyError(result, dcqlErr)
-		result.HolderBindingVerified = false
-	} else if len(evidenceSet) > 0 {
-		result.CredentialEvidence = &evidenceSet[0]
-		result.CredentialEvidenceSet = evidenceSet
-	}
-
-	result.Policy.Allowed = result.NonceValidated &&
-		result.AudienceValidated &&
-		result.ExpiryValidated &&
-		result.HolderBindingVerified &&
-		len(result.Policy.ReasonCodes) == 0
-	if result.Policy.Allowed {
-		result.Policy.Code = "allowed"
-		result.Policy.Message = "Presentation accepted"
-		result.Policy.Reasons = nil
-		result.Policy.ReasonCodes = nil
-		return result
-	}
-	finalizePolicyDecision(result)
-	return result
+	outcome.holderBound = true
+	outcome.nonce = true
+	outcome.audience = true
+	outcome.expiry = true
+	return outcome, true
 }
 
-// matchMdocAgainstDCQL builds the mdoc credential evidence from the verified
-// documents (doctype + disclosed namespace/element values) and evaluates the
-// session DCQL query against it using vc.RequirementMatchesMdoc. Each DCQL
-// requirement must be satisfied by at least one presented document.
-func (p *Plugin) matchMdocAgainstDCQL(session *requestSession, verified []verifiedMdocPresentation) ([]models.OID4VPCredentialEvidence, error) {
-	evidenceSet := make([]models.OID4VPCredentialEvidence, 0, len(verified))
-	mdocEvidence := make([]vc.MdocCredentialEvidence, 0, len(verified))
-	dcqlIDs := make([]string, 0, len(verified))
-	for _, presentation := range verified {
-		doc := presentation.Document
-		namespaces := make(map[string]map[string]struct{}, len(doc.DisclosedClaims))
-		disclosed := make(map[string]interface{}, len(doc.DisclosedClaims))
-		for ns, elements := range doc.DisclosedClaims {
-			set := make(map[string]struct{}, len(elements))
-			nsClaims := make(map[string]interface{}, len(elements))
-			for element, value := range elements {
-				set[element] = struct{}{}
-				// CBOR decoders use map[interface{}]interface{} for nested
-				// values. Convert it before storing verifier evidence because
-				// completed OID4VP request sessions are persisted as JSON.
-				nsClaims[element] = mdoc.JSONSafeValue(value)
-			}
-			namespaces[ns] = set
-			disclosed[ns] = nsClaims
+// mdocCredentialEvidence builds the verifier evidence of one verified mdoc
+// document (doctype and disclosed namespace/element values) and the view
+// vc.RequirementMatchesMdoc matches a Credential Query against.
+func mdocCredentialEvidence(doc mdoc.VerifiedDocument) (models.OID4VPCredentialEvidence, vc.MdocCredentialEvidence) {
+	namespaces := make(map[string]map[string]struct{}, len(doc.DisclosedClaims))
+	disclosed := make(map[string]interface{}, len(doc.DisclosedClaims))
+	for ns, elements := range doc.DisclosedClaims {
+		set := make(map[string]struct{}, len(elements))
+		nsClaims := make(map[string]interface{}, len(elements))
+		for element, value := range elements {
+			set[element] = struct{}{}
+			// CBOR decoders use map[interface{}]interface{} for nested
+			// values. Convert it before storing verifier evidence because
+			// completed OID4VP request sessions are persisted as JSON.
+			nsClaims[element] = mdoc.JSONSafeValue(value)
 		}
-		mdocEvidence = append(mdocEvidence, vc.MdocCredentialEvidence{
-			Format:                       credentialFormatMsoMdoc,
-			Doctype:                      doc.DocType,
-			IssuerAuthorityKeyIdentifier: base64.RawURLEncoding.EncodeToString(doc.IssuerAuthorityKeyIdentifier),
-			NameSpaces:                   namespaces,
-		})
-		evidenceSet = append(evidenceSet, models.OID4VPCredentialEvidence{
-			Format:          credentialFormatMsoMdoc,
-			Doctype:         doc.DocType,
-			DisclosedClaims: disclosed,
-			FullClaims:      disclosed,
-		})
-		dcqlIDs = append(dcqlIDs, strings.TrimSpace(presentation.DCQLID))
+		namespaces[ns] = set
+		disclosed[ns] = nsClaims
 	}
-
-	if session == nil {
-		return evidenceSet, nil
+	evidence := models.OID4VPCredentialEvidence{
+		Format:          credentialFormatMsoMdoc,
+		Doctype:         doc.DocType,
+		DisclosedClaims: disclosed,
+		FullClaims:      disclosed,
 	}
-	dcqlQuery := vc.ParseDCQLQuery(session.DCQLQuery)
-	requirements := dcqlQuery.Credentials
-	requirementsByID := make(map[string]struct{}, len(requirements))
-	for _, requirement := range requirements {
-		requirementID := strings.TrimSpace(requirement.ID)
-		if requirementID == "" {
-			return nil, newVerifierPolicyError("dcql_query_invalid", "mso_mdoc DCQL credential query is missing id", nil)
-		}
-		requirementsByID[requirementID] = struct{}{}
+	matchable := vc.MdocCredentialEvidence{
+		Format:                       credentialFormatMsoMdoc,
+		Doctype:                      doc.DocType,
+		IssuerAuthorityKeyIdentifier: base64.RawURLEncoding.EncodeToString(doc.IssuerAuthorityKeyIdentifier),
+		NameSpaces:                   namespaces,
 	}
-	if len(requirements) > 0 {
-		for _, dcqlID := range dcqlIDs {
-			if dcqlID == "" {
-				return nil, newVerifierPolicyError("dcql_response_invalid", "mso_mdoc DCQL vp_token must be keyed by credential query id", nil)
-			}
-			if _, ok := requirementsByID[dcqlID]; !ok {
-				return nil, newVerifierPolicyError("dcql_response_invalid", fmt.Sprintf("mso_mdoc vp_token contains unrequested credential query id %q", dcqlID), nil)
-			}
-		}
-	}
-	// referencedByCredentialSets is nil when the query has no credential_sets
-	// (OID4VP 1.0 Section 6.2), so every requirement below is unconditionally
-	// required exactly as it was before credential_sets support existed --
-	// this is the backward-compatibility bar for this loop.
-	referencedByCredentialSets := vc.CredentialIDsReferencedByCredentialSets(dcqlQuery)
-	matchedRequirementIDs := make(map[string]bool, len(requirements))
-	for _, requirement := range requirements {
-		matched := false
-		failureCode := "dcql_format_mismatch"
-		failureMessage := "presented mso_mdoc credential does not satisfy requested dcql constraints"
-		for idx := range mdocEvidence {
-			if dcqlIDs[idx] != strings.TrimSpace(requirement.ID) {
-				continue
-			}
-			ok, code, message := vc.RequirementMatchesMdoc(requirement, mdocEvidence[idx])
-			if ok {
-				evidenceSet[idx].RequiredClaimPaths = mergeMdocClaimPaths(evidenceSet[idx].RequiredClaimPaths, requirement.RequiredClaimPathSegments)
-				matched = true
-				break
-			}
-			if strings.TrimSpace(code) != "" {
-				failureCode = code
-			}
-			if strings.TrimSpace(message) != "" {
-				failureMessage = message
-			}
-		}
-		if matched {
-			matchedRequirementIDs[strings.TrimSpace(requirement.ID)] = true
-			continue
-		}
-		// A requirement referenced by a credential_sets option is only
-		// required as part of satisfying that option; its failure to match
-		// is adjudicated below by vc.EvaluateCredentialSets, not here.
-		if !referencedByCredentialSets[strings.TrimSpace(requirement.ID)] {
-			return nil, newVerifierPolicyError(failureCode, failureMessage, nil)
-		}
-	}
-	if satisfied, unsatisfiedSets := vc.EvaluateCredentialSets(dcqlQuery, matchedRequirementIDs); !satisfied {
-		return nil, newVerifierPolicyError("dcql_credential_set_unsatisfied", fmt.Sprintf("presented mso_mdoc credentials do not satisfy required dcql credential_sets %v", unsatisfiedSets), nil)
-	}
-	return evidenceSet, nil
+	return evidence, matchable
 }
 
 // mergeMdocClaimPaths records the satisfied mdoc claim paths (namespace/element)
