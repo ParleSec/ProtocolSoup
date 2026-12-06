@@ -419,14 +419,12 @@ func (f *LDPVCFormat) ValidateIssuerSignature(input CredentialValidationInput) (
 		return IssuerTrustNotEvaluated, err
 	}
 	if strings.HasPrefix(strings.TrimSpace(parsed.Original), "{") {
-		// verifyDataIntegrityDocument can resolve a verification method from
-		// a self-certifying did:key inside the proof itself, so an empty
-		// IssuerKeys does not necessarily mean no trust material existed the
-		// way it does for the JWT path below. Rather than approximate that
-		// distinction, report every data-integrity outcome other than
-		// success as Failed: this never overclaims Verified, and the only
-		// cost is that a genuinely trust-anchor-less data-integrity check
-		// reads as Failed instead of the more precise NotEvaluated.
+		// A Data Integrity credential verifies under the keys the caller
+		// holds for its issuer, as the JWT path below does. None supplied
+		// means nothing was checked.
+		if len(input.IssuerKeys) == 0 {
+			return IssuerTrustNotEvaluated, fmt.Errorf("issuer keys are required")
+		}
 		if err := validateDataIntegrityCredential(parsed, input); err != nil {
 			return IssuerTrustFailed, err
 		}
@@ -609,11 +607,8 @@ type CredentialAssurance struct {
 	// IssuerTrust is ValidateIssuerSignature's tri-state, carried verbatim
 	// rather than derived or hardcoded. InspectCredential supplies no
 	// IssuerKeys and no IssuerTrustAnchors, so this reads
-	// IssuerTrustNotEvaluated for every format today -- but it is computed
-	// by actually calling ValidateIssuerSignature, so a format whose check
-	// can resolve trust from the artifact alone (LDPVCFormat's did:key
-	// path) reports whatever it actually found rather than a value assumed
-	// ahead of time.
+	// IssuerTrustNotEvaluated for every format. It is still computed by
+	// calling ValidateIssuerSignature rather than assumed ahead of time.
 	IssuerTrust IssuerTrustStatus
 	// IssuerTrustDetail is ValidateIssuerSignature's error text, if any.
 	IssuerTrustDetail string

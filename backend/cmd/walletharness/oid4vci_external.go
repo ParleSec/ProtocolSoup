@@ -2069,6 +2069,10 @@ func (s *walletHarnessServer) validateImportedCredential(
 	return parsedCredential, nil
 }
 
+// resolveExternalIssuerKeys returns the keys the wallet holds for a
+// credential's issuer: the issuer's JWKS, and for a Data Integrity credential
+// also the keys of the verification methods its proofs name when the issuer
+// controls them (VC Data Integrity 1.0 Section 2.6).
 func (s *walletHarnessServer) resolveExternalIssuerKeys(
 	ctx context.Context,
 	parsedCredential *vc.ParsedCredential,
@@ -2079,6 +2083,31 @@ func (s *walletHarnessServer) resolveExternalIssuerKeys(
 	if parsedCredential == nil {
 		return nil, fmt.Errorf("parsed credential is required")
 	}
+	original := strings.TrimSpace(parsedCredential.Original)
+	if !strings.HasPrefix(original, "{") {
+		return s.resolveExternalIssuerJWKS(ctx, parsedCredential, issuerMetadata, authorizationServerMetadata, lookingGlassSessionID)
+	}
+	var securedDocument map[string]interface{}
+	if err := json.Unmarshal([]byte(original), &securedDocument); err != nil {
+		return nil, fmt.Errorf("decode ldp_vc credential: %w", err)
+	}
+	issuerKeys, jwksErr := s.resolveExternalIssuerJWKS(ctx, parsedCredential, issuerMetadata, authorizationServerMetadata, lookingGlassSessionID)
+	methodKeys, methodErr := vc.RetrieveDataIntegrityIssuerKeys(securedDocument, s.httpClient)
+	issuerKeys = append(issuerKeys, methodKeys...)
+	if len(issuerKeys) == 0 {
+		return nil, errors.Join(jwksErr, methodErr)
+	}
+	return issuerKeys, nil
+}
+
+// resolveExternalIssuerJWKS returns the keys an issuer publishes as a JWKS.
+func (s *walletHarnessServer) resolveExternalIssuerJWKS(
+	ctx context.Context,
+	parsedCredential *vc.ParsedCredential,
+	issuerMetadata *resolvedExternalIssuerMetadata,
+	authorizationServerMetadata *resolvedAuthorizationServerMetadata,
+	lookingGlassSessionID string,
+) ([]intcrypto.JWK, error) {
 	// Advertised jwks_uri values are the only JWKS locations the issuer
 	// declared (OID4VCI Credential Issuer Metadata / RFC 8414 §2). Fetch
 	// those first and stop on the first non-empty set so we never probe
@@ -2116,9 +2145,6 @@ func (s *walletHarnessServer) resolveExternalIssuerKeys(
 		if len(fallbackKeys) > 0 {
 			return fallbackKeys, nil
 		}
-	}
-	if strings.HasPrefix(strings.TrimSpace(parsedCredential.Original), "{") {
-		return nil, nil
 	}
 	if len(attemptErrors) == 0 {
 		return nil, fmt.Errorf("issuer jwks could not be resolved")

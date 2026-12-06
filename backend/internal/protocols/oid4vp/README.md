@@ -133,11 +133,11 @@ Failures are emitted with deterministic machine-readable reason codes (for examp
 
 ## State Persistence
 
-When durable data storage is enabled, OID4VP request sessions are persisted to:
+When durable data storage is enabled, each OID4VP request session is persisted to its own file:
 
-- `vc/oid4vp_request_sessions.json`
+- `vc/oid4vp_request_sessions/{request_id}.json`
 
-This persistence allows verifier result retrieval continuity across process restarts.
+The verifier reads these files once, at startup, and answers every request from memory. A request writes only its own session file, and a session's file is deleted when the session is evicted (from 10 minutes after its request object expires). This keeps verifier result retrieval working across process restarts at a cost that does not grow with the number of live sessions. A `vc/oid4vp_request_sessions.json` left by an earlier release is no longer read or written and can be deleted.
 
 ## Error Semantics
 
@@ -166,7 +166,7 @@ Verifier policy denials are returned as successful transport responses with poli
 
 ## Development Notes
 
-- The verifier shares no state with the OID4VCI issuer. A `dc+sd-jwt` credential is accepted when its `x5c` chains to `OID4VP_SD_JWT_TRUST_ANCHOR_PEM` or to the root the issuer of the same deployment persisted; an `mso_mdoc` when its `x5chain` chains to an IACA root; a `jwt_vc_json`, `jwt_vc_json-ld` or `ldp_vc` credential when its issuer is the Credential Issuer of the same deployment and a key that issuer publishes verifies it; the key named by a Data Integrity proof's `verificationMethod` is retrieved with the Controlled Identifiers v1.0 Section 3.3 algorithm and counts for a credential only when the method's controller is the credential's issuer (VC Data Integrity 1.0 Section 2.6). Anything else is denied with `credential_signature_invalid` or `credential_issuer_untrusted`
+- The verifier shares no state with the OID4VCI issuer. A `dc+sd-jwt` credential is accepted when its `x5c` chains to `OID4VP_SD_JWT_TRUST_ANCHOR_PEM` or to the root the issuer of the same deployment persisted; an `mso_mdoc` when its `x5chain` chains to an IACA root; a `jwt_vc_json`, `jwt_vc_json-ld` or `ldp_vc` credential when its issuer is the Credential Issuer of the same deployment and a key that issuer publishes verifies it. A Data Integrity proof on a credential is checked only under those published keys, never under a key the credential leads to. The holder's proof on a presentation is checked under the verification method it names, retrieved with the Controlled Identifiers v1.0 Section 3.3 algorithm for the `authentication` relationship; a method that is revoked or expired is refused. Anything else is denied with `credential_signature_invalid` or `credential_issuer_untrusted`
 - Looking Glass includes request contract data, trust mode, and policy diagnostics from live processing
 - The wallet harness at `wallet.protocolsoup.com` is intended as a companion for real wallet interaction automation and stepwise execution
 - Looking Glass exposes the redirect flows only; `profile: "haip"` and `dc_api.jwt` currently require direct API use, and the wallet harness does not invoke the browser Digital Credentials API

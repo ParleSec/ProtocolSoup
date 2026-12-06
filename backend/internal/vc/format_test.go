@@ -894,7 +894,27 @@ func TestRetrieveVerificationMethod(t *testing.T) {
 	server := newControlledIdentifierDocumentServer(t, func(base string) map[string]map[string]interface{} {
 		twoMaterials := method(base+"/two-materials#key-1", base+"/two-materials")
 		twoMaterials["publicKeyMultibase"] = multibaseKey
+		timed := func(path string, property string, value string) map[string]interface{} {
+			timedMethod := method(base+path+"#key-1", base+path)
+			timedMethod[property] = value
+			return map[string]interface{}{
+				"id":                 base + path,
+				"verificationMethod": []interface{}{timedMethod},
+				"assertionMethod":    []interface{}{base + path + "#key-1"},
+			}
+		}
+		past := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
+		future := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
 		return map[string]map[string]interface{}{
+			"/no-id": {
+				"verificationMethod": []interface{}{method(base+"/no-id#key-1", base+"/no-id")},
+				"assertionMethod":    []interface{}{base + "/no-id#key-1"},
+			},
+			"/revoked":           timed("/revoked", "revoked", past),
+			"/revoked-later":     timed("/revoked-later", "revoked", future),
+			"/expired":           timed("/expired", "expires", past),
+			"/expires-later":     timed("/expires-later", "expires", future),
+			"/revoked-malformed": timed("/revoked-malformed", "revoked", "yesterday"),
 			"/conformant": {
 				"id":                 base + "/conformant",
 				"verificationMethod": []interface{}{method(base+"/conformant#key-1", base+"/conformant")},
@@ -943,6 +963,12 @@ func TestRetrieveVerificationMethod(t *testing.T) {
 		{"method is not in the document", base + "/conformant#key-2", "assertionMethod", "INVALID_VERIFICATION_METHOD"},
 		{"method carries two verification materials", base + "/two-materials#key-1", "assertionMethod", "INVALID_VERIFICATION_METHOD"},
 		{"document cannot be dereferenced", base + "/absent#key-1", "assertionMethod", "INVALID_CONTROLLED_IDENTIFIER_DOCUMENT"},
+		{"document has no id", base + "/no-id#key-1", "assertionMethod", "INVALID_CONTROLLED_IDENTIFIER_DOCUMENT"},
+		{"method revoked in the past", base + "/revoked#key-1", "assertionMethod", "verification method revoked"},
+		{"method revoked in the future", base + "/revoked-later#key-1", "assertionMethod", ""},
+		{"method expired", base + "/expired#key-1", "assertionMethod", "verification method expired"},
+		{"method expires in the future", base + "/expires-later#key-1", "assertionMethod", ""},
+		{"method revoked value is not a dateTimeStamp", base + "/revoked-malformed#key-1", "assertionMethod", "INVALID_VERIFICATION_METHOD"},
 		{"identifier is not a URL", "key-1", "assertionMethod", "INVALID_VERIFICATION_METHOD_URL"},
 		{"did:jwk for assertionMethod", jwkDID + "#0", "assertionMethod", ""},
 		{"did:jwk for authentication", jwkDID + "#0", "authentication", ""},
@@ -970,11 +996,10 @@ func TestRetrieveVerificationMethod(t *testing.T) {
 	}
 }
 
-// TestDataIntegrityCredentialProofMustBeControlledByIssuer covers VC Data
-// Integrity 1.0 Section 2.6: a key reached through the proof's
-// verificationMethod verifies a credential only when the controller of that
+// TestRetrieveDataIntegrityIssuerKeys covers VC Data Integrity 1.0 Section
+// 2.6: the key a proof names is the issuer's only when the controller of that
 // verification method is the credential's issuer.
-func TestDataIntegrityCredentialProofMustBeControlledByIssuer(t *testing.T) {
+func TestRetrieveDataIntegrityIssuerKeys(t *testing.T) {
 	issuerKeySet, issuerJWK, issuerDID := newDataIntegrityTestSigner(t)
 	otherKeySet, otherJWK, otherDID := newDataIntegrityTestSigner(t)
 
@@ -982,27 +1007,32 @@ func TestDataIntegrityCredentialProofMustBeControlledByIssuer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("secure credential: %v", err)
 	}
-	if err := VerifyDataIntegrityDocument(byIssuer, nil, nil); err != nil {
-		t.Fatalf("proof by the issuer's own verification method: %v", err)
+	issuerKeys, err := RetrieveDataIntegrityIssuerKeys(byIssuer, nil)
+	if err != nil {
+		t.Fatalf("RetrieveDataIntegrityIssuerKeys: %v", err)
 	}
-	if err := VerifyDataIntegrityDocument(byIssuer, []intcrypto.JWK{issuerJWK}, nil); err != nil {
-		t.Fatalf("proof by the issuer's own verification method, issuer key supplied: %v", err)
+	if len(issuerKeys) != 1 || issuerKeys[0].Thumbprint() != issuerJWK.Thumbprint() {
+		t.Fatalf("retrieved keys are not the issuer's key")
+	}
+	if err := VerifyDataIntegrityDocument(byIssuer, issuerKeys, nil); err != nil {
+		t.Fatalf("proof under the issuer's retrieved key: %v", err)
 	}
 
+	// A proof made by another key, naming that key's own verification method.
 	byOther, err := secureDataIntegrityTestCredential(issuerDID, otherKeySet, otherJWK, DefaultVerificationMethodID(otherDID))
 	if err != nil {
 		t.Fatalf("secure credential: %v", err)
 	}
-	if err := VerifyDataIntegrityDocument(byOther, nil, nil); err == nil {
-		t.Fatalf("proof by a verification method the issuer does not control verified")
+	if _, err := RetrieveDataIntegrityIssuerKeys(byOther, nil); err == nil {
+		t.Fatalf("a verification method the issuer does not control was taken as the issuer's")
 	}
 	if err := VerifyDataIntegrityDocument(byOther, []intcrypto.JWK{issuerJWK}, nil); err == nil {
-		t.Fatalf("proof by a verification method the issuer does not control verified with the issuer key supplied")
+		t.Fatalf("a proof made by another key verified under the issuer key")
 	}
 
 	// VC Data Integrity 1.0 Section 2.1: verificationMethod "MUST be a string
 	// that maps to a [URL]". A verification method written into the proof is
-	// refused when securing and when verifying.
+	// refused when securing, when retrieving and when verifying.
 	embeddedMethod := map[string]interface{}{
 		"id":           DefaultVerificationMethodID(issuerDID),
 		"type":         "JsonWebKey",
@@ -1013,16 +1043,65 @@ func TestDataIntegrityCredentialProofMustBeControlledByIssuer(t *testing.T) {
 		t.Fatalf("a proof whose verificationMethod is not a URL was created")
 	}
 	byIssuer["proof"].(map[string]interface{})["verificationMethod"] = embeddedMethod
-	if err := VerifyDataIntegrityDocument(byIssuer, nil, nil); err == nil {
+	if _, err := RetrieveDataIntegrityIssuerKeys(byIssuer, nil); err == nil {
+		t.Fatalf("a verification method written into the proof was taken as the issuer's")
+	}
+	if err := VerifyDataIntegrityDocument(byIssuer, []intcrypto.JWK{issuerJWK}, nil); err == nil {
 		t.Fatalf("a proof whose verificationMethod is not a URL verified")
 	}
 }
 
-// TestDataIntegrityCredentialVerifiesThroughIssuerDocument verifies a
-// credential whose issuer is an HTTP URL: the key comes from the issuer's
+// TestDataIntegrityCredentialVerifiesOnlyUnderSuppliedKeys covers the trust
+// boundary: a credential's proof verifies under the keys the caller holds
+// for its issuer, never under a key the credential itself leads to. With no
+// keys the check is not evaluated, which is what the credential inspection
+// endpoint reports for a pasted credential.
+func TestDataIntegrityCredentialVerifiesOnlyUnderSuppliedKeys(t *testing.T) {
+	issuerKeySet, issuerJWK, issuerDID := newDataIntegrityTestSigner(t)
+	_, otherJWK, _ := newDataIntegrityTestSigner(t)
+	credential, err := secureDataIntegrityTestCredential(issuerDID, issuerKeySet, issuerJWK, DefaultVerificationMethodID(issuerDID))
+	if err != nil {
+		t.Fatalf("secure credential: %v", err)
+	}
+	if err := VerifyDataIntegrityDocument(credential, nil, nil); err == nil {
+		t.Fatalf("a credential verified with no issuer key supplied")
+	}
+	serialized, err := json.Marshal(credential)
+	if err != nil {
+		t.Fatalf("marshal credential: %v", err)
+	}
+	format, ok := DefaultCredentialFormatRegistry().Lookup("ldp_vc")
+	if !ok {
+		t.Fatalf("ldp_vc format handler not found")
+	}
+
+	status, err := format.ValidateIssuerSignature(CredentialValidationInput{Credential: string(serialized)})
+	if err == nil || status != IssuerTrustNotEvaluated {
+		t.Fatalf("no issuer keys: status = %v, err = %v, want IssuerTrustNotEvaluated", status, err)
+	}
+	status, err = format.ValidateIssuerSignature(CredentialValidationInput{Credential: string(serialized), IssuerKeys: []intcrypto.JWK{issuerJWK}})
+	if err != nil || status != IssuerTrustVerified {
+		t.Fatalf("issuer key: status = %v, err = %v, want IssuerTrustVerified", status, err)
+	}
+	status, err = format.ValidateIssuerSignature(CredentialValidationInput{Credential: string(serialized), IssuerKeys: []intcrypto.JWK{otherJWK}})
+	if err == nil || status != IssuerTrustFailed {
+		t.Fatalf("another key: status = %v, err = %v, want IssuerTrustFailed", status, err)
+	}
+
+	inspection, err := InspectCredential(string(serialized))
+	if err != nil {
+		t.Fatalf("InspectCredential: %v", err)
+	}
+	if inspection.Assurance.IssuerTrust != IssuerTrustNotEvaluated {
+		t.Fatalf("inspection issuer trust = %v, want IssuerTrustNotEvaluated", inspection.Assurance.IssuerTrust)
+	}
+}
+
+// TestRetrieveDataIntegrityIssuerKeysThroughIssuerDocument retrieves the key
+// of a credential whose issuer is an HTTP URL: it comes from the issuer's
 // controlled identifier document, and only when that document lists the
 // method under assertionMethod (Controlled Identifiers v1.0 Section 3.3).
-func TestDataIntegrityCredentialVerifiesThroughIssuerDocument(t *testing.T) {
+func TestRetrieveDataIntegrityIssuerKeysThroughIssuerDocument(t *testing.T) {
 	keySet, jwk, _ := newDataIntegrityTestSigner(t)
 	server := newControlledIdentifierDocumentServer(t, func(base string) map[string]map[string]interface{} {
 		document := func(path string, relationship string) map[string]interface{} {
@@ -1044,7 +1123,11 @@ func TestDataIntegrityCredentialVerifiesThroughIssuerDocument(t *testing.T) {
 	if err != nil {
 		t.Fatalf("secure credential: %v", err)
 	}
-	if err := VerifyDataIntegrityDocument(asserted, nil, nil); err != nil {
+	issuerKeys, err := RetrieveDataIntegrityIssuerKeys(asserted, nil)
+	if err != nil {
+		t.Fatalf("RetrieveDataIntegrityIssuerKeys: %v", err)
+	}
+	if err := VerifyDataIntegrityDocument(asserted, issuerKeys, nil); err != nil {
 		t.Fatalf("credential proved by a method the issuer lists under assertionMethod: %v", err)
 	}
 
@@ -1052,7 +1135,7 @@ func TestDataIntegrityCredentialVerifiesThroughIssuerDocument(t *testing.T) {
 	if err != nil {
 		t.Fatalf("secure credential: %v", err)
 	}
-	if err := VerifyDataIntegrityDocument(authenticationOnly, nil, nil); err == nil || !strings.Contains(err.Error(), "INVALID_RELATIONSHIP_FOR_VERIFICATION_METHOD") {
+	if _, err := RetrieveDataIntegrityIssuerKeys(authenticationOnly, nil); err == nil || !strings.Contains(err.Error(), "INVALID_RELATIONSHIP_FOR_VERIFICATION_METHOD") {
 		t.Fatalf("expected INVALID_RELATIONSHIP_FOR_VERIFICATION_METHOD, got %v", err)
 	}
 }

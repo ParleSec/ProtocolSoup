@@ -160,9 +160,9 @@ type Plugin struct {
 	// stable across restarts rather than churning every process start.
 	dataDir string
 
-	mu              sync.RWMutex
-	requests        map[string]*requestSession
-	requestsByState map[string]string
+	mu                sync.RWMutex
+	requests          map[string]*requestSession
+	requestsByState   map[string]string
 	requestSessionDir string
 
 	stopPruning chan struct{}

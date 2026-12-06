@@ -58,6 +58,16 @@ specifications:
     short_title: ISO/IEC 18013-7
     version: ISO/IEC 18013-7
     url: https://www.iso.org/standard/82772.html
+  - id: vc-data-integrity
+    title: Verifiable Credential Data Integrity
+    short_title: VC Data Integrity 1.0
+    version: "1.0 W3C Recommendation"
+    url: https://www.w3.org/TR/vc-data-integrity/
+  - id: cid
+    title: Controlled Identifiers
+    short_title: Controlled Identifiers 1.0
+    version: "1.0 W3C Recommendation"
+    url: https://www.w3.org/TR/cid-1.0/
 
 requirements:
   - id: VP-001
@@ -3416,6 +3426,202 @@ requirements:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/oid4vci_external_test.go
         name: TestAPIRefreshReissuesCredentialWithRefreshToken
+
+  - id: DI-001
+    specification: vc-data-integrity
+    section: "2.1"
+    level: MUST
+    title: Proof verificationMethod is a URL string
+    question: "What form must the verificationMethod of a Data Integrity proof take?"
+    statement: >-
+      A verification method is the means and information needed to verify the
+      proof. If included, the value MUST be a string that maps to a [URL].
+    roles: [issuer, wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestRetrieveDataIntegrityIssuerKeys
+
+  - id: CID-001
+    specification: cid
+    section: "3.3"
+    level: MUST
+    title: Verification method identifier that is not a URL raises an error
+    question: "What happens when a verification method identifier is not a valid URL?"
+    statement: >-
+      If vmIdentifier is not a valid URL, an error MUST be raised and SHOULD
+      convey an error type of INVALID_VERIFICATION_METHOD_URL.
+    roles: [wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestRetrieveVerificationMethod
+
+  - id: CID-002
+    specification: cid
+    section: "3.3"
+    level: MUST
+    title: Non-conforming controlled identifier document raises an error
+    question: "What happens when a verification method resolves to a non-conforming document?"
+    statement: >-
+      If controllerDocument is not a conforming controlled identifier
+      document, an error MUST be raised and SHOULD convey an error type of
+      INVALID_CONTROLLED_IDENTIFIER_DOCUMENT.
+    roles: [wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestRetrieveVerificationMethod
+
+  - id: CID-003
+    specification: cid
+    section: "3.3"
+    level: MUST
+    title: Controlled identifier document id matches the URL it came from
+    question: "Must a controlled identifier document id match the URL it was retrieved from?"
+    statement: >-
+      If controllerDocument.id does not match the controllerDocumentUrl, an
+      error MUST be raised and SHOULD convey an error type of
+      INVALID_CONTROLLED_IDENTIFIER_DOCUMENT_ID.
+    roles: [wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestRetrieveVerificationMethod
+
+  - id: CID-004
+    specification: cid
+    section: "3.3"
+    level: MUST
+    title: Non-conforming verification method raises an error
+    question: "What happens when a retrieved verification method does not conform?"
+    statement: >-
+      If verificationMethod is not a conforming verification method, an error
+      MUST be raised and SHOULD convey an error type of
+      INVALID_VERIFICATION_METHOD.
+    roles: [wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestRetrieveVerificationMethod
+
+  - id: CID-005
+    specification: cid
+    section: "3.3"
+    level: MUST
+    title: Verification method id equals the identifier that was retrieved
+    question: "Must a retrieved verification method id equal the identifier used to retrieve it?"
+    statement: >-
+      If the absolute URL value of verificationMethod.id does not equal
+      vmIdentifier, an error MUST be raised and SHOULD convey an error type
+      of INVALID_VERIFICATION_METHOD.
+    roles: [wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestRetrieveVerificationMethod
+
+  - id: CID-006
+    specification: cid
+    section: "3.3"
+    level: MUST
+    title: Verification method controller equals its document URL
+    question: "Must a verification method controller equal the URL of its controlled identifier document?"
+    statement: >-
+      If the absolute URL value of verificationMethod.controller does not
+      equal controllerDocumentUrl, an error MUST be raised and SHOULD convey
+      an error type of INVALID_VERIFICATION_METHOD.
+    roles: [wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestRetrieveVerificationMethod
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestRetrieveDataIntegrityIssuerKeys
+
+  - id: CID-007
+    specification: cid
+    section: "3.3"
+    level: MUST
+    title: Verification method is listed under the expected relationship
+    question: "Must a verification method be listed under the relationship a proof uses it for?"
+    statement: >-
+      If verificationMethod is not associated, either by reference (URL) or
+      by value (object), with the verification relationship array in the
+      controllerDocument identified by verificationRelationship, an error
+      MUST be raised and SHOULD convey an error type of
+      INVALID_RELATIONSHIP_FOR_VERIFICATION_METHOD.
+    roles: [wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestRetrieveVerificationMethod
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestRetrieveDataIntegrityIssuerKeysThroughIssuerDocument
+
+  - id: CID-008
+    specification: cid
+    section: "2.2"
+    level: MUST NOT
+    title: Revoked verification method is not used
+    question: "May a verifier use a verification method after its revoked time?"
+    statement: >-
+      The revoked property is OPTIONAL. If present, it MUST be an
+      [XMLSCHEMA11-2] dateTimeStamp string specifying when the verification
+      method MUST NOT be used.
+    roles: [wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestRetrieveVerificationMethod
+
+  - id: CID-009
+    specification: cid
+    section: "2.2"
+    level: SHOULD
+    title: Expired verification method is not used
+    question: "Should a verifier use a verification method after its expires time?"
+    statement: >-
+      The expires property is OPTIONAL. If provided, it MUST be an
+      [XMLSCHEMA11-2] dateTimeStamp string specifying when the verification
+      method SHOULD cease to be used.
+    roles: [wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestRetrieveVerificationMethod
 
 examples:
   - id: dpop-proof

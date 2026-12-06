@@ -304,28 +304,98 @@ func SecureDataIntegrityDocument(
 	return securedDocument, nil
 }
 
-// VerifyDataIntegrityDocument verifies a supported JSON-LD Data Integrity proof.
+// VerifyDataIntegrityDocument verifies a credential's Data Integrity proof
+// under issuerKeys, the keys the caller holds for the credential's issuer. It
+// never takes a key from the credential itself: a signature that verifies
+// under a key the proof leads to says nothing about who signed it. A caller
+// that trusts an issuer by its identifier gets that issuer's keys from
+// RetrieveDataIntegrityIssuerKeys first.
 func VerifyDataIntegrityDocument(
 	securedDocument map[string]interface{},
 	issuerKeys []intcrypto.JWK,
 	httpClient *http.Client,
 ) error {
-	return verifyDataIntegrityDocument(securedDocument, issuerKeys, httpClient, "assertionMethod")
+	verificationKeys := make([]resolvedVerificationKey, 0, len(issuerKeys))
+	for _, issuerKey := range issuerKeys {
+		resolved, err := resolvedVerificationKeyFromJWK(issuerKey)
+		if err != nil {
+			continue
+		}
+		verificationKeys = append(verificationKeys, resolved)
+	}
+	if len(verificationKeys) == 0 {
+		return fmt.Errorf("issuer keys are required")
+	}
+	return verifyDataIntegrityDocument(securedDocument, httpClient, "assertionMethod", func(map[string]interface{}) ([]resolvedVerificationKey, error) {
+		return verificationKeys, nil
+	})
 }
 
-// VerifyDataIntegrityPresentation verifies a supported JSON-LD VP proof.
+// VerifyDataIntegrityPresentation verifies a presentation's Data Integrity
+// proof under the key of the verification method the proof names, retrieved
+// for the authentication relationship. The proof is the holder's own; the
+// caller decides whether that holder is the one a credential is bound to.
 func VerifyDataIntegrityPresentation(
 	securedDocument map[string]interface{},
 	httpClient *http.Client,
 ) error {
-	return verifyDataIntegrityDocument(securedDocument, nil, httpClient, "authentication")
+	return verifyDataIntegrityDocument(securedDocument, httpClient, "authentication", func(proof map[string]interface{}) ([]resolvedVerificationKey, error) {
+		resolved, err := retrieveVerificationMethod(asString(proof["verificationMethod"]), "authentication", httpClient)
+		if err != nil {
+			return nil, err
+		}
+		return []resolvedVerificationKey{resolved}, nil
+	})
 }
 
+// RetrieveDataIntegrityIssuerKeys returns the public keys of the verification
+// methods a Data Integrity credential's proofs name, for a caller that trusts
+// the credential's issuer by its identifier. A method counts only when its
+// controller is the issuer, the association VC Data Integrity 1.0 Section 2.6
+// describes. Controlled Identifiers v1.0 Section 3.3 requires a retrieved
+// method's controller to be the URL of the document it was retrieved from,
+// which is the method identifier without its fragment, so the issuer is
+// compared with that URL before anything is dereferenced.
+func RetrieveDataIntegrityIssuerKeys(securedDocument map[string]interface{}, httpClient *http.Client) ([]intcrypto.JWK, error) {
+	issuer := jsonLDCredentialIssuer(securedDocument["issuer"])
+	if issuer == "" {
+		return nil, fmt.Errorf("secured credential names no issuer")
+	}
+	proofs, err := proofObjectsFromValue(securedDocument["proof"])
+	if err != nil {
+		return nil, err
+	}
+	var issuerKeys []intcrypto.JWK
+	lastErr := fmt.Errorf("secured document is missing proof")
+	for _, proof := range proofs {
+		vmIdentifier, _ := proof["verificationMethod"].(string)
+		vmIdentifier = strings.TrimSpace(vmIdentifier)
+		if controller, _, _ := strings.Cut(vmIdentifier, "#"); vmIdentifier == "" || controller != issuer {
+			lastErr = fmt.Errorf("proof verificationMethod %q is not controlled by issuer %q", vmIdentifier, issuer)
+			continue
+		}
+		resolved, err := retrieveVerificationMethod(vmIdentifier, "assertionMethod", httpClient)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if resolved.PublicJWK != nil {
+			issuerKeys = append(issuerKeys, *resolved.PublicJWK)
+		}
+	}
+	if len(issuerKeys) == 0 {
+		return nil, lastErr
+	}
+	return issuerKeys, nil
+}
+
+// verifyDataIntegrityDocument verifies a Data Integrity proof under the keys
+// verificationKeys returns for it.
 func verifyDataIntegrityDocument(
 	securedDocument map[string]interface{},
-	issuerKeys []intcrypto.JWK,
 	httpClient *http.Client,
 	expectedProofPurpose string,
+	verificationKeys func(proof map[string]interface{}) ([]resolvedVerificationKey, error),
 ) error {
 	if len(securedDocument) == 0 {
 		return fmt.Errorf("secured document is required")
@@ -337,17 +407,6 @@ func verifyDataIntegrityDocument(
 	}
 	if len(proofs) == 0 {
 		return fmt.Errorf("secured document is missing proof")
-	}
-
-	// A credential's proof is its issuer's assertion, so a key reached through
-	// the proof counts only when the issuer controls that verification method.
-	// A presentation's proof is the holder's; its caller checks holder binding.
-	credentialIssuer := ""
-	if expectedProofPurpose == "assertionMethod" {
-		credentialIssuer = jsonLDCredentialIssuer(securedDocument["issuer"])
-		if credentialIssuer == "" {
-			return fmt.Errorf("secured credential names no issuer")
-		}
 	}
 
 	unsecuredDocument := cloneJSONMapLDP(securedDocument)
@@ -390,7 +449,7 @@ func verifyDataIntegrityDocument(
 			continue
 		}
 
-		candidates, err := resolveVerificationKeysForProof(originalProof, issuerKeys, credentialIssuer, httpClient)
+		candidates, err := verificationKeys(originalProof)
 		if err != nil {
 			lastErr = err
 			continue
@@ -718,58 +777,6 @@ func canonicalizeJSONLDDocument(document interface{}, httpClient *http.Client) (
 	return normalizedString, nil
 }
 
-// resolveVerificationKeysForProof returns the keys a proof may verify under:
-// the issuerKeys the caller already holds for the document's issuer, and the
-// key retrieved through the proof's verificationMethod.
-func resolveVerificationKeysForProof(
-	proof map[string]interface{},
-	issuerKeys []intcrypto.JWK,
-	credentialIssuer string,
-	httpClient *http.Client,
-) ([]resolvedVerificationKey, error) {
-	candidates := make([]resolvedVerificationKey, 0, len(issuerKeys)+1)
-	for _, issuerKey := range issuerKeys {
-		resolved, err := resolvedVerificationKeyFromJWK(issuerKey)
-		if err != nil {
-			continue
-		}
-		candidates = append(candidates, resolved)
-	}
-
-	retrieved, err := retrieveProofVerificationMethod(proof, credentialIssuer, httpClient)
-	if err != nil {
-		if len(candidates) == 0 {
-			return nil, err
-		}
-		return candidates, nil
-	}
-	return append(candidates, retrieved), nil
-}
-
-// retrieveProofVerificationMethod retrieves the verification method a proof
-// names, for the verification relationship its proofPurpose names. For a
-// credential (credentialIssuer is set) the method counts only when its
-// controller is the issuer, the association VC Data Integrity 1.0 Section 2.6
-// describes; a signature that verifies under a key the proof brings with it
-// otherwise says nothing about who signed the credential. Controlled
-// Identifiers v1.0 Section 3.3 requires a retrieved method's controller to be
-// the URL of the document it was retrieved from, which is the method
-// identifier without its fragment, so the issuer is compared with that URL
-// before anything is dereferenced.
-func retrieveProofVerificationMethod(
-	proof map[string]interface{},
-	credentialIssuer string,
-	httpClient *http.Client,
-) (resolvedVerificationKey, error) {
-	vmIdentifier := strings.TrimSpace(asString(proof["verificationMethod"]))
-	if credentialIssuer != "" {
-		if controller, _, _ := strings.Cut(vmIdentifier, "#"); controller != strings.TrimSpace(credentialIssuer) {
-			return resolvedVerificationKey{}, fmt.Errorf("proof verificationMethod %q is not controlled by issuer %q", vmIdentifier, credentialIssuer)
-		}
-	}
-	return retrieveVerificationMethod(vmIdentifier, strings.TrimSpace(asString(proof["proofPurpose"])), httpClient)
-}
-
 // RetrieveVerificationMethodJWK retrieves the public JWK of a verification
 // method for a verification relationship (Controlled Identifiers v1.0 Section
 // 3.3).
@@ -797,7 +804,13 @@ func retrieveVerificationMethod(vmIdentifier string, verificationRelationship st
 	if err != nil {
 		return resolvedVerificationKey{}, fmt.Errorf("INVALID_CONTROLLED_IDENTIFIER_DOCUMENT: dereference %q: %w", controllerDocumentURL, err)
 	}
-	if documentID := strings.TrimSpace(asString(controllerDocument["id"])); documentID != controllerDocumentURL {
+	// Section 2.1.1: the id of a controlled identifier document is REQUIRED
+	// and is a string.
+	documentID, hasID := controllerDocument["id"].(string)
+	if !hasID || strings.TrimSpace(documentID) == "" {
+		return resolvedVerificationKey{}, fmt.Errorf("INVALID_CONTROLLED_IDENTIFIER_DOCUMENT: the document at %q has no id", controllerDocumentURL)
+	}
+	if documentID = strings.TrimSpace(documentID); documentID != controllerDocumentURL {
 		return resolvedVerificationKey{}, fmt.Errorf("INVALID_CONTROLLED_IDENTIFIER_DOCUMENT_ID: document id %q does not match %q", documentID, controllerDocumentURL)
 	}
 
@@ -842,6 +855,26 @@ func retrieveVerificationMethod(vmIdentifier string, verificationRelationship st
 	}
 	if !associated {
 		return resolvedVerificationKey{}, fmt.Errorf("INVALID_RELATIONSHIP_FOR_VERIFICATION_METHOD: %q is not listed under %s in the document at %q", vmIdentifier, verificationRelationship, controllerDocumentURL)
+	}
+	// Controlled Identifiers v1.0 Section 2.2: revoked is "when the
+	// verification method MUST NOT be used", expires is when it "SHOULD cease
+	// to be used", and for both "systems depending on the value are expected
+	// to not verify any proofs associated with the verification method at or
+	// after" that time. Only the document's present state is known here, so
+	// Section 5.5.1 applies: the only safe course is the present moment.
+	now := time.Now().UTC()
+	for property, outcome := range map[string]string{"revoked": "revoked", "expires": "expired"} {
+		raw, present := verificationMethod[property]
+		if !present {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339, strings.TrimSpace(asString(raw)))
+		if err != nil {
+			return resolvedVerificationKey{}, fmt.Errorf("INVALID_VERIFICATION_METHOD: %s of %q is not a dateTimeStamp", property, vmIdentifier)
+		}
+		if !now.Before(at) {
+			return resolvedVerificationKey{}, fmt.Errorf("verification method %s: %q %s at %s", outcome, vmIdentifier, outcome, at.Format(time.RFC3339))
+		}
 	}
 	resolved, err := resolvedVerificationKeyFromMethodObject(verificationMethod)
 	if err != nil {
