@@ -225,7 +225,6 @@ export function LookingGlass() {
   const [oid4vpWalletHandoffQRCodeObjectURL, setOID4VPWalletHandoffQRCodeObjectURL] = useState('')
   const [oid4vpWalletHandoffQRCodeError, setOID4VPWalletHandoffQRCodeError] = useState<string | null>(null)
   const [oid4vpWalletModalOpen, setOID4VPWalletModalOpen] = useState(false)
-  const [oid4vpWalletSubjectInput, setOID4VPWalletSubjectInput] = useState('')
   const [oid4vpCredentialJWTInput, setOID4VPCredentialJWTInput] = useState('')
   const [oid4vpWalletSubmitPending, setOID4VPWalletSubmitPending] = useState(false)
   const [oid4vpWalletSubmitError, setOID4VPWalletSubmitError] = useState<string | null>(null)
@@ -910,7 +909,6 @@ export function LookingGlass() {
   }, [realExecutor])
 
   const submitOID4VPWalletInteraction = useCallback(async () => {
-    const walletSubject = oid4vpWalletSubjectInput.trim()
     const credentialJWT = normalizedOID4VPCredentialJWTInput
     if (!oid4vpRequestID || !oid4vpRequestJWT) {
       setOID4VPWalletSubmitError('Missing request context. Re-run OID4VP request creation.')
@@ -932,7 +930,6 @@ export function LookingGlass() {
         request: oid4vpRequestJWT,
         request_uri: oid4vpRequestURI || undefined,
         response_mode: oid4vpResponseMode || undefined,
-        wallet_subject: walletSubject || undefined,
         credential_jwt: credentialJWT || undefined,
         credential_format: selectedOID4VCICredentialProfile.format,
         credential_configuration_id: selectedOID4VCICredentialProfile.id,
@@ -955,7 +952,7 @@ export function LookingGlass() {
       injectWalletLifecycleEvents(responsePayload)
       const upstreamStatus = Number(responsePayload?.upstream_status || 0)
       const credentialSource = String(responsePayload?.credential_source || '').trim()
-      const effectiveWalletSubject = String(responsePayload?.wallet_subject || walletSubject || '').trim()
+      const effectiveWalletSubject = String(responsePayload?.wallet_subject || '').trim()
       const disclosureClaims = Array.isArray(responsePayload?.disclosure_claims)
         ? responsePayload?.disclosure_claims.map((claimName) => String(claimName).trim()).filter(Boolean)
         : []
@@ -991,7 +988,6 @@ export function LookingGlass() {
       setOID4VPWalletSubmitPending(false)
     }
   }, [
-    oid4vpWalletSubjectInput,
     normalizedOID4VPCredentialJWTInput,
     oid4vpRequestID,
     oid4vpRequestJWT,
@@ -1009,7 +1005,6 @@ export function LookingGlass() {
   const executeOID4VPWalletStep = useCallback(async (
     step: 'bootstrap' | 'issue_credential' | 'build_presentation' | 'submit_response',
   ) => {
-    const walletSubject = oid4vpWalletSubjectInput.trim()
     const credentialJWT = normalizedOID4VPCredentialJWTInput
 
     if ((step === 'build_presentation' || step === 'submit_response') && (!oid4vpRequestID || !oid4vpRequestJWT)) {
@@ -1028,7 +1023,6 @@ export function LookingGlass() {
       const payload: Record<string, unknown> = {
         mode: 'stepwise',
         step,
-        wallet_subject: walletSubject || undefined,
         credential_jwt: credentialJWT || undefined,
         credential_format: selectedOID4VCICredentialProfile.format,
         credential_configuration_id: selectedOID4VCICredentialProfile.id,
@@ -1103,7 +1097,6 @@ export function LookingGlass() {
       setOID4VPWalletSubmitPending(false)
     }
   }, [
-    oid4vpWalletSubjectInput,
     normalizedOID4VPCredentialJWTInput,
     oid4vpDisclosureClaims,
     selectedOID4VCICredentialProfile.format,
@@ -2497,8 +2490,6 @@ export function LookingGlass() {
             walletHandoffPayload={oid4vpWalletHandoffPayload}
             walletHandoffQRCodeDataURL={oid4vpWalletHandoffQRCodeObjectURL}
             walletHandoffQRCodeError={oid4vpWalletHandoffQRCodeError}
-            walletSubjectInput={oid4vpWalletSubjectInput}
-            onWalletSubjectInputChange={setOID4VPWalletSubjectInput}
             credentialProfileLabel={selectedOID4VPCredentialProfileLabel}
             walletCompatibilityError={oid4vpWalletCredentialCompatibility.error}
             walletCompatibilityWarning={oid4vpWalletCredentialCompatibility.warning}

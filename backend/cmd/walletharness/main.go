@@ -48,7 +48,6 @@ type walletHarnessServer struct {
 	allowExternal     bool
 	appTitle          string
 
-	defaultWalletSubject              string
 	walletDIDMethod                   string
 	walletDefaultCredentialFormat     string
 	trustedVerifierAttestationIssuers map[string]struct{}
@@ -134,8 +133,6 @@ type walletRequestMatchSummary struct {
 type walletSubmitRequest struct {
 	RequestID             string   `json:"request_id"`
 	Request               string   `json:"request,omitempty"`
-	WalletSubject         string   `json:"wallet_subject,omitempty"`
-	Subject               string   `json:"subject,omitempty"`
 	CredentialJWT         string   `json:"credential_jwt,omitempty"`
 	CredentialID          string   `json:"credential_id,omitempty"`
 	CredentialIDs         []string `json:"credential_ids,omitempty"`
@@ -205,7 +202,6 @@ type apiResolveRequest struct {
 }
 
 type apiWalletRequest struct {
-	WalletSubject         string   `json:"wallet_subject,omitempty"`
 	CredentialJWT         string   `json:"credential_jwt,omitempty"`
 	CredentialID          string   `json:"credential_id,omitempty"`
 	CredentialIDs         []string `json:"credential_ids,omitempty"`
@@ -307,7 +303,6 @@ func main() {
 	targetBaseURL := strings.TrimRight(strings.TrimSpace(envOrDefault("WALLET_TARGET_BASE_URL", "https://protocolsoup.com")), "/")
 	issuerBaseURL := strings.TrimRight(strings.TrimSpace(envOrDefault("WALLET_ISSUER_BASE_URL", targetBaseURL)), "/")
 	appTitle := strings.TrimSpace(envOrDefault("WALLET_APP_TITLE", "ProtocolSoup Wallet"))
-	defaultWalletSubject := strings.TrimSpace(envOrDefault("WALLET_DEFAULT_SUBJECT", "did:example:wallet:alice"))
 	walletDIDMethod, err := resolveWalletDIDMethod(envOrDefault("WALLET_DID_METHOD", "key"))
 	if err != nil {
 		log.Fatalf("invalid WALLET_DID_METHOD: %v", err)
@@ -395,7 +390,6 @@ func main() {
 		issuerBaseURL:                     issuerBaseURL,
 		allowExternal:                     allowExternal,
 		appTitle:                          appTitle,
-		defaultWalletSubject:              defaultWalletSubject,
 		walletDIDMethod:                   walletDIDMethod,
 		walletDefaultCredentialFormat:     walletDefaultCredentialFormat,
 		trustedVerifierAttestationIssuers: trustedVerifierAttestationIssuers,
@@ -644,8 +638,7 @@ func (s *walletHarnessServer) handleAPIResolve(w http.ResponseWriter, r *http.Re
 	}
 	matchSummary := walletRequestMatchSummary{}
 	if scopeKey, _, scopeErr := s.resolveAPIScopeKey(w, r); scopeErr == nil {
-		subject := scopedWalletSubject(s.defaultWalletSubject, scopeKey)
-		if wallet, walletErr := s.getOrCreateWallet(scopeKey, subject, requestBaseURL(r)); walletErr == nil {
+		if wallet, walletErr := s.getOrCreateWallet(scopeKey, requestBaseURL(r)); walletErr == nil {
 			matchSummary = summarizeWalletRequestMatches(wallet, envelope, requestContext)
 		}
 	}
@@ -711,8 +704,7 @@ func (s *walletHarnessServer) handleAPISession(w http.ResponseWriter, r *http.Re
 		})
 		return
 	}
-	subject := scopedWalletSubject(s.defaultWalletSubject, scopeKey)
-	wallet, err := s.getOrCreateWallet(scopeKey, subject, requestBaseURL(r))
+	wallet, err := s.getOrCreateWallet(scopeKey, requestBaseURL(r))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{
 			"error":             "server_error",
@@ -776,11 +768,7 @@ func (s *walletHarnessServer) handleAPIIssue(w http.ResponseWriter, r *http.Requ
 		})
 		return
 	}
-	subject := strings.TrimSpace(req.WalletSubject)
-	if subject == "" {
-		subject = scopedWalletSubject(s.defaultWalletSubject, scopeKey)
-	}
-	wallet, err := s.getOrCreateWallet(scopeKey, subject, requestBaseURL(r))
+	wallet, err := s.getOrCreateWallet(scopeKey, requestBaseURL(r))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{
 			"error":             "server_error",
@@ -865,11 +853,7 @@ func (s *walletHarnessServer) handleAPIPreview(w http.ResponseWriter, r *http.Re
 		})
 		return
 	}
-	subject := strings.TrimSpace(req.WalletSubject)
-	if subject == "" {
-		subject = scopedWalletSubject(s.defaultWalletSubject, scopeKey)
-	}
-	wallet, err := s.getOrCreateWallet(scopeKey, subject, requestBaseURL(r))
+	wallet, err := s.getOrCreateWallet(scopeKey, requestBaseURL(r))
 	if err != nil {
 		respond(http.StatusInternalServerError, map[string]string{
 			"error":             "server_error",
@@ -1043,11 +1027,7 @@ func (s *walletHarnessServer) handleAPIPresent(w http.ResponseWriter, r *http.Re
 		})
 		return
 	}
-	subject := strings.TrimSpace(req.WalletSubject)
-	if subject == "" {
-		subject = scopedWalletSubject(s.defaultWalletSubject, scopeKey)
-	}
-	wallet, err := s.getOrCreateWallet(scopeKey, subject, requestBaseURL(r))
+	wallet, err := s.getOrCreateWallet(scopeKey, requestBaseURL(r))
 	if err != nil {
 		respond(http.StatusInternalServerError, map[string]string{
 			"error":             "server_error",
@@ -1206,8 +1186,6 @@ func (s *walletHarnessServer) handleSubmit(w http.ResponseWriter, r *http.Reques
 	}
 	req.RequestID = strings.TrimSpace(req.RequestID)
 	req.Request = strings.TrimSpace(req.Request)
-	req.WalletSubject = strings.TrimSpace(req.WalletSubject)
-	req.Subject = strings.TrimSpace(req.Subject)
 	req.CredentialJWT = strings.TrimSpace(req.CredentialJWT)
 	req.CredentialID = strings.TrimSpace(req.CredentialID)
 	req.CredentialFormat = strings.TrimSpace(req.CredentialFormat)
@@ -1233,14 +1211,7 @@ func (s *walletHarnessServer) handleSubmit(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	subject := req.WalletSubject
-	if subject == "" {
-		subject = req.Subject
-	}
-	if subject == "" {
-		subject = scopedWalletSubject(s.defaultWalletSubject, scopeKey)
-	}
-	wallet, err := s.getOrCreateWallet(scopeKey, subject, requestBaseURL(r))
+	wallet, err := s.getOrCreateWallet(scopeKey, requestBaseURL(r))
 	if err != nil {
 		respond(http.StatusInternalServerError, map[string]string{
 			"error":             "server_error",
@@ -4912,18 +4883,6 @@ func (s *walletHarnessServer) resolveWalletScopeKey(req walletSubmitRequest) (st
 	return "legacy:shared", nil
 }
 
-func scopedWalletSubject(defaultSubject string, scopeKey string) string {
-	baseSubject := strings.TrimSpace(defaultSubject)
-	if baseSubject == "" {
-		baseSubject = "did:example:wallet:holder"
-	}
-	normalizedScope := strings.TrimSpace(scopeKey)
-	if normalizedScope == "" {
-		return baseSubject
-	}
-	return baseSubject + "-" + scopeKeyFingerprint(normalizedScope)
-}
-
 func scopeKeyFingerprint(scopeKey string) string {
 	digest := sha256.Sum256([]byte(strings.TrimSpace(scopeKey)))
 	encoded := hex.EncodeToString(digest[:])
@@ -4952,20 +4911,6 @@ func requestBaseURL(r *http.Request) string {
 		return ""
 	}
 	return scheme + "://" + host
-}
-
-func inferWalletDIDMethod(subject string) string {
-	normalizedSubject := strings.TrimSpace(subject)
-	switch {
-	case strings.HasPrefix(normalizedSubject, "did:key:"):
-		return "key"
-	case strings.HasPrefix(normalizedSubject, "did:jwk:"):
-		return "jwk"
-	case strings.HasPrefix(normalizedSubject, "did:web:"):
-		return "web"
-	default:
-		return ""
-	}
 }
 
 func activeJWKForKeyMaterial(keySet *intcrypto.KeySet, signingAlgorithm string) (intcrypto.JWK, error) {
@@ -5092,11 +5037,12 @@ func (s *walletHarnessServer) pruneExpiredWalletsLocked(now time.Time) {
 	}
 }
 
-func (s *walletHarnessServer) getOrCreateWallet(scopeKey string, subject string, requestBaseURL string) (*walletMaterial, error) {
-	normalizedSubject := strings.TrimSpace(subject)
-	if normalizedSubject == "" {
-		return nil, fmt.Errorf("wallet subject is required")
-	}
+// getOrCreateWallet returns the wallet of a session scope, creating it with
+// fresh key material on first use. A session has one wallet. Its subject is
+// always the DID that WALLET_DID_METHOD derives from the wallet's own key (or,
+// for did:web, from the wallet's own origin), so the wallet never names itself
+// with an identifier it holds no key for.
+func (s *walletHarnessServer) getOrCreateWallet(scopeKey string, requestBaseURL string) (*walletMaterial, error) {
 	normalizedScope := strings.TrimSpace(scopeKey)
 	if normalizedScope == "" {
 		if s.strictIsolation {
@@ -5106,22 +5052,12 @@ func (s *walletHarnessServer) getOrCreateWallet(scopeKey string, subject string,
 	}
 
 	now := time.Now().UTC()
-	walletID := normalizedScope + "|" + normalizedSubject
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pruneExpiredWalletsLocked(now)
 
-	for _, existing := range s.wallets {
-		if existing == nil {
-			continue
-		}
-		if existing.ScopeKey == normalizedScope && strings.TrimSpace(existing.Subject) == normalizedSubject {
-			existing.LastAccess = now
-			return existing, nil
-		}
-	}
-	if existing, ok := s.wallets[walletID]; ok {
+	if existing, ok := s.wallets[normalizedScope]; ok && existing != nil {
 		existing.LastAccess = now
 		return existing, nil
 	}
@@ -5133,50 +5069,47 @@ func (s *walletHarnessServer) getOrCreateWallet(scopeKey string, subject string,
 	if err != nil {
 		return nil, err
 	}
+	didMethod := firstNonEmpty(strings.TrimSpace(s.walletDIDMethod), "key")
+	subject := ""
+	switch didMethod {
+	case "key":
+		switch signingAlgorithm {
+		case "ES256":
+			subject, err = vc.DIDKeyFromECPublicKey(keySet.ECPublicKey())
+		case "EdDSA":
+			subject, err = vc.DIDKeyFromEd25519PublicKey(keySet.Ed25519PublicKey())
+		case "RS256":
+			subject, err = vc.DIDKeyFromRSAPublicKey(keySet.RSAPublicKey())
+		}
+	case "jwk":
+		publicJWK, publicJWKErr := activeJWKForKeyMaterial(keySet, signingAlgorithm)
+		if publicJWKErr != nil {
+			err = publicJWKErr
+		} else {
+			subject, err = vc.DIDJWKFromJSON(publicJWK)
+		}
+	case "web":
+		subject, err = deriveWalletDIDWeb(requestBaseURL, normalizedScope)
+	default:
+		err = fmt.Errorf("unsupported did method %q", didMethod)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(subject) == "" {
+		return nil, fmt.Errorf("no did:%s subject can be derived for signing algorithm %q", didMethod, signingAlgorithm)
+	}
 	wallet := &walletMaterial{
 		ScopeKey:         normalizedScope,
-		Subject:          normalizedSubject,
+		Subject:          subject,
 		KeySet:           keySet,
 		SigningAlgorithm: signingAlgorithm,
-		DIDMethod:        inferWalletDIDMethod(normalizedSubject),
+		DIDMethod:        didMethod,
 		Credentials:      make(map[string]walletCredentialMaterial),
 		CreatedAt:        now,
 		LastAccess:       now,
 	}
-	if strings.HasPrefix(normalizedSubject, "did:example:") {
-		derivedDIDMethod := firstNonEmpty(strings.TrimSpace(s.walletDIDMethod), "key")
-		derivedSubject := ""
-		switch derivedDIDMethod {
-		case "key":
-			switch wallet.SigningAlgorithm {
-			case "ES256":
-				derivedSubject, err = vc.DIDKeyFromECPublicKey(keySet.ECPublicKey())
-			case "EdDSA":
-				derivedSubject, err = vc.DIDKeyFromEd25519PublicKey(keySet.Ed25519PublicKey())
-			case "RS256":
-				derivedSubject, err = vc.DIDKeyFromRSAPublicKey(keySet.RSAPublicKey())
-			}
-		case "jwk":
-			publicJWK, publicJWKErr := activeJWKForKeyMaterial(keySet, wallet.SigningAlgorithm)
-			if publicJWKErr != nil {
-				err = publicJWKErr
-			} else {
-				derivedSubject, err = vc.DIDJWKFromJSON(publicJWK)
-			}
-		case "web":
-			derivedSubject, err = deriveWalletDIDWeb(requestBaseURL, normalizedScope)
-		default:
-			err = fmt.Errorf("unsupported did method %q", derivedDIDMethod)
-		}
-		if err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(derivedSubject) != "" {
-			wallet.Subject = derivedSubject
-			wallet.DIDMethod = derivedDIDMethod
-		}
-	}
-	s.wallets[walletID] = wallet
+	s.wallets[normalizedScope] = wallet
 	return wallet, nil
 }
 

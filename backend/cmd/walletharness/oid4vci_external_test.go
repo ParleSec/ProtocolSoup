@@ -181,7 +181,7 @@ func TestIssueFromExternalIssuerRequiresTxCode(t *testing.T) {
 		walletSessionTTL: 10 * time.Minute,
 		wallets:          make(map[string]*walletMaterial),
 	}
-	wallet, err := server.getOrCreateWallet("req:tx-code", "did:example:wallet:holder", "")
+	wallet, err := server.getOrCreateWallet("req:tx-code", "")
 	if err != nil {
 		t.Fatalf("getOrCreateWallet: %v", err)
 	}
@@ -521,7 +521,7 @@ func TestIssueFromExternalIssuerImportsCredential(t *testing.T) {
 		walletSessionTTL: 10 * time.Minute,
 		wallets:          make(map[string]*walletMaterial),
 	}
-	wallet, err := server.getOrCreateWallet("req:external", "did:example:wallet:holder", "")
+	wallet, err := server.getOrCreateWallet("req:external", "")
 	if err != nil {
 		t.Fatalf("getOrCreateWallet: %v", err)
 	}
@@ -843,7 +843,7 @@ func startAuthorizationCodeImport(t *testing.T) (*walletHarnessServer, *walletMa
 		wallets:           make(map[string]*walletMaterial),
 		oid4vciAuthStates: make(map[string]*pendingOID4VCIAuthState),
 	}
-	wallet, err := server.getOrCreateWallet("req:auth", "did:example:wallet:holder", walletBaseURL)
+	wallet, err := server.getOrCreateWallet("req:auth", walletBaseURL)
 	if err != nil {
 		t.Fatalf("getOrCreateWallet: %v", err)
 	}
@@ -1036,7 +1036,7 @@ func TestOID4VCICallbackPassesPendingHAIPSession(t *testing.T) {
 		wallets:           make(map[string]*walletMaterial),
 		oid4vciAuthStates: make(map[string]*pendingOID4VCIAuthState),
 	}
-	wallet, err := server.getOrCreateWallet("req:haip-auth", "did:example:wallet:holder", walletBaseURL)
+	wallet, err := server.getOrCreateWallet("req:haip-auth", walletBaseURL)
 	if err != nil {
 		t.Fatalf("getOrCreateWallet: %v", err)
 	}
@@ -1045,7 +1045,6 @@ func TestOID4VCICallbackPassesPendingHAIPSession(t *testing.T) {
 	server.oid4vciAuthStates[state] = &pendingOID4VCIAuthState{
 		State:                     state,
 		ScopeKey:                  wallet.ScopeKey,
-		WalletSubject:             wallet.Subject,
 		WalletBaseURL:             walletBaseURL,
 		ClientID:                  attestedClientID,
 		RedirectURI:               walletBaseURL + "/api/oid4vci/callback",
@@ -1161,7 +1160,7 @@ func TestBindCredentialTakesAnSDJWTVCBindingFromCNF(t *testing.T) {
 				walletSessionTTL: 10 * time.Minute,
 				wallets:          make(map[string]*walletMaterial),
 			}
-			wallet, err := server.getOrCreateWallet("req:sdjwt-cnf", "did:example:wallet:holder", "")
+			wallet, err := server.getOrCreateWallet("req:sdjwt-cnf", "")
 			if err != nil {
 				t.Fatalf("getOrCreateWallet: %v", err)
 			}
@@ -1210,7 +1209,7 @@ func TestBindCredentialRejectsJWTWithoutSubOrCNF(t *testing.T) {
 		walletSessionTTL: 10 * time.Minute,
 		wallets:          make(map[string]*walletMaterial),
 	}
-	wallet, err := server.getOrCreateWallet("req:unbound", "did:example:wallet:holder", "")
+	wallet, err := server.getOrCreateWallet("req:unbound", "")
 	if err != nil {
 		t.Fatalf("getOrCreateWallet: %v", err)
 	}
@@ -1309,7 +1308,7 @@ func TestAPIRefreshReissuesCredentialWithRefreshToken(t *testing.T) {
 
 	const credentialConfigurationID = "UniversityDegreeCredential"
 	const walletBaseURL = "https://wallet.example"
-	const walletSubject = "did:example:wallet:holder"
+	const credentialSubjectID = "did:example:wallet:holder"
 
 	issuerKeySet, err := intcrypto.NewKeySet()
 	if err != nil {
@@ -1374,14 +1373,14 @@ func TestAPIRefreshReissuesCredentialWithRefreshToken(t *testing.T) {
 		}
 		token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
 			"iss": credentialIssuer,
-			"sub": walletSubject,
+			"sub": credentialSubjectID,
 			"jti": "credential-for-" + accessToken,
 			"nbf": time.Now().Add(-time.Minute).Unix(),
 			"exp": time.Now().Add(5 * time.Minute).Unix(),
 			"vc": map[string]interface{}{
 				"@context":          []string{"https://www.w3.org/2018/credentials/v1"},
 				"type":              []string{"VerifiableCredential", "UniversityDegreeCredential"},
-				"credentialSubject": map[string]interface{}{"id": walletSubject},
+				"credentialSubject": map[string]interface{}{"id": credentialSubjectID},
 			},
 		})
 		token.Header["typ"] = "JWT"
@@ -1402,7 +1401,7 @@ func TestAPIRefreshReissuesCredentialWithRefreshToken(t *testing.T) {
 		wallets:           make(map[string]*walletMaterial),
 		oid4vciAuthStates: make(map[string]*pendingOID4VCIAuthState),
 	}
-	wallet, err := server.getOrCreateWallet("web:refresh-session", walletSubject, walletBaseURL)
+	wallet, err := server.getOrCreateWallet("web:refresh-session", walletBaseURL)
 	if err != nil {
 		t.Fatalf("getOrCreateWallet: %v", err)
 	}
@@ -1432,7 +1431,7 @@ func TestAPIRefreshReissuesCredentialWithRefreshToken(t *testing.T) {
 		t.Fatalf("refresh_token was not kept for credential %q: %#v", firstCredentialID, wallet.Refresh)
 	}
 
-	request := httptest.NewRequest(http.MethodPost, walletBaseURL+"/api/refresh", strings.NewReader(`{"wallet_subject":"`+walletSubject+`"}`))
+	request := httptest.NewRequest(http.MethodPost, walletBaseURL+"/api/refresh", strings.NewReader(`{}`))
 	request.Header.Set("X-Wallet-Session", "refresh-session")
 	recorder := httptest.NewRecorder()
 	server.handleAPIRefresh(recorder, request)
@@ -1471,8 +1470,8 @@ func TestAPIRefreshReissuesCredentialWithRefreshToken(t *testing.T) {
 		t.Fatalf("refresh hops missing (refresh grant %v, credential request %v): %+v", sawRefreshGrant, sawCredentialRequest, response.Exchanges)
 	}
 
-	noRefresh := httptest.NewRequest(http.MethodPost, walletBaseURL+"/api/refresh", strings.NewReader(`{"wallet_subject":"did:example:wallet:other"}`))
-	noRefresh.Header.Set("X-Wallet-Session", "refresh-session")
+	noRefresh := httptest.NewRequest(http.MethodPost, walletBaseURL+"/api/refresh", strings.NewReader(`{}`))
+	noRefresh.Header.Set("X-Wallet-Session", "session-without-a-refresh-token")
 	noRefreshRecorder := httptest.NewRecorder()
 	server.handleAPIRefresh(noRefreshRecorder, noRefresh)
 	if noRefreshRecorder.Code != http.StatusBadRequest || !strings.Contains(noRefreshRecorder.Body.String(), "Section 14.5") {

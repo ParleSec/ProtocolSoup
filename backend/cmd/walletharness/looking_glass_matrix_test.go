@@ -77,8 +77,6 @@ func TestLookingGlassOID4VCIAndOID4VPPermutations(t *testing.T) {
 		}
 	}
 
-	mdlSubject := "did:example:lg:MobileDrivingLicenceMsoMdoc"
-	sdjwtSubject := "did:example:lg:UniversityDegreeCredential"
 	if issued["MobileDrivingLicenceMsoMdoc"] == "" {
 		t.Fatal("expected issued mDL credential for VP permutations")
 	}
@@ -114,7 +112,6 @@ func TestLookingGlassOID4VCIAndOID4VPPermutations(t *testing.T) {
 		name     string
 		format   string
 		configID string
-		subject  string
 		dcql     map[string]interface{}
 		scope    string
 		// credentialJWT is a credential the Looking Glass wallet is handed to
@@ -124,8 +121,8 @@ func TestLookingGlassOID4VCIAndOID4VPPermutations(t *testing.T) {
 		credentialJWT string
 	}
 	credentials := []vpCredential{
-		{name: "mdl", format: "mso_mdoc", configID: "MobileDrivingLicenceMsoMdoc", subject: mdlSubject, dcql: mdlDCQL, scope: "com.protocolsoup.mobile_driving_licence_presentation", credentialJWT: issued["MobileDrivingLicenceMsoMdoc"]},
-		{name: "sdjwt", format: "dc+sd-jwt", configID: "UniversityDegreeCredential", subject: sdjwtSubject, dcql: sdjwtDCQL, scope: "com.protocolsoup.university_degree_sd_jwt_presentation"},
+		{name: "mdl", format: "mso_mdoc", configID: "MobileDrivingLicenceMsoMdoc", dcql: mdlDCQL, scope: "com.protocolsoup.mobile_driving_licence_presentation", credentialJWT: issued["MobileDrivingLicenceMsoMdoc"]},
+		{name: "sdjwt", format: "dc+sd-jwt", configID: "UniversityDegreeCredential", dcql: sdjwtDCQL, scope: "com.protocolsoup.university_degree_sd_jwt_presentation"},
 	}
 	schemes := []string{"redirect_uri", "verifier_attestation", "x509_san_dns", "x509_hash"}
 	modes := []string{"direct_post", "direct_post.jwt"}
@@ -145,7 +142,6 @@ func TestLookingGlassOID4VCIAndOID4VPPermutations(t *testing.T) {
 								mode:          mode,
 								method:        method,
 								dcql:          cred.dcql,
-								subject:       cred.subject,
 								format:        cred.format,
 								configID:      cred.configID,
 								credentialJWT: cred.credentialJWT,
@@ -170,7 +166,6 @@ func TestLookingGlassOID4VCIAndOID4VPPermutations(t *testing.T) {
 						mode:          mode,
 						method:        "get",
 						scope:         cred.scope,
-						subject:       cred.subject,
 						format:        cred.format,
 						configID:      cred.configID,
 						credentialJWT: cred.credentialJWT,
@@ -207,7 +202,6 @@ func TestLookingGlassOID4VPHAIPConfigWithoutAttestationPresentsEducationalMdoc(t
 				},
 			},
 		},
-		subject:       "did:example:lg:MobileDrivingLicenceMsoMdoc",
 		format:        "mso_mdoc",
 		configID:      "MobileDrivingLicenceMsoMdocHAIP",
 		credentialJWT: credentialJWT,
@@ -242,7 +236,6 @@ func (env *lookingGlassMatrixEnv) importLookingGlassOffer(t *testing.T, profile 
 		"offer":                       offerInput,
 		"credential_format":           profile.Format,
 		"credential_configuration_id": profile.ID,
-		"wallet_subject":              "did:example:lg:" + profile.ID,
 		"looking_glass_session_id":    "lg-" + profile.ID + "-" + flow,
 	}
 	if txCode := strings.TrimSpace(asString(offer["tx_code_oob_value"])); txCode != "" {
@@ -275,7 +268,6 @@ type lookingGlassVPSubmit struct {
 	method        string
 	dcql          map[string]interface{}
 	scope         string
-	subject       string
 	format        string
 	configID      string
 	credentialJWT string
@@ -330,7 +322,6 @@ func (env *lookingGlassMatrixEnv) submitLookingGlassVP(t *testing.T, tc lookingG
 		"request":                     requestJWT,
 		"request_uri":                 strings.TrimSpace(asString(created["request_uri"])),
 		"response_mode":               asString(created["response_mode"]),
-		"wallet_subject":              tc.subject,
 		"credential_format":           tc.format,
 		"credential_configuration_id": tc.configID,
 		"looking_glass_session_id":    "lg-vp-" + tc.format,

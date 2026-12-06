@@ -122,7 +122,6 @@ func TestHarnessCreateMdocDeviceProof(t *testing.T) {
 func TestHarnessBindMdocCredentialStoresAndChecksBinding(t *testing.T) {
 	s := newMdocTestHarness(t)
 	wallet := &walletMaterial{
-		Subject:     "did:example:wallet:alice",
 		Credentials: make(map[string]walletCredentialMaterial),
 	}
 
@@ -184,7 +183,6 @@ func TestHarnessBindMdocCredentialStoresAndChecksBinding(t *testing.T) {
 func TestHarnessBuildMdocDeviceResponse(t *testing.T) {
 	s := newMdocTestHarness(t)
 	wallet := &walletMaterial{
-		Subject:     "did:example:wallet:alice",
 		Credentials: make(map[string]walletCredentialMaterial),
 	}
 	credential := issueMdocBoundTo(t, s, &s.deviceKey.PublicKey)
@@ -257,7 +255,6 @@ func decodeMdocDCQLVPToken(t *testing.T, vpToken string) []byte {
 func TestHarnessMatchWalletCredentialsToDCQLMdoc(t *testing.T) {
 	s := newMdocTestHarness(t)
 	wallet := &walletMaterial{
-		Subject:     "did:example:wallet:alice",
 		Credentials: make(map[string]walletCredentialMaterial),
 	}
 	credential := issueMdocBoundTo(t, s, &s.deviceKey.PublicKey)
@@ -294,7 +291,6 @@ func TestHarnessMatchWalletCredentialsToDCQLMdoc(t *testing.T) {
 func TestHarnessCreateMdocVPToken(t *testing.T) {
 	s := newMdocTestHarness(t)
 	wallet := &walletMaterial{
-		Subject:     "did:example:wallet:alice",
 		Credentials: make(map[string]walletCredentialMaterial),
 	}
 	credential := issueMdocBoundTo(t, s, &s.deviceKey.PublicKey)
@@ -368,7 +364,6 @@ func TestHarnessCreateMdocVPToken(t *testing.T) {
 func TestHarnessCreateMdocVPTokenOmitsElementsWhenDCQLClaimsAbsent(t *testing.T) {
 	s := newMdocTestHarness(t)
 	wallet := &walletMaterial{
-		Subject:     "did:example:wallet:alice",
 		Credentials: make(map[string]walletCredentialMaterial),
 	}
 	credential := issueMdocBoundTo(t, s, &s.deviceKey.PublicKey)
@@ -419,7 +414,6 @@ func TestHarnessCreateMdocVPTokenOmitsElementsWhenDCQLClaimsAbsent(t *testing.T)
 func TestHarnessCreateMdocVPTokenRequiresResponseEncryptionKey(t *testing.T) {
 	s := newMdocTestHarness(t)
 	wallet := &walletMaterial{
-		Subject:     "did:example:wallet:alice",
 		Credentials: make(map[string]walletCredentialMaterial),
 	}
 	credential := issueMdocBoundTo(t, s, &s.deviceKey.PublicKey)
@@ -462,7 +456,6 @@ func newTestResponseEncryptionKey(t *testing.T) (*ecdsa.PrivateKey, intcrypto.JW
 func TestHarnessCreateMdocVPTokenEncrypted(t *testing.T) {
 	s := newMdocTestHarness(t)
 	wallet := &walletMaterial{
-		Subject:     "did:example:wallet:alice",
 		Credentials: make(map[string]walletCredentialMaterial),
 	}
 	credential := issueMdocBoundTo(t, s, &s.deviceKey.PublicKey)

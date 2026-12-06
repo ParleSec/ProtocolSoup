@@ -236,18 +236,6 @@ func TestResolveWalletScopeKeyStrictIsolation(t *testing.T) {
 	}
 }
 
-func TestScopedWalletSubjectUsesScopeFingerprint(t *testing.T) {
-	base := "did:example:wallet:alice"
-	scopeA := scopedWalletSubject(base, "req:a")
-	scopeB := scopedWalletSubject(base, "req:b")
-	if scopeA == base || scopeB == base {
-		t.Fatalf("scoped subject must not equal base subject")
-	}
-	if scopeA == scopeB {
-		t.Fatalf("scoped subject must differ across scope keys")
-	}
-}
-
 func TestBuildOID4VCIOfferRequestDoesNotDeriveUserIDFromHolderDID(t *testing.T) {
 	body := buildOID4VCIOfferRequest(" UniversityDegreeCredential ")
 	if _, exists := body["wallet_user_id"]; exists {
@@ -523,26 +511,39 @@ func TestGetOrCreateWalletIsolatesByScope(t *testing.T) {
 		walletSessionTTL: 10 * time.Minute,
 		wallets:          make(map[string]*walletMaterial),
 	}
-	subject := "did:example:wallet:alice"
 
-	walletA1, err := server.getOrCreateWallet("req:a", subject, "")
+	walletA1, err := server.getOrCreateWallet("req:a", "")
 	if err != nil {
 		t.Fatalf("getOrCreateWallet A1: %v", err)
 	}
-	walletA2, err := server.getOrCreateWallet("req:a", subject, "")
+	walletA2, err := server.getOrCreateWallet("req:a", "")
 	if err != nil {
 		t.Fatalf("getOrCreateWallet A2: %v", err)
 	}
 	if walletA1 != walletA2 {
-		t.Fatalf("expected same wallet for same scope and subject")
+		t.Fatalf("expected same wallet for same scope")
 	}
 
-	walletB, err := server.getOrCreateWallet("req:b", subject, "")
+	walletB, err := server.getOrCreateWallet("req:b", "")
 	if err != nil {
 		t.Fatalf("getOrCreateWallet B: %v", err)
 	}
 	if walletB == walletA1 {
 		t.Fatalf("expected different wallet for different scope")
+	}
+	// Each wallet names itself with the did:key of its own key, so two
+	// sessions never share a subject.
+	for _, wallet := range []*walletMaterial{walletA1, walletB} {
+		want, err := vc.DIDKeyFromECPublicKey(wallet.KeySet.ECPublicKey())
+		if err != nil {
+			t.Fatalf("DIDKeyFromECPublicKey: %v", err)
+		}
+		if wallet.Subject != want || wallet.DIDMethod != "key" {
+			t.Fatalf("wallet subject = %q (method %q), want the did:key of its own key %q", wallet.Subject, wallet.DIDMethod, want)
+		}
+	}
+	if walletA1.Subject == walletB.Subject {
+		t.Fatalf("two sessions share the subject %q", walletA1.Subject)
 	}
 }
 
@@ -553,18 +554,18 @@ func TestGetOrCreateWalletPrunesExpiredEntries(t *testing.T) {
 		wallets:          make(map[string]*walletMaterial),
 	}
 
-	wallet, err := server.getOrCreateWallet("req:old", "did:example:wallet:old", "")
+	wallet, err := server.getOrCreateWallet("req:old", "")
 	if err != nil {
 		t.Fatalf("getOrCreateWallet old: %v", err)
 	}
 	wallet.LastAccess = time.Now().UTC().Add(-2 * time.Second)
 
-	if _, err := server.getOrCreateWallet("req:new", "did:example:wallet:new", ""); err != nil {
+	if _, err := server.getOrCreateWallet("req:new", ""); err != nil {
 		t.Fatalf("getOrCreateWallet new: %v", err)
 	}
 
 	server.mu.Lock()
-	_, stillExists := server.wallets["req:old|did:example:wallet:old"]
+	_, stillExists := server.wallets["req:old"]
 	server.mu.Unlock()
 	if stillExists {
 		t.Fatalf("expected expired wallet entry to be pruned")
@@ -580,7 +581,7 @@ func TestGetOrCreateWalletSupportsEdDSA(t *testing.T) {
 		wallets:          make(map[string]*walletMaterial),
 	}
 
-	wallet, err := server.getOrCreateWallet("req:eddsa", "did:example:wallet:alice", "")
+	wallet, err := server.getOrCreateWallet("req:eddsa", "")
 	if err != nil {
 		t.Fatalf("getOrCreateWallet EdDSA: %v", err)
 	}
@@ -629,7 +630,7 @@ func TestGetOrCreateWalletSupportsDIDJWK(t *testing.T) {
 		wallets:          make(map[string]*walletMaterial),
 	}
 
-	wallet, err := server.getOrCreateWallet("req:jwk", "did:example:wallet:alice", "https://wallet.example")
+	wallet, err := server.getOrCreateWallet("req:jwk", "https://wallet.example")
 	if err != nil {
 		t.Fatalf("getOrCreateWallet did:jwk: %v", err)
 	}
@@ -649,7 +650,7 @@ func TestHandleWalletDIDDocumentServesDIDWeb(t *testing.T) {
 		wallets:          make(map[string]*walletMaterial),
 	}
 
-	wallet, err := server.getOrCreateWallet("req:web", "did:example:wallet:alice", "https://wallet.example")
+	wallet, err := server.getOrCreateWallet("req:web", "https://wallet.example")
 	if err != nil {
 		t.Fatalf("getOrCreateWallet did:web: %v", err)
 	}
@@ -1376,11 +1377,10 @@ func TestPresentationAPIsRejectUnsupportedTransactionData(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			requestJWT := buildTestRequestJWTWithTransactionData(t, testCase.transactionData)
 			server := &walletHarnessServer{
-				targetHost:           "verifier.example",
-				targetResponseURI:    "https://verifier.example/oid4vp/response",
-				defaultWalletSubject: "did:key:z6Mktest",
-				walletSessionTTL:     10 * time.Minute,
-				wallets:              make(map[string]*walletMaterial),
+				targetHost:        "verifier.example",
+				targetResponseURI: "https://verifier.example/oid4vp/response",
+				walletSessionTTL:  10 * time.Minute,
+				wallets:           make(map[string]*walletMaterial),
 			}
 			apiPaths[0].handler = server.handleAPIResolve
 			apiPaths[1].handler = server.handleAPIPreview
@@ -2357,7 +2357,6 @@ func TestHAIPBatchProofsShareSingleKeyAttestation(t *testing.T) {
 		t.Fatalf("create wallet keyset: %v", err)
 	}
 	wallet := &walletMaterial{
-		Subject:          "did:example:wallet:alice",
 		KeySet:           keySet,
 		SigningAlgorithm: "ES256",
 	}
@@ -2527,7 +2526,7 @@ func newW3CWalletFixture(t *testing.T, didMethod string) *w3cWalletFixture {
 		walletSessionTTL: 10 * time.Minute,
 		wallets:          make(map[string]*walletMaterial),
 	}
-	wallet, err := server.getOrCreateWallet("req:w3c-"+didMethod, "did:example:wallet:alice", "https://wallet.example")
+	wallet, err := server.getOrCreateWallet("req:w3c-"+didMethod, "https://wallet.example")
 	if err != nil {
 		t.Fatalf("getOrCreateWallet: %v", err)
 	}

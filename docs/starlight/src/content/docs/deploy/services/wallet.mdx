@@ -28,9 +28,8 @@ Use the wallet service to run wallet-side OID4VCI issuance (bootstrap or externa
 |----------|----------|---------|-------------|
 | `WALLET_TARGET_BASE_URL` | No | `https://protocolsoup.com` | VC verifier/issuer service URL for OID4VP submissions and default OID4VCI target |
 | `WALLET_ALLOWED_CORS_ORIGINS` | No | `https://protocolsoup.com,https://www.protocolsoup.com,https://protocolsoup.fly.dev` | Comma-separated allowed browser origins |
-| `WALLET_DEFAULT_SUBJECT` | No | `did:example:wallet:alice` | Default holder DID seed for demo sessions. This identifies wallet key material and is not an issuer identity-record ID |
 | `WALLET_DEFAULT_CREDENTIAL_FORMAT` | No | `mso_mdoc` | Default stored and presented credential format when a request omits a format/configuration. `mso_mdoc` (mDL) is the default; `dc+sd-jwt` and the W3C formats remain selectable |
-| `WALLET_DID_METHOD` | No | `key` | DID method for the wallet holder identifier (e.g. `key`, `web`) |
+| `WALLET_DID_METHOD` | No | `key` | DID method of the wallet's holder DID: `key`, `jwk` or `web`. Each session's wallet derives its DID from its own key (for `web`, from the wallet's own origin and session); no request or setting can give it another identifier |
 | `WALLET_DEFAULT_SIGNING_ALG` | No | `ES256` | Default holder-binding signing algorithm; `ES256` (EC P-256) matches the `mso_mdoc` default |
 | `WALLET_SESSION_TTL` | No | `20m` | Session lifetime for in-memory wallet material |
 | `WALLET_STRICT_SESSION_ISOLATION` | No | `true` | Enforce strict session boundaries between demo runs |
@@ -96,7 +95,8 @@ The wallet's metadata-driven OID4VCI client supports:
 
 - Credentials and session key material are in-memory (`WALLET_SESSION_TTL`). Durable encrypted at-rest storage (OID4VCI 1.0 §15.3 SHOULD) is deferred until the platform vault initiative; only the mdoc device key at `WALLET_DEVICE_KEY_PATH` persists across restarts.
 - `WALLET_TARGET_BASE_URL` must point to the VC service or federation service running OID4VP (and typically OID4VCI).
-- During automatic OID4VCI bootstrap, the wallet leaves identity selection to the issuer's designated default record. The issuer-authorized subject returned in the credential offer remains separate from the wallet's holder DID.
+- During automatic OID4VCI bootstrap, the wallet leaves identity selection to the issuer's designated default record. The Mock IdP user id the issuer names in its offer-creation response (`wallet_user_id`), and puts in an SD-JWT VC's `sub`, is separate from the wallet's holder DID.
+- A session has one wallet, and its holder DID (`wallet_subject` in responses) is derived from the wallet's own key by `WALLET_DID_METHOD`. `wallet_subject` is no longer a request field: the `/api/*` endpoints refuse unknown fields, so a body that still sends it is answered 400 `invalid_request`.
 - The wallet must independently trust the issuer's mdoc IACA root through `WALLET_MDOC_IACA_ROOT_PEM`. Copy the issuer's public `iaca_root.pem` (for example from the issuer data volume at `/data/mdoc/iaca_root.pem`) into that wallet env var or secret before issuing or storing `mso_mdoc` credentials.
 - Hosted ProtocolSoup CI copies the showcase verifier request-signer CA into `WALLET_VERIFIER_X509_TRUST_ANCHOR_PEM` so Looking Glass `x509_hash` / `x509_san_dns` presentations can validate the live `x5c` chain.
 - Keep strict session isolation enabled in shared environments.

@@ -80,7 +80,6 @@ func rememberCredentialRefresh(wallet *walletMaterial, refresh *credentialRefres
 }
 
 type apiRefreshRequest struct {
-	WalletSubject         string `json:"wallet_subject,omitempty"`
 	CredentialID          string `json:"credential_id,omitempty"`
 	LookingGlassSessionID string `json:"looking_glass_session_id,omitempty"`
 }
@@ -105,8 +104,7 @@ func (s *walletHarnessServer) handleAPIRefresh(w http.ResponseWriter, r *http.Re
 		respond(http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": err.Error()})
 		return
 	}
-	subject := firstNonEmpty(req.WalletSubject, scopedWalletSubject(s.defaultWalletSubject, scopeKey))
-	wallet, err := s.getOrCreateWallet(scopeKey, subject, requestBaseURL(r))
+	wallet, err := s.getOrCreateWallet(scopeKey, requestBaseURL(r))
 	if err != nil {
 		respond(http.StatusInternalServerError, map[string]string{"error": "server_error", "error_description": err.Error()})
 		return

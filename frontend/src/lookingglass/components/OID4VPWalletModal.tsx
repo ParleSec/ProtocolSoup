@@ -19,8 +19,6 @@ interface OID4VPWalletModalProps {
   walletHandoffPayload: string
   walletHandoffQRCodeDataURL: string
   walletHandoffQRCodeError: string | null
-  walletSubjectInput: string
-  onWalletSubjectInputChange: (value: string) => void
   credentialProfileLabel: string
   walletCompatibilityError: string | null
   walletCompatibilityWarning: string | null
@@ -52,8 +50,6 @@ export function OID4VPWalletModal({
   walletHandoffPayload,
   walletHandoffQRCodeDataURL,
   walletHandoffQRCodeError,
-  walletSubjectInput,
-  onWalletSubjectInputChange,
   credentialProfileLabel,
   walletCompatibilityError,
   walletCompatibilityWarning,
@@ -166,17 +162,6 @@ export function OID4VPWalletModal({
               )}
             </div>
           )}
-
-          <div className="space-y-1.5">
-            <label className="text-xs sm:text-sm font-medium text-surface-300">wallet_subject (optional)</label>
-            <input
-              type="text"
-              value={walletSubjectInput}
-              onChange={(event) => onWalletSubjectInputChange(event.target.value)}
-              placeholder="Leave blank to use wallet harness default subject"
-              className="w-full px-3 py-2 rounded-lg bg-surface-900 border border-white/10 text-xs sm:text-sm font-mono text-white placeholder-surface-600 focus:outline-none focus:border-violet-500/50 focus:ring-1 focus:ring-violet-500/20 transition-all"
-            />
-          </div>
 
           <div className="space-y-1.5">
             <label className="text-xs sm:text-sm font-medium text-surface-300">credential_jwt (optional)</label>

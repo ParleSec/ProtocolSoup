@@ -48,6 +48,8 @@ type combinedServerOptions struct {
 }
 
 type walletFixture struct {
+	// Subject is the Mock IdP user id the credential was issued about, which
+	// an SD-JWT VC carries as sub.
 	Subject       string
 	KeySet        *crypto.KeySet
 	CredentialJWT string
@@ -1609,9 +1611,9 @@ func issueCredentialForExternalWallet(t *testing.T, baseURL string, walletUserID
 	})
 	assertVPStatus(t, offerResp, http.StatusCreated)
 	offerPayload := decodeVPJSONMap(t, offerResp)
-	walletSubject := asVPString(offerPayload["wallet_subject"])
-	if walletSubject == "" {
-		t.Fatalf("offer response missing wallet_subject")
+	subject, _ := offerPayload["wallet_user_id"].(string)
+	if subject == "" {
+		t.Fatalf("offer response missing wallet_user_id")
 	}
 
 	tokenResp, err := http.PostForm(baseURL+"/oid4vci/token", url.Values{
@@ -1629,7 +1631,7 @@ func issueCredentialForExternalWallet(t *testing.T, baseURL string, walletUserID
 	if err != nil {
 		t.Fatalf("new wallet key set: %v", err)
 	}
-	proofJWT := createProofJWT(t, walletKeySet, walletSubject, fetchVPNonce(t, baseURL, accessToken), issuerID, "RS256")
+	proofJWT := createProofJWT(t, walletKeySet, subject, fetchVPNonce(t, baseURL, accessToken), issuerID, "RS256")
 
 	credentialResp := postVPJSONWithHeaders(
 		t,
@@ -1652,7 +1654,7 @@ func issueCredentialForExternalWallet(t *testing.T, baseURL string, walletUserID
 	}
 
 	return &walletFixture{
-		Subject:       walletSubject,
+		Subject:       subject,
 		KeySet:        walletKeySet,
 		CredentialJWT: credentialJWT,
 	}
@@ -1689,9 +1691,9 @@ func issueCredentialForWalletWithSelection(
 	offerResp := postVPJSON(t, serverURL+"/oid4vci/offers/pre-authorized", offerRequestPayload)
 	assertVPStatus(t, offerResp, http.StatusCreated)
 	offerPayload := decodeVPJSONMap(t, offerResp)
-	walletSubject := asVPString(offerPayload["wallet_subject"])
-	if walletSubject == "" {
-		t.Fatalf("offer response missing wallet_subject")
+	subject, _ := offerPayload["wallet_user_id"].(string)
+	if subject == "" {
+		t.Fatalf("offer response missing wallet_user_id")
 	}
 
 	tokenResp, err := http.PostForm(serverURL+"/oid4vci/token", url.Values{
@@ -1716,7 +1718,7 @@ func issueCredentialForWalletWithSelection(
 	if credentialFormat != "dc+sd-jwt" {
 		proofAlgorithm = "ES256"
 	}
-	proofJWT := createProofJWT(t, walletKeySet, walletSubject, fetchVPNonce(t, serverURL, accessToken), testIssuerAudience, proofAlgorithm)
+	proofJWT := createProofJWT(t, walletKeySet, subject, fetchVPNonce(t, serverURL, accessToken), testIssuerAudience, proofAlgorithm)
 	if vc.IsW3CCredentialFormat(credentialFormat) {
 		// The W3C configurations bind the credential to a DID, so the proof
 		// names the wallet key with a DID URL in kid (OID4VCI 1.0 Appendix
@@ -1745,7 +1747,7 @@ func issueCredentialForWalletWithSelection(
 	}
 
 	return &walletFixture{
-		Subject:        walletSubject,
+		Subject:        subject,
 		KeySet:         walletKeySet,
 		CredentialJWT:  credentialJWT,
 		Format:         credentialFormat,
@@ -1777,7 +1779,6 @@ func runExternalWalletFlow(
 		"state":          asVPString(createPayload["state"]),
 		"nonce":          asVPString(createPayload["nonce"]),
 		"client_id":      asVPString(createPayload["client_id"]),
-		"wallet_subject": wallet.Subject,
 		"credential_jwt": wallet.CredentialJWT,
 	})
 	if submitResp.StatusCode < http.StatusOK || submitResp.StatusCode >= http.StatusMultipleChoices {

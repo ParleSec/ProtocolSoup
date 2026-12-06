@@ -21,7 +21,6 @@ import (
 )
 
 type apiImportRequest struct {
-	WalletSubject      string `json:"wallet_subject,omitempty"`
 	Offer              string `json:"offer,omitempty"`
 	Credential         string `json:"credential,omitempty"`
 	TxCode             string `json:"tx_code,omitempty"`
@@ -145,7 +144,6 @@ type externalIssuerImportResult struct {
 type pendingOID4VCIAuthState struct {
 	State                       string
 	ScopeKey                    string
-	WalletSubject               string
 	WalletBaseURL               string
 	ClientID                    string
 	ClientSecret                string
@@ -209,11 +207,7 @@ func (s *walletHarnessServer) handleAPIImport(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	subject := strings.TrimSpace(req.WalletSubject)
-	if subject == "" {
-		subject = scopedWalletSubject(s.defaultWalletSubject, scopeKey)
-	}
-	wallet, err := s.getOrCreateWallet(scopeKey, subject, requestBaseURL(r))
+	wallet, err := s.getOrCreateWallet(scopeKey, requestBaseURL(r))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{
 			"error":             "server_error",
@@ -495,7 +489,7 @@ func (s *walletHarnessServer) handleAPIOID4VCICallback(w http.ResponseWriter, r 
 		return
 	}
 
-	wallet, err := s.getOrCreateWallet(pending.ScopeKey, pending.WalletSubject, strings.TrimSpace(pending.WalletBaseURL))
+	wallet, err := s.getOrCreateWallet(pending.ScopeKey, strings.TrimSpace(pending.WalletBaseURL))
 	if err != nil {
 		fail(err.Error())
 		return
@@ -1128,7 +1122,6 @@ func (s *walletHarnessServer) startExternalAuthorizationCodeImport(
 	s.oid4vciAuthStates[state] = &pendingOID4VCIAuthState{
 		State:                       state,
 		ScopeKey:                    wallet.ScopeKey,
-		WalletSubject:               wallet.Subject,
 		WalletBaseURL:               callbackBaseURL,
 		ClientID:                    clientID,
 		ClientSecret:                strings.TrimSpace(s.oid4vciClientSecret),
