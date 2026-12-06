@@ -243,7 +243,7 @@ export const PROTOCOL_CATALOG_DATA: ProtocolCatalogDataItem[] = [
     description: 'OpenID for Verifiable Credential Issuance. Demonstrates credential offers, pre-authorized code token exchange, nonce-bound proof validation, and multi-format VC issuance (mso_mdoc by default, plus dc+sd-jwt, jwt_vc_json, jwt_vc_json-ld, ldp_vc).',
     spec: 'OpenID4VCI 1.0',
     specUrl: 'https://openid.net/specs/openid-4-verifiable-credential-issuance-1_0-final.html',
-    specs: ['oid4vci', 'haip', 'rfc9449', 'rfc9901', 'iso18013-5'],
+    specs: ['oid4vci', 'haip', 'rfc9449', 'rfc9901', 'iso18013-5', 'vc-data-integrity', 'cid'],
     flows: [
       {
         id: 'oid4vci-pre-authorized',
@@ -294,7 +294,7 @@ export const PROTOCOL_CATALOG_DATA: ProtocolCatalogDataItem[] = [
     description: 'OpenID for Verifiable Presentations. Shows DCQL request contracts, request object validation, direct_post/direct_post.jwt responses, and verifier policy decisions.',
     spec: 'OpenID4VP 1.0',
     specUrl: 'https://openid.net/specs/openid-4-verifiable-presentations-1_0-final.html',
-    specs: ['oid4vp', 'haip', 'rfc9901', 'iso18013-5'],
+    specs: ['oid4vp', 'haip', 'rfc9901', 'iso18013-5', 'vc-data-integrity', 'cid'],
     flows: [
       {
         id: 'oid4vp-direct-post',

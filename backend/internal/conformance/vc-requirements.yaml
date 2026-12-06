@@ -58,6 +58,16 @@ specifications:
     short_title: ISO/IEC 18013-7
     version: ISO/IEC 18013-7
     url: https://www.iso.org/standard/82772.html
+  - id: vc-data-integrity
+    title: Verifiable Credential Data Integrity
+    short_title: VC Data Integrity 1.0
+    version: "1.0 W3C Recommendation"
+    url: https://www.w3.org/TR/vc-data-integrity/
+  - id: cid
+    title: Controlled Identifiers
+    short_title: Controlled Identifiers 1.0
+    version: "1.0 W3C Recommendation"
+    url: https://www.w3.org/TR/cid-1.0/
 
 requirements:
   - id: VP-001
@@ -246,21 +256,28 @@ requirements:
     specification: haip
     section: "6.1.1"
     level: MUST
-    title: Independently issued SD-JWT VCs validate to a configured trust anchor
-    question: "When may a HAIP verifier accept an independently issued SD-JWT VC?"
+    title: SD-JWT VC issuer signature validated through its x5c chain
+    question: "How must a HAIP verifier validate the issuer signature of an SD-JWT VC?"
     statement: >-
-      Independently issued SD-JWT VCs are accepted only after their issuer
-      signature and leaf-only x5c chain validate to an explicitly configured
-      trust anchor.
+      This specification mandates the support for X.509 certificate-based key
+      resolution to validate the issuer signature of an SD-JWT VC. This MUST be
+      supported by all entities (Issuer, Wallet, Verifier). The SD-JWT VC MUST
+      contain the credential issuer's signing certificate along with a trust
+      chain in the x5c JOSE header parameter as described in section 3.5 of
+      [I-D.ietf-oauth-sd-jwt-vc]. The X.509 certificate of the trust anchor
+      MUST NOT be included in the x5c JOSE header of the SD-JWT VC.
     roles: [verifier]
     applicability: applicable
     implementation:
-      - backend/internal/protocols/oid4vp/external_issuer_trust.go
+      - backend/internal/protocols/oid4vp/issuer_trust.go
       - backend/internal/protocols/oid4vp/handlers.go
     tests:
       - package: ./internal/protocols/oid4vp
         file: backend/internal/protocols/oid4vp/plugin_test.go
-        name: TestExternalSDJWTIssuerRequiresTrustedLeafOnlyX5C
+        name: TestSDJWTIssuerRequiresTrustedLeafOnlyX5C
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/plugin_test.go
+        name: TestDirectPostPolicyDeniesSDJWTWithoutIssuerCertificateChain
 
   - id: VP-011
     specification: oid4vp
@@ -787,6 +804,45 @@ requirements:
       - package: ./internal/protocols/oid4vci
         file: backend/internal/protocols/oid4vci/haip_conformance_test.go
         name: TestDeferredPendingResponseIsEncryptedWhenRequested
+
+  - id: CI-024
+    specification: oid4vci
+    section: "15.3"
+    level: SHOULD NOT
+    title: Issuer-signed Credentials not stored after issuance
+    question: "May an OID4VCI Credential Issuer keep the Credentials it has issued?"
+    statement: >-
+      After Issuance, Credential Issuers SHOULD NOT store the Issuer-signed
+      Credentials if they contain privacy-sensitive data.
+    roles: [issuer]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oid4vci/handlers.go
+      - backend/internal/protocols/oid4vci/issuance_drivers.go
+    tests:
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/issued_credential_storage_test.go
+        name: TestIssuerKeepsNoIssuedCredential
+
+  - id: CI-025
+    specification: oid4vci
+    section: "15.4.1"
+    level: SHOULD
+    title: Issuer discards values that could track a user with a Verifier
+    question: "What should an OID4VCI Credential Issuer discard so it cannot track a user with a Verifier?"
+    statement: >-
+      Credential Issuers specifically SHOULD discard values that can be used in
+      collusion with a Verifier to track a user, such as the Issuer's signature
+      or cryptographic key material to which an issued credential was bound to.
+    roles: [issuer]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oid4vci/handlers.go
+      - backend/internal/protocols/oid4vci/issuance_drivers.go
+    tests:
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/issued_credential_storage_test.go
+        name: TestIssuerKeepsNoIssuedCredential
 
   - id: DP-001
     specification: rfc9449
@@ -3370,6 +3426,327 @@ requirements:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/oid4vci_external_test.go
         name: TestAPIRefreshReissuesCredentialWithRefreshToken
+
+  - id: DI-001
+    specification: vc-data-integrity
+    section: "2.1"
+    level: MUST
+    title: Proof verificationMethod is a URL string
+    question: "What form must the verificationMethod of a Data Integrity proof take?"
+    statement: >-
+      A verification method is the means and information needed to verify the
+      proof. If included, the value MUST be a string that maps to a [URL].
+    roles: [issuer, wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestRetrieveDataIntegrityIssuerKeys
+
+  - id: DI-002
+    specification: vc-data-integrity
+    section: "2.4"
+    level: MUST
+    title: Data Integrity context URLs resolve to documents with listed hashes
+    question: "Which JSON-LD contexts must a Data Integrity implementation treat as already resolved?"
+    statement: >-
+      Implementations that perform JSON-LD processing MUST treat the following
+      JSON-LD context URLs as already resolved, where the resolved document
+      matches the corresponding hash values below:
+    roles: [issuer, wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestApprovedJSONLDContextsMatchPublishedFiles
+
+  - id: DI-003
+    specification: vc-data-integrity
+    section: "2.4"
+    level: SHOULD
+    title: JSON-LD context files are permanently cached in production
+    question: "May a Data Integrity implementation load JSON-LD contexts from the network in production?"
+    statement: >-
+      Implementations MAY load application-specific JSON-LD context files from
+      the network during development, but SHOULD permanently cache JSON-LD
+      context files used by conforming secured documents in production
+      settings, to increase their security and privacy characteristics.
+    roles: [issuer, wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestDataIntegrityLoadsNoContextFromTheNetwork
+
+  - id: DI-004
+    specification: vc-data-integrity
+    section: "2.4.1"
+    level: MUST
+    title: Contexts of a secured document are validated
+    question: "How must an application check the JSON-LD contexts of a secured document?"
+    statement: >-
+      Applications MUST use the algorithm in Section 4.6 Context Validation, or
+      one that achieves equivalent protections, to validate contexts in a
+      conforming secured document.
+    roles: [issuer, wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestDataIntegrityLoadsNoContextFromTheNetwork
+
+  - id: DI-005
+    specification: vc-data-integrity
+    section: "2.4.3"
+    level: MUST
+    title: Data dropped by JSON-LD processing raises an error
+    question: "What happens when JSON-LD processing drops data from a document being secured or verified?"
+    statement: >-
+      Implementations that use JSON-LD processing, such as RDF Dataset
+      Canonicalization [RDF-CANON], MUST throw an error, which SHOULD be
+      DATA_LOSS_DETECTION_ERROR, when data is dropped by a JSON-LD processor,
+      such as when an undefined term is detected in an input document.
+    roles: [issuer, wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+      - backend/internal/protocols/oid4vci/issuance_drivers.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestDataIntegrityRefusesDataLoss
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/plugin_test.go
+        name: TestLDPCredentialProofCoversEveryClaim
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/plugin_test.go
+        name: TestDirectPostJWTFlowRefusesRawJSONLDAlteredAfterSigning
+
+  - id: DI-006
+    specification: vc-data-integrity
+    section: "2.4.3"
+    level: MUST
+    title: Base URL is null when deserializing to RDF
+    question: "What base URL applies when a secured document is deserialized to RDF?"
+    statement: >-
+      When deserializing to RDF, implementations MUST ensure that the base URL
+      is set to null.
+    roles: [issuer, wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestDataIntegrityRefusesDataLoss
+
+  - id: CID-001
+    specification: cid
+    section: "3.3"
+    level: MUST
+    title: Verification method identifier that is not a URL raises an error
+    question: "What happens when a verification method identifier is not a valid URL?"
+    statement: >-
+      If vmIdentifier is not a valid URL, an error MUST be raised and SHOULD
+      convey an error type of INVALID_VERIFICATION_METHOD_URL.
+    roles: [wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestRetrieveVerificationMethod
+
+  - id: CID-002
+    specification: cid
+    section: "3.3"
+    level: MUST
+    title: Non-conforming controlled identifier document raises an error
+    question: "What happens when a verification method resolves to a non-conforming document?"
+    statement: >-
+      If controllerDocument is not a conforming controlled identifier
+      document, an error MUST be raised and SHOULD convey an error type of
+      INVALID_CONTROLLED_IDENTIFIER_DOCUMENT.
+    roles: [wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestRetrieveVerificationMethod
+
+  - id: CID-003
+    specification: cid
+    section: "3.3"
+    level: MUST
+    title: Controlled identifier document id matches the URL it came from
+    question: "Must a controlled identifier document id match the URL it was retrieved from?"
+    statement: >-
+      If controllerDocument.id does not match the controllerDocumentUrl, an
+      error MUST be raised and SHOULD convey an error type of
+      INVALID_CONTROLLED_IDENTIFIER_DOCUMENT_ID.
+    roles: [wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestRetrieveVerificationMethod
+
+  - id: CID-004
+    specification: cid
+    section: "3.3"
+    level: MUST
+    title: Non-conforming verification method raises an error
+    question: "What happens when a retrieved verification method does not conform?"
+    statement: >-
+      If verificationMethod is not a conforming verification method, an error
+      MUST be raised and SHOULD convey an error type of
+      INVALID_VERIFICATION_METHOD.
+    roles: [wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestRetrieveVerificationMethod
+
+  - id: CID-005
+    specification: cid
+    section: "3.3"
+    level: MUST
+    title: Verification method id equals the identifier that was retrieved
+    question: "Must a retrieved verification method id equal the identifier used to retrieve it?"
+    statement: >-
+      If the absolute URL value of verificationMethod.id does not equal
+      vmIdentifier, an error MUST be raised and SHOULD convey an error type
+      of INVALID_VERIFICATION_METHOD.
+    roles: [wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestRetrieveVerificationMethod
+
+  - id: CID-006
+    specification: cid
+    section: "3.3"
+    level: MUST
+    title: Verification method controller equals its document URL
+    question: "Must a verification method controller equal the URL of its controlled identifier document?"
+    statement: >-
+      If the absolute URL value of verificationMethod.controller does not
+      equal controllerDocumentUrl, an error MUST be raised and SHOULD convey
+      an error type of INVALID_VERIFICATION_METHOD.
+    roles: [wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestRetrieveVerificationMethod
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestRetrieveDataIntegrityIssuerKeys
+
+  - id: CID-007
+    specification: cid
+    section: "3.3"
+    level: MUST
+    title: Verification method is listed under the expected relationship
+    question: "Must a verification method be listed under the relationship a proof uses it for?"
+    statement: >-
+      If verificationMethod is not associated, either by reference (URL) or
+      by value (object), with the verification relationship array in the
+      controllerDocument identified by verificationRelationship, an error
+      MUST be raised and SHOULD convey an error type of
+      INVALID_RELATIONSHIP_FOR_VERIFICATION_METHOD.
+    roles: [wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestRetrieveVerificationMethod
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestRetrieveDataIntegrityIssuerKeysThroughIssuerDocument
+
+  - id: CID-008
+    specification: cid
+    section: "2.2"
+    level: MUST NOT
+    title: Revoked verification method is not used
+    question: "May a verifier use a verification method after its revoked time?"
+    statement: >-
+      The revoked property is OPTIONAL. If present, it MUST be an
+      [XMLSCHEMA11-2] dateTimeStamp string specifying when the verification
+      method MUST NOT be used.
+    roles: [wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestRetrieveVerificationMethod
+
+  - id: CID-009
+    specification: cid
+    section: "2.2"
+    level: SHOULD
+    title: Expired verification method is not used
+    question: "Should a verifier use a verification method after its expires time?"
+    statement: >-
+      The expires property is OPTIONAL. If provided, it MUST be an
+      [XMLSCHEMA11-2] dateTimeStamp string specifying when the verification
+      method SHOULD cease to be used.
+    roles: [wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestRetrieveVerificationMethod
+
+  - id: CID-010
+    specification: cid
+    section: "2.2.2"
+    level: MUST
+    title: P-384 Multikey starts with prefix 0x8124 and a 49-byte key
+    question: "How is a P-384 public key encoded as a Multikey?"
+    statement: >-
+      The encoding of a P-384 public key MUST start with the two-byte prefix
+      0x8124 (the varint expression of 0x1201) followed by the 49-byte
+      compressed public key data.
+    roles: [wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/did.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/did_test.go
+        name: TestDecodeMultikeyP384VerifiesW3CTestVector
+      - package: ./internal/vc
+        file: backend/internal/vc/did_test.go
+        name: TestDIDKeyP384SecuresAndVerifiesCredential
 
 examples:
   - id: dpop-proof

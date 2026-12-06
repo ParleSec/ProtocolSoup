@@ -685,6 +685,29 @@ paths:
                       additionalProperties: true
         "404":
           description: Type metadata is unavailable outside certification mode.
+  /oid4vci/contexts/university-degree/v1:
+    get:
+      tags: [OID4VCI]
+      summary: Retrieve the university degree JSON-LD context
+      description: >-
+        The JSON-LD context that defines the terms of the university degree
+        ldp_vc and jwt_vc_json-ld credentials. Credentials name it as
+        https://protocolsoup.com/oid4vci/contexts/university-degree/v1, and the
+        issuer, wallet and verifier process the same bytes from a local copy.
+      operationId: vcGetUniversityDegreeContext
+      security: []
+      responses:
+        "200":
+          description: JSON-LD context document.
+          content:
+            application/ld+json:
+              schema:
+                type: object
+                required: ["@context"]
+                properties:
+                  "@context":
+                    type: object
+                    additionalProperties: true
   /oid4vci/nonce:
     post:
       tags: [OID4VCI]

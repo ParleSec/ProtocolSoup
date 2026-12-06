@@ -23,9 +23,11 @@ ProtocolSoup's OID4VCI Issuer and Wallet implementations are [OpenID Certifiedâ„
 
 ### Normative requirements
 
-Every OID4VCI, HAIP, RFC 9449 and RFC 9901 requirement ProtocolSoup tracks has
-its own page at [protocolsoup.com/spec/oid4vci](https://protocolsoup.com/spec/oid4vci)
-(and `/spec/haip`, `/spec/rfc9449`, `/spec/rfc9901`). Each page quotes the
+Every OID4VCI, HAIP, RFC 9449, RFC 9901, VC Data Integrity and Controlled
+Identifiers requirement ProtocolSoup tracks has its own page at
+[protocolsoup.com/spec/oid4vci](https://protocolsoup.com/spec/oid4vci) (and
+`/spec/haip`, `/spec/rfc9449`, `/spec/rfc9901`, `/spec/vc-data-integrity`,
+`/spec/cid`). Each page quotes the
 requirement, links the specification section, and shows ProtocolSoup's
 self-test verdict for the build serving the page with links to the tests
 behind it. These are self-test results, not OpenID Foundation certification;
@@ -371,6 +373,7 @@ Both fields are part of the shared, format-agnostic evidence/assurance shape rat
 - Proof JWT: `typ=openid4vci-proof+jwt`, JOSE-header `jwk` key binding, `aud` matches issuer, `nonce` is a live single-use `c_nonce`
 - Nonce behavior: replayed or expired `c_nonce` is rejected; next nonce is returned after successful issuance
 - Credential response: serialization matches negotiated format (e.g. `dc+sd-jwt` includes issuer-signed JWT + disclosures, `ldp_vc` includes Data Integrity proof, `mso_mdoc` is base64url-encoded CBOR `IssuerSigned` with a COSE_Sign1 `IssuerAuth`)
+- An `ldp_vc` names the contexts `https://www.w3.org/2018/credentials/v1` and `https://protocolsoup.com/oid4vci/contexts/university-degree/v1`; the issuer serves the second at `/oid4vci/contexts/university-degree/v1`. Every member of the credential is defined by one of them, so the Data Integrity proof covers every claim and a document with a term no context defines is not signed (VC Data Integrity 1.0 Section 2.4.3). The credential carries no `credentialStatus`, because the issuer keeps no status for this format. An `ldp_vc` issued by an earlier release carries terms no context defines and is refused on presentation.
 - Credential time claims (`iat`/`nbf`/`exp`, and mdoc MSO `validityInfo`) are rounded to the start of the UTC day (RFC 9901 Â§10.1) so same-dataset credentials are not linkable by precise issuance timestamps
 - Deferred flow: `issuance_pending` before ready time, then final credential on successful poll
 - Authorization Server metadata: `authorization_endpoint`/`token_endpoint` resolve and accept the discovered `authorization_code` grant

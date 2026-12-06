@@ -18,7 +18,6 @@ import (
 	"github.com/ParleSec/ProtocolSoup/internal/dpop"
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
 	"github.com/ParleSec/ProtocolSoup/internal/plugin"
-	"github.com/ParleSec/ProtocolSoup/internal/vc"
 	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -35,9 +34,6 @@ type dpopOID4VCITestServer struct {
 
 func newDPoPOID4VCITestServer(t *testing.T) *dpopOID4VCITestServer {
 	t.Helper()
-	store := vc.DefaultWalletCredentialStore()
-	store.DisablePersistence()
-	store.Reset()
 	keySet, err := internalcrypto.NewKeySet()
 	if err != nil {
 		t.Fatalf("new key set: %v", err)
@@ -794,9 +790,6 @@ func TestInitializeWiresDPoPNonceFlagsIndependentlyOID4VCI(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			store := vc.DefaultWalletCredentialStore()
-			store.DisablePersistence()
-			store.Reset()
 			keySet, err := internalcrypto.NewKeySet()
 			if err != nil {
 				t.Fatalf("new key set: %v", err)

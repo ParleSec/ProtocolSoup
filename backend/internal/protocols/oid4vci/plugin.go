@@ -25,7 +25,6 @@ import (
 	"github.com/ParleSec/ProtocolSoup/internal/mdoc"
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
 	"github.com/ParleSec/ProtocolSoup/internal/plugin"
-	"github.com/ParleSec/ProtocolSoup/internal/vc"
 	"github.com/ParleSec/ProtocolSoup/pkg/models"
 	"github.com/go-chi/chi/v5"
 )
@@ -165,7 +164,6 @@ type Plugin struct {
 	requestEncryptionKey     *ecdsa.PrivateKey
 	lookingGlass             *lookingglass.Engine
 	baseURL                  string
-	walletStore              *vc.WalletCredentialStore
 	credentialConfigurations map[string]credentialConfiguration
 	issuerDrivers            map[string]credentialIssuerDriver
 
@@ -283,15 +281,6 @@ func (p *Plugin) Initialize(ctx context.Context, config plugin.PluginConfig) err
 	}
 	if err := p.initKeyAttestationTrust(); err != nil {
 		return fmt.Errorf("initialize key attestation trust anchor: %w", err)
-	}
-
-	p.walletStore = vc.DefaultWalletCredentialStore()
-	p.walletStore.SetEncryptionKey(strings.TrimSpace(os.Getenv("WALLET_PERSISTENCE_KEY")))
-	if dataDir := strings.TrimSpace(config.DataDir); dataDir != "" {
-		storePath := filepath.Join(dataDir, "vc", "wallet_credentials.json")
-		if err := p.walletStore.EnablePersistence(storePath); err != nil {
-			return fmt.Errorf("initialize wallet credential store persistence: %w", err)
-		}
 	}
 
 	// DPoP replay store (RFC 9449 Section 11.1): reuses the same Redis
@@ -435,6 +424,7 @@ func (p *Plugin) RegisterRoutes(router chi.Router) {
 	router.Get("/status-lists/{listID}", p.handleStatusList)
 	router.Get(mdoc.CRLDistributionPath, p.handleIACACRL)
 	router.Get("/credential-types/university-degree", p.handleUniversityDegreeTypeMetadata)
+	router.Get("/contexts/university-degree/v1", p.handleUniversityDegreeContext)
 	router.Post("/nonce", p.handleNonce)
 	router.Post("/deferred_credential", p.handleDeferredCredential)
 	router.Post("/notification", p.handleNotification)

@@ -19,9 +19,10 @@ ProtocolSoup's OID4VP Verifier and Wallet implementations are [OpenID Certifiedâ
 
 ### Normative requirements
 
-Every OID4VP, HAIP and RFC 9901 requirement ProtocolSoup tracks has its own
-page at [protocolsoup.com/spec/oid4vp](https://protocolsoup.com/spec/oid4vp)
-(and `/spec/haip`, `/spec/rfc9901`). Each page quotes the requirement, links
+Every OID4VP, HAIP, RFC 9901, VC Data Integrity and Controlled Identifiers
+requirement ProtocolSoup tracks has its own page at
+[protocolsoup.com/spec/oid4vp](https://protocolsoup.com/spec/oid4vp) (and
+`/spec/haip`, `/spec/rfc9901`, `/spec/vc-data-integrity`, `/spec/cid`). Each page quotes the requirement, links
 the specification section, and shows ProtocolSoup's self-test verdict for the
 build serving the page with links to the tests behind it. These are self-test
 results, not OpenID Foundation certification; see
@@ -52,14 +53,29 @@ The Looking Glass OID4VP controls preflight the selected credential format again
 
 When a `credential_jwt` is pasted manually, the UI allows submission but warns when the selected auto-issue format does not match the DCQL format. The wallet and verifier still validate the actual credential and will reject the presentation if the credential evidence does not satisfy the request.
 
-For JOSE/W3C credentials, verifier policy also requires issuance lineage in
-ProtocolSoup's credential store; this demo verifier is not a general trust-list
-verifier for arbitrary externally issued credentials. Independently issued
-certificate-backed SD-JWT VCs can still be accepted when they chain to
-`OID4VP_SD_JWT_TRUST_ANCHOR_PEM`. The `mso_mdoc` path uses independently
-configured IACA trust anchors. HAIP `dc+sd-jwt` credentials include an OAuth
-Token Status List; the verifier fetches it and validates the token with the
-same issuer key already accepted for the credential.
+The verifier decides whether it trusts a credential's issuer from its own
+configuration and the credential itself. It consults no record of what an
+issuer issued: the issuer keeps none (OID4VCI 1.0 Section 15.3). A `dc+sd-jwt`
+credential is accepted when its `x5c` chain reaches a root in
+`OID4VP_SD_JWT_TRUST_ANCHOR_PEM` or the root the issuer of the same deployment
+persisted (SD-JWT VC draft 11 Section 3.5, HAIP 1.0 Section 6.1.1), and is
+otherwise denied with `credential_signature_invalid`. The `mso_mdoc` path uses
+the configured IACA trust anchors. For `jwt_vc_json`, `jwt_vc_json-ld` and
+`ldp_vc` the verifier trusts one issuer, the Credential Issuer of the same
+deployment, by the keys it publishes; a credential from any other issuer is
+denied with `credential_issuer_untrusted`. A Data Integrity proof on a
+credential is checked only under those published keys, never under a key the
+credential leads to, so a proof made with any other key is denied with
+`credential_signature_invalid`. The holder's proof on a presentation is
+checked under the verification method it names, retrieved with the Controlled
+Identifiers v1.0 Section 3.3 algorithm for the `authentication` relationship,
+which checks the document id, the method id, the method's `controller` and
+its verification relationship; a method that is revoked or expired is
+refused. A holder verification method that is a `did:web` or `https` URL is retrieved over HTTPS from public addresses only, with each redirect checked the same way and the response limited to 1 MiB; a `did:jwk` or `did:key` method needs no request (VC Data Integrity 1.0 Section 5.14). A `did:key` or a `Multikey` verification method may carry an Ed25519, P-256 or P-384 public key (Controlled Identifiers v1.0 Section 2.2.2). Data Integrity processing loads no JSON-LD context from the network. A credential or presentation may name only the contexts held as local copies of the published files (`https://www.w3.org/2018/credentials/v1`, `https://w3id.org/security/data-integrity/v2`, `https://w3id.org/security/multikey/v1`, `https://w3id.org/security/jwk/v1`, `https://w3id.org/security/suites/ed25519-2020/v1` and `https://protocolsoup.com/oid4vci/contexts/university-degree/v1`); any other context, including an inline one, is refused, and a term no context defines or a relative identifier is refused with `DATA_LOSS_DETECTION_ERROR` (VC Data Integrity 1.0 Sections 2.4, 2.4.1 and 2.4.3). This demo verifier is not a general
+trust-list verifier for arbitrary externally issued W3C credentials. HAIP
+`dc+sd-jwt` credentials include an OAuth Token Status List; the verifier
+fetches it and validates the token with the same issuer key already accepted
+for the credential.
 
 ## Example DCQL Query
 

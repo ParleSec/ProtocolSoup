@@ -2023,9 +2023,6 @@ func TestCredentialRequestEncryptionRoundTrip(t *testing.T) {
 
 func newAttestationTestServer(t *testing.T) (*httptest.Server, *Plugin, *mockidp.MockIdP) {
 	t.Helper()
-	store := vc.DefaultWalletCredentialStore()
-	store.DisablePersistence()
-	store.Reset()
 	keySet, err := crypto.NewKeySet()
 	if err != nil {
 		t.Fatalf("new key set: %v", err)

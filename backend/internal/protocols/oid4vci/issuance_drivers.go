@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"image"
 	"image/color"
@@ -47,17 +46,14 @@ func roundCredentialIssuanceTime(now time.Time) time.Time {
 	return now.UTC().Truncate(credentialTimeRounding)
 }
 
+// issuedCredential is what a driver hands back for the Credential Response.
+// It carries nothing for the issuer to keep: OID4VCI 1.0 Section 15.3 says
+// "After Issuance, Credential Issuers SHOULD NOT store the Issuer-signed
+// Credentials if they contain privacy-sensitive data."
 type issuedCredential struct {
-	Format          string
-	Credential      interface{}
-	CredentialJWT   string
-	IssuerSignedJWT string
-	CredentialID    string
-	VCT             string
-	Doctype         string
-	CredentialTypes []string
-	Issuer          string
-	IssuerJWK       crypto.JWK
+	Format       string
+	Credential   interface{}
+	CredentialID string
 }
 
 type credentialIssuerDriver interface {
@@ -106,15 +102,6 @@ func (p *Plugin) issueCredential(subject string, configurationID string, wallet 
 	}
 	if issued != nil {
 		issued.Format = strings.TrimSpace(configuration.Format)
-		if strings.TrimSpace(issued.VCT) == "" {
-			issued.VCT = strings.TrimSpace(configuration.VCT)
-		}
-		if strings.TrimSpace(issued.Doctype) == "" {
-			issued.Doctype = strings.TrimSpace(configuration.Doctype)
-		}
-		if len(issued.CredentialTypes) == 0 {
-			issued.CredentialTypes = append([]string{}, configuration.CredentialTypes...)
-		}
 	}
 	return issued, nil
 }
@@ -209,15 +196,9 @@ func (d *sdJWTCredentialIssuerDriver) IssueCredential(subject string, configurat
 
 	serialized := vc.BuildSDJWTSerialization(issuerSignedJWT, disclosureSegments, "")
 	return &issuedCredential{
-		Format:          configuration.Format,
-		Credential:      serialized,
-		CredentialJWT:   serialized,
-		IssuerSignedJWT: issuerSignedJWT,
-		CredentialID:    credentialID,
-		VCT:             configuration.VCT,
-		CredentialTypes: credentialTypes(configuration),
-		Issuer:          d.plugin.issuerID(),
-		IssuerJWK:       issuerJWK,
+		Format:       configuration.Format,
+		Credential:   serialized,
+		CredentialID: credentialID,
 	}, nil
 }
 
@@ -265,16 +246,6 @@ func (d *ldpVCCredentialIssuerDriver) IssueCredential(subject string, configurat
 		"expirationDate":    expiry.Format(time.RFC3339),
 		"validUntil":        expiry.Format(time.RFC3339),
 		"credentialSubject": walletFullCredentialSubject(subject, wallet),
-		"credentialStatus": map[string]interface{}{
-			"id":                   strings.TrimRight(d.plugin.issuerID(), "/") + "/credentials/" + credentialID + "/status",
-			"type":                 "StatusList2021Entry",
-			"statusPurpose":        "revocation",
-			"statusListIndex":      "0",
-			"statusListCredential": strings.TrimRight(d.plugin.issuerID(), "/") + "/status-list",
-		},
-	}
-	if strings.TrimSpace(configuration.VCT) != "" {
-		credential["vct"] = strings.TrimSpace(configuration.VCT)
 	}
 	securedCredential, err := vc.SecureDataIntegrityDocument(
 		credential,
@@ -302,21 +273,10 @@ func (d *ldpVCCredentialIssuerDriver) IssueCredential(subject string, configurat
 	if err != nil {
 		return nil, err
 	}
-	serialized, err := json.Marshal(securedCredential)
-	if err != nil {
-		return nil, err
-	}
-	serializedCredential := strings.TrimSpace(string(serialized))
 	return &issuedCredential{
-		Format:          configuration.Format,
-		Credential:      securedCredential,
-		CredentialJWT:   serializedCredential,
-		IssuerSignedJWT: serializedCredential,
-		CredentialID:    credentialID,
-		VCT:             configuration.VCT,
-		CredentialTypes: credentialTypes(configuration),
-		Issuer:          issuerDID,
-		IssuerJWK:       issuerJWK,
+		Format:       configuration.Format,
+		Credential:   securedCredential,
+		CredentialID: credentialID,
 	}, nil
 }
 
@@ -342,10 +302,6 @@ func issueJWTBackedCredential(
 	now := time.Now().UTC()
 	issuedAt := roundCredentialIssuanceTime(now)
 	credentialID := p.randomValue(24)
-	issuerJWK, ok := p.keySet.GetJWKByID(p.keySet.RSAKeyID())
-	if !ok {
-		return nil, fmt.Errorf("issuer rsa jwk is unavailable")
-	}
 	credentialSubject := walletFullCredentialSubject(subject, wallet)
 	vcClaim := map[string]interface{}{
 		"type":              credentialTypes(configuration),
@@ -381,15 +337,9 @@ func issueJWTBackedCredential(
 		return nil, err
 	}
 	return &issuedCredential{
-		Format:          configuration.Format,
-		Credential:      signed,
-		CredentialJWT:   signed,
-		IssuerSignedJWT: signed,
-		CredentialID:    credentialID,
-		VCT:             configuration.VCT,
-		CredentialTypes: credentialTypes(configuration),
-		Issuer:          p.issuerID(),
-		IssuerJWK:       issuerJWK,
+		Format:       configuration.Format,
+		Credential:   signed,
+		CredentialID: credentialID,
 	}, nil
 }
 
@@ -478,20 +428,10 @@ func (d *msoMdocCredentialIssuerDriver) IssueCredential(subject string, configur
 	}
 	credential := base64.RawURLEncoding.EncodeToString(encoded)
 
-	dsKey := d.plugin.mdocPKI.DocumentSignerKey()
-	issuerJWK := crypto.JWKFromECPublicKey(&dsKey.PublicKey, "mdoc-ds")
-
 	return &issuedCredential{
-		Format:        configuration.Format,
-		Credential:    credential,
-		CredentialJWT: credential,
-		// IssuerSignedJWT carries the same base64url CBOR so the wallet store
-		// lineage holds the verbatim issued artifact.
-		IssuerSignedJWT: credential,
-		CredentialID:    credentialID,
-		Doctype:         docType,
-		Issuer:          d.plugin.issuerID(),
-		IssuerJWK:       issuerJWK,
+		Format:       configuration.Format,
+		Credential:   credential,
+		CredentialID: credentialID,
 	}, nil
 }
 
@@ -684,7 +624,7 @@ func credentialTypes(configuration credentialConfiguration) []string {
 
 func credentialContexts(configuration credentialConfiguration) []string {
 	if len(configuration.Contexts) == 0 {
-		return []string{"https://www.w3.org/2018/credentials/v1"}
+		return []string{"https://www.w3.org/2018/credentials/v1", vc.UniversityDegreeContextV1}
 	}
 	return append([]string{}, configuration.Contexts...)
 }

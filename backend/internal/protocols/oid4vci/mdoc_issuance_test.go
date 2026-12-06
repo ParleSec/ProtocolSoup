@@ -69,8 +69,8 @@ func TestMdocValidityInfoDoesNotTrackPreciseIssuanceGap(t *testing.T) {
 		t.Fatalf("second issuance: %v", err)
 	}
 
-	a, _ := decodeAndVerifyMdoc(t, testPlugin, first.CredentialJWT)
-	b, _ := decodeAndVerifyMdoc(t, testPlugin, second.CredentialJWT)
+	a, _ := decodeAndVerifyMdoc(t, testPlugin, first.Credential.(string))
+	b, _ := decodeAndVerifyMdoc(t, testPlugin, second.Credential.(string))
 	if !a.ValidityInfo.Signed.Equal(b.ValidityInfo.Signed) ||
 		!a.ValidityInfo.ValidFrom.Equal(b.ValidityInfo.ValidFrom) ||
 		!a.ValidityInfo.ValidUntil.Equal(b.ValidityInfo.ValidUntil) {
@@ -86,9 +86,6 @@ func TestMdocValidityInfoDoesNotTrackPreciseIssuanceGap(t *testing.T) {
 // so a test can drive the HTTP flow and still reach the issuer trust anchor.
 func newMdocTestEnv(t *testing.T) (*httptest.Server, *Plugin, *mockidp.MockIdP) {
 	t.Helper()
-	store := vc.DefaultWalletCredentialStore()
-	store.DisablePersistence()
-	store.Reset()
 	keySet, err := crypto.NewKeySet()
 	if err != nil {
 		t.Fatalf("new key set: %v", err)

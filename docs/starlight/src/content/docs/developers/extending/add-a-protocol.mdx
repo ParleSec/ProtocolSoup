@@ -377,7 +377,7 @@ Run runtime conformance checks from `backend/`:
 go test ./internal/protocols/oid4vci ./internal/protocols/oid4vp -count=1
 ```
 
-This command executes real end-to-end OID4VCI and OID4VP HTTP flows, including issuance-to-presentation lineage checks.
+This command executes real end-to-end OID4VCI and OID4VP HTTP flows, from issuance through presentation of the issued credential.
 
 External interoperability checks:
 
@@ -397,7 +397,7 @@ When adding Verifiable Credential flows, follow these additional constraints:
 - Capture VC artifacts explicitly in executor state (`vcArtifacts`) for request objects, proofs, credentials, wallet handoff payloads, and policy evidence.
 - For wallet-mediated flows, expose deep-link/QR payloads and support an external wallet agent that performs real HTTP + signing operations.
 - Enforce actor key separation: issuer, verifier, and wallet roles must use distinct key material, and validators must reject cross-role signatures.
-- Maintain credential lineage: credentials presented in OID4VP should come from wallet-held issuance state (or explicit documented fallback), not ad hoc hardcoded claims.
+- Present credentials the wallet obtained through issuance, not ad hoc hardcoded claims. The verifier accepts a credential because it trusts the issuer's key through a mechanism the credential format defines, never because the issuer kept a record of it.
 - For OID4VCI metadata, serve the issuer-derived canonical `.well-known` path from the root router (for path-bound issuer identifiers).
 - Emit parameter-level denial diagnostics (nonce/audience/expiry/holder-binding plus policy reasons) so failures are teachable, not opaque.
 - Keep negative/replay validation in handler logic, tests, and conformance checks; avoid exposing diagnostic-only failure scenarios as primary executable flow catalog entries.

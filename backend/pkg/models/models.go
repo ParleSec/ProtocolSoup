@@ -357,16 +357,15 @@ type OID4VPPolicyDecision struct {
 
 // OID4VPCredentialEvidence captures verifier claim visibility for presented credentials.
 type OID4VPCredentialEvidence struct {
-	Subject                   string                 `json:"subject,omitempty"`
-	Format                    string                 `json:"format,omitempty"`
-	CredentialConfigurationID string                 `json:"credential_configuration_id,omitempty"`
-	VCT                       string                 `json:"vct,omitempty"`
-	Doctype                   string                 `json:"doctype,omitempty"`
-	CredentialTypes           []string               `json:"credential_types,omitempty"`
-	Issuer                    string                 `json:"issuer,omitempty"`
-	RequiredClaimPaths        []string               `json:"required_claim_paths,omitempty"`
-	DisclosedClaims           map[string]interface{} `json:"disclosed_claims,omitempty"`
-	FullClaims                map[string]interface{} `json:"full_claims,omitempty"`
+	Subject            string                 `json:"subject,omitempty"`
+	Format             string                 `json:"format,omitempty"`
+	VCT                string                 `json:"vct,omitempty"`
+	Doctype            string                 `json:"doctype,omitempty"`
+	CredentialTypes    []string               `json:"credential_types,omitempty"`
+	Issuer             string                 `json:"issuer,omitempty"`
+	RequiredClaimPaths []string               `json:"required_claim_paths,omitempty"`
+	DisclosedClaims    map[string]interface{} `json:"disclosed_claims,omitempty"`
+	FullClaims         map[string]interface{} `json:"full_claims,omitempty"`
 }
 
 // OID4VPVerificationResult stores structured verification output for VP processing.

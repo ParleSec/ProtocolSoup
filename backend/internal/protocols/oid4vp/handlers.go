@@ -76,12 +76,6 @@ type walletResponsePayload struct {
 
 func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http.Request) {
 	sessionID := p.getSessionFromRequest(r)
-	if strings.TrimSpace(p.requestDataPath) != "" {
-		if err := p.loadRequestState(p.requestDataPath); err != nil {
-			writeServerError(w, "load request state", err)
-			return
-		}
-	}
 
 	if p.keySet == nil {
 		writeOID4VPError(w, http.StatusServiceUnavailable, "server_error", "keyset is unavailable")
@@ -355,7 +349,7 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 	p.mu.Lock()
 	p.requests[requestID] = session
 	p.requestsByState[state] = requestID
-	if err := p.persistRequestStateLocked(); err != nil {
+	if err := p.persistRequestSessionLocked(session); err != nil {
 		p.mu.Unlock()
 		writeServerError(w, "persist request session", err)
 		return
@@ -438,12 +432,6 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 }
 
 func (p *Plugin) handleGetAuthorizationRequest(w http.ResponseWriter, r *http.Request) {
-	if strings.TrimSpace(p.requestDataPath) != "" {
-		if err := p.loadRequestState(p.requestDataPath); err != nil {
-			writeServerError(w, "load request state", err)
-			return
-		}
-	}
 	requestID := strings.TrimSpace(chi.URLParam(r, "requestID"))
 	if requestID == "" {
 		writeOID4VPError(w, http.StatusBadRequest, "invalid_request", "requestID is required")
@@ -570,7 +558,7 @@ func (p *Plugin) handlePostAuthorizationRequest(w http.ResponseWriter, r *http.R
 		session.RequestJWT = requestJWT
 	}
 	requestJWT := session.RequestJWT
-	if err := p.persistRequestStateLocked(); err != nil {
+	if err := p.persistRequestSessionLocked(session); err != nil {
 		p.mu.Unlock()
 		writeServerError(w, "persist request state", err)
 		return
@@ -585,12 +573,6 @@ func (p *Plugin) handlePostAuthorizationRequest(w http.ResponseWriter, r *http.R
 
 func (p *Plugin) handleWalletResponse(w http.ResponseWriter, r *http.Request) {
 	sessionID := p.getSessionFromRequest(r)
-	if strings.TrimSpace(p.requestDataPath) != "" {
-		if err := p.loadRequestState(p.requestDataPath); err != nil {
-			writeServerError(w, "load request state", err)
-			return
-		}
-	}
 
 	payload, err := parseWalletResponsePayload(r)
 	if err != nil {
@@ -693,7 +675,7 @@ func (p *Plugin) handleWalletResponse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session.Result = result
-	if err := p.persistRequestStateLocked(); err != nil {
+	if err := p.persistRequestSessionLocked(session); err != nil {
 		p.mu.Unlock()
 		writeServerError(w, "persist request result", err)
 		return
@@ -764,12 +746,6 @@ func (p *Plugin) directPostAcknowledgement(session *requestSession) map[string]i
 }
 
 func (p *Plugin) handleGetVerificationResult(w http.ResponseWriter, r *http.Request) {
-	if strings.TrimSpace(p.requestDataPath) != "" {
-		if err := p.loadRequestState(p.requestDataPath); err != nil {
-			writeServerError(w, "load request state", err)
-			return
-		}
-	}
 	requestID := strings.TrimSpace(chi.URLParam(r, "requestID"))
 	if requestID == "" {
 		writeOID4VPError(w, http.StatusBadRequest, "invalid_request", "requestID is required")
@@ -1183,7 +1159,7 @@ func (p *Plugin) evaluateJSONLDPresentation(session *requestSession, vpToken str
 		finalizePolicyDecision(result)
 		return result
 	}
-	if err := vc.VerifyDataIntegrityPresentation(vpObject, nil); err != nil {
+	if err := vc.VerifyDataIntegrityPresentation(vpObject, externalHTTPSClient("verification method")); err != nil {
 		addPolicyReason(result, "vp_token_signature_invalid", err.Error())
 		finalizePolicyDecision(result)
 		return result
@@ -1536,11 +1512,11 @@ func (p *Plugin) resolveJSONLDPresentedWalletContext(token string, subjectHint s
 	if err != nil || len(proofs) == 0 {
 		return nil, fmt.Errorf("presentation proof is missing")
 	}
-	walletJWKs, err := vc.ResolveVerificationMethodJWKs(proofs[0]["verificationMethod"], nil)
+	vmIdentifier, _ := proofs[0]["verificationMethod"].(string)
+	walletJWK, err := vc.RetrieveVerificationMethodJWK(vmIdentifier, "authentication", externalHTTPSClient("verification method"))
 	if err != nil {
-		return nil, fmt.Errorf("resolve presentation verification method: %w", err)
+		return nil, fmt.Errorf("retrieve presentation verification method: %w", err)
 	}
-	walletJWK := walletJWKs[0]
 	verificationKey, algPrefix, err := credentialVerificationKeyFromJWK(walletJWK)
 	if err != nil {
 		return nil, err
@@ -1559,9 +1535,8 @@ func (p *Plugin) resolveJSONLDPresentedWalletContext(token string, subjectHint s
 }
 
 type presentedCredentialEnvelope struct {
-	CredentialID string
-	Format       string
-	Credential   string
+	Format     string
+	Credential string
 }
 
 type dcqlCredentialRequirement = vc.DCQLCredentialRequirement
@@ -1618,11 +1593,6 @@ func (p *Plugin) validatePresentedCredentialEnvelopes(
 	if normalizedSubject == "" {
 		return nil, newVerifierPolicyError("holder_binding_mismatch", "wallet subject is missing", nil)
 	}
-	var storedCredentials []vc.WalletCredentialRecord
-	if p.walletStore != nil {
-		storedCredentials = p.walletStore.List(normalizedSubject)
-	}
-
 	registry := vc.DefaultCredentialFormatRegistry()
 	evidenceSet := make([]models.OID4VPCredentialEvidence, 0, len(presentedCredentials))
 	for _, presented := range presentedCredentials {
@@ -1652,43 +1622,22 @@ func (p *Plugin) validatePresentedCredentialEnvelopes(
 			return nil, newVerifierPolicyError("credential_malformed", "presented credential evidence could not be derived", err)
 		}
 
-		storedRecord, found := findStoredCredentialLineage(
-			storedCredentials,
-			presented,
-			rawCredential,
-			strings.TrimSpace(parsedCredential.IssuerSignedJWT),
-			credentialFormat,
-			strings.TrimSpace(parsedCredential.VCT),
-			strings.TrimSpace(parsedCredential.Doctype),
-		)
 		formatHandler, ok := registry.Lookup(credentialFormat)
 		if !ok {
 			return nil, newVerifierPolicyError("credential_format_mismatch", "presented credential format is unsupported", nil)
 		}
-		issuerKeys := []crypto.JWK{}
-		if strings.TrimSpace(storedRecord.IssuerJWK.Kty) != "" {
-			issuerKeys = append(issuerKeys, storedRecord.IssuerJWK)
-		}
-		if !found {
-			if credentialFormat != credentialFormatDCSdJWT {
-				return nil, newVerifierPolicyError("missing_lineage", "presented credential does not match stored issuance lineage", nil)
-			}
-			if p.sdJWTIssuerTrustAnchors == nil {
-				return nil, newVerifierPolicyError("missing_lineage", "presented credential lineage was not found and no external SD-JWT issuer trust anchor is configured", nil)
-			}
-			externalIssuerKey, err := p.externalSDJWTIssuerJWK(rawCredential)
-			if err != nil {
-				return nil, newVerifierPolicyError("credential_signature_invalid", "external SD-JWT issuer trust validation failed", err)
-			}
-			issuerKeys = append(issuerKeys, externalIssuerKey)
+		// The issuer's verification key comes from the verifier's own trust
+		// configuration, never from anything the issuer kept about the
+		// credential (issuer_trust.go).
+		issuerKeys, err := p.trustedIssuerKeys(credentialFormat, rawCredential, parsedCredential)
+		if err != nil {
+			return nil, err
 		}
 		// Any non-Verified status carries a non-nil error (see
-		// vc.IssuerTrustStatus), so this keeps hard-failing on both a
-		// checked failure and an unevaluated signature exactly as it did
-		// before ValidateIssuerSignature grew a status return. This path
-		// verifies a *presented* credential against its issuance-time
-		// lineage, so unlike the decode endpoint it has no use for a
-		// lenient "unevaluated but shown anyway" outcome.
+		// vc.IssuerTrustStatus), so both a checked failure and an
+		// unevaluated signature refuse the presentation. This path verifies
+		// a *presented* credential, so unlike the decode endpoint it has no
+		// use for a lenient "unevaluated but shown anyway" outcome.
 		if trustStatus, err := formatHandler.ValidateIssuerSignature(vc.CredentialValidationInput{
 			Credential:       rawCredential,
 			ParsedCredential: parsedCredential,
@@ -1713,30 +1662,20 @@ func (p *Plugin) validatePresentedCredentialEnvelopes(
 				}
 			}
 		}
-		issuer := strings.TrimSpace(parsedCredential.Issuer)
-		if found && strings.TrimSpace(storedRecord.Issuer) != "" && strings.TrimSpace(issuer) != strings.TrimSpace(storedRecord.Issuer) {
-			return nil, newVerifierPolicyError("credential_issuer_mismatch", "presented credential issuer mismatch", nil)
-		}
 		if !parsedCredential.ExpiresAt.IsZero() && !parsedCredential.ExpiresAt.After(time.Now().UTC()) {
 			return nil, newVerifierPolicyError("credential_expired", "presented credential expired", nil)
 		}
 
-		credentialTypes := append([]string{}, parsedCredential.CredentialTypes...)
-		if len(credentialTypes) == 0 && found {
-			credentialTypes = append(credentialTypes, storedRecord.CredentialTypes...)
-		}
-
 		evidence := models.OID4VPCredentialEvidence{
-			Subject:                   normalizedSubject,
-			Format:                    credentialFormat,
-			CredentialConfigurationID: strings.TrimSpace(storedRecord.CredentialConfigurationID),
-			VCT:                       firstNonEmpty(strings.TrimSpace(parsedCredential.VCT), strings.TrimSpace(storedRecord.VCT)),
-			Doctype:                   firstNonEmpty(strings.TrimSpace(parsedCredential.Doctype), strings.TrimSpace(storedRecord.Doctype)),
-			CredentialTypes:           dedupeStrings(credentialTypes),
-			Issuer:                    firstNonEmpty(strings.TrimSpace(issuer), strings.TrimSpace(storedRecord.Issuer)),
-			RequiredClaimPaths:        nil,
-			DisclosedClaims:           credentialEvidence.DisclosedClaims,
-			FullClaims:                credentialEvidence.FullClaims,
+			Subject:            normalizedSubject,
+			Format:             credentialFormat,
+			VCT:                strings.TrimSpace(parsedCredential.VCT),
+			Doctype:            strings.TrimSpace(parsedCredential.Doctype),
+			CredentialTypes:    dedupeStrings(parsedCredential.CredentialTypes),
+			Issuer:             strings.TrimSpace(parsedCredential.Issuer),
+			RequiredClaimPaths: nil,
+			DisclosedClaims:    credentialEvidence.DisclosedClaims,
+			FullClaims:         credentialEvidence.FullClaims,
 		}
 		evidenceSet = append(evidenceSet, evidence)
 	}
@@ -1803,7 +1742,6 @@ func extractPresentedCredentialEnvelopes(vpObject map[string]interface{}) ([]pre
 		for _, rawCredential := range rawCredentials {
 			credentialObject, _ := rawCredential.(map[string]interface{})
 			format, _ := credentialObject["format"].(string)
-			credentialID, _ := credentialObject["credential_id"].(string)
 			rawCredentialValue := strings.TrimSpace(asString(credentialObject["credential"]))
 			if rawCredentialValue == "" {
 				rawCredentialValue = strings.TrimSpace(asString(credentialObject["credential_jwt"]))
@@ -1812,25 +1750,22 @@ func extractPresentedCredentialEnvelopes(vpObject map[string]interface{}) ([]pre
 				continue
 			}
 			result = append(result, presentedCredentialEnvelope{
-				CredentialID: strings.TrimSpace(credentialID),
-				Format:       strings.TrimSpace(format),
-				Credential:   rawCredentialValue,
+				Format:     strings.TrimSpace(format),
+				Credential: rawCredentialValue,
 			})
 		}
 	}
 	if len(result) == 0 {
 		if vcArray, ok := vpObject["verifiableCredential"].([]interface{}); ok {
 			format, _ := vpObject["format"].(string)
-			credentialID, _ := vpObject["credential_id"].(string)
 			for _, rawVC := range vcArray {
 				vcStr, err := normalizePresentedCredentialValueOID4VP(rawVC)
 				if err != nil || vcStr == "" {
 					continue
 				}
 				result = append(result, presentedCredentialEnvelope{
-					CredentialID: strings.TrimSpace(asString(credentialID)),
-					Format:       strings.TrimSpace(asString(format)),
-					Credential:   vcStr,
+					Format:     strings.TrimSpace(asString(format)),
+					Credential: vcStr,
 				})
 			}
 		}
@@ -1910,54 +1845,6 @@ func verificationMethodBoundToHolder(methodID string, holder string) bool {
 		return false
 	}
 	return normalizedMethodID == normalizedHolder || strings.HasPrefix(normalizedMethodID, normalizedHolder+"#")
-}
-
-func findStoredCredentialLineage(
-	records []vc.WalletCredentialRecord,
-	presented presentedCredentialEnvelope,
-	rawCredential string,
-	issuerSignedJWT string,
-	credentialFormat string,
-	credentialVCT string,
-	doctype string,
-) (vc.WalletCredentialRecord, bool) {
-	normalizedCredentialID := strings.TrimSpace(presented.CredentialID)
-	normalizedFormat := strings.TrimSpace(credentialFormat)
-	normalizedVCT := strings.TrimSpace(credentialVCT)
-	normalizedDoctype := strings.TrimSpace(doctype)
-	for _, record := range records {
-		if normalizedCredentialID != "" && strings.TrimSpace(record.CredentialID) == normalizedCredentialID {
-			return record, true
-		}
-	}
-	for _, record := range records {
-		if strings.TrimSpace(record.CredentialJWT) == strings.TrimSpace(rawCredential) {
-			return record, true
-		}
-		storedIssuerJWT := strings.TrimSpace(record.IssuerSignedJWT)
-		if storedIssuerJWT == "" {
-			if envelope, err := vc.ParseSDJWTEnvelope(strings.TrimSpace(record.CredentialJWT)); err == nil {
-				storedIssuerJWT = strings.TrimSpace(envelope.IssuerSignedJWT)
-			}
-		}
-		if storedIssuerJWT != "" && storedIssuerJWT == strings.TrimSpace(issuerSignedJWT) {
-			return record, true
-		}
-	}
-	for _, record := range records {
-		recordFormat := strings.TrimSpace(record.Format)
-		if normalizedFormat != "" && recordFormat != "" && normalizedFormat != recordFormat {
-			continue
-		}
-		if normalizedVCT != "" && strings.TrimSpace(record.VCT) != "" && strings.TrimSpace(record.VCT) != normalizedVCT {
-			continue
-		}
-		if normalizedDoctype != "" && strings.TrimSpace(record.Doctype) != "" && strings.TrimSpace(record.Doctype) != normalizedDoctype {
-			continue
-		}
-		return record, true
-	}
-	return vc.WalletCredentialRecord{}, false
 }
 
 func requirementMatchesEvidence(requirement dcqlCredentialRequirement, evidence models.OID4VPCredentialEvidence) (bool, string, string) {

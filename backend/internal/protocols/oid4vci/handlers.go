@@ -206,6 +206,20 @@ func (p *Plugin) handleUniversityDegreeTypeMetadata(w http.ResponseWriter, r *ht
 	})
 }
 
+// handleUniversityDegreeContext serves the JSON-LD context that defines the
+// terms of the university degree credential, the same bytes the issuer,
+// wallet and verifier process from their local copy. Verifiable Credentials
+// Data Model v1.1 Section 4.1: "It is RECOMMENDED that each URI in the
+// @context be one which, if dereferenced, results in a document containing
+// machine-readable information about the @context."
+func (p *Plugin) handleUniversityDegreeContext(w http.ResponseWriter, _ *http.Request) {
+	document, _ := vc.ApprovedJSONLDContext(vc.UniversityDegreeContextV1)
+	w.Header().Set("Content-Type", "application/ld+json")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(document)
+}
+
 func (p *Plugin) handleCreatePreAuthorizedOffer(w http.ResponseWriter, r *http.Request) {
 	p.handleCreateOffer(w, r, false, false)
 }
@@ -1889,11 +1903,15 @@ func (p *Plugin) handleCredential(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if p.walletStore == nil {
-		writeServerError(w, "persist credential lineage", fmt.Errorf("wallet credential store is unavailable"))
-		return
-	}
-
+	// OID4VCI 1.0 Section 15.3: "After Issuance, Credential Issuers SHOULD NOT
+	// store the Issuer-signed Credentials if they contain privacy-sensitive
+	// data." Section 15.4.1: "Credential Issuers specifically SHOULD discard
+	// values that can be used in collusion with a Verifier to track a user,
+	// such as the Issuer's signature or cryptographic key material to which an
+	// issued credential was bound to." An issued Credential leaves in the
+	// Credential Response, or waits in its deferred transaction until the
+	// Wallet collects it or the transaction expires. The issuer keeps no
+	// other copy and no record of the Credential or its holder key.
 	// OID4VCI 1.0 ?3.3.2 / ?8: one Credential per proof, same Credential
 	// Dataset and Format, distinct Cryptographic Data (per-proof key binding).
 	// Response MUST NOT contain more credentials than proofs submitted.
@@ -1907,35 +1925,9 @@ func (p *Plugin) handleCredential(w http.ResponseWriter, r *http.Request) {
 			writeServerError(w, "issue credential", err)
 			return
 		}
-		issuerJWK := issuedCredential.IssuerJWK
-		if strings.TrimSpace(issuerJWK.Kty) == "" {
-			writeServerError(w, "persist credential lineage", fmt.Errorf("issuer jwk is unavailable"))
-			return
-		}
-		issuerID := strings.TrimSpace(issuedCredential.Issuer)
-		if issuerID == "" {
-			issuerID = p.issuerID()
-		}
 		issuedCredentialID := strings.TrimSpace(issuedCredential.CredentialID)
 		if issuedCredentialID == "" {
 			issuedCredentialID = p.randomValue(24)
-		}
-		if !p.walletStore.Put(vc.WalletCredentialRecord{
-			Subject:                   effectiveSubject,
-			Format:                    issuedCredential.Format,
-			CredentialConfigurationID: req.CredentialConfigurationID,
-			VCT:                       issuedCredential.VCT,
-			Doctype:                   issuedCredential.Doctype,
-			CredentialTypes:           issuedCredential.CredentialTypes,
-			CredentialJWT:             issuedCredential.CredentialJWT,
-			IssuerSignedJWT:           issuedCredential.IssuerSignedJWT,
-			CredentialID:              issuedCredentialID,
-			Issuer:                    issuerID,
-			IssuerJWK:                 issuerJWK,
-			IssuedAt:                  time.Now().UTC(),
-		}) {
-			writeServerError(w, "persist credential lineage", fmt.Errorf("failed to persist issued credential in wallet store"))
-			return
 		}
 		issuedArtifacts = append(issuedArtifacts, deferredCredentialArtifact{
 			Credential:   issuedCredential.Credential,

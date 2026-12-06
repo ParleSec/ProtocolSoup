@@ -39,7 +39,7 @@ The OID4VP implementation is mounted as plugin ID `oid4vp` in the backend protoc
 | `haip.go` | HAIP profile enforcement, W3C Digital Credentials API response modes, origin handling/audience, DCQL-keyed SD-JWT unwrap |
 | `mdoc_online.go` | ISO `mso_mdoc` OID4VP online profile: DCQL-keyed `vp_token`, handover reconstruction (redirect + DC API), ECDH-ES + A128GCM/A256GCM JWE encrypt/decrypt |
 | `mdoc_presentation.go` | mdoc `DeviceResponse` detection and verification against the reconstructed `SessionTranscript` and IACA trust anchor |
-| `external_issuer_trust.go` | External SD-JWT VC `x5c` trust anchors and OAuth Token Status List fetch/validation |
+| `issuer_trust.go` | Issuer trust for presented credentials: SD-JWT VC `x5c` trust anchors, the trusted issuer key set for W3C formats, and OAuth Token Status List fetch/validation |
 | `trust.go` | DID:web trust resolver and DID document validation |
 | `verifier_identity.go` | Verifier identity signers for `verifier_attestation`, `x509_san_dns`, and `x509_hash` schemes, including ephemeral certificate auto-provisioning |
 | `contracts.go` | OID4VP contract checks (`dcql_query` xor scope, response mode constraints, type headers) |
@@ -94,7 +94,7 @@ The verifier computes policy outcome from real token and credential validation s
 - Audience validation (wallet presentation audience includes verifier client ID)
 - Expiry validation (`exp` claim freshness)
 - Holder-binding validation (subject and key thumbprint alignment)
-- Presented credential validation against wallet issuance lineage and requested claims
+- Presented credential validation: the issuer signature against the verifier's trust anchors and trusted issuer keys, then the requested claims
 
 Failures are emitted with deterministic machine-readable reason codes (for example `nonce_mismatch`, `audience_mismatch`, `vp_token_signature_invalid`, `holder_binding_mismatch`) and surfaced in Looking Glass.
 
@@ -133,11 +133,11 @@ Failures are emitted with deterministic machine-readable reason codes (for examp
 
 ## State Persistence
 
-When durable data storage is enabled, OID4VP request sessions are persisted to:
+When durable data storage is enabled, each OID4VP request session is persisted to its own file:
 
-- `vc/oid4vp_request_sessions.json`
+- `vc/oid4vp_request_sessions/{request_id}.json`
 
-This persistence allows verifier result retrieval continuity across process restarts.
+The verifier reads these files once, at startup, and answers every request from memory. A request writes only its own session file, and a session's file is deleted when the session is evicted (from 10 minutes after its request object expires). This keeps verifier result retrieval working across process restarts at a cost that does not grow with the number of live sessions. Session files are read, written and removed only inside that directory: a file name is the server-generated `request_id`, and a symbolic link that leads out of the directory is not followed, so the verifier refuses to start while one is there. A `vc/oid4vp_request_sessions.json` left by an earlier release is no longer read or written and can be deleted.
 
 ## Error Semantics
 
@@ -166,7 +166,7 @@ Verifier policy denials are returned as successful transport responses with poli
 
 ## Development Notes
 
-- OID4VP relies on shared VC wallet credential lineage to validate presented credential signatures and bindings
+- The verifier shares no state with the OID4VCI issuer. A `dc+sd-jwt` credential is accepted when its `x5c` chains to `OID4VP_SD_JWT_TRUST_ANCHOR_PEM` or to the root the issuer of the same deployment persisted; an `mso_mdoc` when its `x5chain` chains to an IACA root; a `jwt_vc_json`, `jwt_vc_json-ld` or `ldp_vc` credential when its issuer is the Credential Issuer of the same deployment and a key that issuer publishes verifies it. A Data Integrity proof on a credential is checked only under those published keys, never under a key the credential leads to. The holder's proof on a presentation is checked under the verification method it names, retrieved with the Controlled Identifiers v1.0 Section 3.3 algorithm for the `authentication` relationship; a method that is revoked or expired is refused. A holder verification method that is a `did:web` or `https` URL is retrieved over HTTPS from public addresses only, with each redirect checked the same way and the response limited to 1 MiB; a `did:jwk` or `did:key` method needs no request (VC Data Integrity 1.0 Section 5.14). A `did:key` or a `Multikey` verification method may carry an Ed25519, P-256 or P-384 public key (Controlled Identifiers v1.0 Section 2.2.2). Data Integrity processing loads no JSON-LD context from the network. A credential or presentation may name only the contexts held as local copies of the published files (`https://www.w3.org/2018/credentials/v1`, `https://w3id.org/security/data-integrity/v2`, `https://w3id.org/security/multikey/v1`, `https://w3id.org/security/jwk/v1`, `https://w3id.org/security/suites/ed25519-2020/v1` and `https://protocolsoup.com/oid4vci/contexts/university-degree/v1`); any other context, including an inline one, is refused, and a term no context defines or a relative identifier is refused with `DATA_LOSS_DETECTION_ERROR` (VC Data Integrity 1.0 Sections 2.4, 2.4.1 and 2.4.3). Anything else is denied with `credential_signature_invalid` or `credential_issuer_untrusted`
 - Looking Glass includes request contract data, trust mode, and policy diagnostics from live processing
 - The wallet harness at `wallet.protocolsoup.com` is intended as a companion for real wallet interaction automation and stepwise execution
 - Looking Glass exposes the redirect flows only; `profile: "haip"` and `dc_api.jwt` currently require direct API use, and the wallet harness does not invoke the browser Digital Credentials API
