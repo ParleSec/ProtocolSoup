@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -568,6 +569,13 @@ const requestSessionGrace = 2 * requestObjectTTL
 // it. A request_id is the only thing used as a session file name.
 var requestSessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
+// openRequestSessionRoot opens the session directory as a root. Every session
+// file is read, written, renamed and removed through it, so no file name and
+// no symbolic link inside the directory leads to a file outside it.
+func (p *Plugin) openRequestSessionRoot() (*os.Root, error) {
+	return os.OpenRoot(p.requestSessionDir)
+}
+
 // loadRequestSessions reads the durable request sessions, once, at startup.
 // Each session has its own file under dir, named by its request_id, so a
 // request reads and writes one session however many are live. A running
@@ -578,14 +586,19 @@ func (p *Plugin) loadRequestSessions(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return err
-	}
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.requestSessionDir = dir
+	root, err := p.openRequestSessionRoot()
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	for _, entry := range entries {
 		name := entry.Name()
@@ -593,7 +606,7 @@ func (p *Plugin) loadRequestSessions(dir string) error {
 		if entry.IsDir() || !isSession || !requestSessionIDPattern.MatchString(requestID) {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(dir, name))
+		raw, err := root.ReadFile(name)
 		if err != nil {
 			return err
 		}
@@ -628,12 +641,17 @@ func (p *Plugin) persistRequestSessionLocked(session *requestSession) error {
 	if err != nil {
 		return err
 	}
-	sessionPath := filepath.Join(p.requestSessionDir, session.ID+".json")
-	tempPath := sessionPath + ".tmp"
-	if err := os.WriteFile(tempPath, serialized, 0o600); err != nil {
+	root, err := p.openRequestSessionRoot()
+	if err != nil {
 		return err
 	}
-	return os.Rename(tempPath, sessionPath)
+	defer root.Close()
+	sessionFile := session.ID + ".json"
+	tempFile := sessionFile + ".tmp"
+	if err := root.WriteFile(tempFile, serialized, 0o600); err != nil {
+		return err
+	}
+	return root.Rename(tempFile, sessionFile)
 }
 
 // removeRequestSessionFileLocked deletes the file of a session that has been
@@ -642,7 +660,12 @@ func (p *Plugin) removeRequestSessionFileLocked(requestID string) {
 	if p.requestSessionDir == "" || !requestSessionIDPattern.MatchString(requestID) {
 		return
 	}
-	_ = os.Remove(filepath.Join(p.requestSessionDir, requestID+".json"))
+	root, err := p.openRequestSessionRoot()
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	_ = root.Remove(requestID + ".json")
 }
 
 func (p *Plugin) randomValue(size int) string {

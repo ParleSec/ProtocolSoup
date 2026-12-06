@@ -137,7 +137,7 @@ When durable data storage is enabled, each OID4VP request session is persisted t
 
 - `vc/oid4vp_request_sessions/{request_id}.json`
 
-The verifier reads these files once, at startup, and answers every request from memory. A request writes only its own session file, and a session's file is deleted when the session is evicted (from 10 minutes after its request object expires). This keeps verifier result retrieval working across process restarts at a cost that does not grow with the number of live sessions. A `vc/oid4vp_request_sessions.json` left by an earlier release is no longer read or written and can be deleted.
+The verifier reads these files once, at startup, and answers every request from memory. A request writes only its own session file, and a session's file is deleted when the session is evicted (from 10 minutes after its request object expires). This keeps verifier result retrieval working across process restarts at a cost that does not grow with the number of live sessions. Session files are read, written and removed only inside that directory: a file name is the server-generated `request_id`, and a symbolic link that leads out of the directory is not followed, so the verifier refuses to start while one is there. A `vc/oid4vp_request_sessions.json` left by an earlier release is no longer read or written and can be deleted.
 
 ## Error Semantics
 

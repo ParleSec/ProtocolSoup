@@ -1237,6 +1237,61 @@ func TestDirectPostFlowSurvivesVerifierRestartWithPersistentState(t *testing.T) 
 	assertPolicyAllowed(t, resultPayload)
 }
 
+// TestRequestSessionFilesStayInsideTheSessionDirectory covers the two ways a
+// session file could reach outside the session directory: a session id that
+// is a path, and a file in the directory that is a symbolic link to a file
+// elsewhere. Neither is read or written.
+func TestRequestSessionFilesStayInsideTheSessionDirectory(t *testing.T) {
+	base := t.TempDir()
+	sessionDir := filepath.Join(base, "sessions")
+	outsideDir := filepath.Join(base, "outside")
+	if err := os.MkdirAll(outsideDir, 0o700); err != nil {
+		t.Fatalf("create outside directory: %v", err)
+	}
+	newPlugin := func() *Plugin {
+		return &Plugin{requests: map[string]*requestSession{}, requestsByState: map[string]string{}}
+	}
+
+	verifier := newPlugin()
+	if err := verifier.loadRequestSessions(sessionDir); err != nil {
+		t.Fatalf("loadRequestSessions: %v", err)
+	}
+	for _, id := range []string{"../outside/escaped", "..", "nested/session", filepath.Join(outsideDir, "absolute")} {
+		if err := verifier.persistRequestSessionLocked(&requestSession{ID: id}); err == nil {
+			t.Fatalf("a session with id %q was persisted", id)
+		}
+	}
+	if entries, err := os.ReadDir(outsideDir); err != nil || len(entries) != 0 {
+		t.Fatalf("expected nothing written outside the session directory, found %v (err %v)", entries, err)
+	}
+	session := &requestSession{ID: "session-1", ExpiresAt: time.Now().UTC().Add(time.Minute)}
+	if err := verifier.persistRequestSessionLocked(session); err != nil {
+		t.Fatalf("persistRequestSessionLocked: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(sessionDir, "session-1.json")); err != nil {
+		t.Fatalf("expected the session file inside the session directory: %v", err)
+	}
+
+	linked, err := json.Marshal(&requestSession{ID: "linked", ExpiresAt: time.Now().UTC().Add(time.Minute)})
+	if err != nil {
+		t.Fatalf("marshal session: %v", err)
+	}
+	target := filepath.Join(outsideDir, "linked.json")
+	if err := os.WriteFile(target, linked, 0o600); err != nil {
+		t.Fatalf("write outside file: %v", err)
+	}
+	if err := os.Symlink(target, filepath.Join(sessionDir, "linked.json")); err != nil {
+		t.Skipf("symbolic links are unavailable here: %v", err)
+	}
+	restarted := newPlugin()
+	if err := restarted.loadRequestSessions(sessionDir); err == nil {
+		t.Fatalf("a session file that links outside the session directory was read")
+	}
+	if _, loaded := restarted.requests["linked"]; loaded {
+		t.Fatalf("a session was loaded through a link that leaves the session directory")
+	}
+}
+
 // TestVerifierPersistsEachRequestSessionInItsOwnFile covers the durable
 // session store: a request touches only its own session file, whatever the
 // number of live sessions, and an evicted session takes its file with it.
