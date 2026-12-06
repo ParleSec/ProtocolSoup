@@ -71,7 +71,7 @@ checked under the verification method it names, retrieved with the Controlled
 Identifiers v1.0 Section 3.3 algorithm for the `authentication` relationship,
 which checks the document id, the method id, the method's `controller` and
 its verification relationship; a method that is revoked or expired is
-refused. This demo verifier is not a general
+refused. A holder verification method that is a `did:web` or `https` URL is retrieved over HTTPS from public addresses only, with each redirect checked the same way and the response limited to 1 MiB; a `did:jwk` or `did:key` method needs no request (VC Data Integrity 1.0 Section 5.14). A `did:key` or a `Multikey` verification method may carry an Ed25519, P-256 or P-384 public key (Controlled Identifiers v1.0 Section 2.2.2). Data Integrity processing loads no JSON-LD context from the network. A credential or presentation may name only the contexts held as local copies of the published files (`https://www.w3.org/2018/credentials/v1`, `https://w3id.org/security/data-integrity/v2`, `https://w3id.org/security/multikey/v1`, `https://w3id.org/security/jwk/v1`, `https://w3id.org/security/suites/ed25519-2020/v1` and `https://protocolsoup.com/oid4vci/contexts/university-degree/v1`); any other context, including an inline one, is refused, and a term no context defines or a relative identifier is refused with `DATA_LOSS_DETECTION_ERROR` (VC Data Integrity 1.0 Sections 2.4, 2.4.1 and 2.4.3). This demo verifier is not a general
 trust-list verifier for arbitrary externally issued W3C credentials. HAIP
 `dc+sd-jwt` credentials include an OAuth Token Status List; the verifier
 fetches it and validates the token with the same issuer key already accepted

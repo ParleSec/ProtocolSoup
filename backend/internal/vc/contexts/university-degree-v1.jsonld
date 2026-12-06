@@ -1,0 +1,13 @@
+{
+  "@context": {
+    "@version": 1.1,
+    "@protected": true,
+    "UniversityDegreeCredential": "https://protocolsoup.com/oid4vci/contexts/university-degree/v1#UniversityDegreeCredential",
+    "name": "https://schema.org/name",
+    "given_name": "https://protocolsoup.com/oid4vci/contexts/university-degree/v1#given_name",
+    "family_name": "https://protocolsoup.com/oid4vci/contexts/university-degree/v1#family_name",
+    "department": "https://protocolsoup.com/oid4vci/contexts/university-degree/v1#department",
+    "degree": "https://protocolsoup.com/oid4vci/contexts/university-degree/v1#degree",
+    "graduation_year": "https://protocolsoup.com/oid4vci/contexts/university-degree/v1#graduation_year"
+  }
+}

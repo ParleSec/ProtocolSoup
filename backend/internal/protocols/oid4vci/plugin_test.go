@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1041,6 +1042,128 @@ func TestCredentialIssuanceIgnoresRemovedFormatParameter(t *testing.T) {
 		},
 	)
 	assertStatus(t, credentialResp, http.StatusOK)
+}
+
+// TestLDPCredentialProofCoversEveryClaim issues an ldp_vc and checks VC Data
+// Integrity 1.0 Section 2.4.3 on it: every member is defined by an approved
+// context, so a change to any claim after issuance breaks the proof. The
+// context that defines the credential's own terms is served by the issuer.
+func TestLDPCredentialProofCoversEveryClaim(t *testing.T) {
+	env := newTestEnvironment(t)
+	defer env.Server.Close()
+	server := env.Server
+
+	offerResp := postJSON(t, server.URL+"/oid4vci/offers/pre-authorized", map[string]interface{}{
+		"credential_configuration_ids": []string{"UniversityDegreeCredentialLDP"},
+	})
+	assertStatus(t, offerResp, http.StatusCreated)
+	offerPayload := decodeJSONMap(t, offerResp)
+	walletSubject := asString(t, offerPayload["wallet_subject"])
+
+	tokenResp, err := http.PostForm(server.URL+"/oid4vci/token", url.Values{
+		"grant_type":          {"urn:ietf:params:oauth:grant-type:pre-authorized_code"},
+		"pre-authorized_code": {asString(t, offerPayload["pre_authorized_code"])},
+	})
+	if err != nil {
+		t.Fatalf("token request failed: %v", err)
+	}
+	assertStatus(t, tokenResp, http.StatusOK)
+	accessToken := asString(t, decodeJSONMap(t, tokenResp)["access_token"])
+	cNonce := fetchCNonce(t, server.URL, accessToken)
+	proofJWT := createWalletProofJWTWithAlgorithm(t, cNonce, walletSubject, testIssuerAudience, "ES256")
+
+	credentialResp := postJSONWithHeaders(
+		t,
+		server.URL+"/oid4vci/credential",
+		map[string]interface{}{
+			"credential_configuration_id": "UniversityDegreeCredentialLDP",
+			"proofs": map[string]interface{}{
+				"jwt": []string{proofJWT},
+			},
+		},
+		map[string]string{
+			"Authorization": "Bearer " + accessToken,
+		},
+	)
+	assertStatus(t, credentialResp, http.StatusOK)
+	issued, ok := decodeJSONMap(t, credentialResp)["credentials"].([]interface{})
+	if !ok || len(issued) != 1 {
+		t.Fatalf("expected one issued credential, got %#v", issued)
+	}
+	serialized, err := json.Marshal(issued[0].(map[string]interface{})["credential"])
+	if err != nil {
+		t.Fatalf("marshal issued credential: %v", err)
+	}
+	parse := func() map[string]interface{} {
+		var credential map[string]interface{}
+		if err := json.Unmarshal(serialized, &credential); err != nil {
+			var encoded string
+			if err := json.Unmarshal(serialized, &encoded); err != nil {
+				t.Fatalf("issued credential is neither an object nor a string: %v", err)
+			}
+			if err := json.Unmarshal([]byte(encoded), &credential); err != nil {
+				t.Fatalf("parse issued credential: %v", err)
+			}
+		}
+		return credential
+	}
+
+	issuerJWK, found := env.Plugin.keySet.GetJWKByID(env.Plugin.keySet.ECKeyID())
+	if !found {
+		t.Fatalf("issuer ec jwk is unavailable")
+	}
+	issuerKeys := []crypto.JWK{issuerJWK}
+	credential := parse()
+	if err := vc.VerifyDataIntegrityDocument(credential, issuerKeys); err != nil {
+		t.Fatalf("issued ldp_vc does not verify under the issuer key: %v", err)
+	}
+	for _, context := range credential["@context"].([]interface{}) {
+		if _, approved := vc.ApprovedJSONLDContext(asString(t, context)); !approved {
+			t.Fatalf("issued ldp_vc names context %v, which has no approved local copy", context)
+		}
+	}
+	for _, member := range []string{"credentialStatus", "vct"} {
+		if _, present := credential[member]; present {
+			t.Fatalf("issued ldp_vc carries %s", member)
+		}
+	}
+
+	subject := credential["credentialSubject"].(map[string]interface{})
+	if len(subject) < 3 {
+		t.Fatalf("expected subject claims in the issued ldp_vc, got %v", subject)
+	}
+	for claim := range subject {
+		if claim == "id" {
+			continue
+		}
+		altered := parse()
+		altered["credentialSubject"].(map[string]interface{})[claim] = "altered"
+		if err := vc.VerifyDataIntegrityDocument(altered, issuerKeys); err == nil {
+			t.Fatalf("the ldp_vc still verifies after its %s claim was changed", claim)
+		}
+	}
+	altered := parse()
+	altered["issuer"].(map[string]interface{})["name"] = "Another Issuer"
+	if err := vc.VerifyDataIntegrityDocument(altered, issuerKeys); err == nil {
+		t.Fatalf("the ldp_vc still verifies after its issuer name was changed")
+	}
+
+	contextResp, err := http.Get(server.URL + "/oid4vci/contexts/university-degree/v1")
+	if err != nil {
+		t.Fatalf("context request failed: %v", err)
+	}
+	defer contextResp.Body.Close()
+	if contextResp.StatusCode != http.StatusOK || contextResp.Header.Get("Content-Type") != "application/ld+json" {
+		t.Fatalf("context response: status %d, content type %q", contextResp.StatusCode, contextResp.Header.Get("Content-Type"))
+	}
+	served, err := io.ReadAll(contextResp.Body)
+	if err != nil {
+		t.Fatalf("read context response: %v", err)
+	}
+	local, _ := vc.ApprovedJSONLDContext(vc.UniversityDegreeContextV1)
+	if !bytes.Equal(served, local) {
+		t.Fatalf("the served context differs from the local copy the proof was made with")
+	}
 }
 
 func TestCredentialIssuerMetadataRejectsUnexpectedPathSuffix(t *testing.T) {

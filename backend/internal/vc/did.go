@@ -14,31 +14,48 @@ import (
 
 const base58btcAlphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
-// DIDKeyFromECPublicKey derives a did:key identifier from a P-256 ECDSA public key.
-// Uses multicodec 0x1200 (P-256 public key) with compressed 33-byte point form
+// multikeyECCurves lists the ECDSA curves a Multikey expresses and the
+// two-byte prefix of each. Controlled Identifiers v1.0 Section 2.2.2: "The
+// Multikey encoding of a P-256 public key MUST start with the two-byte prefix
+// 0x8024 (the varint expression of 0x1200) followed by the 33-byte compressed
+// public key data." and "The encoding of a P-384 public key MUST start with
+// the two-byte prefix 0x8124 (the varint expression of 0x1201) followed by
+// the 49-byte compressed public key data."
+var multikeyECCurves = []struct {
+	name   string
+	curve  elliptic.Curve
+	prefix [2]byte
+}{
+	{name: "P-256", curve: elliptic.P256(), prefix: [2]byte{0x80, 0x24}},
+	{name: "P-384", curve: elliptic.P384(), prefix: [2]byte{0x81, 0x24}},
+}
+
+// DIDKeyFromECPublicKey derives a did:key identifier from a P-256 or P-384
+// ECDSA public key: the Multikey prefix of the curve, the compressed point,
 // and multibase base58btc encoding (z prefix).
 func DIDKeyFromECPublicKey(pub *ecdsa.PublicKey) (string, error) {
 	if pub == nil {
 		return "", fmt.Errorf("EC public key is required")
 	}
-	if pub.Curve != elliptic.P256() {
-		return "", fmt.Errorf("only P-256 curve is supported for did:key derivation")
+	for _, multikey := range multikeyECCurves {
+		if pub.Curve != multikey.curve {
+			continue
+		}
+		coordinateSize := (multikey.curve.Params().BitSize + 7) / 8
+		uncompressed, err := pub.Bytes()
+		if err != nil {
+			return "", fmt.Errorf("encode %s public key: %w", multikey.name, err)
+		}
+		if len(uncompressed) != 1+2*coordinateSize || uncompressed[0] != 0x04 {
+			return "", fmt.Errorf("unexpected %s public key encoding length %d", multikey.name, len(uncompressed))
+		}
+		payload := make([]byte, 0, 3+coordinateSize)
+		payload = append(payload, multikey.prefix[0], multikey.prefix[1])
+		payload = append(payload, 0x02|(uncompressed[len(uncompressed)-1]&1))
+		payload = append(payload, uncompressed[1:1+coordinateSize]...)
+		return "did:key:z" + base58btcEncode(payload), nil
 	}
-	uncompressed, err := pub.Bytes()
-	if err != nil {
-		return "", fmt.Errorf("encode P-256 public key: %w", err)
-	}
-	if len(uncompressed) != 65 || uncompressed[0] != 0x04 {
-		return "", fmt.Errorf("unexpected P-256 public key encoding length %d", len(uncompressed))
-	}
-	compressed := make([]byte, 33)
-	compressed[0] = 0x02 | (uncompressed[len(uncompressed)-1] & 1)
-	copy(compressed[1:], uncompressed[1:33])
-	// Multicodec 0x1200 as unsigned varint: [0x80, 0x24]
-	payload := make([]byte, 0, 2+len(compressed))
-	payload = append(payload, 0x80, 0x24)
-	payload = append(payload, compressed...)
-	return "did:key:z" + base58btcEncode(payload), nil
+	return "", fmt.Errorf("only the P-256 and P-384 curves are supported for did:key derivation")
 }
 
 // DIDKeyFromRSAPublicKey derives a did:key identifier from an RSA public key.
@@ -82,7 +99,7 @@ func DIDJWKFromJSON(jwk interface{}) (string, error) {
 
 // DecodeMultibaseMulticodecKey decodes a multibase+multicodec public key to a Go crypto key.
 // Returns the Go public key and a key type hint ("EC", "RSA", or "OKP").
-// Supports base58btc (z prefix) with P-256 (0x1200), RSA (0x1205), and Ed25519 (0xed) multicodec prefixes.
+// Supports base58btc (z prefix) with P-256 (0x1200), P-384 (0x1201), RSA (0x1205), and Ed25519 (0xed) multicodec prefixes.
 func DecodeMultibaseMulticodecKey(encoded string) (interface{}, string, error) {
 	if len(encoded) < 2 {
 		return nil, "", fmt.Errorf("multibase value too short")
@@ -97,23 +114,27 @@ func DecodeMultibaseMulticodecKey(encoded string) (interface{}, string, error) {
 	if len(raw) < 3 {
 		return nil, "", fmt.Errorf("multicodec payload too short")
 	}
-	// P-256 compressed public key: varint [0x80, 0x24] + 33 bytes
-	if raw[0] == 0x80 && raw[1] == 0x24 {
+	// P-256 or P-384 compressed public key: the curve's prefix + the point.
+	for _, multikey := range multikeyECCurves {
+		if raw[0] != multikey.prefix[0] || raw[1] != multikey.prefix[1] {
+			continue
+		}
+		coordinateSize := (multikey.curve.Params().BitSize + 7) / 8
 		keyBytes := raw[2:]
-		if len(keyBytes) != 33 {
-			return nil, "", fmt.Errorf("P-256 compressed key must be 33 bytes, got %d", len(keyBytes))
+		if len(keyBytes) != 1+coordinateSize {
+			return nil, "", fmt.Errorf("%s compressed key must be %d bytes, got %d", multikey.name, 1+coordinateSize, len(keyBytes))
 		}
-		x, y := elliptic.UnmarshalCompressed(elliptic.P256(), keyBytes)
+		x, y := elliptic.UnmarshalCompressed(multikey.curve, keyBytes)
 		if x == nil {
-			return nil, "", fmt.Errorf("invalid P-256 compressed point")
+			return nil, "", fmt.Errorf("invalid %s compressed point", multikey.name)
 		}
-		uncompressed := make([]byte, 65)
+		uncompressed := make([]byte, 1+2*coordinateSize)
 		uncompressed[0] = 0x04
-		x.FillBytes(uncompressed[1:33])
-		y.FillBytes(uncompressed[33:])
-		pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), uncompressed)
+		x.FillBytes(uncompressed[1 : 1+coordinateSize])
+		y.FillBytes(uncompressed[1+coordinateSize:])
+		pub, err := ecdsa.ParseUncompressedPublicKey(multikey.curve, uncompressed)
 		if err != nil {
-			return nil, "", fmt.Errorf("parse P-256 public key: %w", err)
+			return nil, "", fmt.Errorf("parse %s public key: %w", multikey.name, err)
 		}
 		return pub, "EC", nil
 	}

@@ -2044,7 +2044,6 @@ func (s *walletHarnessServer) validateImportedCredential(
 	validationInput := vc.CredentialValidationInput{
 		Credential:         strings.TrimSpace(credential),
 		ParsedCredential:   parsedCredential,
-		HTTPClient:         s.httpClient,
 		IssuerTrustAnchors: s.mdocIssuerRoots,
 	}
 	actualFormat := normalizeCredentialFormat(parsedCredential.Format)

@@ -6,8 +6,10 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/sha512"
+	"embed"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -24,6 +26,8 @@ const (
 	vcContextV1              = "https://www.w3.org/2018/credentials/v1"
 	didContextV1             = "https://www.w3.org/ns/did/v1"
 	dataIntegrityContextV2   = "https://w3id.org/security/data-integrity/v2"
+	multikeyContextV1        = "https://w3id.org/security/multikey/v1"
+	jwkContextV1             = "https://w3id.org/security/jwk/v1"
 	ed25519Signature2020V1   = "https://w3id.org/security/suites/ed25519-2020/v1"
 	dataIntegrityType        = "DataIntegrityProof"
 	cryptosuiteEcdsaRDFC2019 = "ecdsa-rdfc-2019"
@@ -55,190 +59,147 @@ var verificationRelationshipsLDP = []string{
 	"capabilityDelegation",
 }
 
-var embeddedJSONLDContextsLDP = map[string]interface{}{
-	vcContextV1: mustUnmarshalJSONLDP(`{
-  "@context": {
-    "@version": 1.1,
-    "@protected": true,
-    "id": "@id",
-    "type": "@type",
-    "VerifiableCredential": {
-      "@id": "https://www.w3.org/2018/credentials#VerifiableCredential",
-      "@context": {
-        "@version": 1.1,
-        "@protected": true,
-        "id": "@id",
-        "type": "@type",
-        "cred": "https://www.w3.org/2018/credentials#",
-        "sec": "https://w3id.org/security#",
-        "xsd": "http://www.w3.org/2001/XMLSchema#",
-        "credentialStatus": {"@id": "cred:credentialStatus", "@type": "@id"},
-        "credentialSubject": {"@id": "cred:credentialSubject", "@type": "@id"},
-        "evidence": {"@id": "cred:evidence", "@type": "@id"},
-        "expirationDate": {"@id": "cred:expirationDate", "@type": "xsd:dateTime"},
-        "holder": {"@id": "cred:holder", "@type": "@id"},
-        "issued": {"@id": "cred:issued", "@type": "xsd:dateTime"},
-        "issuer": {"@id": "cred:issuer", "@type": "@id"},
-        "issuanceDate": {"@id": "cred:issuanceDate", "@type": "xsd:dateTime"},
-        "proof": {"@id": "sec:proof", "@type": "@id", "@container": "@graph"},
-        "termsOfUse": {"@id": "cred:termsOfUse", "@type": "@id"},
-        "validFrom": {"@id": "cred:validFrom", "@type": "xsd:dateTime"},
-        "validUntil": {"@id": "cred:validUntil", "@type": "xsd:dateTime"}
-      }
-    },
-    "VerifiablePresentation": {
-      "@id": "https://www.w3.org/2018/credentials#VerifiablePresentation",
-      "@context": {
-        "@version": 1.1,
-        "@protected": true,
-        "id": "@id",
-        "type": "@type",
-        "cred": "https://www.w3.org/2018/credentials#",
-        "sec": "https://w3id.org/security#",
-        "holder": {"@id": "cred:holder", "@type": "@id"},
-        "proof": {"@id": "sec:proof", "@type": "@id", "@container": "@graph"},
-        "verifiableCredential": {"@id": "cred:verifiableCredential", "@type": "@id", "@container": "@graph"}
-      }
-    },
-    "proof": {"@id": "https://w3id.org/security#proof", "@type": "@id", "@container": "@graph"}
-  }
-}`),
-	dataIntegrityContextV2: mustUnmarshalJSONLDP(`{
-  "@context": {
-    "id": "@id",
-    "type": "@type",
-    "@protected": true,
-    "proof": {
-      "@id": "https://w3id.org/security#proof",
-      "@type": "@id",
-      "@container": "@graph"
-    },
-    "DataIntegrityProof": {
-      "@id": "https://w3id.org/security#DataIntegrityProof",
-      "@context": {
-        "@protected": true,
-        "id": "@id",
-        "type": "@type",
-        "challenge": "https://w3id.org/security#challenge",
-        "created": {
-          "@id": "http://purl.org/dc/terms/created",
-          "@type": "http://www.w3.org/2001/XMLSchema#dateTime"
-        },
-        "domain": "https://w3id.org/security#domain",
-        "expires": {
-          "@id": "https://w3id.org/security#expiration",
-          "@type": "http://www.w3.org/2001/XMLSchema#dateTime"
-        },
-        "nonce": "https://w3id.org/security#nonce",
-        "proofPurpose": {
-          "@id": "https://w3id.org/security#proofPurpose",
-          "@type": "@vocab",
-          "@context": {
-            "@protected": true,
-            "id": "@id",
-            "type": "@type",
-            "assertionMethod": {
-              "@id": "https://w3id.org/security#assertionMethod",
-              "@type": "@id",
-              "@container": "@set"
-            },
-            "authentication": {
-              "@id": "https://w3id.org/security#authenticationMethod",
-              "@type": "@id",
-              "@container": "@set"
-            }
-          }
-        },
-        "cryptosuite": {
-          "@id": "https://w3id.org/security#cryptosuite",
-          "@type": "https://w3id.org/security#cryptosuiteString"
-        },
-        "proofValue": {
-          "@id": "https://w3id.org/security#proofValue",
-          "@type": "https://w3id.org/security#multibase"
-        },
-        "verificationMethod": {
-          "@id": "https://w3id.org/security#verificationMethod",
-          "@type": "@id"
-        }
-      }
-    }
-  }
-}`),
-	ed25519Signature2020V1: mustUnmarshalJSONLDP(`{
-  "@context": {
-    "id": "@id",
-    "type": "@type",
-    "@protected": true,
-    "proof": {
-      "@id": "https://w3id.org/security#proof",
-      "@type": "@id",
-      "@container": "@graph"
-    },
-    "Ed25519VerificationKey2020": {
-      "@id": "https://w3id.org/security#Ed25519VerificationKey2020",
-      "@context": {
-        "@protected": true,
-        "id": "@id",
-        "type": "@type",
-        "controller": {
-          "@id": "https://w3id.org/security#controller",
-          "@type": "@id"
-        },
-        "publicKeyMultibase": {
-          "@id": "https://w3id.org/security#publicKeyMultibase",
-          "@type": "https://w3id.org/security#multibase"
-        }
-      }
-    },
-    "Ed25519Signature2020": {
-      "@id": "https://w3id.org/security#Ed25519Signature2020",
-      "@context": {
-        "@protected": true,
-        "id": "@id",
-        "type": "@type",
-        "challenge": "https://w3id.org/security#challenge",
-        "created": {
-          "@id": "http://purl.org/dc/terms/created",
-          "@type": "http://www.w3.org/2001/XMLSchema#dateTime"
-        },
-        "domain": "https://w3id.org/security#domain",
-        "expires": {
-          "@id": "https://w3id.org/security#expiration",
-          "@type": "http://www.w3.org/2001/XMLSchema#dateTime"
-        },
-        "nonce": "https://w3id.org/security#nonce",
-        "proofPurpose": {
-          "@id": "https://w3id.org/security#proofPurpose",
-          "@type": "@vocab",
-          "@context": {
-            "@protected": true,
-            "id": "@id",
-            "type": "@type",
-            "assertionMethod": {
-              "@id": "https://w3id.org/security#assertionMethod",
-              "@type": "@id",
-              "@container": "@set"
-            },
-            "authentication": {
-              "@id": "https://w3id.org/security#authenticationMethod",
-              "@type": "@id",
-              "@container": "@set"
-            }
-          }
-        },
-        "proofValue": {
-          "@id": "https://w3id.org/security#proofValue",
-          "@type": "https://w3id.org/security#multibase"
-        },
-        "verificationMethod": {
-          "@id": "https://w3id.org/security#verificationMethod",
-          "@type": "@id"
-        }
-      }
-    }
-  }
-}`),
+// UniversityDegreeContextV1 is the JSON-LD context that defines the terms of
+// the university degree credential. The issuer serves it at this URL.
+const UniversityDegreeContextV1 = "https://protocolsoup.com/oid4vci/contexts/university-degree/v1"
+
+// maxControlledIdentifierDocumentBytes bounds a controlled identifier document
+// retrieved over the network.
+const maxControlledIdentifierDocumentBytes = 1 << 20
+
+//go:embed contexts/*.jsonld
+var approvedJSONLDContextFiles embed.FS
+
+// approvedJSONLDContextSources names the local copy of every JSON-LD context
+// this package processes. VC Data Integrity 1.0 Section 2.4: "Implementations
+// that perform JSON-LD processing MUST treat the following JSON-LD context
+// URLs as already resolved, where the resolved document matches the
+// corresponding hash values below", which lists data-integrity/v2,
+// multikey/v1 and jwk/v1. Section 2.4.1: "Applications MUST use the algorithm
+// in Section 4.6 Context Validation, or one that achieves equivalent
+// protections, to validate contexts in a conforming secured document", and
+// names this approach: "configure an application to use a JSON-LD Context
+// loader, sometimes referred to as a document loader, to use only local
+// copies of approved context files." No context is ever loaded from the
+// network.
+var approvedJSONLDContextSources = map[string]string{
+	vcContextV1:               "contexts/credentials-v1.jsonld",
+	dataIntegrityContextV2:    "contexts/data-integrity-v2.jsonld",
+	multikeyContextV1:         "contexts/multikey-v1.jsonld",
+	jwkContextV1:              "contexts/jwk-v1.jsonld",
+	ed25519Signature2020V1:    "contexts/ed25519-2020-v1.jsonld",
+	UniversityDegreeContextV1: "contexts/university-degree-v1.jsonld",
+}
+
+var approvedJSONLDContexts = func() map[string]interface{} {
+	documents := make(map[string]interface{}, len(approvedJSONLDContextSources))
+	for contextURL := range approvedJSONLDContextSources {
+		raw, _ := ApprovedJSONLDContext(contextURL)
+		documents[contextURL] = mustUnmarshalJSONLDP(string(raw))
+	}
+	return documents
+}()
+
+// ApprovedJSONLDContext returns the local copy of an approved JSON-LD
+// context, byte for byte as published.
+func ApprovedJSONLDContext(contextURL string) ([]byte, bool) {
+	source, approved := approvedJSONLDContextSources[contextURL]
+	if !approved {
+		return nil, false
+	}
+	raw, err := approvedJSONLDContextFiles.ReadFile(source)
+	if err != nil {
+		panic(err)
+	}
+	return raw, true
+}
+
+// approvedContextLoader is the JSON-LD document loader: it resolves approved
+// context URLs to their local copies and nothing else.
+type approvedContextLoader struct{}
+
+func (approvedContextLoader) LoadDocument(documentURL string) (*ld.RemoteDocument, error) {
+	document, approved := approvedJSONLDContexts[documentURL]
+	if !approved {
+		return nil, ld.NewJsonLdError(ld.LoadingRemoteContextFailed, fmt.Sprintf("%q is not an approved JSON-LD context", documentURL))
+	}
+	return &ld.RemoteDocument{DocumentURL: documentURL, Document: cloneJSONValueLDP(document)}, nil
+}
+
+// validateJSONLDContextsLDP requires every @context in a document, at any
+// depth, to be made only of approved context URLs. An inline context object
+// has no known good value to compare with, so it is refused as well.
+func validateJSONLDContextsLDP(value interface{}) error {
+	switch typed := value.(type) {
+	case map[string]interface{}:
+		if contextValue, present := typed["@context"]; present {
+			entries, isList := contextValue.([]interface{})
+			if !isList {
+				entries = []interface{}{contextValue}
+			}
+			for _, entry := range entries {
+				contextURL, isURL := entry.(string)
+				if !isURL {
+					return fmt.Errorf("an inline JSON-LD context is not an approved context")
+				}
+				if _, approved := approvedJSONLDContexts[contextURL]; !approved {
+					return fmt.Errorf("%q is not an approved JSON-LD context", contextURL)
+				}
+			}
+		}
+		for key, child := range typed {
+			if key == "@context" {
+				continue
+			}
+			if err := validateJSONLDContextsLDP(child); err != nil {
+				return err
+			}
+		}
+	case []interface{}:
+		for _, child := range typed {
+			if err := validateJSONLDContextsLDP(child); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// detectJSONLDDataLossLDP reports an identifier or type in an expanded
+// document that is not an absolute IRI or a blank node identifier. Conversion
+// to RDF would drop or leave it unresolved, so the proof would not cover it.
+func detectJSONLDDataLossLDP(expanded interface{}) error {
+	switch typed := expanded.(type) {
+	case map[string]interface{}:
+		for key, child := range typed {
+			if key == "@id" || key == "@type" {
+				values, isList := child.([]interface{})
+				if !isList {
+					values = []interface{}{child}
+				}
+				for _, value := range values {
+					identifier, isString := value.(string)
+					if !isString || strings.HasPrefix(identifier, "_:") || strings.HasPrefix(identifier, "@") {
+						continue
+					}
+					if parsed, err := url.Parse(identifier); err != nil || parsed.Scheme == "" {
+						return fmt.Errorf("%s value %q is not an absolute IRI", key, identifier)
+					}
+				}
+				continue
+			}
+			if err := detectJSONLDDataLossLDP(child); err != nil {
+				return err
+			}
+		}
+	case []interface{}:
+		for _, child := range typed {
+			if err := detectJSONLDDataLossLDP(child); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // SecureDataIntegrityDocument signs a JSON-LD document and returns the secured copy.
@@ -279,11 +240,11 @@ func SecureDataIntegrityDocument(
 	}
 	proof["@context"] = cloneJSONValueLDP(document["@context"])
 
-	transformedDocument, err := canonicalizeJSONLDDocument(document, nil)
+	transformedDocument, err := canonicalizeJSONLDDocument(document)
 	if err != nil {
 		return nil, fmt.Errorf("canonicalize unsecured document: %w", err)
 	}
-	canonicalProofConfig, err := canonicalizeJSONLDDocument(proof, nil)
+	canonicalProofConfig, err := canonicalizeJSONLDDocument(proof)
 	if err != nil {
 		return nil, fmt.Errorf("canonicalize proof configuration: %w", err)
 	}
@@ -313,7 +274,6 @@ func SecureDataIntegrityDocument(
 func VerifyDataIntegrityDocument(
 	securedDocument map[string]interface{},
 	issuerKeys []intcrypto.JWK,
-	httpClient *http.Client,
 ) error {
 	verificationKeys := make([]resolvedVerificationKey, 0, len(issuerKeys))
 	for _, issuerKey := range issuerKeys {
@@ -326,7 +286,7 @@ func VerifyDataIntegrityDocument(
 	if len(verificationKeys) == 0 {
 		return fmt.Errorf("issuer keys are required")
 	}
-	return verifyDataIntegrityDocument(securedDocument, httpClient, "assertionMethod", func(map[string]interface{}) ([]resolvedVerificationKey, error) {
+	return verifyDataIntegrityDocument(securedDocument, "assertionMethod", func(map[string]interface{}) ([]resolvedVerificationKey, error) {
 		return verificationKeys, nil
 	})
 }
@@ -334,12 +294,14 @@ func VerifyDataIntegrityDocument(
 // VerifyDataIntegrityPresentation verifies a presentation's Data Integrity
 // proof under the key of the verification method the proof names, retrieved
 // for the authentication relationship. The proof is the holder's own; the
-// caller decides whether that holder is the one a credential is bound to.
+// caller decides whether that holder is the one a credential is bound to. A
+// did:web or https verification method is retrieved with httpClient, and
+// refused when httpClient is nil.
 func VerifyDataIntegrityPresentation(
 	securedDocument map[string]interface{},
 	httpClient *http.Client,
 ) error {
-	return verifyDataIntegrityDocument(securedDocument, httpClient, "authentication", func(proof map[string]interface{}) ([]resolvedVerificationKey, error) {
+	return verifyDataIntegrityDocument(securedDocument, "authentication", func(proof map[string]interface{}) ([]resolvedVerificationKey, error) {
 		resolved, err := retrieveVerificationMethod(asString(proof["verificationMethod"]), "authentication", httpClient)
 		if err != nil {
 			return nil, err
@@ -393,7 +355,6 @@ func RetrieveDataIntegrityIssuerKeys(securedDocument map[string]interface{}, htt
 // verificationKeys returns for it.
 func verifyDataIntegrityDocument(
 	securedDocument map[string]interface{},
-	httpClient *http.Client,
 	expectedProofPurpose string,
 	verificationKeys func(proof map[string]interface{}) ([]resolvedVerificationKey, error),
 ) error {
@@ -438,12 +399,12 @@ func verifyDataIntegrityDocument(
 		delete(proofConfig, "proofValue")
 		proofConfig["@context"] = cloneJSONValueLDP(unsecuredDocument["@context"])
 
-		transformedDocument, err := canonicalizeJSONLDDocument(unsecuredDocument, httpClient)
+		transformedDocument, err := canonicalizeJSONLDDocument(unsecuredDocument)
 		if err != nil {
 			lastErr = fmt.Errorf("canonicalize unsecured document: %w", err)
 			continue
 		}
-		canonicalProofConfig, err := canonicalizeJSONLDDocument(proofConfig, httpClient)
+		canonicalProofConfig, err := canonicalizeJSONLDDocument(proofConfig)
 		if err != nil {
 			lastErr = fmt.Errorf("canonicalize proof configuration: %w", err)
 			continue
@@ -555,7 +516,7 @@ func validateDataIntegrityCredential(parsed *ParsedCredential, input CredentialV
 	if err := json.Unmarshal([]byte(strings.TrimSpace(parsed.Original)), &securedDocument); err != nil {
 		return fmt.Errorf("decode ldp_vc credential: %w", err)
 	}
-	return VerifyDataIntegrityDocument(securedDocument, input.IssuerKeys, input.HTTPClient)
+	return VerifyDataIntegrityDocument(securedDocument, input.IssuerKeys)
 }
 
 // DefaultVerificationMethodID returns the default verification method fragment for a DID.
@@ -760,13 +721,37 @@ func verifyDataIntegritySignature(suite ldpProofSuite, hashData []byte, proofByt
 	}
 }
 
-func canonicalizeJSONLDDocument(document interface{}, httpClient *http.Client) (string, error) {
+// canonicalizeJSONLDDocument canonicalizes a document with RDFC-1.0 after
+// validating its contexts and refusing any loss of data. VC Data Integrity
+// 1.0 Section 2.4.3: "Implementations that use JSON-LD processing, such as
+// RDF Dataset Canonicalization [RDF-CANON], MUST throw an error, which SHOULD
+// be DATA_LOSS_DETECTION_ERROR, when data is dropped by a JSON-LD processor,
+// such as when an undefined term is detected in an input document." and
+// "When deserializing to RDF, implementations MUST ensure that the base URL
+// is set to null."
+func canonicalizeJSONLDDocument(document interface{}) (string, error) {
+	document = cloneJSONValueLDP(document)
+	if err := validateJSONLDContextsLDP(document); err != nil {
+		return "", err
+	}
 	processor := ld.NewJsonLdProcessor()
 	options := ld.NewJsonLdOptions("")
 	options.Algorithm = ld.AlgorithmURDNA2015
 	options.Format = "application/n-quads"
-	options.DocumentLoader = newLDPDocumentLoader(httpClient)
-	normalized, err := processor.Normalize(document, options)
+	options.DocumentLoader = approvedContextLoader{}
+	options.SafeMode = true
+	expanded, err := processor.Expand(document, options)
+	if err != nil {
+		var processingError *ld.JsonLdError
+		if errors.As(err, &processingError) && processingError.Code == ld.InvalidProperty {
+			return "", fmt.Errorf("DATA_LOSS_DETECTION_ERROR: a term of the document is not defined by its contexts: %w", err)
+		}
+		return "", err
+	}
+	if err := detectJSONLDDataLossLDP(expanded); err != nil {
+		return "", fmt.Errorf("DATA_LOSS_DETECTION_ERROR: %w", err)
+	}
+	normalized, err := processor.Normalize(expanded, options)
 	if err != nil {
 		return "", err
 	}
@@ -886,7 +871,8 @@ func retrieveVerificationMethod(vmIdentifier string, verificationRelationship st
 // dereferenceControlledIdentifierDocument returns the controlled identifier
 // document at controllerDocumentURL according to the rules of its URL scheme:
 // the document a did:key or did:jwk DID expands to, the did.json of a did:web
-// DID, or the JSON document at an HTTP URL.
+// DID, or the JSON document at an https URL. Only the last two reach the
+// network, through httpClient.
 func dereferenceControlledIdentifierDocument(controllerDocumentURL string, httpClient *http.Client) (map[string]interface{}, error) {
 	switch {
 	case strings.HasPrefix(controllerDocumentURL, "did:key:"):
@@ -940,9 +926,9 @@ func dereferenceControlledIdentifierDocument(controllerDocumentURL string, httpC
 		if err != nil {
 			return nil, err
 		}
-		return fetchJSONDocumentLDP(documentURL, httpClient)
-	case strings.HasPrefix(controllerDocumentURL, "http://"), strings.HasPrefix(controllerDocumentURL, "https://"):
-		return fetchJSONDocumentLDP(controllerDocumentURL, httpClient)
+		return fetchControlledIdentifierDocument(documentURL, httpClient)
+	case strings.HasPrefix(controllerDocumentURL, "https://"):
+		return fetchControlledIdentifierDocument(controllerDocumentURL, httpClient)
 	default:
 		return nil, fmt.Errorf("unsupported verificationMethod URL scheme")
 	}
@@ -1028,38 +1014,46 @@ func proofObjectsFromValue(raw interface{}) ([]map[string]interface{}, error) {
 	}
 }
 
-func fetchJSONDocumentLDP(documentURL string, httpClient *http.Client) (map[string]interface{}, error) {
-	client := httpClient
-	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
+// fetchControlledIdentifierDocument retrieves a controlled identifier
+// document over the network. VC Data Integrity 1.0 Section 5.14: "implementers
+// are cautioned to use defensive measures to mitigate denial-of-service
+// attacks during any process that might fetch a resource from the network."
+// The caller supplies the client and with it the policy on which hosts and
+// redirects are reachable; without one nothing is retrieved. The URL must be
+// https, the response is bounded, and no response body reaches an error.
+func fetchControlledIdentifierDocument(documentURL string, httpClient *http.Client) (map[string]interface{}, error) {
+	if httpClient == nil {
+		return nil, fmt.Errorf("no HTTP client is supplied for network retrieval")
 	}
-	req, err := http.NewRequest(http.MethodGet, documentURL, nil)
+	parsed, err := url.Parse(documentURL)
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
+		return nil, fmt.Errorf("network retrieval requires an https URL without userinfo")
+	}
+	req, err := http.NewRequest(http.MethodGet, parsed.String(), nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/did+json, application/json")
-	resp, err := client.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("verification method fetch returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("retrieval returned HTTP %d", resp.StatusCode)
 	}
-	var payload map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxControlledIdentifierDocumentBytes+1))
+	if err != nil {
 		return nil, err
 	}
-	return payload, nil
-}
-
-func newLDPDocumentLoader(httpClient *http.Client) ld.DocumentLoader {
-	loader := ld.NewCachingDocumentLoader(ld.NewDefaultDocumentLoader(httpClient))
-	for documentURL, document := range embeddedJSONLDContextsLDP {
-		loader.AddDocument(documentURL, cloneJSONValueLDP(document))
+	if len(body) > maxControlledIdentifierDocumentBytes {
+		return nil, fmt.Errorf("the document exceeds %d bytes", maxControlledIdentifierDocumentBytes)
 	}
-	return loader
+	var payload map[string]interface{}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, fmt.Errorf("the document is not a JSON object")
+	}
+	return payload, nil
 }
 
 func didWebDocumentURLForLDP(did string) (string, error) {

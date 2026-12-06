@@ -3445,6 +3445,109 @@ requirements:
         file: backend/internal/vc/format_test.go
         name: TestRetrieveDataIntegrityIssuerKeys
 
+  - id: DI-002
+    specification: vc-data-integrity
+    section: "2.4"
+    level: MUST
+    title: Data Integrity context URLs resolve to documents with listed hashes
+    question: "Which JSON-LD contexts must a Data Integrity implementation treat as already resolved?"
+    statement: >-
+      Implementations that perform JSON-LD processing MUST treat the following
+      JSON-LD context URLs as already resolved, where the resolved document
+      matches the corresponding hash values below:
+    roles: [issuer, wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestApprovedJSONLDContextsMatchPublishedFiles
+
+  - id: DI-003
+    specification: vc-data-integrity
+    section: "2.4"
+    level: SHOULD
+    title: JSON-LD context files are permanently cached in production
+    question: "May a Data Integrity implementation load JSON-LD contexts from the network in production?"
+    statement: >-
+      Implementations MAY load application-specific JSON-LD context files from
+      the network during development, but SHOULD permanently cache JSON-LD
+      context files used by conforming secured documents in production
+      settings, to increase their security and privacy characteristics.
+    roles: [issuer, wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestDataIntegrityLoadsNoContextFromTheNetwork
+
+  - id: DI-004
+    specification: vc-data-integrity
+    section: "2.4.1"
+    level: MUST
+    title: Contexts of a secured document are validated
+    question: "How must an application check the JSON-LD contexts of a secured document?"
+    statement: >-
+      Applications MUST use the algorithm in Section 4.6 Context Validation, or
+      one that achieves equivalent protections, to validate contexts in a
+      conforming secured document.
+    roles: [issuer, wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestDataIntegrityLoadsNoContextFromTheNetwork
+
+  - id: DI-005
+    specification: vc-data-integrity
+    section: "2.4.3"
+    level: MUST
+    title: Data dropped by JSON-LD processing raises an error
+    question: "What happens when JSON-LD processing drops data from a document being secured or verified?"
+    statement: >-
+      Implementations that use JSON-LD processing, such as RDF Dataset
+      Canonicalization [RDF-CANON], MUST throw an error, which SHOULD be
+      DATA_LOSS_DETECTION_ERROR, when data is dropped by a JSON-LD processor,
+      such as when an undefined term is detected in an input document.
+    roles: [issuer, wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+      - backend/internal/protocols/oid4vci/issuance_drivers.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestDataIntegrityRefusesDataLoss
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/plugin_test.go
+        name: TestLDPCredentialProofCoversEveryClaim
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/plugin_test.go
+        name: TestDirectPostJWTFlowRefusesRawJSONLDAlteredAfterSigning
+
+  - id: DI-006
+    specification: vc-data-integrity
+    section: "2.4.3"
+    level: MUST
+    title: Base URL is null when deserializing to RDF
+    question: "What base URL applies when a secured document is deserialized to RDF?"
+    statement: >-
+      When deserializing to RDF, implementations MUST ensure that the base URL
+      is set to null.
+    roles: [issuer, wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/ldp.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestDataIntegrityRefusesDataLoss
+
   - id: CID-001
     specification: cid
     section: "3.3"
@@ -3622,6 +3725,28 @@ requirements:
       - package: ./internal/vc
         file: backend/internal/vc/format_test.go
         name: TestRetrieveVerificationMethod
+
+  - id: CID-010
+    specification: cid
+    section: "2.2.2"
+    level: MUST
+    title: P-384 Multikey starts with prefix 0x8124 and a 49-byte key
+    question: "How is a P-384 public key encoded as a Multikey?"
+    statement: >-
+      The encoding of a P-384 public key MUST start with the two-byte prefix
+      0x8124 (the varint expression of 0x1201) followed by the 49-byte
+      compressed public key data.
+    roles: [wallet, verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/vc/did.go
+    tests:
+      - package: ./internal/vc
+        file: backend/internal/vc/did_test.go
+        name: TestDecodeMultikeyP384VerifiesW3CTestVector
+      - package: ./internal/vc
+        file: backend/internal/vc/did_test.go
+        name: TestDIDKeyP384SecuresAndVerifiesCredential
 
 examples:
   - id: dpop-proof

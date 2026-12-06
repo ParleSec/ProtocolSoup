@@ -125,6 +125,7 @@ The default and lead `credential_configurations_supported` entry is the ISO/IEC 
 | `/status-lists/{listID}` | `GET` | Retrieve the signed OAuth Status List Token used by HAIP SD-JWT VC credentials |
 | `/crl/mdl-iaca.crl` | `GET` | Retrieve the DER-encoded CRL signed by the IACA, at the URI the IACA and document-signer certificates carry in `cRLDistributionPoints` (RFC 5280 Section 4.2.1.13) |
 | `/credential-types/university-degree` | `GET` | Retrieve ProtocolSoup's HAIP SD-JWT VC Type Metadata |
+| `/contexts/university-degree/v1` | `GET` | Retrieve the JSON-LD context (`application/ld+json`) that defines the terms of the university degree `ldp_vc` and `jwt_vc_json-ld` credentials |
 | `/offers/pre-authorized` | `POST` | Create pre-authorized offer |
 | `/offers/pre-authorized/by-value` | `POST` | Create by-value pre-authorized offer |
 | `/offers/pre-authorized/deferred` | `POST` | Create deferred pre-authorized offer |

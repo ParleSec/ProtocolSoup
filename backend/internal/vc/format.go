@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"sort"
 	"strings"
 	"sync"
@@ -86,7 +85,6 @@ type CredentialValidationInput struct {
 	Credential       string
 	ParsedCredential *ParsedCredential
 	IssuerKeys       []intcrypto.JWK
-	HTTPClient       *http.Client
 	// IssuerTrustAnchors carries IACA root certificates for mso_mdoc's
 	// x5chain path validation (mdoc.VerifyIssuerSigned). JWT-based formats
 	// use IssuerKeys instead; this field exists because mdoc's trust model is

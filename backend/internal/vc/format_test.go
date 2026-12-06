@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -503,7 +504,7 @@ func TestLDPVCFormatBuildPresentationSupportsEd25519Proofs(t *testing.T) {
 
 	credentialDocument, err := SecureDataIntegrityDocument(
 		map[string]interface{}{
-			"@context":     []string{vcContextV1},
+			"@context":     []string{vcContextV1, UniversityDegreeContextV1},
 			"type":         []string{"VerifiableCredential", "UniversityDegreeCredential"},
 			"issuer":       issuerDID,
 			"issuanceDate": time.Now().UTC().Format(time.RFC3339),
@@ -602,7 +603,7 @@ func TestLDPVCFormatBuildPresentationSupportsECDSAP256Proofs(t *testing.T) {
 
 	credentialDocument, err := SecureDataIntegrityDocument(
 		map[string]interface{}{
-			"@context":     []string{vcContextV1},
+			"@context":     []string{vcContextV1, UniversityDegreeContextV1},
 			"type":         []string{"VerifiableCredential", "UniversityDegreeCredential"},
 			"issuer":       issuerDID,
 			"issuanceDate": time.Now().UTC().Format(time.RFC3339),
@@ -635,7 +636,7 @@ func TestLDPVCFormatBuildPresentationSupportsECDSAP256Proofs(t *testing.T) {
 		t.Fatalf("SecureDataIntegrityDocument(credential): %v", err)
 	}
 
-	if err := VerifyDataIntegrityDocument(credentialDocument, []intcrypto.JWK{issuerJWK}, nil); err != nil {
+	if err := VerifyDataIntegrityDocument(credentialDocument, []intcrypto.JWK{issuerJWK}); err != nil {
 		t.Fatalf("VerifyDataIntegrityDocument(credential): %v", err)
 	}
 
@@ -728,7 +729,7 @@ func TestLDPVCFormatBuildPresentationSupportsECDSAP384Proofs(t *testing.T) {
 
 	credentialDocument, err := SecureDataIntegrityDocument(
 		map[string]interface{}{
-			"@context":     []string{vcContextV1},
+			"@context":     []string{vcContextV1, UniversityDegreeContextV1},
 			"type":         []string{"VerifiableCredential", "UniversityDegreeCredential"},
 			"issuer":       issuerDID,
 			"issuanceDate": time.Now().UTC().Format(time.RFC3339),
@@ -749,7 +750,7 @@ func TestLDPVCFormatBuildPresentationSupportsECDSAP384Proofs(t *testing.T) {
 		t.Fatalf("SecureDataIntegrityDocument(P-384 credential): %v", err)
 	}
 
-	if err := VerifyDataIntegrityDocument(credentialDocument, []intcrypto.JWK{issuerJWK}, nil); err != nil {
+	if err := VerifyDataIntegrityDocument(credentialDocument, []intcrypto.JWK{issuerJWK}); err != nil {
 		t.Fatalf("VerifyDataIntegrityDocument(P-384 credential): %v", err)
 	}
 
@@ -825,7 +826,7 @@ func secureDataIntegrityTestCredential(
 ) (map[string]interface{}, error) {
 	return SecureDataIntegrityDocument(
 		map[string]interface{}{
-			"@context":     []string{vcContextV1},
+			"@context":     []string{vcContextV1, UniversityDegreeContextV1},
 			"type":         []string{"VerifiableCredential", "UniversityDegreeCredential"},
 			"issuer":       issuer,
 			"issuanceDate": time.Now().UTC().Format(time.RFC3339),
@@ -858,7 +859,7 @@ func secureDataIntegrityTestCredential(
 func newControlledIdentifierDocumentServer(t *testing.T, build func(base string) map[string]map[string]interface{}) *httptest.Server {
 	t.Helper()
 	var documents map[string]map[string]interface{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		document, ok := documents[r.URL.Path]
 		if !ok {
 			http.NotFound(w, r)
@@ -979,7 +980,7 @@ func TestRetrieveVerificationMethod(t *testing.T) {
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			resolved, err := retrieveVerificationMethod(testCase.vmIdentifier, testCase.relationship, nil)
+			resolved, err := retrieveVerificationMethod(testCase.vmIdentifier, testCase.relationship, server.Client())
 			if testCase.wantError != "" {
 				if err == nil || !strings.HasPrefix(err.Error(), testCase.wantError+":") {
 					t.Fatalf("expected %s, got %v", testCase.wantError, err)
@@ -1014,7 +1015,7 @@ func TestRetrieveDataIntegrityIssuerKeys(t *testing.T) {
 	if len(issuerKeys) != 1 || issuerKeys[0].Thumbprint() != issuerJWK.Thumbprint() {
 		t.Fatalf("retrieved keys are not the issuer's key")
 	}
-	if err := VerifyDataIntegrityDocument(byIssuer, issuerKeys, nil); err != nil {
+	if err := VerifyDataIntegrityDocument(byIssuer, issuerKeys); err != nil {
 		t.Fatalf("proof under the issuer's retrieved key: %v", err)
 	}
 
@@ -1026,7 +1027,7 @@ func TestRetrieveDataIntegrityIssuerKeys(t *testing.T) {
 	if _, err := RetrieveDataIntegrityIssuerKeys(byOther, nil); err == nil {
 		t.Fatalf("a verification method the issuer does not control was taken as the issuer's")
 	}
-	if err := VerifyDataIntegrityDocument(byOther, []intcrypto.JWK{issuerJWK}, nil); err == nil {
+	if err := VerifyDataIntegrityDocument(byOther, []intcrypto.JWK{issuerJWK}); err == nil {
 		t.Fatalf("a proof made by another key verified under the issuer key")
 	}
 
@@ -1046,7 +1047,7 @@ func TestRetrieveDataIntegrityIssuerKeys(t *testing.T) {
 	if _, err := RetrieveDataIntegrityIssuerKeys(byIssuer, nil); err == nil {
 		t.Fatalf("a verification method written into the proof was taken as the issuer's")
 	}
-	if err := VerifyDataIntegrityDocument(byIssuer, []intcrypto.JWK{issuerJWK}, nil); err == nil {
+	if err := VerifyDataIntegrityDocument(byIssuer, []intcrypto.JWK{issuerJWK}); err == nil {
 		t.Fatalf("a proof whose verificationMethod is not a URL verified")
 	}
 }
@@ -1063,7 +1064,7 @@ func TestDataIntegrityCredentialVerifiesOnlyUnderSuppliedKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("secure credential: %v", err)
 	}
-	if err := VerifyDataIntegrityDocument(credential, nil, nil); err == nil {
+	if err := VerifyDataIntegrityDocument(credential, nil); err == nil {
 		t.Fatalf("a credential verified with no issuer key supplied")
 	}
 	serialized, err := json.Marshal(credential)
@@ -1123,11 +1124,11 @@ func TestRetrieveDataIntegrityIssuerKeysThroughIssuerDocument(t *testing.T) {
 	if err != nil {
 		t.Fatalf("secure credential: %v", err)
 	}
-	issuerKeys, err := RetrieveDataIntegrityIssuerKeys(asserted, nil)
+	issuerKeys, err := RetrieveDataIntegrityIssuerKeys(asserted, server.Client())
 	if err != nil {
 		t.Fatalf("RetrieveDataIntegrityIssuerKeys: %v", err)
 	}
-	if err := VerifyDataIntegrityDocument(asserted, issuerKeys, nil); err != nil {
+	if err := VerifyDataIntegrityDocument(asserted, issuerKeys); err != nil {
 		t.Fatalf("credential proved by a method the issuer lists under assertionMethod: %v", err)
 	}
 
@@ -1135,7 +1136,230 @@ func TestRetrieveDataIntegrityIssuerKeysThroughIssuerDocument(t *testing.T) {
 	if err != nil {
 		t.Fatalf("secure credential: %v", err)
 	}
-	if _, err := RetrieveDataIntegrityIssuerKeys(authenticationOnly, nil); err == nil || !strings.Contains(err.Error(), "INVALID_RELATIONSHIP_FOR_VERIFICATION_METHOD") {
+	if _, err := RetrieveDataIntegrityIssuerKeys(authenticationOnly, server.Client()); err == nil || !strings.Contains(err.Error(), "INVALID_RELATIONSHIP_FOR_VERIFICATION_METHOD") {
 		t.Fatalf("expected INVALID_RELATIONSHIP_FOR_VERIFICATION_METHOD, got %v", err)
+	}
+}
+
+// TestApprovedJSONLDContextsMatchPublishedFiles pins every local context copy
+// to its published file. The first three digests are the ones VC Data
+// Integrity 1.0 Section 2.4 lists; the next two are the SHA2-256 digests of
+// the files www.w3.org and w3id.org served on 6 December 2026.
+func TestApprovedJSONLDContextsMatchPublishedFiles(t *testing.T) {
+	digests := map[string]string{
+		dataIntegrityContextV2: "67f21e6e33a6c14e5ccfd2fc7865f7474fb71a04af7e94136cb399dfac8ae8f4",
+		multikeyContextV1:      "ba2c182de2d92f7e47184bcca8fcf0beaee6d3986c527bf664c195bbc7c58597",
+		jwkContextV1:           "0f14b62f6071aafe00df265770ea0c7508e118247d79b7d861a406d2aa00bece",
+		vcContextV1:            "ab4ddd9a531758807a79a5b450510d61ae8d147eab966cc9a200c07095b0cdcc",
+		ed25519Signature2020V1: "b9e1ab971fd8bf2c7553e0c4a9438e0b9450afde1ea1ca5b2492368b9f549588",
+	}
+	for contextURL := range approvedJSONLDContextSources {
+		raw, approved := ApprovedJSONLDContext(contextURL)
+		if !approved {
+			t.Fatalf("%s has no local copy", contextURL)
+		}
+		want, published := digests[contextURL]
+		if !published {
+			if contextURL != UniversityDegreeContextV1 {
+				t.Fatalf("%s has no published digest to compare with", contextURL)
+			}
+			continue
+		}
+		if got := fmt.Sprintf("%x", sha256.Sum256(raw)); got != want {
+			t.Fatalf("%s: local copy has SHA2-256 %s, the published file has %s", contextURL, got, want)
+		}
+	}
+	if _, approved := ApprovedJSONLDContext("https://www.w3.org/ns/credentials/v2"); approved {
+		t.Fatalf("a context without a local copy was reported as approved")
+	}
+}
+
+// TestDataIntegrityLoadsNoContextFromTheNetwork covers VC Data Integrity 1.0
+// Section 2.4.1: a context without an approved local copy is refused when
+// securing and when verifying, and no request is made for it.
+func TestDataIntegrityLoadsNoContextFromTheNetwork(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		w.Header().Set("Content-Type", "application/ld+json")
+		_, _ = w.Write([]byte(`{"@context": {"degree": "https://attacker.example/degree"}}`))
+	}))
+	t.Cleanup(server.Close)
+	keySet, jwk, did := newDataIntegrityTestSigner(t)
+
+	unapproved := []interface{}{
+		server.URL + "/context",
+		map[string]interface{}{"degree": "https://attacker.example/degree"},
+	}
+	for _, context := range unapproved {
+		secured, err := secureDataIntegrityTestCredential(did, keySet, jwk, did+"#0")
+		if err != nil {
+			t.Fatalf("secure credential: %v", err)
+		}
+		secured["@context"] = append(secured["@context"].([]interface{}), context)
+		err = VerifyDataIntegrityDocument(secured, []intcrypto.JWK{jwk})
+		if err == nil || !strings.Contains(err.Error(), "not an approved") {
+			t.Fatalf("verifying with context %v: expected a refusal, got %v", context, err)
+		}
+
+		nested, err := secureDataIntegrityTestCredential(did, keySet, jwk, did+"#0")
+		if err != nil {
+			t.Fatalf("secure credential: %v", err)
+		}
+		nested["credentialSubject"].(map[string]interface{})["@context"] = context
+		err = VerifyDataIntegrityDocument(nested, []intcrypto.JWK{jwk})
+		if err == nil || !strings.Contains(err.Error(), "not an approved") {
+			t.Fatalf("verifying with nested context %v: expected a refusal, got %v", context, err)
+		}
+
+		_, err = SecureDataIntegrityDocument(
+			map[string]interface{}{
+				"@context":          []interface{}{vcContextV1, context},
+				"type":              []string{"VerifiableCredential"},
+				"issuer":            did,
+				"issuanceDate":      time.Now().UTC().Format(time.RFC3339),
+				"credentialSubject": map[string]interface{}{"degree": "BSc"},
+			},
+			map[string]interface{}{
+				"created":            time.Now().UTC().Format(time.RFC3339),
+				"proofPurpose":       "assertionMethod",
+				"verificationMethod": did + "#0",
+			},
+			jwk,
+			func([]byte) ([]byte, error) { return nil, fmt.Errorf("the document must be refused before signing") },
+		)
+		if err == nil || !strings.Contains(err.Error(), "not an approved") {
+			t.Fatalf("securing with context %v: expected a refusal, got %v", context, err)
+		}
+	}
+	if requests != 0 {
+		t.Fatalf("expected no request for a JSON-LD context, the server received %d", requests)
+	}
+}
+
+// TestDataIntegrityRefusesDataLoss covers VC Data Integrity 1.0 Section
+// 2.4.3: a document with a term its contexts do not define, or a relative
+// identifier or type, is refused instead of being secured or verified without
+// it, and a change to a claim after signing breaks the proof.
+func TestDataIntegrityRefusesDataLoss(t *testing.T) {
+	keySet, jwk, did := newDataIntegrityTestSigner(t)
+	secure := func(mutate func(credential map[string]interface{})) (map[string]interface{}, error) {
+		credential := map[string]interface{}{
+			"@context":     []string{vcContextV1, UniversityDegreeContextV1},
+			"type":         []string{"VerifiableCredential", "UniversityDegreeCredential"},
+			"issuer":       did,
+			"issuanceDate": time.Now().UTC().Format(time.RFC3339),
+			"credentialSubject": map[string]interface{}{
+				"degree": "BSc",
+			},
+		}
+		mutate(credential)
+		return SecureDataIntegrityDocument(
+			credential,
+			map[string]interface{}{
+				"created":            time.Now().UTC().Format(time.RFC3339),
+				"proofPurpose":       "assertionMethod",
+				"verificationMethod": did + "#0",
+			},
+			jwk,
+			func(data []byte) ([]byte, error) {
+				digest := sha256.Sum256(data)
+				r, s, err := ecdsa.Sign(rand.Reader, keySet.ECPrivateKey(), digest[:])
+				if err != nil {
+					return nil, err
+				}
+				signature := make([]byte, 64)
+				r.FillBytes(signature[:32])
+				s.FillBytes(signature[32:])
+				return signature, nil
+			},
+		)
+	}
+
+	lossy := map[string]func(credential map[string]interface{}){
+		"undefined claim": func(credential map[string]interface{}) {
+			credential["credentialSubject"].(map[string]interface{})["nickname"] = "Al"
+		},
+		"undefined top-level member": func(credential map[string]interface{}) {
+			credential["vct"] = "https://issuer.example/degree"
+		},
+		"undefined type": func(credential map[string]interface{}) {
+			credential["type"] = []string{"VerifiableCredential", "DiplomaCredential"}
+		},
+		"relative identifier": func(credential map[string]interface{}) {
+			credential["id"] = "credentials/1"
+		},
+	}
+	for name, mutate := range lossy {
+		if _, err := secure(mutate); err == nil || !strings.HasPrefix(err.Error(), "canonicalize unsecured document: DATA_LOSS_DETECTION_ERROR:") {
+			t.Fatalf("securing a credential with an %s: expected DATA_LOSS_DETECTION_ERROR, got %v", name, err)
+		}
+		secured, err := secure(func(map[string]interface{}) {})
+		if err != nil {
+			t.Fatalf("secure credential: %v", err)
+		}
+		mutate(secured)
+		if err := VerifyDataIntegrityDocument(secured, []intcrypto.JWK{jwk}); err == nil || !strings.Contains(err.Error(), "DATA_LOSS_DETECTION_ERROR:") {
+			t.Fatalf("verifying a credential given an %s after signing: expected DATA_LOSS_DETECTION_ERROR, got %v", name, err)
+		}
+	}
+
+	secured, err := secure(func(map[string]interface{}) {})
+	if err != nil {
+		t.Fatalf("secure credential: %v", err)
+	}
+	if err := VerifyDataIntegrityDocument(secured, []intcrypto.JWK{jwk}); err != nil {
+		t.Fatalf("VerifyDataIntegrityDocument: %v", err)
+	}
+	secured["credentialSubject"].(map[string]interface{})["degree"] = "PhD"
+	if err := VerifyDataIntegrityDocument(secured, []intcrypto.JWK{jwk}); err == nil {
+		t.Fatalf("a credential whose degree was changed after signing still verified")
+	}
+}
+
+// TestControlledIdentifierDocumentRetrievalIsGuarded covers VC Data Integrity
+// 1.0 Section 5.14 for the documents a verification method leads to: nothing
+// is retrieved without a client or over plain http, an oversized response is
+// refused, and no response body reaches the error.
+func TestControlledIdentifierDocumentRetrievalIsGuarded(t *testing.T) {
+	requests := 0
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		switch r.URL.Path {
+		case "/oversized":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id": "` + strings.Repeat("a", maxControlledIdentifierDocumentBytes) + `"}`))
+		default:
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte("internal-only response body"))
+		}
+	})
+	plain := httptest.NewServer(handler)
+	t.Cleanup(plain.Close)
+	secure := httptest.NewTLSServer(handler)
+	t.Cleanup(secure.Close)
+
+	_, err := retrieveVerificationMethod(secure.URL+"/holder#key-1", "authentication", nil)
+	if err == nil || !strings.HasPrefix(err.Error(), "INVALID_CONTROLLED_IDENTIFIER_DOCUMENT:") {
+		t.Fatalf("without a client: expected INVALID_CONTROLLED_IDENTIFIER_DOCUMENT, got %v", err)
+	}
+	_, err = retrieveVerificationMethod(plain.URL+"/holder#key-1", "authentication", plain.Client())
+	if err == nil || !strings.HasPrefix(err.Error(), "INVALID_CONTROLLED_IDENTIFIER_DOCUMENT:") {
+		t.Fatalf("over plain http: expected INVALID_CONTROLLED_IDENTIFIER_DOCUMENT, got %v", err)
+	}
+	if requests != 0 {
+		t.Fatalf("expected no request without a client or over plain http, the servers received %d", requests)
+	}
+
+	_, err = retrieveVerificationMethod(secure.URL+"/holder#key-1", "authentication", secure.Client())
+	if err == nil || !strings.Contains(err.Error(), "HTTP 403") {
+		t.Fatalf("expected the HTTP status in the error, got %v", err)
+	}
+	if strings.Contains(err.Error(), "internal-only") {
+		t.Fatalf("the response body reached the error: %v", err)
+	}
+	_, err = retrieveVerificationMethod(secure.URL+"/oversized#key-1", "authentication", secure.Client())
+	if err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("expected an oversized document to be refused, got %v", err)
 	}
 }

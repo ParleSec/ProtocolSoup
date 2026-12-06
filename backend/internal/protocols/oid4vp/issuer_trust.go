@@ -287,7 +287,7 @@ func (p *Plugin) fetchStatusListToken(statusURI string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	client := externalStatusListHTTPClient()
+	client := externalHTTPSClient("status list")
 	if own {
 		client = ownStatusListHTTPClient(p)
 	}
@@ -322,7 +322,7 @@ func (p *Plugin) statusListFetchURL(statusURI string) (string, bool, error) {
 		}
 		return strings.TrimSpace(statusURI), true, nil
 	}
-	if err := validateExternalStatusListURI(statusURI); err != nil {
+	if err := validateExternalHTTPSURL("status list", statusURI); err != nil {
 		return "", false, err
 	}
 	return strings.TrimSpace(statusURI), false, nil
@@ -378,18 +378,17 @@ func ownStatusListHTTPClient(plugin *Plugin) *http.Client {
 	}
 }
 
-func validateExternalStatusListURI(raw string) error {
+// validateExternalHTTPSURL refuses a URL this verifier did not choose itself
+// unless it is https and its host resolves only to public addresses. resource
+// names what the URL is for in the error text.
+func validateExternalHTTPSURL(resource string, raw string) error {
 	parsed, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
-		return fmt.Errorf("status list URI must be an absolute HTTPS URL without userinfo")
+		return fmt.Errorf("%s URI must be an absolute HTTPS URL without userinfo", resource)
 	}
-	return validateExternalStatusListHost(parsed.Hostname())
-}
-
-func validateExternalStatusListHost(host string) error {
-	addresses, err := net.LookupIP(host)
+	addresses, err := net.LookupIP(parsed.Hostname())
 	if err != nil {
-		return fmt.Errorf("status list host could not be resolved")
+		return fmt.Errorf("%s host could not be resolved", resource)
 	}
 	for _, address := range addresses {
 		value, ok := netip.AddrFromSlice(address)
@@ -398,23 +397,28 @@ func validateExternalStatusListHost(host string) error {
 		}
 		value = value.Unmap()
 		if value.IsLoopback() || value.IsPrivate() || value.IsLinkLocalUnicast() || value.IsLinkLocalMulticast() || value.IsMulticast() || value.IsUnspecified() {
-			return fmt.Errorf("status list URI must not target private or local addresses")
+			return fmt.Errorf("%s URI must not target private or local addresses", resource)
 		}
 	}
 	return nil
 }
 
-func externalStatusListHTTPClient() *http.Client {
+// externalHTTPSClient returns the client for a URL that arrives in a
+// credential or presentation: a status list URI, or the document a holder's
+// verification method leads to. It connects only to public addresses, checked
+// again when dialing so a second DNS answer cannot redirect the request, and
+// validates every redirect the same way.
+func externalHTTPSClient(resource string) *http.Client {
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(address)
 			if err != nil {
-				return nil, fmt.Errorf("invalid status list network address")
+				return nil, fmt.Errorf("invalid %s network address", resource)
 			}
 			addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 			if err != nil || len(addresses) == 0 {
-				return nil, fmt.Errorf("status list host could not be resolved")
+				return nil, fmt.Errorf("%s host could not be resolved", resource)
 			}
 			for _, address := range addresses {
 				value := address.Unmap()
@@ -423,14 +427,17 @@ func externalStatusListHTTPClient() *http.Client {
 				}
 				return dialer.DialContext(ctx, network, net.JoinHostPort(value.String(), port))
 			}
-			return nil, fmt.Errorf("status list host resolved only to private or local addresses")
+			return nil, fmt.Errorf("%s host resolved only to private or local addresses", resource)
 		},
 	}
 	return &http.Client{
 		Timeout:   5 * time.Second,
 		Transport: transport,
-		CheckRedirect: func(request *http.Request, _ []*http.Request) error {
-			return validateExternalStatusListURI(request.URL.String())
+		CheckRedirect: func(request *http.Request, via []*http.Request) error {
+			if len(via) >= 3 {
+				return fmt.Errorf("%s redirected too many times", resource)
+			}
+			return validateExternalHTTPSURL(resource, request.URL.String())
 		},
 	}
 }

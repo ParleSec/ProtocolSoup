@@ -1159,7 +1159,7 @@ func (p *Plugin) evaluateJSONLDPresentation(session *requestSession, vpToken str
 		finalizePolicyDecision(result)
 		return result
 	}
-	if err := vc.VerifyDataIntegrityPresentation(vpObject, nil); err != nil {
+	if err := vc.VerifyDataIntegrityPresentation(vpObject, externalHTTPSClient("verification method")); err != nil {
 		addPolicyReason(result, "vp_token_signature_invalid", err.Error())
 		finalizePolicyDecision(result)
 		return result
@@ -1513,7 +1513,7 @@ func (p *Plugin) resolveJSONLDPresentedWalletContext(token string, subjectHint s
 		return nil, fmt.Errorf("presentation proof is missing")
 	}
 	vmIdentifier, _ := proofs[0]["verificationMethod"].(string)
-	walletJWK, err := vc.RetrieveVerificationMethodJWK(vmIdentifier, "authentication", nil)
+	walletJWK, err := vc.RetrieveVerificationMethodJWK(vmIdentifier, "authentication", externalHTTPSClient("verification method"))
 	if err != nil {
 		return nil, fmt.Errorf("retrieve presentation verification method: %w", err)
 	}

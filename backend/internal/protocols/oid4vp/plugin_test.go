@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -259,10 +260,70 @@ func TestDirectPostJWTFlowRefusesRawJSONLDSignedByAnotherKey(t *testing.T) {
 	assertPolicyDeniedWithCode(t, resultPayload, "credential_signature_invalid")
 }
 
+// TestDirectPostJWTFlowRefusesRawJSONLDAlteredAfterSigning changes a claim of
+// a credential after its issuer signed it. VC Data Integrity 1.0 Section
+// 2.4.3 requires an error when JSON-LD processing drops data, so every claim
+// is covered by the proof and the change breaks it.
+func TestDirectPostJWTFlowRefusesRawJSONLDAlteredAfterSigning(t *testing.T) {
+	env := newCombinedVCServer(t)
+	defer env.Server.Close()
+
+	resultPayload := presentRawJSONLDCredentialWith(t, env, env.KeySet, env.KeySet, func(credential map[string]interface{}) {
+		credential["credentialSubject"].(map[string]interface{})["degree"] = "PhD"
+	}, "")
+	assertPolicyDeniedWithCode(t, resultPayload, "credential_signature_invalid")
+}
+
+// TestDirectPostJWTFlowRetrievesNoHolderMethodFromLocalAddress presents a
+// holder proof whose verification method is an https URL on a loopback
+// address. VC Data Integrity 1.0 Section 5.14 cautions implementers "to use
+// defensive measures" for any resource fetched from the network: the verifier
+// refuses the presentation and sends the address no request.
+func TestDirectPostJWTFlowRetrievesNoHolderMethodFromLocalAddress(t *testing.T) {
+	env := newCombinedVCServer(t)
+	defer env.Server.Close()
+
+	var requests atomic.Int64
+	local := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("internal-only response body"))
+	}))
+	defer local.Close()
+
+	resultPayload := presentRawJSONLDCredentialWith(t, env, env.KeySet, env.KeySet, nil, local.URL+"/holder#key-1")
+	assertPolicyDeniedWithCode(t, resultPayload, "vp_token_signature_invalid")
+	if received := requests.Load(); received != 0 {
+		t.Fatalf("expected no request to the local address, it received %d", received)
+	}
+	serialized, err := json.Marshal(resultPayload)
+	if err != nil {
+		t.Fatalf("marshal verification result: %v", err)
+	}
+	if strings.Contains(string(serialized), "internal-only") {
+		t.Fatalf("a response body from the local address reached the verification result")
+	}
+}
+
 // presentRawJSONLDCredential presents an ldp_vc whose issuer is the did:jwk of
 // issuerKeySet and whose proof is made by, and names, the did:jwk of
 // signerKeySet.
 func presentRawJSONLDCredential(t *testing.T, env *combinedServer, issuerKeySet *crypto.KeySet, signerKeySet *crypto.KeySet) map[string]interface{} {
+	t.Helper()
+	return presentRawJSONLDCredentialWith(t, env, issuerKeySet, signerKeySet, nil, "")
+}
+
+// presentRawJSONLDCredentialWith also applies alter to the credential after it
+// is signed, and names holderVerificationMethod in the holder's proof in
+// place of the holder's own did:jwk method.
+func presentRawJSONLDCredentialWith(
+	t *testing.T,
+	env *combinedServer,
+	issuerKeySet *crypto.KeySet,
+	signerKeySet *crypto.KeySet,
+	alter func(credential map[string]interface{}),
+	holderVerificationMethod string,
+) map[string]interface{} {
 	t.Helper()
 	holderKeySet, err := crypto.NewKeySet()
 	if err != nil {
@@ -296,6 +357,21 @@ func presentRawJSONLDCredential(t *testing.T, env *combinedServer, issuerKeySet 
 	}
 
 	rawCredential := createRawLDPCredential(t, signerKeySet, signerJWK, issuerDID, vc.DefaultVerificationMethodID(signerDID), holderDID)
+	if alter != nil {
+		var credential map[string]interface{}
+		if err := json.Unmarshal([]byte(rawCredential), &credential); err != nil {
+			t.Fatalf("parse raw ldp credential: %v", err)
+		}
+		alter(credential)
+		altered, err := json.Marshal(credential)
+		if err != nil {
+			t.Fatalf("marshal altered ldp credential: %v", err)
+		}
+		rawCredential = string(altered)
+	}
+	if holderVerificationMethod == "" {
+		holderVerificationMethod = vc.DefaultVerificationMethodID(holderDID)
+	}
 
 	createPayload := createVPRequestWithDCQL(t, env.Server.URL, "direct_post.jwt", map[string]interface{}{
 		"credentials": []map[string]interface{}{
@@ -313,7 +389,7 @@ func presentRawJSONLDCredential(t *testing.T, env *combinedServer, issuerKeySet 
 			},
 		},
 	})
-	vpToken := createRawLDPPresentationToken(t, createPayload, holderKeySet, holderDID, rawCredential)
+	vpToken := createRawLDPPresentationToken(t, createPayload, holderKeySet, holderDID, holderVerificationMethod, rawCredential)
 	form := url.Values{}
 	form.Set("response", encryptDirectPostJWTResponse(t, createPayload, vpToken))
 
@@ -2001,7 +2077,7 @@ func createRawLDPCredential(
 	t.Helper()
 	credential, err := vc.SecureDataIntegrityDocument(
 		map[string]interface{}{
-			"@context":       []string{"https://www.w3.org/2018/credentials/v1"},
+			"@context":       []string{"https://www.w3.org/2018/credentials/v1", vc.UniversityDegreeContextV1},
 			"id":             "urn:uuid:raw-ldp-vc",
 			"type":           []string{"VerifiableCredential", "UniversityDegreeCredential"},
 			"issuer":         issuerDID,
@@ -2012,7 +2088,6 @@ func createRawLDPCredential(
 				"degree":     "BSc",
 				"given_name": "Alice",
 			},
-			"vct": testCredentialVCT,
 		},
 		map[string]interface{}{
 			"created":            time.Now().UTC().Format(time.RFC3339),
@@ -2039,6 +2114,7 @@ func createRawLDPPresentationToken(
 	createPayload map[string]interface{},
 	holderKeySet *crypto.KeySet,
 	holderDID string,
+	holderVerificationMethod string,
 	rawCredential string,
 ) string {
 	t.Helper()
@@ -2054,7 +2130,7 @@ func createRawLDPPresentationToken(
 		Credential:               rawCredential,
 		Holder:                   holderDID,
 		HolderPublicJWK:          holderJWK,
-		HolderVerificationMethod: vc.DefaultVerificationMethodID(holderDID),
+		HolderVerificationMethod: holderVerificationMethod,
 		Audience:                 asVPString(createPayload["client_id"]),
 		Nonce:                    asVPString(createPayload["nonce"]),
 		ProofSigner: func(data []byte) ([]byte, error) {

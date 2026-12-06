@@ -22,6 +22,7 @@ import (
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/ParleSec/ProtocolSoup/internal/dpop"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
+	"github.com/ParleSec/ProtocolSoup/internal/vc"
 	"github.com/ParleSec/ProtocolSoup/pkg/models"
 	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
@@ -203,6 +204,20 @@ func (p *Plugin) handleUniversityDegreeTypeMetadata(w http.ResponseWriter, r *ht
 			},
 		},
 	})
+}
+
+// handleUniversityDegreeContext serves the JSON-LD context that defines the
+// terms of the university degree credential, the same bytes the issuer,
+// wallet and verifier process from their local copy. Verifiable Credentials
+// Data Model v1.1 Section 4.1: "It is RECOMMENDED that each URI in the
+// @context be one which, if dereferenced, results in a document containing
+// machine-readable information about the @context."
+func (p *Plugin) handleUniversityDegreeContext(w http.ResponseWriter, _ *http.Request) {
+	document, _ := vc.ApprovedJSONLDContext(vc.UniversityDegreeContextV1)
+	w.Header().Set("Content-Type", "application/ld+json")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(document)
 }
 
 func (p *Plugin) handleCreatePreAuthorizedOffer(w http.ResponseWriter, r *http.Request) {

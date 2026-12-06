@@ -2,6 +2,8 @@ package oid4vci
 
 import (
 	"strings"
+
+	"github.com/ParleSec/ProtocolSoup/internal/vc"
 )
 
 const (
@@ -204,7 +206,7 @@ func defaultCredentialConfigurationRegistry() map[string]credentialConfiguration
 			Scope:                     universityDegreeScope,
 			VCT:                       universityDegreeVCT,
 			CredentialTypes:           []string{"VerifiableCredential", "UniversityDegreeCredential"},
-			Contexts:                  []string{"https://www.w3.org/2018/credentials/v1"},
+			Contexts:                  []string{"https://www.w3.org/2018/credentials/v1", vc.UniversityDegreeContextV1},
 			BindingMethodsSupported:   []string{"jwk"},
 			ProofSigningAlgsSupported: []string{"ES256", "RS256"},
 			CredentialSigningAlgs:     []interface{}{"RS256"},
@@ -216,7 +218,7 @@ func defaultCredentialConfigurationRegistry() map[string]credentialConfiguration
 			Scope:                     universityDegreeScope,
 			VCT:                       universityDegreeVCT,
 			CredentialTypes:           []string{"VerifiableCredential", "UniversityDegreeCredential"},
-			Contexts:                  []string{"https://www.w3.org/2018/credentials/v1"},
+			Contexts:                  []string{"https://www.w3.org/2018/credentials/v1", vc.UniversityDegreeContextV1},
 			BindingMethodsSupported:   []string{"jwk"},
 			ProofSigningAlgsSupported: []string{"ES256"},
 			CredentialSigningAlgs:     []interface{}{"ES256"},

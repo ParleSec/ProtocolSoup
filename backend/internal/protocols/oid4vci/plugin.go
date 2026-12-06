@@ -424,6 +424,7 @@ func (p *Plugin) RegisterRoutes(router chi.Router) {
 	router.Get("/status-lists/{listID}", p.handleStatusList)
 	router.Get(mdoc.CRLDistributionPath, p.handleIACACRL)
 	router.Get("/credential-types/university-degree", p.handleUniversityDegreeTypeMetadata)
+	router.Get("/contexts/university-degree/v1", p.handleUniversityDegreeContext)
 	router.Post("/nonce", p.handleNonce)
 	router.Post("/deferred_credential", p.handleDeferredCredential)
 	router.Post("/notification", p.handleNotification)

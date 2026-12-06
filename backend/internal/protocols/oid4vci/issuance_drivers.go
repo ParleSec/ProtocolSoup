@@ -246,16 +246,6 @@ func (d *ldpVCCredentialIssuerDriver) IssueCredential(subject string, configurat
 		"expirationDate":    expiry.Format(time.RFC3339),
 		"validUntil":        expiry.Format(time.RFC3339),
 		"credentialSubject": walletFullCredentialSubject(subject, wallet),
-		"credentialStatus": map[string]interface{}{
-			"id":                   strings.TrimRight(d.plugin.issuerID(), "/") + "/credentials/" + credentialID + "/status",
-			"type":                 "StatusList2021Entry",
-			"statusPurpose":        "revocation",
-			"statusListIndex":      "0",
-			"statusListCredential": strings.TrimRight(d.plugin.issuerID(), "/") + "/status-list",
-		},
-	}
-	if strings.TrimSpace(configuration.VCT) != "" {
-		credential["vct"] = strings.TrimSpace(configuration.VCT)
 	}
 	securedCredential, err := vc.SecureDataIntegrityDocument(
 		credential,
@@ -634,7 +624,7 @@ func credentialTypes(configuration credentialConfiguration) []string {
 
 func credentialContexts(configuration credentialConfiguration) []string {
 	if len(configuration.Contexts) == 0 {
-		return []string{"https://www.w3.org/2018/credentials/v1"}
+		return []string{"https://www.w3.org/2018/credentials/v1", vc.UniversityDegreeContextV1}
 	}
 	return append([]string{}, configuration.Contexts...)
 }

@@ -1,0 +1,3 @@
+# JSON-LD context files are compared with published SHA-256 digests, so their
+# bytes are never converted on checkout or commit.
+backend/internal/vc/contexts/*.jsonld -text
