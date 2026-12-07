@@ -14,7 +14,7 @@ COPY wallet-ui/ ./wallet-ui/
 RUN mkdir -p /repo/backend/cmd/walletharness/static
 RUN cd wallet-ui && npm run build
 
-FROM --platform=$BUILDPLATFORM golang:1.27.0-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS builder
 
 ARG TARGETARCH
 
@@ -30,7 +30,7 @@ ARG CACHE_BUST=
 RUN echo "cache_bust=${CACHE_BUST}"
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o wallet-harness ./cmd/walletharness
 
-FROM alpine:3.24
+FROM alpine:3.25
 
 WORKDIR /app
 RUN apk --no-cache add ca-certificates
