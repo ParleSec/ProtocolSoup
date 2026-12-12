@@ -68,8 +68,6 @@ type accessGrant struct {
 	CredentialConfigurationIDs map[string]struct{}
 	CredentialIdentifiers      map[string]string
 	AuthorizationDetailsUsed   bool
-	CNonce                     models.VCNonce
-	CNonceUsed                 bool
 	OfferID                    string
 	IssuerState                string
 	Deferred                   bool
@@ -456,7 +454,7 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 				{
 					Order:       1,
 					Name:        "Resolve Credential Offer",
-					Description: "Wallet receives credential_offer_uri out-of-band and resolves it by fetching the credential offer object from the Credential Issuer (OID4VCI §4.1).",
+					Description: "Wallet receives credential_offer_uri out-of-band and resolves it by fetching the credential offer object from the Credential Issuer (OID4VCI §4.1.3).",
 					From:        "Wallet",
 					To:          "Credential Issuer",
 					Type:        "request",
@@ -465,13 +463,13 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 					},
 					Security: []string{
 						"Credential offer envelope must include exactly one of credential_offer or credential_offer_uri (XOR)",
-						"Offer must contain credential_issuer, credential_configuration_ids, and grants with pre-authorized_code",
+						"Offer carries credential_issuer and credential_configuration_ids (both REQUIRED) and, for this flow, a pre-authorized_code grant",
 					},
 				},
 				{
 					Order:       2,
 					Name:        "Discover Issuer Metadata",
-					Description: "Wallet fetches Credential Issuer Metadata from /.well-known/openid-credential-issuer to discover supported credential configurations, endpoints, and proof requirements (OID4VCI §5).",
+					Description: "Wallet fetches Credential Issuer Metadata from /.well-known/openid-credential-issuer to discover supported credential configurations, endpoints, and proof requirements (OID4VCI §12.2.2).",
 					From:        "Wallet",
 					To:          "Credential Issuer",
 					Type:        "request",
@@ -508,22 +506,20 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 					To:          "Wallet",
 					Type:        "response",
 					Parameters: map[string]string{
-						"access_token":       "Bearer token authorizing credential issuance (REQUIRED)",
-						"token_type":         "Bearer (REQUIRED)",
-						"expires_in":         "Token lifetime in seconds",
-						"scope":              "Granted scope for credential issuance",
-						"c_nonce":            "Challenge nonce for proof JWT binding (REQUIRED when nonce freshness enforced)",
-						"c_nonce_expires_in": "Nonce lifetime in seconds",
+						"access_token": "Bearer token authorizing credential issuance (REQUIRED)",
+						"token_type":   "Bearer, or DPoP when the Token Request carried a DPoP proof (REQUIRED)",
+						"expires_in":   "Token lifetime in seconds",
+						"scope":        "Granted scope for credential issuance",
 					},
 					Security: []string{
 						"Access token is bound to specific credential_configuration_ids from the offer",
-						"c_nonce must be used in the next credential request proof and is single-use",
+						"The Token Response carries no proof nonce: the wallet requests c_nonce from the Nonce Endpoint (OID4VCI §7)",
 					},
 				},
 				{
 					Order:       5,
 					Name:        "Credential Request",
-					Description: "Wallet submits a credential request with proof JWT(s) bound to the active c_nonce and the issuer audience (OID4VCI §7).",
+					Description: "Wallet submits a credential request with proof JWT(s) bound to the active c_nonce and the issuer audience (OID4VCI §8.2).",
 					From:        "Wallet",
 					To:          "Credential Issuer",
 					Type:        "request",
@@ -533,8 +529,9 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 					},
 					Security: []string{
 						"Proof JWT header typ must be openid4vci-proof+jwt",
-						"Proof must include iss, sub, aud (issuer ID), nonce (active c_nonce), iat, exp, and cnf.jwk",
-						"Proof audience must match credential_issuer identifier",
+						"Proof header names the holder key with exactly one of jwk, kid, or x5c (OID4VCI Appendix F.1)",
+						"Proof body carries aud (the Credential Issuer Identifier), iat, and nonce (a c_nonce from the Nonce Endpoint)",
+						"Proof iss is OPTIONAL: when present it is the client_id, and it is omitted after anonymous pre-authorized access",
 						"c_nonce is consumed on use — replayed or expired nonces are rejected",
 					},
 				},
@@ -575,14 +572,14 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 						"credential_offer_uri": "Reference URI delivered out-of-band to the wallet",
 					},
 					Security: []string{
-						"Offer grant must include tx_code object with description, length, and input_mode",
+						"The tx_code object in the grant carries input_mode, length, and description, each OPTIONAL (OID4VCI §4.1.1)",
 						"Wallet must prompt user for the transaction code before proceeding to token exchange",
 					},
 				},
 				{
 					Order:       2,
 					Name:        "Discover Issuer Metadata",
-					Description: "Wallet fetches Credential Issuer Metadata to discover supported configurations, endpoints, and proof requirements (OID4VCI §5).",
+					Description: "Wallet fetches Credential Issuer Metadata to discover supported configurations, endpoints, and proof requirements (OID4VCI §12.2.2).",
 					From:        "Wallet",
 					To:          "Credential Issuer",
 					Type:        "request",
@@ -606,7 +603,7 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 						"tx_code":             "User-entered transaction code (REQUIRED when tx_code object present in offer)",
 					},
 					Security: []string{
-						"Missing or incorrect tx_code results in invalid_grant error",
+						"A missing tx_code is refused with invalid_request and a wrong one with invalid_grant (OID4VCI §6.3)",
 						"tx_code is delivered via an out-of-band channel (e.g., email, SMS)",
 						"Content-Type must be application/x-www-form-urlencoded",
 					},
@@ -619,20 +616,18 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 					To:          "Wallet",
 					Type:        "response",
 					Parameters: map[string]string{
-						"access_token":       "Bearer token authorizing credential issuance (REQUIRED)",
-						"token_type":         "Bearer (REQUIRED)",
-						"c_nonce":            "Challenge nonce for proof JWT binding (REQUIRED)",
-						"c_nonce_expires_in": "Nonce lifetime in seconds",
+						"access_token": "Bearer token authorizing credential issuance (REQUIRED)",
+						"token_type":   "Bearer, or DPoP when the Token Request carried a DPoP proof (REQUIRED)",
 					},
 					Security: []string{
 						"Access token is bound to credential_configuration_ids from the offer",
-						"c_nonce is single-use and must appear in the proof JWT nonce claim",
+						"The Token Response carries no proof nonce: the wallet requests c_nonce from the Nonce Endpoint (OID4VCI §7)",
 					},
 				},
 				{
 					Order:       5,
 					Name:        "Credential Request",
-					Description: "Wallet submits credential request with proof JWT bound to c_nonce and issuer audience (OID4VCI §7).",
+					Description: "Wallet submits credential request with proof JWT bound to c_nonce and issuer audience (OID4VCI §8.2).",
 					From:        "Wallet",
 					To:          "Credential Issuer",
 					Type:        "request",
@@ -686,7 +681,7 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 				{
 					Order:       2,
 					Name:        "Discover Issuer Metadata",
-					Description: "Wallet fetches Credential Issuer Metadata to discover supported configurations, token endpoint, nonce endpoint, and deferred_credential_endpoint (OID4VCI §5).",
+					Description: "Wallet fetches Credential Issuer Metadata to discover supported configurations, token endpoint, nonce endpoint, and deferred_credential_endpoint (OID4VCI §12.2.2).",
 					From:        "Wallet",
 					To:          "Credential Issuer",
 					Type:        "request",
@@ -720,9 +715,7 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 					To:          "Wallet",
 					Type:        "response",
 					Parameters: map[string]string{
-						"access_token":       "Bearer token (REQUIRED)",
-						"c_nonce":            "Challenge nonce for proof binding (REQUIRED)",
-						"c_nonce_expires_in": "Nonce lifetime in seconds",
+						"access_token": "Bearer token (REQUIRED)",
 					},
 					Security: []string{
 						"Access token lineage is verified on deferred polling — only the original token can retrieve the credential",
@@ -731,13 +724,13 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 				{
 					Order:       5,
 					Name:        "Credential Request",
-					Description: "Wallet submits credential request with proof JWT bound to c_nonce. Issuer accepts proof but defers credential delivery (OID4VCI §7).",
+					Description: "Wallet submits credential request with proof JWT bound to c_nonce. Issuer accepts proof but defers credential delivery (OID4VCI §8.2).",
 					From:        "Wallet",
 					To:          "Credential Issuer",
 					Type:        "request",
 					Parameters: map[string]string{
-						"credential_configuration_id": "Requested credential configuration (REQUIRED)",
-						"proof / proofs":              "Proof object(s) with proof_type=jwt (REQUIRED)",
+						"credential_configuration_id / credential_identifier": "Exactly one identifier selected according to the Token Response (REQUIRED)",
+						"proofs": "Proof object keyed by proof type with a non-empty JWT array (REQUIRED)",
 					},
 					Security: []string{
 						"Proof JWT typ must be openid4vci-proof+jwt",
@@ -747,13 +740,13 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 				{
 					Order:       6,
 					Name:        "Deferred Credential Response",
-					Description: "Credential Issuer validates proof but responds with a transaction_id instead of an immediate credential, signalling deferred issuance (OID4VCI §9).",
+					Description: "Credential Issuer validates proof but responds with HTTP 202 and a transaction_id instead of an immediate credential, signalling deferred issuance (OID4VCI §8.3).",
 					From:        "Credential Issuer",
 					To:          "Wallet",
 					Type:        "response",
 					Parameters: map[string]string{
 						"transaction_id": "Opaque identifier for the pending issuance transaction (REQUIRED)",
-						"interval":       "Minimum polling interval in seconds (REQUIRED)",
+						"interval":       "Minimum seconds the wallet waits before a Deferred Credential Request (REQUIRED with transaction_id)",
 					},
 					Security: []string{
 						"transaction_id is bound to the original access token — a different token cannot poll for this credential",
@@ -762,7 +755,7 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 				{
 					Order:       7,
 					Name:        "Poll Deferred Endpoint",
-					Description: "Wallet polls the deferred_credential endpoint with transaction_id until the credential is ready. While pending, the issuer returns HTTP 202 with the same transaction_id and an interval (OID4VCI §9.1).",
+					Description: "Wallet polls the deferred_credential endpoint with transaction_id until the credential is ready. While pending, the issuer returns HTTP 202 with the same transaction_id and an interval (OID4VCI §9.1, §9.2).",
 					From:        "Wallet",
 					To:          "Credential Issuer",
 					Type:        "request",
@@ -772,14 +765,14 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 					},
 					Security: []string{
 						"Access token must match the token used in the original credential request",
-						"Wallet should poll according to server guidance and apply reasonable backoff",
+						"Wallet waits at least interval seconds before each Deferred Credential Request (OID4VCI §8.3)",
 						"HTTP 202 with transaction_id and interval indicates the credential is not yet ready",
 					},
 				},
 				{
 					Order:       8,
 					Name:        "Credential Ready",
-					Description: "Credential Issuer returns the final Verifiable Credential once the issuance backend marks the transaction as ready (OID4VCI §9.1).",
+					Description: "Credential Issuer returns the final Verifiable Credential once the issuance backend marks the transaction as ready (OID4VCI §9.2).",
 					From:        "Credential Issuer",
 					To:          "Wallet",
 					Type:        "response",
@@ -789,7 +782,7 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 					},
 					Security: []string{
 						"Credential is identical to what would have been returned in an immediate response",
-						"Transaction is consumed — subsequent polls for the same transaction_id are rejected",
+						"Transaction is consumed — a later request for the same transaction_id is refused with invalid_transaction_id (OID4VCI §9.3)",
 					},
 				},
 			},

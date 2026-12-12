@@ -141,17 +141,16 @@ encrypted-credential-request material together in one end-to-end HAIP demo.
 
 | Error | Typical Trigger |
 |-------|-----------------|
-| `invalid_request` | Missing/malformed required parameters |
+| `invalid_request` | Missing/malformed required parameters, a missing `tx_code` the offer requires, or a `tx_code` that was not expected |
 | `unsupported_grant_type` | Unsupported `grant_type` at token endpoint |
-| `invalid_grant` | Unknown/expired pre-authorized code or invalid `tx_code` |
+| `invalid_grant` | Unknown/expired pre-authorized code or wrong `tx_code` |
 | `invalid_token` | Missing/expired access token |
 | `invalid_proof` | Missing or invalid proof JWT |
 | `invalid_nonce` | Stale, reused, or mismatched nonce |
 | `invalid_credential_request` | Missing/malformed Credential Request parameters, or configuration not authorized for the access token |
 | `unknown_credential_configuration` | `credential_configuration_id` absent from issuer metadata (evaluated before identifier-shape rules) |
 | `unknown_credential_identifier` | `credential_identifier` unknown or not bound to the access token |
-| `invalid_transaction_id` | Unknown deferred transaction |
-| `issuance_pending` | Deferred credential not ready yet |
+| `invalid_transaction_id` | Unknown or already used deferred transaction. A transaction that is not ready is not an error: HTTP 202 with the same `transaction_id` and an `interval` |
 | `invalid_client` | Client attestation presented but invalid/expired/untrusted, missing trust anchor, replayed PoP `jti`, or `client_id` mismatch with the attested `sub` |
 | `invalid_encryption_parameters` | Unsupported `credential_response_encryption.jwk.alg` or `.enc`, or `credential_response_encryption` in a plaintext request |
 

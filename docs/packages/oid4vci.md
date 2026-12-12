@@ -222,9 +222,10 @@ The default and lead `credential_configurations_supported` entry is the ISO/IEC 
 ## Failure Semantics
 
 - Missing proof: `invalid_proof`
-- Missing or wrong `tx_code` when required: `invalid_grant`
+- Missing `tx_code` when required, or a `tx_code` that was not expected: `invalid_request`
+- Wrong `tx_code`: `invalid_grant`
 - Stale or mismatched nonce-bound proof: `invalid_nonce`
-- Deferred issuance not ready: `issuance_pending`
+- Deferred issuance not ready: HTTP 202 with the same `transaction_id` and an `interval` (not an error)
 - Client attestation presented but invalid, missing trust anchor, or replayed PoP `jti`: `invalid_client` (401, `WWW-Authenticate: Basic realm="oid4vci"`)
 - Failed client authentication at `/oid4vci/token`: `invalid_client` with 401 and `WWW-Authenticate: Basic realm="oid4vci"`. A client that sent another scheme in the `Authorization` header gets a second field "matching the authentication scheme used by the client" (RFC 6749 §5.2): `Bearer realm="oid4vci"` for Bearer
 - Access token whose `iss` is not `{base}/oid4vci`, or whose `aud` does not name the Credential Issuer, at the credential, nonce, deferred credential or notification endpoint: `invalid_token` (401; RFC 8725 §3.8, RFC 7519 §4.1.3)

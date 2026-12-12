@@ -440,7 +440,7 @@ paths:
   /oid4vci/token:
     post:
       tags: [OID4VCI]
-      summary: Exchange grant for access token and nonce
+      summary: Exchange grant for access token
       description: >
         Accepts grant_type=urn:ietf:params:oauth:grant-type:pre-authorized_code
         and grant_type=authorization_code (discoverable via
@@ -723,18 +723,25 @@ paths:
       summary: Acquire a fresh credential proof nonce
       description: >
         Public OID4VCI 1.0 Nonce Endpoint. No access token or other
-        authorization is required. The returned c_nonce is single-use and
-        expires after c_nonce_expires_in seconds.
+        authorization is required, and an Authorization or DPoP header that
+        is sent is not processed. The response body carries c_nonce and no
+        other member (OID4VCI 1.0 Section 7.2), with Cache-Control: no-store.
+        The issuer accepts each c_nonce in one Credential Request, within
+        five minutes of issuing it.
       operationId: vcIssueCredentialNonce
       security: []
       responses:
         "200":
-          description: Nonce response.
+          description: Nonce Response.
           content:
             application/json:
               schema:
                 type: object
-                additionalProperties: true
+                required: [c_nonce]
+                properties:
+                  c_nonce:
+                    type: string
+                    description: Challenge for the key proofs of a Credential Request.
   /oid4vci/credential:
     post:
       tags: [OID4VCI]

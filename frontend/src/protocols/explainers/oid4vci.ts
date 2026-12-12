@@ -265,9 +265,11 @@ export const OID4VCI_EXPLAINERS: Record<string, ParameterExplainer> = {
       'the credential request. Per OID4VCI 1.0 Appendix F.1 (jwt proof ' +
       'type): JWT MUST contain header `typ=openid4vci-proof+jwt` and the ' +
       'wallet\'s public key in the JWS header as `jwk`, `kid`, or `x5c`. ' +
-      'Payload MUST contain `aud` (credential issuer identifier), `iat`, ' +
-      'and `nonce` (equal to current `c_nonce`); `iss` is REQUIRED only ' +
-      'when the wallet is a registered OAuth client. For a configuration ' +
+      'Payload MUST contain `aud` (the Credential Issuer Identifier) and ' +
+      '`iat`, and `nonce` (a server-provided `c_nonce`) when the issuer ' +
+      'has a Nonce Endpoint. `iss` is OPTIONAL: when present it MUST be ' +
+      'the wallet\'s `client_id`, and it MUST be omitted when the access ' +
+      'token came from anonymous pre-authorized access. For a configuration ' +
       'bound to key material the issuer copies the proof key into the ' +
       'issued credential (`cnf` per RFC 7800 for an SD-JWT VC). For one ' +
       'bound to a DID the proof\'s `kid` is a DID URL and the credential ' +

@@ -15,12 +15,15 @@ problem_domains:
   - key-management
 related_concepts:
   - jwt
-normative_level: MUST
+normative_level: MUST NOT
 normative_anchors:
   - rfc: HAIP 1.0
     sections: ["5"]
 assertion_text: >-
-  The x5c request-object certificate chain excludes the root trust anchor.
+  For signed requests, the Verifier MUST use, and the Wallet MUST accept the
+  Client Identifier Prefix x509_hash as defined in Section 5.9.3 of
+  [OIDF.OID4VP]. The X.509 certificate of the trust anchor MUST NOT be
+  included in the x5c JOSE header of the signed request.
 summary: A HAIP verifier signs its request object with an x5c chain that stops short of the root; the wallet supplies the trust anchor itself.
 aliases:
   - x5c trust anchor
