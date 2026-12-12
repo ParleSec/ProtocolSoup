@@ -41,6 +41,7 @@ type lookingGlassMatrixEnv struct {
 	baseURL    string
 	walletURL  string
 	httpClient *http.Client
+	wallet     *walletHarnessServer
 }
 
 func TestLookingGlassOID4VCIAndOID4VPPermutations(t *testing.T) {
@@ -114,14 +115,11 @@ func TestLookingGlassOID4VCIAndOID4VPPermutations(t *testing.T) {
 		configID string
 		dcql     map[string]interface{}
 		scope    string
-		// credentialJWT is a credential the Looking Glass wallet is handed to
-		// present. The mDL is bound to the device key every wallet session of
-		// this process shares. An SD-JWT VC is bound to the key of the session
-		// that imported it, so the Looking Glass wallet obtains its own.
-		credentialJWT string
 	}
+	// A Credential is bound to a key of the wallet session that imported it,
+	// so the Looking Glass wallet session obtains its own.
 	credentials := []vpCredential{
-		{name: "mdl", format: "mso_mdoc", configID: "MobileDrivingLicenceMsoMdoc", dcql: mdlDCQL, scope: "com.protocolsoup.mobile_driving_licence_presentation", credentialJWT: issued["MobileDrivingLicenceMsoMdoc"]},
+		{name: "mdl", format: "mso_mdoc", configID: "MobileDrivingLicenceMsoMdoc", dcql: mdlDCQL, scope: "com.protocolsoup.mobile_driving_licence_presentation"},
 		{name: "sdjwt", format: "dc+sd-jwt", configID: "UniversityDegreeCredential", dcql: sdjwtDCQL, scope: "com.protocolsoup.university_degree_sd_jwt_presentation"},
 	}
 	schemes := []string{"redirect_uri", "verifier_attestation", "x509_san_dns", "x509_hash"}
@@ -138,14 +136,13 @@ func TestLookingGlassOID4VCIAndOID4VPPermutations(t *testing.T) {
 						name := cred.name + "/" + scheme + "/" + mode + "/" + method + "/" + walletMode
 						t.Run("vp-submit/dcql/"+name, func(t *testing.T) {
 							env.submitLookingGlassVP(t, lookingGlassVPSubmit{
-								scheme:        scheme,
-								mode:          mode,
-								method:        method,
-								dcql:          cred.dcql,
-								format:        cred.format,
-								configID:      cred.configID,
-								credentialJWT: cred.credentialJWT,
-								stepwise:      walletMode == "stepwise",
+								scheme:   scheme,
+								mode:     mode,
+								method:   method,
+								dcql:     cred.dcql,
+								format:   cred.format,
+								configID: cred.configID,
+								stepwise: walletMode == "stepwise",
 							})
 						})
 					}
@@ -162,13 +159,12 @@ func TestLookingGlassOID4VCIAndOID4VPPermutations(t *testing.T) {
 				name := cred.name + "/" + scheme + "/" + mode + "/get/one-click"
 				t.Run("vp-submit/scope/"+name, func(t *testing.T) {
 					env.submitLookingGlassVP(t, lookingGlassVPSubmit{
-						scheme:        scheme,
-						mode:          mode,
-						method:        "get",
-						scope:         cred.scope,
-						format:        cred.format,
-						configID:      cred.configID,
-						credentialJWT: cred.credentialJWT,
+						scheme:   scheme,
+						mode:     mode,
+						method:   "get",
+						scope:    cred.scope,
+						format:   cred.format,
+						configID: cred.configID,
 					})
 				})
 			}
@@ -176,20 +172,42 @@ func TestLookingGlassOID4VCIAndOID4VPPermutations(t *testing.T) {
 	}
 }
 
-func TestLookingGlassOID4VPHAIPConfigWithoutAttestationPresentsEducationalMdoc(t *testing.T) {
+// TestSubmitDoesNotTakeACredentialFromTheRequest proves the wallet presents
+// only Credentials it obtained itself. A wallet without attestation material
+// holds the educational mDL; a request that names the HAIP configuration and
+// carries that Credential in a credential_jwt member is not answered with it:
+// the member is not part of the request, and the wallet reports that it cannot
+// obtain the HAIP configuration (HAIP 1.0 Sections 4.4.1 and 4.5.1).
+func TestSubmitDoesNotTakeACredentialFromTheRequest(t *testing.T) {
 	env := startLookingGlassMatrixEnv(t)
-	credentialJWT := env.importLookingGlassOffer(t, lookingGlassVCIProfile{
-		ID:     "MobileDrivingLicenceMsoMdoc",
-		Format: "mso_mdoc",
-	}, "pre-authorized")
-	if credentialJWT == "" {
+	const lookingGlassSessionID = "lg-vp-mso_mdoc"
+	status, issuedStep := env.postJSON(t, env.walletURL+"/submit", map[string]interface{}{
+		"mode":                        "stepwise",
+		"step":                        "issue_credential",
+		"credential_format":           "mso_mdoc",
+		"credential_configuration_id": "MobileDrivingLicenceMsoMdoc",
+		"looking_glass_session_id":    lookingGlassSessionID,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("wallet stepwise issue_credential status %d: %v", status, issuedStep)
+	}
+	lookingGlassWallet, err := env.wallet.getOrCreateWallet("lg:"+lookingGlassSessionID, env.walletURL)
+	if err != nil {
+		t.Fatalf("getOrCreateWallet: %v", err)
+	}
+	heldCredential := strings.TrimSpace(lookingGlassWallet.CredentialJWT)
+	heldCredentialID := strings.TrimSpace(lookingGlassWallet.CredentialID)
+	if heldCredential == "" || heldCredentialID == "" {
 		t.Fatal("expected issued educational mDL")
 	}
-	env.submitLookingGlassVP(t, lookingGlassVPSubmit{
-		scheme: "x509_hash",
-		mode:   "direct_post.jwt",
-		method: "get",
-		dcql: map[string]interface{}{
+	heldCount := len(lookingGlassWallet.Credentials)
+
+	status, created := env.postJSON(t, env.baseURL+"/oid4vp/request/create", map[string]interface{}{
+		"response_mode":    "direct_post.jwt",
+		"response_uri":     env.baseURL + "/oid4vp/response",
+		"client_id_scheme": "x509_hash",
+		"profile":          "haip",
+		"dcql_query": map[string]interface{}{
 			"credentials": []map[string]interface{}{
 				{
 					"id":     "mdl",
@@ -202,10 +220,32 @@ func TestLookingGlassOID4VPHAIPConfigWithoutAttestationPresentsEducationalMdoc(t
 				},
 			},
 		},
-		format:        "mso_mdoc",
-		configID:      "MobileDrivingLicenceMsoMdocHAIP",
-		credentialJWT: credentialJWT,
 	})
+	if status != http.StatusCreated {
+		t.Fatalf("VP create status %d: %v", status, created)
+	}
+	requestID := strings.TrimSpace(asString(created["request_id"]))
+
+	status, submitted := env.postJSON(t, env.walletURL+"/submit", map[string]interface{}{
+		"mode":                        "one_click",
+		"request_id":                  requestID,
+		"request":                     strings.TrimSpace(asString(created["request"])),
+		"request_uri":                 strings.TrimSpace(asString(created["request_uri"])),
+		"response_mode":               asString(created["response_mode"]),
+		"credential_format":           "mso_mdoc",
+		"credential_configuration_id": "MobileDrivingLicenceMsoMdocHAIP",
+		"credential_jwt":              heldCredential,
+		"looking_glass_session_id":    lookingGlassSessionID,
+	})
+	if status == http.StatusOK {
+		t.Fatalf("wallet presented a Credential for a configuration it cannot obtain: %v", submitted)
+	}
+	if description := asString(submitted["error_description"]); !strings.Contains(description, "requires haip attestation material") {
+		t.Fatalf("wallet submit status %d, want the HAIP attestation refusal, got %v", status, submitted)
+	}
+	if _, held := lookingGlassWallet.Credentials[heldCredentialID]; !held || len(lookingGlassWallet.Credentials) != heldCount {
+		t.Fatalf("the refused request changed what the wallet holds: %d Credentials, was %d", len(lookingGlassWallet.Credentials), heldCount)
+	}
 }
 
 func (env *lookingGlassMatrixEnv) importLookingGlassOffer(t *testing.T, profile lookingGlassVCIProfile, flow string) string {
@@ -263,15 +303,14 @@ func (env *lookingGlassMatrixEnv) importLookingGlassOffer(t *testing.T, profile 
 }
 
 type lookingGlassVPSubmit struct {
-	scheme        string
-	mode          string
-	method        string
-	dcql          map[string]interface{}
-	scope         string
-	format        string
-	configID      string
-	credentialJWT string
-	stepwise      bool
+	scheme   string
+	mode     string
+	method   string
+	dcql     map[string]interface{}
+	scope    string
+	format   string
+	configID string
+	stepwise bool
 }
 
 func (env *lookingGlassMatrixEnv) submitLookingGlassVP(t *testing.T, tc lookingGlassVPSubmit) {
@@ -326,9 +365,6 @@ func (env *lookingGlassMatrixEnv) submitLookingGlassVP(t *testing.T, tc lookingG
 		"credential_configuration_id": tc.configID,
 		"looking_glass_session_id":    "lg-vp-" + tc.format,
 	}
-	if strings.TrimSpace(tc.credentialJWT) != "" {
-		baseSubmit["credential_jwt"] = tc.credentialJWT
-	}
 	if tc.stepwise {
 		for _, step := range []string{"bootstrap", "issue_credential", "build_presentation", "submit_response"} {
 			body := map[string]interface{}{}
@@ -348,6 +384,7 @@ func (env *lookingGlassMatrixEnv) submitLookingGlassVP(t *testing.T, tc lookingG
 			}
 			if step == "submit_response" {
 				requireAuthorizationResponseHop(t, submitted)
+				requirePresentedInstanceDiscarded(t, submitted)
 			}
 		}
 		env.requirePresentationAllowed(t, requestID)
@@ -363,7 +400,28 @@ func (env *lookingGlassMatrixEnv) submitLookingGlassVP(t *testing.T, tc lookingG
 		t.Fatalf("wallet submit status %d: %v", status, submitted)
 	}
 	requireAuthorizationResponseHop(t, submitted)
+	requirePresentedInstanceDiscarded(t, submitted)
 	env.requirePresentationAllowed(t, requestID)
+}
+
+// requirePresentedInstanceDiscarded checks that the wallet reports having
+// discarded the batch instance it presented (OpenID4VP 1.0 Section 15.5).
+func requirePresentedInstanceDiscarded(t *testing.T, submitted map[string]interface{}) {
+	t.Helper()
+	instance, _ := submitted["credential_instance"].(map[string]interface{})
+	if instance["single_use"] != true || instance["discarded"] != true || instance["credential_id"] != submitted["credential_id"] {
+		t.Fatalf("wallet response does not report the presented instance as discarded: %v", instance)
+	}
+	var sawEvent bool
+	events, _ := submitted["_looking_glass_events"].([]interface{})
+	for _, raw := range events {
+		if event, _ := raw.(map[string]interface{}); event["title"] == "Credential Instance Discarded" {
+			sawEvent = true
+		}
+	}
+	if !sawEvent {
+		t.Fatalf("wallet response has no Credential Instance Discarded event: %v", events)
+	}
 }
 
 // requirePresentationAllowed checks the verifier's own decision on the
@@ -557,6 +615,7 @@ func startLookingGlassMatrixEnv(t *testing.T) *lookingGlassMatrixEnv {
 		baseURL:    baseURL,
 		walletURL:  walletServer.URL,
 		httpClient: &http.Client{Timeout: 45 * time.Second},
+		wallet:     wallet,
 	}
 }
 

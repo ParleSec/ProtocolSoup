@@ -54,24 +54,23 @@ type credentialRequestBuildResult struct {
 	EncryptionRequested bool
 }
 
-// walletBatchCredentialProofCount is how many distinct proof keys the wallet
-// requests when the issuer advertises batch_credential_issuance. Cap by
-// batch_size. Two satisfies OID4VCI 1.0 §11.2.3 (batch_size MUST be >= 2)
-// without minting the full advertised batch.
-const walletBatchCredentialProofCount = 2
+// walletBatchCredentialProofCount is how many Credential instances the wallet
+// asks for in one Credential Request, each with a proof by its own key, when
+// the Issuer's metadata carries batch_credential_issuance (OpenID4VCI 1.0
+// Section 12.2.4). The wallet presents an instance once and then discards it
+// (credential_instances.go), so this is how many presentations one request
+// provides for. batch_size is "the maximum array size for the proofs parameter
+// in a Credential Request. It MUST be 2 or greater", so an Issuer whose
+// batch_size is smaller gets batch_size proofs. Each jwt proof of a HAIP
+// request carries the Key Attestation of every key in the request, so the
+// size of that request grows with the square of this number.
+const walletBatchCredentialProofCount = 5
 
-func batchCredentialProofCount(batchSize int, batchAdvertised bool, _ string) int {
+func batchCredentialProofCount(batchSize int, batchAdvertised bool) int {
 	if !batchAdvertised {
 		return 1
 	}
-	// OID4VCI 1.0 §11.2.3: when batch_credential_issuance is present, batch_size
-	// MUST be >= 2. If metadata omits or understates the integer, still request
-	// a multi-proof batch. Distinct keys are required for SD-JWT unlinkability
-	// and recommended for mdoc.
-	if batchSize < 2 {
-		return walletBatchCredentialProofCount
-	}
-	if batchSize < walletBatchCredentialProofCount {
+	if batchSize >= 2 && batchSize < walletBatchCredentialProofCount {
 		return batchSize
 	}
 	return walletBatchCredentialProofCount

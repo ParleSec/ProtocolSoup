@@ -146,31 +146,58 @@ func TestHarnessBindMdocCredentialStoresAndChecksBinding(t *testing.T) {
 
 	// A credential bound to a DIFFERENT device key must be rejected: regenerating
 	// or mismatching the device key breaks the binding.
-	primaryRoots := s.mdocIssuerRoots
 	otherKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	foreign := issueMdocBoundTo(t, s, &otherKey.PublicKey)
 	if err := s.bindCredential(wallet, foreign, "MobileDrivingLicenceMsoMdoc", credentialFormatMsoMdoc); err == nil {
 		t.Fatal("expected rejection of an mso_mdoc credential bound to a foreign device key")
 	}
 
-	// Batch OID4VCI secondaries may be bound to ephemeral proof keys: store them
-	// without requiring the wallet device key, and do not activate them.
-	beforeActive := wallet.CredentialJWT
-	if err := s.bindMdocCredentialWithPolicy(wallet, foreign, "MobileDrivingLicenceMsoMdoc", false); err != nil {
-		t.Fatalf("relaxed batch bind of foreign-key mdoc: %v", err)
+	// A copy from a batch Credential Response is bound to a proof key. It is
+	// stored once the wallet has kept that key, and the device is then
+	// authenticated with that key, not with the persistent device key.
+	batchKey, err := newBatchProofKey("ES256")
+	if err != nil {
+		t.Fatalf("newBatchProofKey: %v", err)
+	}
+	batchPublicKey := &batchKey.PrivateKey.(*ecdsa.PrivateKey).PublicKey
+	batchCopy := issueMdocBoundTo(t, s, batchPublicKey)
+	wallet.ProofKeys = map[string]*walletHolderKey{batchKey.Thumbprint: batchKey}
+	if err := s.bindCredential(wallet, batchCopy, "MobileDrivingLicenceMsoMdoc", credentialFormatMsoMdoc); err != nil {
+		t.Fatalf("bind an mso_mdoc bound to a kept proof key: %v", err)
 	}
 	if len(wallet.Credentials) != 2 {
-		t.Fatalf("expected 2 stored credentials after relaxed bind, got %d", len(wallet.Credentials))
+		t.Fatalf("expected 2 stored credentials, got %d", len(wallet.Credentials))
 	}
-	if wallet.CredentialJWT != beforeActive {
-		t.Fatalf("relaxed bind must not replace the active device-key credential")
+	batchRecord := walletActiveCredential(wallet, batchCopy)
+	if batchRecord.HolderKeyThumbprint != batchKey.Thumbprint {
+		t.Fatalf("stored holder key = %q, want the batch proof key %q", batchRecord.HolderKeyThumbprint, batchKey.Thumbprint)
 	}
-	if s.mdocCredentialMatchesWalletDeviceKey(foreign) {
-		t.Fatal("foreign-key mdoc must not match wallet device key")
+	handover, err := mdoc.EncodeHandover([]any{"test-handover", "verifier.example", "nonce-batch"})
+	if err != nil {
+		t.Fatalf("EncodeHandover: %v", err)
 	}
-	s.mdocIssuerRoots = primaryRoots
-	if !s.mdocCredentialMatchesWalletDeviceKey(credential) {
-		t.Fatal("expected primary mdoc to match wallet device key")
+	responseBytes, err := s.buildMdocDeviceResponse(wallet, batchRecord.CredentialID, map[mdoc.NameSpace][]string{mdoc.NameSpaceMDL: {"family_name"}}, handover)
+	if err != nil {
+		t.Fatalf("buildMdocDeviceResponse for the batch copy: %v", err)
+	}
+	response, err := mdoc.DecodeDeviceResponse(responseBytes)
+	if err != nil || len(response.Documents) != 1 {
+		t.Fatalf("DecodeDeviceResponse: %v", err)
+	}
+	transcript, err := mdoc.NewOID4VPSessionTranscript(handover)
+	if err != nil {
+		t.Fatalf("NewOID4VPSessionTranscript: %v", err)
+	}
+	transcriptBytes, err := transcript.Encode()
+	if err != nil {
+		t.Fatalf("encode transcript: %v", err)
+	}
+	document := response.Documents[0]
+	if err := mdoc.VerifyDeviceSignature(document.DeviceSigned, transcriptBytes, document.DocType, batchPublicKey); err != nil {
+		t.Fatalf("the batch copy's deviceSignature does not verify under its proof key: %v", err)
+	}
+	if err := mdoc.VerifyDeviceSignature(document.DeviceSigned, transcriptBytes, document.DocType, &s.deviceKey.PublicKey); err == nil {
+		t.Fatal("the batch copy must not be signed with the persistent device key")
 	}
 
 	// The issuer-provided x5chain cannot bootstrap wallet trust.
