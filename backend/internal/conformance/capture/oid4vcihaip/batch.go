@@ -11,6 +11,7 @@ import (
 
 	"github.com/ParleSec/ProtocolSoup/internal/conformance"
 	"github.com/ParleSec/ProtocolSoup/internal/conformance/capture"
+	"github.com/ParleSec/ProtocolSoup/internal/conformance/capture/haipwallet"
 	jose "github.com/go-jose/go-jose/v4"
 )
 
@@ -36,6 +37,34 @@ func init() {
 			},
 		}},
 	})
+	capture.Register("CI-029", capture.Entry{
+		Passing: &capture.Scenario{
+			Name: "credential-for-each-attested-key",
+			Description: "The conformance client has the issuer create a pre-authorized offer for the " + haipSDJWTConfigurationID + " configuration and asks the hosted wallet to import it. " +
+				"The wallet's Credential Request carries one key attestation, signed under a chain the issuer has a trust anchor for, in the key_attestation header of each jwt proof. " +
+				"The capture checks that the wallet stored one Credential for every key in the attestation's attested_keys, each bound to a different one of them.",
+			Actor:    conformance.ActorHostedWallet,
+			Expected: conformance.OutcomeAccepted,
+			Run:      credentialForEachAttestedKey,
+		},
+		Unavailable: map[conformance.ArtefactKind]string{
+			conformance.KindFailing: "The sentence says what the Credential Issuer issues; no Credential Request breaks it. The issuer issues for the attested keys of a key attestation it trusts and for the proof key alone when it has no trust in the attestation, which the CI-027 exchanges show.",
+		},
+	})
+}
+
+// credentialForEachAttestedKey checks OID4VCI 1.0 Appendix F.1 on the
+// hosted wallet's HAIP batch: the issuer returned a Credential for each key
+// the trusted key attestation names.
+func credentialForEachAttestedKey(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
+	batch, err := haipwallet.ImportAttestedBatch(ctx, env)
+	if err != nil {
+		return "", err
+	}
+	if batch.Stored != batch.AttestedKeys {
+		return "", fmt.Errorf("the wallet stored %d Credentials for a key attestation of %d keys", batch.Stored, batch.AttestedKeys)
+	}
+	return conformance.OutcomeAccepted, nil
 }
 
 // batchRequest sends a two-proof batch Credential Request. With repeatKey

@@ -178,6 +178,53 @@ func init() {
 			conformance.KindFailing: "The x5c rules constrain the key attestation the wallet sends. The hosted wallet refuses attestation material whose chain carries a self-signed certificate or does not start with its signing key, so it never sends a key attestation that breaks them, and no counterparty message can make it.",
 		},
 	})
+	capture.Register("CW-103", capture.Entry{
+		Passing: &capture.Scenario{
+			Name: "key-attestation-carries-exp",
+			Description: "The conformance client has the issuer create a pre-authorized offer for the " + haipConfigurationID + " configuration and asks the hosted wallet to import it. " +
+				"The capture reads the key attestation from the wallet's own Build Credential Proof JWT record, where each jwt proof carries it in the key_attestation header, " +
+				"and checks that it has an exp later than its iat and than the time of the check. The issuer accepts the request and the wallet stores the Credentials.",
+			Actor:    conformance.ActorHostedWallet,
+			Expected: conformance.OutcomeAccepted,
+			Run:      keyAttestationExpires,
+		},
+		Failing: []*capture.Scenario{{
+			Name: "key-attestation-without-exp",
+			Description: "The conformance client redeems a pre-authorized code for the " + capture.IssuedConfiguration + " configuration, fetches a c_nonce, and sends /oid4vci/credential one jwt proof " +
+				"whose key_attestation header is a key-attestation+jwt it signed with a key of its own. The attestation names the proof key and carries iat and the c_nonce, but no exp.",
+			Actor:    conformance.ActorConformanceClient,
+			Expected: conformance.OutcomeRejected,
+			Run:      keyAttestationWithoutExp,
+		}},
+	})
+	capture.Register("CW-H018", capture.Entry{
+		Passing: &capture.Scenario{
+			Name: "batch-keys-in-one-key-attestation",
+			Description: "The conformance client has the issuer create a pre-authorized offer for the " + haipConfigurationID + " configuration, whose cryptographic_binding_methods_supported requires holder binding, and asks the hosted wallet to import it. " +
+				"The capture reads every proof of the wallet's batch Credential Request from the wallet's own Build Credential Proof JWT record and checks that each is by its own key, " +
+				"that all carry the same key attestation, and that its attested_keys are exactly the keys of the proofs.",
+			Actor:    conformance.ActorHostedWallet,
+			Expected: conformance.OutcomeAccepted,
+			Run:      batchKeysInOneAttestation,
+		},
+		Unavailable: map[conformance.ArtefactKind]string{
+			conformance.KindFailing: "The sentence constrains the key attestations the wallet sends. The hosted wallet builds one key attestation for all the keys of a Credential Request, so it never sends a batch whose keys are attested separately.",
+		},
+	})
+	capture.Register("CW-H019", capture.Entry{
+		Passing: &capture.Scenario{
+			Name: "batch-in-one-credential-request",
+			Description: "The conformance client has the issuer create a pre-authorized offer for the " + haipConfigurationID + " configuration and asks the hosted wallet to import it. " +
+				"The Credential Issuer Metadata the wallet fetched carries batch_credential_issuance. The capture checks that the wallet sent one Credential Request with a proof per key " +
+				"and stored several Credentials of the one Credential Dataset from its response, each bound to a different key.",
+			Actor:    conformance.ActorHostedWallet,
+			Expected: conformance.OutcomeAccepted,
+			Run:      batchInOneRequest,
+		},
+		Unavailable: map[conformance.ArtefactKind]string{
+			conformance.KindFailing: "The sentence constrains how the wallet asks for Credentials. The hosted wallet sends a batch Credential Request whenever the Credential Issuer Metadata carries batch_credential_issuance, so it never makes consecutive single requests to such an Issuer.",
+		},
+	})
 	capture.Register("CW-101", capture.Entry{
 		Passing: &capture.Scenario{
 			Name: "key-attestation-without-assurance-levels",
