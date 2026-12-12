@@ -46,7 +46,6 @@ import {
   OID4VP_DEFAULT_DISCLOSURE_HINTS,
   oid4vpPresentationScopeForFormat,
   getOID4VPDCQLCredentialFormats,
-  parseSDJWTDisclosureClaimNames,
   humanizeOID4VPTrustMode,
   withHAIPUniversityDegreeVCT,
 } from '../protocols/config/oid4vp'
@@ -225,7 +224,6 @@ export function LookingGlass() {
   const [oid4vpWalletHandoffQRCodeObjectURL, setOID4VPWalletHandoffQRCodeObjectURL] = useState('')
   const [oid4vpWalletHandoffQRCodeError, setOID4VPWalletHandoffQRCodeError] = useState<string | null>(null)
   const [oid4vpWalletModalOpen, setOID4VPWalletModalOpen] = useState(false)
-  const [oid4vpCredentialJWTInput, setOID4VPCredentialJWTInput] = useState('')
   const [oid4vpWalletSubmitPending, setOID4VPWalletSubmitPending] = useState(false)
   const [oid4vpWalletSubmitError, setOID4VPWalletSubmitError] = useState<string | null>(null)
   const [oid4vpWalletSubmitMessage, setOID4VPWalletSubmitMessage] = useState<string | null>(null)
@@ -242,7 +240,7 @@ export function LookingGlass() {
   const [oid4vpWalletMode, setOID4VPWalletMode] = useState<'one_click' | 'stepwise'>('one_click')
   const [oid4vpStepwiseVPToken, setOID4VPStepwiseVPToken] = useState('')
   const [oid4vpStepwiseLastStep, setOID4VPStepwiseLastStep] = useState('')
-  const [oid4vpDisclosureClaims, setOID4VPDisclosureClaims] = useState<string[]>([])
+  const [oid4vpDisclosureClaims, setOID4VPDisclosureClaims] = useState<string[]>(OID4VP_DEFAULT_DISCLOSURE_HINTS)
   const [oid4vpContractExpanded, setOID4VPContractExpanded] = useState(false)
   const [showAllQuickFlows, setShowAllQuickFlows] = useState(false)
   const [ssfReady, setSsfReady] = useState(false)
@@ -632,43 +630,24 @@ export function LookingGlass() {
     return String(requestMetadata.clientIDScheme || handoffMetadata.clientIDScheme || '').trim()
   }, [oid4vpRequestObjectArtifact, walletHandoffArtifact])
 
-  const normalizedOID4VPCredentialJWTInput = useMemo(
-    () => oid4vpCredentialJWTInput.trim(),
-    [oid4vpCredentialJWTInput],
-  )
   const selectedOID4VPCredentialProfileLabel = `${selectedOID4VCICredentialProfile.label} (${selectedOID4VCICredentialProfile.id})`
   const oid4vpWalletCredentialCompatibility = useMemo(() => {
     if (!isOID4VPFlow || oid4vpQueryMode !== 'dcql' || oid4vpDCQLValidationError) {
-      return { requestedFormats: [] as string[], error: null as string | null, warning: null as string | null }
+      return { error: null as string | null }
     }
 
     const requestedFormats = getOID4VPDCQLCredentialFormats(oid4vpDCQLInput)
-    if (requestedFormats.length === 0) {
-      return { requestedFormats, error: null as string | null, warning: null as string | null }
-    }
-
     const selectedFormat = selectedOID4VCICredentialProfile.format
-    if (requestedFormats.includes(selectedFormat)) {
-      return { requestedFormats, error: null as string | null, warning: null as string | null }
-    }
-
-    const mismatchMessage = [
-      `The selected credential ${selectedOID4VPCredentialProfileLabel} issues "${selectedFormat}",`,
-      `but the presentation query requests format ${formatOID4VPList(requestedFormats)}.`,
-    ].join(' ')
-
-    if (normalizedOID4VPCredentialJWTInput) {
-      return {
-        requestedFormats,
-        error: null as string | null,
-        warning: `${mismatchMessage} The pasted credential_jwt will be tried instead; if it is not one of those formats, the wallet will reject the presentation.`,
-      }
+    if (requestedFormats.length === 0 || requestedFormats.includes(selectedFormat)) {
+      return { error: null as string | null }
     }
 
     return {
-      requestedFormats,
-      error: `${mismatchMessage} Select a matching format or paste a matching credential_jwt before submitting the wallet response.`,
-      warning: null as string | null,
+      error: [
+        `The selected credential ${selectedOID4VPCredentialProfileLabel} issues "${selectedFormat}",`,
+        `but the presentation query requests format ${formatOID4VPList(requestedFormats)}.`,
+        'Select a matching format before submitting the wallet response.',
+      ].join(' '),
     }
   }, [
     isOID4VPFlow,
@@ -677,7 +656,6 @@ export function LookingGlass() {
     oid4vpDCQLInput,
     selectedOID4VCICredentialProfile.format,
     selectedOID4VPCredentialProfileLabel,
-    normalizedOID4VPCredentialJWTInput,
   ])
 
   useEffect(() => {
@@ -717,12 +695,6 @@ export function LookingGlass() {
     }
     return hosts.map((host) => String(host).trim()).filter(Boolean)
   }, [oid4vpRequestObjectArtifact, walletHandoffArtifact])
-  const oid4vpCredentialDisclosureOptions = useMemo(() => {
-    const claimsFromCredential = parseSDJWTDisclosureClaimNames(normalizedOID4VPCredentialJWTInput)
-    const merged = [...claimsFromCredential, ...OID4VP_DEFAULT_DISCLOSURE_HINTS]
-    return Array.from(new Set(merged))
-  }, [normalizedOID4VPCredentialJWTInput])
-
   const canSubmitOID4VPWalletInteraction =
     !!oid4vpRequestID &&
     !!oid4vpRequestJWT &&
@@ -836,20 +808,6 @@ export function LookingGlass() {
 
 
   useEffect(() => {
-    if (oid4vpCredentialDisclosureOptions.length === 0) {
-      return
-    }
-    setOID4VPDisclosureClaims((previous) => {
-      const allowedSet = new Set(oid4vpCredentialDisclosureOptions)
-      const retained = previous.filter((claimName) => allowedSet.has(claimName))
-      if (retained.length > 0) {
-        return retained
-      }
-      return oid4vpCredentialDisclosureOptions
-    })
-  }, [oid4vpCredentialDisclosureOptions])
-
-  useEffect(() => {
     if (!isOID4VPAwaitingResult || !oid4vpRequestID) {
       return
     }
@@ -909,7 +867,6 @@ export function LookingGlass() {
   }, [realExecutor])
 
   const submitOID4VPWalletInteraction = useCallback(async () => {
-    const credentialJWT = normalizedOID4VPCredentialJWTInput
     if (!oid4vpRequestID || !oid4vpRequestJWT) {
       setOID4VPWalletSubmitError('Missing request context. Re-run OID4VP request creation.')
       return
@@ -930,7 +887,6 @@ export function LookingGlass() {
         request: oid4vpRequestJWT,
         request_uri: oid4vpRequestURI || undefined,
         response_mode: oid4vpResponseMode || undefined,
-        credential_jwt: credentialJWT || undefined,
         credential_format: selectedOID4VCICredentialProfile.format,
         credential_configuration_id: selectedOID4VCICredentialProfile.id,
         disclosure_claims: oid4vpDisclosureClaims,
@@ -962,9 +918,7 @@ export function LookingGlass() {
           ? 'Auto-refreshed a stale credential via OID4VCI before presentation.'
         : credentialSource === 'cached_wallet_store'
           ? 'Used existing wallet credential from wallet harness state.'
-          : credentialSource === 'provided'
-            ? 'Used credential_jwt provided in the modal.'
-            : ''
+          : ''
 
       setOID4VPWalletModalOpen(false)
       setOID4VPWalletSubmitMessage(
@@ -988,7 +942,6 @@ export function LookingGlass() {
       setOID4VPWalletSubmitPending(false)
     }
   }, [
-    normalizedOID4VPCredentialJWTInput,
     oid4vpRequestID,
     oid4vpRequestJWT,
     oid4vpRequestURI,
@@ -1005,8 +958,6 @@ export function LookingGlass() {
   const executeOID4VPWalletStep = useCallback(async (
     step: 'bootstrap' | 'issue_credential' | 'build_presentation' | 'submit_response',
   ) => {
-    const credentialJWT = normalizedOID4VPCredentialJWTInput
-
     if ((step === 'build_presentation' || step === 'submit_response') && (!oid4vpRequestID || !oid4vpRequestJWT)) {
       setOID4VPWalletSubmitError('Missing request context. Re-run OID4VP request creation.')
       return
@@ -1023,7 +974,6 @@ export function LookingGlass() {
       const payload: Record<string, unknown> = {
         mode: 'stepwise',
         step,
-        credential_jwt: credentialJWT || undefined,
         credential_format: selectedOID4VCICredentialProfile.format,
         credential_configuration_id: selectedOID4VCICredentialProfile.id,
         disclosure_claims: oid4vpDisclosureClaims,
@@ -1097,7 +1047,6 @@ export function LookingGlass() {
       setOID4VPWalletSubmitPending(false)
     }
   }, [
-    normalizedOID4VPCredentialJWTInput,
     oid4vpDisclosureClaims,
     selectedOID4VCICredentialProfile.format,
     selectedOID4VCICredentialProfile.id,
@@ -1974,13 +1923,10 @@ export function LookingGlass() {
                 </ProtocolNotice>
               </div>
             )}
-            {isOID4VPFlow && (oid4vpWalletCredentialCompatibility.error || oid4vpWalletCredentialCompatibility.warning) && (
+            {isOID4VPFlow && oid4vpWalletCredentialCompatibility.error && (
               <div className="mt-2">
-                <ProtocolNotice
-                  tone={oid4vpWalletCredentialCompatibility.error ? 'error' : 'warning'}
-                  title={oid4vpWalletCredentialCompatibility.error ? 'Credential format mismatch' : 'Credential format warning'}
-                >
-                  {oid4vpWalletCredentialCompatibility.error || oid4vpWalletCredentialCompatibility.warning}
+                <ProtocolNotice tone="error" title="Credential format mismatch">
+                  {oid4vpWalletCredentialCompatibility.error}
                 </ProtocolNotice>
               </div>
             )}
@@ -2492,10 +2438,7 @@ export function LookingGlass() {
             walletHandoffQRCodeError={oid4vpWalletHandoffQRCodeError}
             credentialProfileLabel={selectedOID4VPCredentialProfileLabel}
             walletCompatibilityError={oid4vpWalletCredentialCompatibility.error}
-            walletCompatibilityWarning={oid4vpWalletCredentialCompatibility.warning}
-            credentialJWTInput={oid4vpCredentialJWTInput}
-            onCredentialJWTInputChange={setOID4VPCredentialJWTInput}
-            disclosureOptions={oid4vpCredentialDisclosureOptions}
+            disclosureOptions={OID4VP_DEFAULT_DISCLOSURE_HINTS}
             selectedDisclosureClaims={oid4vpDisclosureClaims}
             onToggleDisclosureClaim={(claimName) => {
               setOID4VPDisclosureClaims((previous) => {

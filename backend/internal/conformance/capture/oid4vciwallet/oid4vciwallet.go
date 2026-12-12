@@ -1,11 +1,12 @@
 // Package oid4vciwallet captures the hosted wallet's side of the OpenID4VCI
 // 1.0 requirements outside the HAIP profile: the conformance client calls the
-// wallet's API, and the wallet's own hops to the production issuer, or to the
-// conformance counterparty it refuses, join the artefact.
+// wallet's API, and the wallet's own hops to the production issuer and
+// verifier, or to the conformance counterparty it refuses, join the artefact.
 package oid4vciwallet
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -184,6 +185,21 @@ func init() {
 		Unavailable: map[conformance.ArtefactKind]string{
 			conformance.KindPassing: "Credential storage happens inside the wallet process; no protocol message carries it.",
 			conformance.KindFailing: "Credential storage happens inside the wallet process; no protocol message carries it.",
+		},
+	})
+	capture.Register("CW-102", capture.Entry{
+		Passing: &capture.Scenario{
+			Name: "unique-credential-per-presentation",
+			Description: "The conformance client hands the hosted wallet a pre-authorized Credential Offer from the production issuer, whose metadata advertises batch_credential_issuance. " +
+				"The wallet's Credential Request carries one proof per key, each key new, and the Credential Response returns one Credential per proof. " +
+				"The conformance client then has the production verifier create two Authorization Requests and asks the wallet to present to each. " +
+				"The two Authorization Responses carry different Credentials of that batch, with different Issuer signatures and different cnf keys, and the wallet reports each presented instance discarded.",
+			Actor:    conformance.ActorHostedWallet,
+			Expected: conformance.OutcomeAccepted,
+			Run:      uniqueCredentialPerPresentation,
+		},
+		Unavailable: map[conformance.ArtefactKind]string{
+			conformance.KindFailing: "The hosted wallet deletes an instance of a batch, and its key, once it has sent it in an Authorization Response, so it sends no second presentation of that instance.",
 		},
 	})
 }
@@ -729,6 +745,128 @@ func deferredPoll(ctx context.Context, env *capture.Env) (conformance.ArtefactOu
 		return "", err
 	}
 	return conformance.OutcomeAccepted, nil
+}
+
+// uniqueCredentialPerPresentation is CW-102 passing: the wallet requests a
+// batch with a new key per proof, then presents a different Credential of it
+// to each of two Authorization Requests and discards each after use.
+func uniqueCredentialPerPresentation(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
+	created, err := capture.CreatePreAuthorizedOffer(ctx, env, capture.OfferOptions{})
+	if err != nil {
+		return "", err
+	}
+	if created.URI == "" {
+		return "", fmt.Errorf("offer response has no credential_offer_uri")
+	}
+	session := capture.NewWalletSession()
+	imported, err := capture.CallWallet(ctx, env, capture.WalletCall{Path: "/api/import", Body: map[string]any{"offer": created.Link()}, Session: session})
+	if err != nil {
+		return "", err
+	}
+	if err := requireIssued(imported); err != nil {
+		return "", err
+	}
+	proofs, err := credentialRequestProofs(imported)
+	if err != nil {
+		return "", err
+	}
+	if len(proofs) < 2 {
+		return "", fmt.Errorf("the wallet's Credential Request carries %d proof, so it asked for no batch", len(proofs))
+	}
+	proofKeys := map[string]bool{}
+	for i, proof := range proofs {
+		key, err := json.Marshal(proof.Header["jwk"])
+		if err != nil || string(key) == "null" {
+			return "", fmt.Errorf("proofs.jwt[%d] names no jwk", i)
+		}
+		proofKeys[string(key)] = true
+	}
+	if len(proofKeys) != len(proofs) {
+		return "", fmt.Errorf("the wallet's %d proofs are by %d keys, want one key per proof", len(proofs), len(proofKeys))
+	}
+
+	var signatures, bindings []string
+	remaining := -1
+	for presentation := 1; presentation <= 2; presentation++ {
+		_, requestURI, err := capture.CreateRequest(ctx, env, capture.RequestOptions{
+			ResponseMode: "direct_post",
+			Credential:   capture.SDJWTQuery(capture.UniversityDegreeVCT),
+		})
+		if err != nil {
+			return "", err
+		}
+		presented, err := capture.CallWallet(ctx, env, capture.WalletCall{Path: "/api/present", Body: map[string]any{"request_uri": requestURI}, Session: session})
+		if err != nil {
+			return "", err
+		}
+		if presented.Status != http.StatusOK {
+			return "", fmt.Errorf("presentation %d: wallet answered %s", presentation, refusalText(presented))
+		}
+		issuerSigned, binding, err := presentedCredential(presented)
+		if err != nil {
+			return "", fmt.Errorf("presentation %d: %w", presentation, err)
+		}
+		if !proofKeys[binding] {
+			return "", fmt.Errorf("presentation %d: the Credential's cnf.jwk is none of the batch's proof keys", presentation)
+		}
+		signatures = append(signatures, issuerSigned[strings.LastIndex(issuerSigned, ".")+1:])
+		bindings = append(bindings, binding)
+
+		instance, _ := presented.Body["credential_instance"].(map[string]any)
+		if discarded, _ := instance["discarded"].(bool); !discarded {
+			return "", fmt.Errorf("presentation %d: the wallet did not report the presented instance discarded: %v", presentation, presented.Body["credential_instance"])
+		}
+		left, ok := instance["unused_instances_remaining"].(float64)
+		if !ok {
+			return "", fmt.Errorf("presentation %d: credential_instance has no unused_instances_remaining", presentation)
+		}
+		if remaining >= 0 && int(left) != remaining-1 {
+			return "", fmt.Errorf("presentation %d left %d unused instances after %d, want one fewer", presentation, int(left), remaining)
+		}
+		remaining = int(left)
+	}
+	if signatures[0] == signatures[1] {
+		return "", fmt.Errorf("both presentations carry the same Issuer signature, so the wallet presented one Credential twice")
+	}
+	if bindings[0] == bindings[1] {
+		return "", fmt.Errorf("both presented Credentials are bound to the same key")
+	}
+	return conformance.OutcomeAccepted, nil
+}
+
+// presentedCredential reads the SD-JWT VC of the wallet's Authorization
+// Response: its Issuer-signed JWT and the JSON of the jwk in its cnf claim.
+func presentedCredential(result *capture.WalletResult) (issuerSigned, binding string, err error) {
+	hop, err := requireHop(result, stepAuthorizationResponse)
+	if err != nil {
+		return "", "", err
+	}
+	if hop.ResponseStatus != http.StatusOK {
+		return "", "", fmt.Errorf("the verifier answered the Authorization Response %d %s", hop.ResponseStatus, capture.Truncate([]byte(hop.ResponseBody)))
+	}
+	form, err := requestForm(hop)
+	if err != nil {
+		return "", "", err
+	}
+	var token map[string][]string
+	if err := json.Unmarshal([]byte(form.Get("vp_token")), &token); err != nil {
+		return "", "", fmt.Errorf("decode vp_token: %w", err)
+	}
+	presentations := token[capture.DCQLCredentialID]
+	if len(presentations) != 1 {
+		return "", "", fmt.Errorf("vp_token holds %d presentations for %q, want one", len(presentations), capture.DCQLCredentialID)
+	}
+	issuerSigned, _, _ = strings.Cut(presentations[0], "~")
+	_, claims, err := capture.JWTParts(issuerSigned)
+	if err != nil {
+		return "", "", fmt.Errorf("the presented Credential's Issuer-signed JWT: %w", err)
+	}
+	cnf, _ := claims["cnf"].(map[string]any)
+	key, err := json.Marshal(cnf["jwk"])
+	if err != nil || string(key) == "null" {
+		return "", "", fmt.Errorf("the presented Credential carries no cnf.jwk")
+	}
+	return issuerSigned, string(key), nil
 }
 
 // credentialRequestProofs decodes the proofs of the wallet's Credential Request.

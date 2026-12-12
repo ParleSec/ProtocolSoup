@@ -269,6 +269,15 @@ func (l *AnnotationLibrary) OID4VCIAnnotations() map[string][]Annotation {
 				Severity:    "warning",
 			},
 		},
+		"key_attestation": {
+			{
+				Type:        AnnotationTypeSecurityHint,
+				Title:       "Key Attestation",
+				Description: "A key attestation in a jwt proof's key_attestation header names the proof key in attested_keys, carries exp and a nonce set to a c_nonce from the Nonce Endpoint, and is trusted only when its x5c chain ends at a trust anchor of the Credential Issuer. The Credential Issuer issues a Credential for each attested key of a trusted attestation.",
+				Reference:   "OpenID4VCI 1.0 Appendix D.1 and Appendix F.1",
+				Severity:    "info",
+			},
+		},
 		"c_nonce": {
 			{
 				Type:        AnnotationTypeSecurityHint,

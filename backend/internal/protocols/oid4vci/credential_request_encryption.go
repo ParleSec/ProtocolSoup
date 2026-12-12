@@ -19,7 +19,14 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 )
 
-const maxEncryptedCredentialRequestBytes = 64 * 1024
+// maxCredentialRequestBytes bounds a Credential Request or Deferred Credential
+// Request body in either encoding. It has to admit the largest request the
+// metadata invites: batch_size jwt proofs (plugin.go), each carrying in its
+// key_attestation header a Key Attestation JWT that names every key of the
+// request and its x5c chain (OID4VCI 1.0 Section 12.2.4, Appendix F.1). The
+// size of that request grows with the square of batch_size; at 20 proofs it
+// is about 200 KiB before encryption.
+const maxCredentialRequestBytes = 1 << 20
 
 // requestEncryptionKeyFile is where the Credential Request decryption key is
 // kept, beside the mdoc PKI bundle when a store directory is configured.
@@ -115,18 +122,18 @@ const errResponseEncryptionNeedsEncryptedRequest = "credential_response_encrypti
 // whether the body arrived encrypted, which decides whether
 // credential_response_encryption may be honoured.
 func (p *Plugin) decodeJSONOrEncryptedJWTRequest(r *http.Request, destination interface{}, requestName string) (bool, error) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxCredentialRequestBytes+1))
+	if err != nil {
+		return false, fmt.Errorf("%s could not be read", requestName)
+	}
+	if len(raw) > maxCredentialRequestBytes {
+		return false, fmt.Errorf("%s exceeds %d bytes", requestName, maxCredentialRequestBytes)
+	}
 	if requestHasMediaType(r, "application/json") {
-		return false, decodeRequestObject(r.Body, destination, requestName)
+		return false, decodeRequestObject(bytes.NewReader(raw), destination, requestName)
 	}
 	if !requestHasMediaType(r, "application/jwt") {
 		return false, fmt.Errorf("Content-Type must be application/json or application/jwt")
-	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxEncryptedCredentialRequestBytes+1))
-	if err != nil {
-		return true, fmt.Errorf("%s could not be read", requestName)
-	}
-	if len(raw) > maxEncryptedCredentialRequestBytes {
-		return true, fmt.Errorf("%s exceeds %d bytes", requestName, maxEncryptedCredentialRequestBytes)
 	}
 	encrypted, err := jose.ParseEncrypted(
 		strings.TrimSpace(string(raw)),

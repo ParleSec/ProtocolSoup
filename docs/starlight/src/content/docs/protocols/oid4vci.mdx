@@ -240,11 +240,16 @@ flow remains unaffected by default.
   `proof_types_supported.jwt` in Credential Issuer Metadata). For those
   configurations, the proof JWT's JOSE header must carry a `key_attestation`
   JWT (`typ: key-attestation+jwt`) whose `x5c` chain is verified against a
-  configured trust anchor, and whose `attested_keys` must include the proof's
-  JOSE-header `jwk` holder key and satisfy any required `key_storage` /
-  `user_authentication` attack-potential levels. HAIP batch issuance from the
-  hosted wallet puts every proof key in one Key Attestation JWT (HAIP 1.0
-  Section 4.5.1); each jwt proof repeats that JWT in its `key_attestation` header.
+  configured trust anchor and which satisfies any required `key_storage` /
+  `user_authentication` attack-potential levels. A key attestation sent to
+  any configuration is read: it must carry `iat`, an unexpired `exp`
+  (Appendix D.1), the proof's holder key in `attested_keys` (Appendix D.1),
+  and a `nonce` that is a `c_nonce` the issuer provided (Appendix F.1). For
+  a key attestation that verifies under a trust anchor, the issuer returns a
+  Credential for each key in `attested_keys`, up to `batch_size`
+  (Appendix F.1). HAIP batch issuance from the hosted wallet puts every proof
+  key in one Key Attestation JWT (HAIP 1.0 Section 4.5.1); each jwt proof
+  repeats that JWT in its `key_attestation` header.
 - **Encrypted credential responses.** A wallet may include a
   `credential_response_encryption` object (`jwk`, `enc`) on the Credential or
   Deferred Credential Request. When present and valid, the response is
@@ -380,6 +385,6 @@ Both fields are part of the shared, format-agnostic evidence/assurance shape rat
 - Deferred flow: HTTP 202 with the same `transaction_id` and an `interval` before ready time, then the `credentials` array with HTTP 200
 - Authorization Server metadata: `authorization_endpoint`/`token_endpoint` resolve and accept the discovered `authorization_code` grant
 - Client attestation (when configured): a request presenting `OAuth-Client-Attestation`/`-PoP` is authenticated by that mechanism, not silently downgraded on failure; replayed PoP `jti` is rejected
-- Key attestation (when a configuration requires it): credential requests without a valid `key_attestation` proof header are rejected with `invalid_proof`
+- Key attestation: credential requests for a configuration that requires one are rejected with `invalid_proof` without a trusted `key_attestation` proof header; on any configuration, one without `exp`, without the proof key in `attested_keys`, or without `nonce` is rejected with `invalid_proof`, and one whose `nonce` is not a `c_nonce` the issuer provided with `invalid_nonce`
 - Encrypted responses (when requested): the request carrying `credential_response_encryption` must itself be encrypted (§8.2 / §9.1), the object is validated against advertised `alg`/`enc` values, and every response is returned as a JWE, including the deferred "not ready" `202` (§9.2)
 - Credential inspection: `POST /lookingglass/decode/credential` on an issued `mso_mdoc` reports a non-zero, exact `committed_count` and `issuer_trust: not_evaluated` (never `failed`, since no trust anchor was supplied); the same call on `dc+sd-jwt` reports `committed_count_is_exact: false`

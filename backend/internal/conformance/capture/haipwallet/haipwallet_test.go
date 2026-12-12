@@ -11,7 +11,7 @@ import (
 // registers has a scenario or an unavailable reason for each kind, never
 // both or neither, and that each scenario expects the outcome of its kind.
 func TestEveryRowHasExactlyOneSourcePerKind(t *testing.T) {
-	ids := []string{"CW-044", "CW-072", "CW-089", "CW-101", "CW-H003", "CW-H004", "CW-H010", "CW-H013", "CW-H014"}
+	ids := []string{"CW-044", "CW-072", "CW-089", "CW-101", "CW-H003", "CW-H004", "CW-H010", "CW-103", "CW-H013", "CW-H014", "CW-H018", "CW-H019"}
 	entries := capture.Entries()
 	for _, id := range ids {
 		entry, ok := entries[id]

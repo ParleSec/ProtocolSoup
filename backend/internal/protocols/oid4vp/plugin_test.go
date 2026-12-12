@@ -1533,14 +1533,8 @@ func TestExternalInteropConformance(t *testing.T) {
 		t.Skip("external interop requires CONFORMANCE_BASE_URL and CONFORMANCE_EXTERNAL_WALLET_SUBMIT_URL")
 	}
 
-	walletUserID := strings.TrimSpace(os.Getenv("CONFORMANCE_WALLET_USER_ID"))
-	if walletUserID == "" {
-		walletUserID = "alice"
-	}
-
-	wallet := issueCredentialForExternalWallet(t, baseURL, walletUserID)
-	runExternalWalletFlow(t, baseURL, walletSubmitURL, wallet, "direct_post")
-	runExternalWalletFlow(t, baseURL, walletSubmitURL, wallet, "direct_post.jwt")
+	runExternalWalletFlow(t, baseURL, walletSubmitURL, "direct_post")
+	runExternalWalletFlow(t, baseURL, walletSubmitURL, "direct_post.jwt")
 }
 
 func createVPRequest(t *testing.T, serverURL string, responseMode string) map[string]interface{} {
@@ -1589,75 +1583,6 @@ func createVPRequestPayload(t *testing.T, serverURL string, payload map[string]i
 		t.Fatalf("expected request_id")
 	}
 	return createPayload
-}
-
-func issueCredentialForExternalWallet(t *testing.T, baseURL string, walletUserID string) *walletFixture {
-	t.Helper()
-
-	metadataResp, err := http.Get(baseURL + "/.well-known/openid-credential-issuer/oid4vci")
-	if err != nil {
-		t.Fatalf("metadata request failed: %v", err)
-	}
-	assertVPStatus(t, metadataResp, http.StatusOK)
-	metadataPayload := decodeVPJSONMap(t, metadataResp)
-	issuerID := asVPString(metadataPayload["credential_issuer"])
-	if issuerID == "" {
-		t.Fatalf("metadata missing credential_issuer")
-	}
-
-	offerResp := postVPJSON(t, baseURL+"/oid4vci/offers/pre-authorized", map[string]interface{}{
-		"wallet_user_id":               walletUserID,
-		"credential_configuration_ids": []string{"UniversityDegreeCredential"},
-	})
-	assertVPStatus(t, offerResp, http.StatusCreated)
-	offerPayload := decodeVPJSONMap(t, offerResp)
-	subject, _ := offerPayload["wallet_user_id"].(string)
-	if subject == "" {
-		t.Fatalf("offer response missing wallet_user_id")
-	}
-
-	tokenResp, err := http.PostForm(baseURL+"/oid4vci/token", url.Values{
-		"grant_type":          {"urn:ietf:params:oauth:grant-type:pre-authorized_code"},
-		"pre-authorized_code": {asVPString(offerPayload["pre_authorized_code"])},
-	})
-	if err != nil {
-		t.Fatalf("token request failed: %v", err)
-	}
-	assertVPStatus(t, tokenResp, http.StatusOK)
-	tokenPayload := decodeVPJSONMap(t, tokenResp)
-	accessToken := asVPString(tokenPayload["access_token"])
-
-	walletKeySet, err := crypto.NewKeySet()
-	if err != nil {
-		t.Fatalf("new wallet key set: %v", err)
-	}
-	proofJWT := createProofJWT(t, walletKeySet, subject, fetchVPNonce(t, baseURL, accessToken), issuerID, "RS256")
-
-	credentialResp := postVPJSONWithHeaders(
-		t,
-		baseURL+"/oid4vci/credential",
-		map[string]interface{}{
-			"credential_configuration_id": "UniversityDegreeCredential",
-			"proofs": map[string]interface{}{
-				"jwt": []string{proofJWT},
-			},
-		},
-		map[string]string{
-			"Authorization": "Bearer " + accessToken,
-		},
-	)
-	assertVPStatus(t, credentialResp, http.StatusOK)
-	credentialPayload := decodeVPJSONMap(t, credentialResp)
-	credentialJWT := firstVPCredential(credentialPayload)
-	if credentialJWT == "" {
-		t.Fatalf("credential response missing credential")
-	}
-
-	return &walletFixture{
-		Subject:       subject,
-		KeySet:        walletKeySet,
-		CredentialJWT: credentialJWT,
-	}
 }
 
 func issueCredentialForWallet(t *testing.T, serverURL string, walletUserID string) *walletFixture {
@@ -1755,11 +1680,13 @@ func issueCredentialForWalletWithSelection(
 	}
 }
 
+// runExternalWalletFlow hands a request of this verifier to a wallet running
+// elsewhere and reads the verifier's decision on what that wallet presented.
+// The wallet presents a Credential it obtained itself and holds the key of.
 func runExternalWalletFlow(
 	t *testing.T,
 	baseURL string,
 	externalWalletSubmitURL string,
-	wallet *walletFixture,
 	responseMode string,
 ) {
 	t.Helper()
@@ -1771,15 +1698,14 @@ func runExternalWalletFlow(
 	}
 
 	submitResp := postVPJSON(t, externalWalletSubmitURL, map[string]interface{}{
-		"request_id":     requestID,
-		"request_uri":    asVPString(createPayload["request_uri"]),
-		"request":        asVPString(createPayload["request"]),
-		"response_mode":  responseMode,
-		"response_uri":   asVPString(createPayload["response_uri"]),
-		"state":          asVPString(createPayload["state"]),
-		"nonce":          asVPString(createPayload["nonce"]),
-		"client_id":      asVPString(createPayload["client_id"]),
-		"credential_jwt": wallet.CredentialJWT,
+		"request_id":    requestID,
+		"request_uri":   asVPString(createPayload["request_uri"]),
+		"request":       asVPString(createPayload["request"]),
+		"response_mode": responseMode,
+		"response_uri":  asVPString(createPayload["response_uri"]),
+		"state":         asVPString(createPayload["state"]),
+		"nonce":         asVPString(createPayload["nonce"]),
+		"client_id":     asVPString(createPayload["client_id"]),
 	})
 	if submitResp.StatusCode < http.StatusOK || submitResp.StatusCode >= http.StatusMultipleChoices {
 		payload := decodeVPJSONMap(t, submitResp)

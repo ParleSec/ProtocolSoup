@@ -2161,8 +2161,10 @@ func buildClientAttestationPoPJWT(t *testing.T, instanceKey *ecdsa.PrivateKey, a
 
 func buildKeyAttestationJWT(t *testing.T, leafKey *ecdsa.PrivateKey, leafDER []byte, caDER []byte, attestedKeys []crypto.JWK, keyStorage []string, userAuth []string, nonce string) string {
 	t.Helper()
+	now := time.Now().UTC()
 	claims := jwt.MapClaims{
-		"iat":           time.Now().UTC().Unix(),
+		"iat":           now.Unix(),
+		"exp":           now.Add(5 * time.Minute).Unix(),
 		"attested_keys": attestedKeys,
 	}
 	if len(keyStorage) > 0 {
@@ -2174,9 +2176,16 @@ func buildKeyAttestationJWT(t *testing.T, leafKey *ecdsa.PrivateKey, leafDER []b
 	if nonce != "" {
 		claims["nonce"] = nonce
 	}
+	return signKeyAttestationJWT(t, leafKey, x5cHeader(leafDER, caDER), claims)
+}
+
+// signKeyAttestationJWT signs claims as an OID4VCI 1.0 Appendix D.1 Key
+// Attestation JWT, with exactly the claims given.
+func signKeyAttestationJWT(t *testing.T, leafKey *ecdsa.PrivateKey, x5c []string, claims jwt.MapClaims) string {
+	t.Helper()
 	token := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
 	token.Header["typ"] = typKeyAttestationJWT
-	token.Header["x5c"] = x5cHeader(leafDER, caDER)
+	token.Header["x5c"] = x5c
 	signed, err := token.SignedString(leafKey)
 	if err != nil {
 		t.Fatalf("sign key attestation jwt: %v", err)

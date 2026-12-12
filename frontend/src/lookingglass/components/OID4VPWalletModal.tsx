@@ -21,9 +21,6 @@ interface OID4VPWalletModalProps {
   walletHandoffQRCodeError: string | null
   credentialProfileLabel: string
   walletCompatibilityError: string | null
-  walletCompatibilityWarning: string | null
-  credentialJWTInput: string
-  onCredentialJWTInputChange: (value: string) => void
   disclosureOptions: string[]
   selectedDisclosureClaims: string[]
   onToggleDisclosureClaim: (claimName: string) => void
@@ -52,9 +49,6 @@ export function OID4VPWalletModal({
   walletHandoffQRCodeError,
   credentialProfileLabel,
   walletCompatibilityError,
-  walletCompatibilityWarning,
-  credentialJWTInput,
-  onCredentialJWTInputChange,
   disclosureOptions,
   selectedDisclosureClaims,
   onToggleDisclosureClaim,
@@ -163,23 +157,9 @@ export function OID4VPWalletModal({
             </div>
           )}
 
-          <div className="space-y-1.5">
-            <label className="text-xs sm:text-sm font-medium text-surface-300">credential_jwt (optional)</label>
-            <textarea
-              value={credentialJWTInput}
-              onChange={(event) => onCredentialJWTInputChange(event.target.value)}
-              rows={5}
-              placeholder="Paste an mso_mdoc, SD-JWT VC, or issuer credential JWT (or leave blank to auto-issue the default mDL)"
-              className="w-full px-3 py-2 rounded-lg bg-surface-900 border border-white/10 text-[11px] sm:text-xs font-mono text-white placeholder-surface-600 focus:outline-none focus:border-violet-500/50 focus:ring-1 focus:ring-violet-500/20 transition-all resize-y"
-            />
-          </div>
-
-          {(walletCompatibilityError || walletCompatibilityWarning) && (
-            <ProtocolNotice
-              tone={walletCompatibilityError ? 'error' : 'warning'}
-              title={walletCompatibilityError ? 'Wallet credential gate failed' : 'Wallet credential gate warning'}
-            >
-              {walletCompatibilityError || walletCompatibilityWarning}
+          {walletCompatibilityError && (
+            <ProtocolNotice tone="error" title="Wallet credential gate failed">
+              {walletCompatibilityError}
             </ProtocolNotice>
           )}
           {clientIDScheme === 'x509_hash' && (
@@ -269,7 +249,7 @@ export function OID4VPWalletModal({
           )}
           {walletMode === 'one_click' && canSubmitWalletInteraction && (
             <p className="text-[11px] sm:text-xs text-cyan-300">
-              This modal can complete OID4VP-only runs end-to-end. If credential_jwt is empty, wallet bootstrap will run a real OID4VCI issuance to obtain one before submission.
+              This modal can complete OID4VP-only runs end to end. When the wallet session holds no Credential that satisfies the request, the wallet obtains one from the issuer over OID4VCI before it submits.
             </p>
           )}
           {walletMode === 'stepwise' && (

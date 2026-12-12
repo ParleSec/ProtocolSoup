@@ -28,6 +28,9 @@ const (
 	stepCredential      = "Credential Request"
 	stepDeferredPoll    = "Deferred Credential Poll"
 	stepNotification    = "Credential Status Notification"
+	// stepAuthorizationResponse is the wallet's OpenID4VP Authorization
+	// Response, the hop that carries a presented Credential.
+	stepAuthorizationResponse = "Authorization Response"
 )
 
 // preAuthorizedGrant is the Section 4.1.1 grant type key of a Credential Offer.

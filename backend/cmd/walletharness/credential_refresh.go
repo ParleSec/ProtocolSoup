@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -67,16 +68,87 @@ func (s *walletHarnessServer) newCredentialRefresh(
 	return refresh
 }
 
+// credentialRefreshKey is what a Credential's refresh context is filed under:
+// its batch, so that the context outlives each instance of the batch the
+// wallet discards (credential_instances.go), or the Credential itself when it
+// was issued alone.
+func credentialRefreshKey(record walletCredentialMaterial) string {
+	return firstNonEmpty(strings.TrimSpace(record.BatchID), strings.TrimSpace(record.CredentialID))
+}
+
 // rememberCredentialRefresh files refresh under the wallet's active
 // credential, which the import that produced it has just bound.
 func rememberCredentialRefresh(wallet *walletMaterial, refresh *credentialRefresh) {
-	if wallet == nil || refresh == nil || strings.TrimSpace(wallet.CredentialID) == "" {
+	if wallet == nil || refresh == nil {
+		return
+	}
+	key := credentialRefreshKey(walletActiveCredential(wallet, ""))
+	if key == "" {
 		return
 	}
 	if wallet.Refresh == nil {
 		wallet.Refresh = make(map[string]*credentialRefresh)
 	}
-	wallet.Refresh[wallet.CredentialID] = refresh
+	wallet.Refresh[key] = refresh
+}
+
+// requestRefreshedCredentials requests a Credential again with its Refresh
+// Token: a refresh_token grant at the Token Endpoint, then a Credential
+// Request with the fresh Access Token. The Credentials of the response are
+// stored and one of them is left active. rotated reports whether the Token
+// Response carried a new refresh_token.
+func (s *walletHarnessServer) requestRefreshedCredentials(
+	ctx context.Context,
+	wallet *walletMaterial,
+	refresh *credentialRefresh,
+	lookingGlassSessionID string,
+) (result *externalIssuerImportResult, rotated bool, err error) {
+	tokenPayload, err := s.exchangeRefreshToken(ctx, refresh, lookingGlassSessionID)
+	if err != nil {
+		return nil, false, &walletAPIError{Status: http.StatusBadRequest, Code: "wallet_refresh_failed", Description: err.Error()}
+	}
+	// RFC 6749 Section 6: when a new refresh token is issued, "the client
+	// MUST discard the old refresh token and replace it with the new refresh
+	// token".
+	if next, _ := tokenPayload["refresh_token"].(string); next != "" && next != refresh.RefreshToken {
+		refresh.RefreshToken = next
+		rotated = true
+	}
+
+	result, err = s.completeExternalCredentialImport(
+		ctx,
+		wallet,
+		externalIssuerImportRequest{
+			CredentialFormat:      refresh.CredentialFormat,
+			CredentialConfigID:    refresh.ConfigurationID,
+			LookingGlassSessionID: lookingGlassSessionID,
+			WalletBaseURL:         refresh.WalletBaseURL,
+		},
+		nil,
+		refresh.IssuerMetadata,
+		refresh.AuthorizationServerMetadata,
+		refresh.ConfigurationID,
+		refresh.CredentialFormat,
+		refresh.JWTProofRequired,
+		tokenPayload,
+		nil,
+		refresh.HAIPSession,
+	)
+	if err != nil {
+		return nil, rotated, &walletAPIError{Status: http.StatusBadRequest, Code: "wallet_refresh_failed", Description: err.Error()}
+	}
+	if result == nil || result.IssuedCredential == nil {
+		return nil, rotated, &walletAPIError{Status: http.StatusBadRequest, Code: "wallet_refresh_failed", Description: "credential issuer did not return a credential"}
+	}
+	if err := s.bindCredential(
+		wallet,
+		result.IssuedCredential.CredentialJWT,
+		result.IssuedCredential.CredentialConfigID,
+		result.IssuedCredential.CredentialFormat,
+	); err != nil {
+		return nil, rotated, &walletAPIError{Status: http.StatusBadRequest, Code: "invalid_credential", Description: err.Error()}
+	}
+	return result, rotated, nil
 }
 
 type apiRefreshRequest struct {
@@ -84,10 +156,10 @@ type apiRefreshRequest struct {
 	LookingGlassSessionID string `json:"looking_glass_session_id,omitempty"`
 }
 
-// handleAPIRefresh refreshes a held Credential with its Refresh Token: a
-// refresh_token grant at the Token Endpoint, then a Credential Request with
-// the fresh Access Token. The updated Credential replaces the old one, so the
-// wallet does not keep two of the same type without knowing which is latest.
+// handleAPIRefresh refreshes a held Credential with its Refresh Token. The
+// updated Credential replaces the old one and the other instances of its
+// batch, so the wallet does not keep two of the same type without knowing
+// which is latest.
 func (s *walletHarnessServer) handleAPIRefresh(w http.ResponseWriter, r *http.Request) {
 	r, respond := recordProtocolExchanges(w, r)
 	if r.Method != http.MethodPost {
@@ -109,8 +181,12 @@ func (s *walletHarnessServer) handleAPIRefresh(w http.ResponseWriter, r *http.Re
 		respond(http.StatusInternalServerError, map[string]string{"error": "server_error", "error_description": err.Error()})
 		return
 	}
-	previousCredentialID := firstNonEmpty(req.CredentialID, wallet.CredentialID)
-	refresh := wallet.Refresh[previousCredentialID]
+	previousCredentialID := firstNonEmpty(strings.TrimSpace(req.CredentialID), wallet.CredentialID)
+	previous, held := wallet.Credentials[previousCredentialID]
+	var refresh *credentialRefresh
+	if held {
+		refresh = wallet.Refresh[credentialRefreshKey(previous)]
+	}
 	if refresh == nil {
 		respond(http.StatusBadRequest, map[string]string{
 			"error": "invalid_request",
@@ -122,59 +198,17 @@ func (s *walletHarnessServer) handleAPIRefresh(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	tokenPayload, err := s.exchangeRefreshToken(r.Context(), refresh, req.LookingGlassSessionID)
+	importResult, rotated, err := s.requestRefreshedCredentials(r.Context(), wallet, refresh, req.LookingGlassSessionID)
 	if err != nil {
-		respond(http.StatusBadRequest, map[string]string{"error": "wallet_refresh_failed", "error_description": err.Error()})
-		return
-	}
-	// RFC 6749 Section 6: when a new refresh token is issued, "the client
-	// MUST discard the old refresh token and replace it with the new refresh
-	// token".
-	rotated := false
-	if next, _ := tokenPayload["refresh_token"].(string); next != "" && next != refresh.RefreshToken {
-		refresh.RefreshToken = next
-		rotated = true
-	}
-
-	importResult, err := s.completeExternalCredentialImport(
-		r.Context(),
-		wallet,
-		externalIssuerImportRequest{
-			CredentialFormat:      refresh.CredentialFormat,
-			CredentialConfigID:    refresh.ConfigurationID,
-			LookingGlassSessionID: req.LookingGlassSessionID,
-			WalletBaseURL:         refresh.WalletBaseURL,
-		},
-		nil,
-		refresh.IssuerMetadata,
-		refresh.AuthorizationServerMetadata,
-		refresh.ConfigurationID,
-		refresh.CredentialFormat,
-		refresh.JWTProofRequired,
-		tokenPayload,
-		nil,
-		refresh.HAIPSession,
-	)
-	if err != nil {
-		respond(http.StatusBadRequest, map[string]string{"error": "wallet_refresh_failed", "error_description": err.Error()})
-		return
-	}
-	if importResult == nil || importResult.IssuedCredential == nil {
-		respond(http.StatusBadRequest, map[string]string{"error": "wallet_refresh_failed", "error_description": "credential issuer did not return a credential"})
-		return
-	}
-	if err := s.bindCredential(
-		wallet,
-		importResult.IssuedCredential.CredentialJWT,
-		importResult.IssuedCredential.CredentialConfigID,
-		importResult.IssuedCredential.CredentialFormat,
-	); err != nil {
-		respond(http.StatusBadRequest, map[string]string{"error": "invalid_credential", "error_description": err.Error()})
+		code := "wallet_refresh_failed"
+		if apiErr, ok := err.(*walletAPIError); ok {
+			code = apiErr.Code
+		}
+		respond(http.StatusBadRequest, map[string]string{"error": code, "error_description": err.Error()})
 		return
 	}
 	if wallet.CredentialID != previousCredentialID {
-		delete(wallet.Credentials, previousCredentialID)
-		delete(wallet.Refresh, previousCredentialID)
+		removeWalletCredential(wallet, previousCredentialID)
 	}
 	rememberCredentialRefresh(wallet, refresh)
 	notificationErr := s.notifyCredentialAccepted(r.Context(), importResult.IssuedCredential, req.LookingGlassSessionID)
