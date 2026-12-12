@@ -3645,41 +3645,6 @@ requirements:
         file: backend/cmd/walletharness/main_test.go
         name: TestHAIPBatchProofsShareSingleKeyAttestation
 
-  - id: CW-102
-    specification: oid4vci
-    section: "15.4.1"
-    level: SHOULD
-    title: Wallet uses a unique Credential per presentation
-    question: "How should a wallet use batch-issued credentials so that verifiers cannot link its presentations?"
-    statement: >-
-      To prevent these types of correlation, Credential Issuers and Wallets
-      SHOULD use methods, including but not limited to the following ones:
-      Issue a batch of Credentials with the same Credential Dataset to
-      facilitate the use of a unique Credential per presentation or per
-      Verifier. This approach solely aids in achieving Verifier-to-Verifier
-      unlinkability.
-    roles: [wallet]
-    applicability: applicable
-    implementation:
-      - backend/cmd/walletharness/credential_instances.go
-      - backend/cmd/walletharness/main.go
-      - backend/cmd/walletharness/oid4vci_client.go
-    tests:
-      - package: ./cmd/walletharness
-        file: backend/cmd/walletharness/credential_instances_test.go
-        name: TestSettlePresentedInstanceDiscardsABatchInstance
-      - package: ./cmd/walletharness
-        file: backend/cmd/walletharness/credential_instances_test.go
-        name: TestLastBatchInstanceIsToppedUpWithTheRefreshToken
-      - package: ./cmd/walletharness
-        file: backend/cmd/walletharness/holder_keys_test.go
-        name: TestCreateCredentialProofJWTsUsesAKeyPerProof
-    notes: >-
-      The wallet presents each instance of a batch once and then discards it
-      with its key, the first of the two policies OpenID4VP 1.0 Section 15.5
-      describes. A Credential whose Credential Response held no other is kept
-      and presented again.
-
   - id: CW-H003
     specification: haip
     section: "4"
