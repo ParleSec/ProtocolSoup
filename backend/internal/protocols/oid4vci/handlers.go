@@ -1159,11 +1159,6 @@ func (p *Plugin) handlePreAuthorizedTokenGrant(w http.ResponseWriter, r *http.Re
 		writeServerError(w, "issue access token", err)
 		return
 	}
-	nonce := models.VCNonce{
-		Value:     p.randomValue(24),
-		IssuedAt:  time.Now().UTC(),
-		ExpiresAt: time.Now().UTC().Add(nonceTTL),
-	}
 
 	wallet, ok := p.getWalletByID(record.WalletID)
 	if !ok {
@@ -1180,8 +1175,6 @@ func (p *Plugin) handlePreAuthorizedTokenGrant(w http.ResponseWriter, r *http.Re
 		CredentialConfigurationIDs: allowedCredentialIDs,
 		CredentialIdentifiers:      credentialIdentifiers,
 		AuthorizationDetailsUsed:   authorizationDetailsUsed,
-		CNonce:                     nonce,
-		CNonceUsed:                 false,
 		OfferID:                    offerID,
 		Deferred:                   record.Deferred,
 		ExpiresAt:                  time.Now().UTC().Add(tokenTTL),
@@ -1208,7 +1201,6 @@ func (p *Plugin) handlePreAuthorizedTokenGrant(w http.ResponseWriter, r *http.Re
 		"deferred":               record.Deferred,
 		"wallet_id":              wallet.ID,
 		"wallet_user_id":         wallet.UserID,
-		"c_nonce_expires_in":     int(nonceTTL.Seconds()),
 		"access_token_expires":   int(tokenTTL.Seconds()),
 		"access_token_issued_at": time.Now().UTC().Format(time.RFC3339),
 	}
@@ -1220,7 +1212,7 @@ func (p *Plugin) handlePreAuthorizedTokenGrant(w http.ResponseWriter, r *http.Re
 		lookingglass.EventTypeFlowStep,
 		"Pre-Authorized Token Issued",
 		eventData,
-		p.vcAnnotation("c_nonce")...,
+		p.vcAnnotation("token_response")...,
 	)
 	writeJSON(w, http.StatusOK, response)
 }
@@ -1382,12 +1374,6 @@ func (p *Plugin) handleAuthorizationCodeTokenGrant(w http.ResponseWriter, r *htt
 	// authorization grant (RFC 7009 Section 2.1).
 	p.mockIDP.RecordGrantTokens(accessToken, refreshToken, nil)
 
-	nonce := models.VCNonce{
-		Value:     p.randomValue(24),
-		IssuedAt:  time.Now().UTC(),
-		ExpiresAt: time.Now().UTC().Add(nonceTTL),
-	}
-
 	wallet, err := p.getOrCreateWallet(authCode.UserID)
 	if err != nil {
 		writeServerError(w, "create wallet identity", err)
@@ -1403,8 +1389,6 @@ func (p *Plugin) handleAuthorizationCodeTokenGrant(w http.ResponseWriter, r *htt
 		CredentialConfigurationIDs: authorizedCredentialConfigurations,
 		CredentialIdentifiers:      credentialIdentifiers,
 		AuthorizationDetailsUsed:   authorizationDetailsUsed,
-		CNonce:                     nonce,
-		CNonceUsed:                 false,
 		OfferID:                    "authorization_code",
 		IssuerState:                authCode.IssuerState,
 		Deferred:                   false,
@@ -1430,9 +1414,7 @@ func (p *Plugin) handleAuthorizationCodeTokenGrant(w http.ResponseWriter, r *htt
 		"user_id":                              authCode.UserID,
 		"wallet_id":                            wallet.ID,
 		"scope":                                scope,
-		"c_nonce":                              nonce.Value,
 		"expires_in":                           int(tokenTTL.Seconds()),
-		"nonce_expires":                        int(nonceTTL.Seconds()),
 		"client_authenticated_via_attestation": attestationUsed,
 		"issuer_initiated":                     issuerTransaction != nil,
 		"refresh_token_issued":                 true,
@@ -1442,7 +1424,7 @@ func (p *Plugin) handleAuthorizationCodeTokenGrant(w http.ResponseWriter, r *htt
 		lookingglass.EventTypeFlowStep,
 		"Authorization Code Token Issued",
 		authEventData,
-		p.vcAnnotation("c_nonce")...,
+		p.vcAnnotation("token_response")...,
 	)
 
 	response := map[string]interface{}{
@@ -1578,11 +1560,6 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 	// ones revoking it invalidates (RFC 7009 Section 2.1).
 	p.mockIDP.RecordGrantTokens(accessToken, refreshToken, nil)
 
-	nonce := models.VCNonce{
-		Value:     p.randomValue(24),
-		IssuedAt:  time.Now().UTC(),
-		ExpiresAt: time.Now().UTC().Add(nonceTTL),
-	}
 	p.mu.Lock()
 	p.accessGrants[accessToken] = &accessGrant{
 		Token:                      accessToken,
@@ -1592,8 +1569,6 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 		CredentialConfigurationIDs: cloneStringSet(priorGrant.CredentialConfigurationIDs),
 		CredentialIdentifiers:      cloneStringMap(priorGrant.CredentialIdentifiers),
 		AuthorizationDetailsUsed:   priorGrant.AuthorizationDetailsUsed,
-		CNonce:                     nonce,
-		CNonceUsed:                 false,
 		OfferID:                    "refresh_token",
 		IssuerState:                priorGrant.IssuerState,
 		Deferred:                   false,
@@ -1689,15 +1664,16 @@ func (p *Plugin) handleNonce(w http.ResponseWriter, r *http.Request) {
 		lookingglass.EventTypeFlowStep,
 		"Credential Nonce Issued",
 		map[string]interface{}{
-			"new_nonce":          newNonce,
-			"c_nonce_expires_in": int(nonceTTL.Seconds()),
+			"new_nonce":              newNonce,
+			"nonce_lifetime_seconds": int(nonceTTL.Seconds()),
 		},
 		p.vcAnnotation("c_nonce")...,
 	)
 
+	// OID4VCI 1.0 Section 7.2 defines c_nonce as the only Nonce Response
+	// parameter. How long the issuer accepts it is issuer policy and is not sent.
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"c_nonce":            newNonce,
-		"c_nonce_expires_in": int(nonceTTL.Seconds()),
+		"c_nonce": newNonce,
 	})
 }
 
@@ -1875,7 +1851,7 @@ func (p *Plugin) handleCredential(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if !p.consumeCredentialNonce(grant, credentialNonce, time.Now().UTC()) {
+	if !p.consumeCredentialNonce(credentialNonce, time.Now().UTC()) {
 		p.emitEvent(
 			sessionID,
 			lookingglass.EventTypeSecurityWarning,
@@ -1941,16 +1917,6 @@ func (p *Plugin) handleCredential(w http.ResponseWriter, r *http.Request) {
 	}
 	p.updateIssuerInitiatedTransaction(grant.IssuerState, issuerInitiatedStatusCredentialIssued)
 
-	nextNonce := models.VCNonce{
-		Value:     p.randomValue(24),
-		IssuedAt:  time.Now().UTC(),
-		ExpiresAt: time.Now().UTC().Add(nonceTTL),
-	}
-	p.mu.Lock()
-	grant.CNonce = nextNonce
-	grant.CNonceUsed = false
-	p.mu.Unlock()
-
 	if grant.Deferred {
 		transactionID := p.randomValue(24)
 		now := time.Now().UTC()
@@ -1984,7 +1950,6 @@ func (p *Plugin) handleCredential(w http.ResponseWriter, r *http.Request) {
 				"transaction_id":                transactionID,
 				"credential_configuration_id":   req.CredentialConfigurationID,
 				"deferred_ready_in_seconds":     int(deferredReadyDelay.Seconds()),
-				"c_nonce_expires_in_seconds":    int(nonceTTL.Seconds()),
 				"deferred_credential_endpoint":  "/oid4vci/deferred_credential",
 				"proofs_submitted":              len(proofs),
 				"credentials_prepared":          len(issuedArtifacts),
@@ -2119,28 +2084,13 @@ func (p *Plugin) handleDeferredCredential(w http.ResponseWriter, r *http.Request
 	transaction.Model.UpdatedAt = now
 	p.mu.Unlock()
 
-	nextNonce := models.VCNonce{
-		Value:     p.randomValue(24),
-		IssuedAt:  now,
-		ExpiresAt: now.Add(nonceTTL),
-	}
-
-	p.mu.Lock()
-	if grant, ok := p.accessGrants[accessToken]; ok {
-		grant.CNonce = nextNonce
-		grant.CNonceUsed = false
-	}
-	p.mu.Unlock()
-
 	p.emitEvent(
 		sessionID,
 		lookingglass.EventTypeFlowStep,
 		"Deferred Credential Issued",
 		map[string]interface{}{
-			"transaction_id":     req.TransactionID,
-			"format":             transaction.Model.Format,
-			"c_nonce":            nextNonce.Value,
-			"c_nonce_expires_in": int(nonceTTL.Seconds()),
+			"transaction_id": req.TransactionID,
+			"format":         transaction.Model.Format,
 		},
 		p.vcAnnotation("deferred_credential")...,
 	)
@@ -2388,23 +2338,18 @@ func (p *Plugin) normalizeCredentialConfigurationIDs(rawIDs []string) []string {
 	return normalizeCredentialConfigurationIDs(rawIDs, p.credentialConfigurations)
 }
 
-func (p *Plugin) consumeCredentialNonce(grant *accessGrant, nonce string, now time.Time) bool {
-	if grant == nil || strings.TrimSpace(nonce) == "" {
-		return false
-	}
+// consumeCredentialNonce accepts a c_nonce the Nonce Endpoint issued, once,
+// until it expires. The Nonce Endpoint is the only source of a c_nonce
+// (OID4VCI 1.0 Section 7).
+func (p *Plugin) consumeCredentialNonce(nonce string, now time.Time) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if expiry, ok := p.credentialNonces[nonce]; ok {
-		delete(p.credentialNonces, nonce)
-		return !now.After(expiry)
-	}
-	if grant.CNonceUsed ||
-		nonce != grant.CNonce.Value ||
-		now.After(grant.CNonce.ExpiresAt) {
+	expiry, ok := p.credentialNonces[nonce]
+	if !ok {
 		return false
 	}
-	grant.CNonceUsed = true
-	return true
+	delete(p.credentialNonces, nonce)
+	return !now.After(expiry)
 }
 
 func (p *Plugin) collectProofs(req credentialRequest) ([]credentialProof, error) {

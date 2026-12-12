@@ -335,7 +335,7 @@ The hosted wallet and the OID4VP verifier validate through `x5c`.
 
 - Pre-authorized token request body (form-encoded): `grant_type=urn:ietf:params:oauth:grant-type:pre-authorized_code&pre-authorized_code=...`
 - Proof JWT protected header for the default mDL `mso_mdoc`: `{"typ":"openid4vci-proof+jwt","alg":"ES256","jwk":{...}}`, where the EC P-256 public key is the device key bound into the MSO.
-- Deferred credential response shape: `{"transaction_id":"...","c_nonce":"...","c_nonce_expires_in":...}`
+- Deferred Credential Response while issuance is pending (HTTP 202): `{"transaction_id":"...","interval":...}`
 
 ## Default credential format (behavioural change)
 
@@ -371,13 +371,13 @@ Both fields are part of the shared, format-agnostic evidence/assurance shape rat
 - Metadata retrieval: well-known endpoint resolves to issuer metadata and endpoint URLs
 - Token exchange: `pre-authorized_code` grant processing and `tx_code` enforcement when offered
 - Proof JWT: `typ=openid4vci-proof+jwt`, one JOSE-header key reference (`jwk`, or a `kid` DID URL for the DID-bound `jwt_vc_json`, `jwt_vc_json-ld` and `ldp_vc` configurations), `aud` matches issuer, `nonce` is a live single-use `c_nonce`
-- Nonce behavior: replayed or expired `c_nonce` is rejected; next nonce is returned after successful issuance
+- Nonce behavior: replayed or expired `c_nonce` is rejected with `invalid_nonce`; the Nonce Endpoint is the only source of a `c_nonce`, and its response carries no other member
 - Credential response: serialization matches negotiated format (e.g. `dc+sd-jwt` includes issuer-signed JWT + disclosures, `ldp_vc` includes Data Integrity proof, `mso_mdoc` is base64url-encoded CBOR `IssuerSigned` with a COSE_Sign1 `IssuerAuth`)
 - A W3C credential (`jwt_vc_json`, `jwt_vc_json-ld`, `ldp_vc`) follows VC Data Model 1.1 and is bound to a DID. These configurations advertise `cryptographic_binding_methods_supported` `did:jwk` and `did:key` (OID4VCI 1.0 Section 12.2.4), the proof JWT names the wallet's key with a `kid` that is a DID URL of one of those methods (Appendix F.1), and the credential's `credentialSubject.id` is that DID. A proof that carries the key in `jwk`, or a `kid` of another DID method, is refused for them with `invalid_proof`. A `jwt_vc_json` or `jwt_vc_json-ld` credential is the JWT encoding of Section 6.3.1: header `typ` is `JWT`, and the claims are `iss`, `sub` (the same DID), `nbf`, `exp` and `vc`, which holds `@context`, `type` and `credentialSubject`. All three formats name the contexts `https://www.w3.org/2018/credentials/v1` and `https://protocolsoup.com/oid4vci/contexts/university-degree/v1` and the types `VerifiableCredential` and `UniversityDegreeCredential`.
 - An `ldp_vc` also names `https://w3id.org/security/data-integrity/v2`, which defines its proof, and the `credential_definition.@context` of its configuration lists all three, so the metadata describes the credential the wallet receives (Appendix A.1.2.1). The issuer serves the university degree context at `/oid4vci/contexts/university-degree/v1`. Every member of the credential is defined by one of the three, so the Data Integrity proof covers every claim and a document with a term no context defines is not signed (VC Data Integrity 1.0 Section 2.4.3). The credential carries no `credentialStatus`, because the issuer keeps no status for this format. An `ldp_vc` issued by an earlier release carries terms no context defines and is refused on presentation.
 - An SD-JWT VC (`dc+sd-jwt`) names its subject in `sub` with the Mock IdP user id the grant was issued for, the same value the Mock IdP puts in an ID Token's `sub` (SD-JWT VC draft 11 Section 3.2.2.2: "The Issuer MAY use it to provide the Subject identifier known by the Issuer. There is no requirement for a binding to exist between sub and cnf claims."). The holder's key is in `cnf`; `sub` is not a DID and nothing binds it to that key. The offer-creation response and the token events name the same user as `wallet_user_id`.
 - Credential time claims (`iat`/`nbf`/`exp`, and mdoc MSO `validityInfo`) are rounded to the start of the UTC day (RFC 9901 §10.1) so same-dataset credentials are not linkable by precise issuance timestamps
-- Deferred flow: `issuance_pending` before ready time, then final credential on successful poll
+- Deferred flow: HTTP 202 with the same `transaction_id` and an `interval` before ready time, then the `credentials` array with HTTP 200
 - Authorization Server metadata: `authorization_endpoint`/`token_endpoint` resolve and accept the discovered `authorization_code` grant
 - Client attestation (when configured): a request presenting `OAuth-Client-Attestation`/`-PoP` is authenticated by that mechanism, not silently downgraded on failure; replayed PoP `jti` is rejected
 - Key attestation (when a configuration requires it): credential requests without a valid `key_attestation` proof header are rejected with `invalid_proof`

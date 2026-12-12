@@ -319,13 +319,6 @@ type VCTxCode struct {
 	InputMode   string `json:"input_mode,omitempty"`
 }
 
-// VCNonce represents a c_nonce challenge lifecycle.
-type VCNonce struct {
-	Value     string    `json:"value"`
-	IssuedAt  time.Time `json:"issued_at"`
-	ExpiresAt time.Time `json:"expires_at"`
-}
-
 // VCIssuanceTransaction tracks issuance and deferred issuance state.
 type VCIssuanceTransaction struct {
 	TransactionID             string    `json:"transaction_id"`

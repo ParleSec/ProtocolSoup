@@ -380,6 +380,14 @@ func TestNonceEndpointIsPublicWithIrrelevantAuthHeaders(t *testing.T) {
 	if strings.TrimSpace(asString(t, payload["c_nonce"])) == "" {
 		t.Fatal("public nonce response is missing c_nonce")
 	}
+	// OID4VCI 1.0 Section 7.2 defines c_nonce as the only Nonce Response
+	// parameter and requires Cache-Control: no-store.
+	if len(payload) != 1 {
+		t.Fatalf("nonce response members = %v, want only c_nonce", payload)
+	}
+	if cacheControl := response.Header.Get("Cache-Control"); !strings.Contains(cacheControl, "no-store") {
+		t.Fatalf("Cache-Control = %q, want no-store", cacheControl)
+	}
 }
 
 func TestNonceEndpointDoesNotRequireAccessToken(t *testing.T) {

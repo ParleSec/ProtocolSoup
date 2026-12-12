@@ -1493,7 +1493,7 @@ paths:
               additionalProperties: true
       responses:
         "200":
-          description: Access token and nonce payload.
+          description: Access token response.
           headers:
             DPoP-Nonce:
               schema:
@@ -1512,16 +1512,12 @@ paths:
                     access_token: "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9..."
                     token_type: Bearer
                     expires_in: 600
-                    c_nonce: "n-0S6_WzA2Mj"
-                    c_nonce_expires_in: 60
                 dpop_bound:
                   summary: DPoP-bound response (request carried a valid DPoP proof header)
                   value:
                     access_token: "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9..."
                     token_type: DPoP
                     expires_in: 600
-                    c_nonce: "n-0S6_WzA2Mj"
-                    c_nonce_expires_in: 60
         "400":
           description: >-
             OID4VCI contract violation, including invalid_dpop_proof (RFC
@@ -1565,54 +1561,28 @@ paths:
   /oid4vci/nonce:
     post:
       tags: [OID4VCI]
-      summary: Rotate c_nonce for active token
+      summary: Acquire a fresh credential proof nonce
       description: >
-        Authorization accepts Bearer <token> or, when the token carries a
-        DPoP cnf.jkt binding (RFC 9449), DPoP <token> plus a matching DPoP
-        proof header -- presenting a DPoP-bound token as bare Bearer is
-        rejected. An unbound token continues to work as Bearer exactly as
-        before DPoP existed.
+        Public OID4VCI 1.0 Nonce Endpoint. No access token or other
+        authorization is required, and an Authorization or DPoP header that
+        is sent is not processed. The response body carries c_nonce and no
+        other member (OID4VCI 1.0 Section 7.2), with Cache-Control: no-store.
+        The issuer accepts each c_nonce in one Credential Request, within
+        five minutes of issuing it.
       operationId: oid4vciRotateNonce
-      security:
-        - bearerAuth: []
-      parameters:
-        - in: header
-          name: DPoP
-          required: false
-          schema:
-            type: string
-          description: RFC 9449 DPoP proof JWT. Required only when the presented access token is DPoP-bound.
+      security: []
       responses:
         "200":
-          description: Nonce response.
+          description: Nonce Response.
           content:
             application/json:
               schema:
                 type: object
-                additionalProperties: true
-        "401":
-          description: >-
-            Invalid or missing access token, missing/mismatched DPoP proof
-            for a bound token, or (only when nonce enforcement is enabled
-            for this endpoint) use_dpop_nonce.
-          headers:
-            DPoP-Nonce:
-              schema:
-                type: string
-              description: Present when error is use_dpop_nonce.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/OAuthError"
-        "500":
-          description: >-
-            Server error, including failure of the shared DPoP proof replay
-            store when the presented token is DPoP-bound. The request fails
-            closed.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/OAuthError"
+                required: [c_nonce]
+                properties:
+                  c_nonce:
+                    type: string
+                    description: Challenge for the key proofs of a Credential Request.
   /oid4vci/credential:
     post:
       tags: [OID4VCI]

@@ -278,6 +278,14 @@ func (l *AnnotationLibrary) OID4VCIAnnotations() map[string][]Annotation {
 				Severity:    "warning",
 			},
 		},
+		"token_response": {
+			{
+				Type:        AnnotationTypeRFCReference,
+				Title:       "Token Response",
+				Description: "A successful Token Response returns the access token and, when authorization_details was used, the credential_identifiers for the Credential Request. It carries no proof nonce: the Wallet obtains c_nonce from the Nonce Endpoint.",
+				Reference:   "OpenID4VCI 1.0 Sections 6.2 and 7",
+			},
+		},
 		"client_attestation": {
 			{
 				Type:        AnnotationTypeSecurityHint,

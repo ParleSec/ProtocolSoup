@@ -73,10 +73,8 @@ const credentialResponse = await fetch('/oid4vci/credential', {
 
 // Immediate issuance response (mso_mdoc is base64url-encoded CBOR IssuerSigned):
 // {
-//   "format": "mso_mdoc",
-//   "credential": "<base64url-CBOR-IssuerSigned>",
-//   "c_nonce": "...",
-//   "c_nonce_expires_in": 300
+//   "credentials": [{ "credential": "<base64url-CBOR-IssuerSigned>" }],
+//   "notification_id": "..."
 // }`,
   },
 
@@ -109,7 +107,8 @@ const token = await fetch('/oid4vci/token', {
 }).then(r => r.json());
 
 if (token.error) {
-  // invalid_grant if tx_code missing/invalid
+  // invalid_request if tx_code is missing, invalid_grant if it is wrong
+  // (OID4VCI 1.0 Section 6.3)
   throw new Error(token.error_description || token.error);
 }`,
   },
@@ -163,10 +162,16 @@ const initial = await fetch('/oid4vci/credential', {
   }),
 }).then(r => r.json());
 
+// Deferred Credential Response from the Credential Endpoint (HTTP 202):
+// { "transaction_id": "...", "interval": 3 }
 const transactionID = initial.transaction_id;
 if (!transactionID) throw new Error('Expected transaction_id for deferred flow');
+let interval = initial.interval;
 
 while (true) {
+  // OID4VCI 1.0 Section 8.3: wait at least interval seconds before each request.
+  await new Promise(resolve => setTimeout(resolve, interval * 1000));
+
   const poll = await fetch('/oid4vci/deferred_credential', {
     method: 'POST',
     headers: {
@@ -174,16 +179,19 @@ while (true) {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({ transaction_id: transactionID }),
-  }).then(r => r.json());
+  });
+  const body = await poll.json();
 
-  if (!poll.error) {
-    // Success: { format: "dc+sd-jwt", credential: "..." }
+  if (poll.status === 200) {
+    // Issued: { "credentials": [{ "credential": "..." }], "notification_id": "..." }
     break;
   }
-  if (poll.error !== 'issuance_pending') {
-    throw new Error(poll.error_description || poll.error);
+  if (poll.status !== 202) {
+    // For example invalid_transaction_id (OID4VCI 1.0 Section 9.3).
+    throw new Error(body.error_description || body.error);
   }
-  await new Promise(resolve => setTimeout(resolve, 1000));
+  // Still pending (HTTP 202): the same transaction_id and a new interval.
+  interval = body.interval;
 }`,
   },
 }
