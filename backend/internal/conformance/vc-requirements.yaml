@@ -139,13 +139,14 @@ requirements:
 
   - id: VP-004
     specification: oid4vp
-    section: "5.10"
+    section: "5.10.1"
     level: MUST
     title: GET request_uri returns the compact signed authorization request
     question: "What does a GET to an OpenID4VP request_uri return?"
     statement: >-
-      GET request_uri retrieval returns the compact signed Authorization
-      Request directly with media type application/oauth-authz-req+jwt.
+      The Request URI response MUST be an HTTP response with the content
+      type application/oauth-authz-req+jwt and the body being a signed,
+      optionally encrypted, request object as defined in [RFC9101].
     roles: [verifier, wallet]
     applicability: applicable
     looking_glass:
@@ -161,18 +162,27 @@ requirements:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/main_test.go
         name: TestFetchRequestObjectConsumesFinalCompactJWTBody
+    notes: >-
+      Behavior covered by this row: GET request_uri retrieval returns the
+      compact signed Authorization Request directly with media type
+      application/oauth-authz-req+jwt.
 
   - id: VP-006
     specification: oid4vp
-    section: "8.3"
+    section: "5.3"
     level: MUST
     title: Exact state correlation for redirect response modes
     question: "How must a verifier match an OpenID4VP response to the state it issued?"
     statement: >-
-      Redirect response modes require exact correlation to the state issued in
-      the Authorization Request; a private request_id cannot bypass it. An
-      encrypted response without an outer state is selected only by its
-      ephemeral JWE kid before the decrypted state is compared exactly.
+      To maintain the binding between request and response, the Verifier
+      MUST include a state parameter as defined in Section 4.1.1 of
+      [RFC6749] in the Authorization Request, ensure that the value is a
+      cryptographically strong pseudo-random number with at least 128 bits
+      of entropy, ensure that the value is chosen fresh for each
+      Authorization Request, store it in the Verifier's session state, and
+      check that the same state value is returned in the Authorization
+      Response, if at least one Presentation without Holder Binding is
+      requested and unless the Digital Credentials API is used.
     roles: [verifier]
     applicability: applicable
     looking_glass:
@@ -187,16 +197,23 @@ requirements:
       - package: ./internal/protocols/oid4vp
         file: backend/internal/protocols/oid4vp/haip_test.go
         name: TestHAIPDirectPostJWTSDJWTProvisionsECDHESEncryption
+    notes: >-
+      Behavior covered by this row: Redirect response modes require exact
+      correlation to the state issued in the Authorization Request; a
+      private request_id cannot bypass it. An encrypted response without an
+      outer state is selected only by its ephemeral JWE kid before the
+      decrypted state is compared exactly.
 
   - id: VP-007
     specification: oid4vp
     section: "11.1"
-    level: MUST
+    level: REQUIRED
     title: Verifier metadata per-format fields and numeric COSE identifiers
     question: "Which fields must an OpenID4VP verifier publish in vp_formats_supported?"
     statement: >-
-      Verifier metadata uses the Final per-format fields and numeric COSE
-      algorithm identifiers for mso_mdoc.
+      vp_formats_supported: REQUIRED. An object containing a list of
+      name/value pairs, where the name is a Credential Format Identifier and
+      the value defines format-specific parameters that a Verifier supports.
     roles: [verifier]
     applicability: applicable
     looking_glass:
@@ -208,17 +225,22 @@ requirements:
       - package: ./internal/protocols/oid4vp
         file: backend/internal/protocols/oid4vp/plugin_test.go
         name: TestRequestObjectContainsClientMetadataWithVPFormats
+    notes: >-
+      Appendix B.2.2 defines the mso_mdoc members, whose algorithm
+      identifiers are COSE values. Behavior covered by this row: Verifier
+      metadata uses the Final per-format fields and numeric COSE algorithm
+      identifiers for mso_mdoc.
 
   - id: VP-008
     specification: oid4vp
-    section: "5.10.2"
+    section: "5.10"
     level: MUST
     title: request_uri_method=post binds wallet_nonce into the request object
     question: "How does a verifier bind wallet_nonce when a wallet POSTs to request_uri?"
     statement: >-
-      A request_uri_method=post endpoint binds wallet_nonce into the signed
-      request object, permits exact repeated retrieval, and rejects a changed
-      nonce.
+      wallet_nonce: OPTIONAL. A string value used to mitigate replay attacks
+      of the Authorization Request. When received, the Verifier MUST use it
+      as the wallet_nonce value in the signed authorization request object.
     roles: [verifier]
     applicability: applicable
     implementation:
@@ -230,15 +252,22 @@ requirements:
       - package: ./internal/protocols/oid4vp
         file: backend/internal/protocols/oid4vp/plugin_test.go
         name: TestAuthorizationRequestPOSTWithoutWalletNonce
+    notes: >-
+      Behavior covered by this row: A request_uri_method=post endpoint binds
+      wallet_nonce into the signed request object, permits exact repeated
+      retrieval, and rejects a changed nonce.
 
   - id: HAIP-VP-001
     specification: haip
     section: "5"
-    level: MUST
+    level: MUST NOT
     title: x5c request-object chain excludes the root trust anchor
     question: "Should the x5c chain in a HAIP request object include the root certificate?"
     statement: >-
-      The x5c request-object certificate chain excludes the root trust anchor.
+      For signed requests, the Verifier MUST use, and the Wallet MUST accept
+      the Client Identifier Prefix x509_hash as defined in Section 5.9.3 of
+      [OIDF.OID4VP]. The X.509 certificate of the trust anchor MUST NOT be
+      included in the x5c JOSE header of the signed request.
     roles: [verifier, wallet]
     applicability: applicable
     looking_glass:
@@ -251,6 +280,9 @@ requirements:
       - package: ./internal/protocols/oid4vp
         file: backend/internal/protocols/oid4vp/plugin_test.go
         name: TestCreateAuthorizationRequestBuildsX509SANDNSRequestObject
+    notes: >-
+      Behavior covered by this row: The x5c request-object certificate chain
+      excludes the root trust anchor.
 
   - id: HAIP-VP-002
     specification: haip
@@ -324,11 +356,11 @@ requirements:
     title: vp_token keyed by Credential Query id
     question: "What shape must an OpenID4VP vp_token have?"
     statement: >-
-      vp_token is a JSON-encoded object containing entries where the key is the
-      id value used for a Credential Query in the DCQL query and the value is
-      an array of one or more Presentations that match the respective
-      Credential Query. When multiple is omitted, or set to false, the array
-      MUST contain only one Presentation.
+      vp_token: REQUIRED. This is a JSON-encoded object containing entries
+      where the key is the id value used for a Credential Query in the DCQL
+      query and the value is an array of one or more Presentations that
+      match the respective Credential Query. When multiple is omitted, or
+      set to false, the array MUST contain only one Presentation.
     roles: [verifier, wallet]
     applicability: applicable
     looking_glass:
@@ -361,10 +393,11 @@ requirements:
     title: W3C presentation carries the request nonce and Client Identifier
     question: "How is a jwt_vc_json or ldp_vc presentation bound to the OpenID4VP request?"
     statement: >-
-      The nonce claim of a jwt_vc_json Verifiable Presentation is the value of
-      nonce from the Authorization Request and its aud claim is the Client
-      Identifier; an ldp_vc Verifiable Presentation carries the same values as
-      the challenge and domain of its proof.
+      The following requirements apply to the nonce and aud claims of the
+      Verifiable Presentation: the nonce claim MUST be the value of nonce
+      from the Authorization Request; the aud claim MUST be the value of the
+      Client Identifier, except for requests over the DC API where it MUST
+      be the Origin prefixed with origin:, as described in Appendix A.4.
     roles: [verifier, wallet]
     applicability: applicable
     looking_glass:
@@ -388,6 +421,13 @@ requirements:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/main_test.go
         name: TestCreateVPTokenPresentsLDPVCAsAnObject
+    notes: >-
+      Appendix B.1.3.2.5 states the same two rules for the challenge and
+      domain of an ldp_vc presentation's proof. Behavior covered by this
+      row: The nonce claim of a jwt_vc_json Verifiable Presentation is the
+      value of nonce from the Authorization Request and its aud claim is the
+      Client Identifier; an ldp_vc Verifiable Presentation carries the same
+      values as the challenge and domain of its proof.
 
   - id: VP-015
     specification: oid4vp
@@ -396,9 +436,12 @@ requirements:
     title: DCQL Credential Query carries id, format and meta
     question: "Which members must every DCQL Credential Query have?"
     statement: >-
-      Each entry in credentials MUST be an object with an id of alphanumeric,
-      underscore or hyphen characters that is not present more than once in
-      the Authorization Request, a format, and a meta object.
+      Each entry in credentials MUST be an object with the following
+      properties: id: REQUIRED. A string identifying the Credential in the
+      response and, if provided, the constraints in credential_sets. The
+      value MUST be a non-empty string consisting of alphanumeric,
+      underscore (_), or hyphen (-) characters. Within the Authorization
+      Request, the same id MUST NOT be present more than once.
     roles: [verifier]
     applicability: applicable
     looking_glass:
@@ -414,6 +457,8 @@ requirements:
       - package: ./internal/protocols/oid4vp
         file: backend/internal/protocols/oid4vp/w3c_presentation_test.go
         name: TestCreateAuthorizationRequestValidatesW3CCredentialQueries
+    notes: >-
+      The same list makes format and meta REQUIRED.
 
   - id: VP-016
     specification: oid4vp
@@ -499,8 +544,9 @@ requirements:
     title: Nonce endpoint offered when c_nonce is required in proofs
     question: "When must an OID4VCI Credential Issuer offer a Nonce Endpoint?"
     statement: >-
-      A Credential Issuer that requires c_nonce values to be incorporated into
-      proofs in the Credential Request MUST offer a Nonce Endpoint.
+      A Credential Issuer that requires c_nonce values to be incorporated
+      into proofs in the Credential Request (see Section 8.2) MUST offer a
+      Nonce Endpoint.
     roles: [issuer]
     applicability: applicable
     looking_glass:
@@ -535,14 +581,16 @@ requirements:
 
   - id: CI-007
     specification: oid4vci
-    section: "6.3 and 8.2"
-    level: MUST
+    section: "6.2"
+    level: REQUIRED
     title: Credential identifiers bound to authorization_details
     question: "How are credential_identifiers used when OID4VCI authorization_details are requested?"
     statement: >-
-      When authorization_details are used, the Authorization Server returns
-      credential_identifiers for the authorized Credential Configurations and
-      the Credential Issuer authorizes requests by those bound identifiers.
+      credential_identifiers: REQUIRED. A non-empty array of strings, each
+      uniquely identifying a Credential Dataset that can be issued using the
+      Access Token returned in this response. Each of these Credential
+      Datasets corresponds to the Credential Configuration referenced in the
+      credential_configuration_id parameter.
     roles: [authorization_server, issuer]
     applicability: applicable
     looking_glass:
@@ -561,6 +609,13 @@ requirements:
       - package: ./internal/protocols/oid4vci
         file: backend/internal/protocols/oid4vci/plugin_test.go
         name: TestAuthorizationCodeGrantReturnsCredentialIdentifiers
+    notes: >-
+      Section 8.2 has the Credential Request carry credential_identifier
+      when these identifiers were returned. Behavior covered by this row:
+      When authorization_details are used, the Authorization Server returns
+      credential_identifiers for the authorized Credential Configurations
+      and the Credential Issuer authorizes requests by those bound
+      identifiers.
 
   - id: CI-008
     specification: oid4vci
@@ -569,9 +624,12 @@ requirements:
     title: Notification validation, idempotent retry and access token binding
     question: "How must an OID4VCI Credential Issuer handle notification requests?"
     statement: >-
-      The Credential Issuer validates the notification_id and event, accepts
-      an exact retry idempotently, and binds the notification to the access
-      token used for issuance.
+      A Credential Issuer that requires a request to the Notification
+      Endpoint MUST ensure the Access Token issued by the Authorization
+      Server is valid at the Notification Endpoint. The notification from
+      the Wallet is idempotent. When the Credential Issuer receives multiple
+      identical calls from the Wallet for the same notification_id, it
+      returns success.
     roles: [issuer]
     applicability: applicable
     implementation:
@@ -586,6 +644,12 @@ requirements:
       - package: ./internal/protocols/oid4vci
         file: backend/internal/protocols/oid4vci/plugin_test.go
         name: TestNotificationRejectsConflictingTerminalEvent
+    notes: >-
+      Section 11.1 defines the notification_id and event values, and Section
+      11.3 the response to an invalid notification_id. Behavior covered by
+      this row: The Credential Issuer validates the notification_id and
+      event, accepts an exact retry idempotently, and binds the notification
+      to the access token used for issuance.
 
   - id: CI-010
     specification: oid4vci
@@ -594,8 +658,9 @@ requirements:
     title: Immediate credential response carries a non-empty credentials array
     question: "What must an immediate OID4VCI Credential Response contain?"
     statement: >-
-      An immediate Credential Response contains a non-empty credentials array
-      whose entries contain the issued Credential.
+      credentials: OPTIONAL. Contains an array of one or more issued
+      Credentials. It MUST NOT be used if the transaction_id parameter is
+      present. The elements of the array MUST be objects.
     roles: [issuer, wallet]
     applicability: applicable
     looking_glass:
@@ -608,17 +673,20 @@ requirements:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/main_test.go
         name: TestCredentialResponseValueRequiresFinalCredentialsArray
+    notes: >-
+      Behavior covered by this row: An immediate Credential Response
+      contains a non-empty credentials array whose entries contain the
+      issued Credential.
 
   - id: CI-011
     specification: oid4vci
-    section: "11"
-    level: SHOULD
+    section: "11.1"
+    level: MAY
     title: Wallet reports credential storage outcome via notification_id
     question: "When should a wallet report a stored credential to the OID4VCI Notification Endpoint?"
     statement: >-
-      When a Credential Response contains a notification_id and the issuer
-      advertises a Notification Endpoint, the Wallet reports the outcome of
-      storing the Credential.
+      If the Wallet supports the Notification Endpoint, the Wallet MAY send
+      one or more Notification Requests per notification_id value received.
     roles: [wallet]
     applicability: applicable
     looking_glass:
@@ -631,16 +699,28 @@ requirements:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/main_test.go
         name: TestNotifyCredentialAcceptedUsesNotificationBinding
+    notes: >-
+      Section 8.3 requires the notification_id from the Credential Response
+      to be included in the Notification Request, and Section 11.1 defines
+      which event reports a stored Credential. Behavior covered by this row:
+      When a Credential Response contains a notification_id and the issuer
+      advertises a Notification Endpoint, the Wallet reports the outcome of
+      storing the Credential.
 
   - id: CI-012
     specification: oid4vci
-    section: "7"
+    section: "7.1 and 7.2"
     level: MUST
     title: Nonce endpoint issues a fresh c_nonce without authorization
     question: "Does the OID4VCI Nonce Endpoint require an access token?"
     statement: >-
-      The Nonce Endpoint MUST issue a fresh c_nonce without requiring an access
-      token or other authorization.
+      The Nonce Endpoint is not a protected resource, meaning the Wallet
+      does not need to supply an access token to access it. [...] c_nonce:
+      REQUIRED. String containing a challenge to be used when creating a
+      proof of possession of the key (see Section 8.2). It is at the
+      discretion of the Credential Issuer when to return a new challenge
+      value as opposed to the one returned in the previous request. New
+      challenge values MUST be unpredictable.
     roles: [issuer]
     applicability: applicable
     looking_glass:
@@ -660,9 +740,9 @@ requirements:
     title: JWT proof carries exactly one of kid, jwk or x5c
     question: "Which key reference must an OID4VCI JWT proof carry in its header?"
     statement: >-
-      A JWT proof carries exactly one of kid, jwk, or x5c in its JOSE header;
-      anonymous pre-authorized clients omit iss and do not use payload cnf for
-      the proof key.
+      The Credential Issuer MUST validate that the JWT used as a proof is
+      actually signed by a key identified in the JOSE Header through either
+      kid, jwk or x5c element.
     roles: [issuer, wallet]
     applicability: applicable
     looking_glass:
@@ -697,17 +777,31 @@ requirements:
       - package: ./internal/protocols/oid4vci
         file: backend/internal/protocols/oid4vci/plugin_test.go
         name: TestProofIssFollowsClientID
+    notes: >-
+      The same section forbids kid, jwk, and x5c from appearing together,
+      and requires iss to be omitted after anonymous access in the
+      Pre-Authorized Code Flow. Behavior covered by this row: A JWT proof
+      carries exactly one of kid, jwk, or x5c in its JOSE header; anonymous
+      pre-authorized clients omit iss and do not use payload cnf for the
+      proof key.
 
   - id: CI-014
     specification: oid4vci
-    section: "6.1"
+    section: "4.1.1 and 6.3"
     level: MUST
     title: Pre-authorized code single use and tx_code error mapping
     question: "How often can a pre-authorized code be redeemed, and which tx_code errors apply?"
     statement: >-
-      A pre-authorized code is accepted at most once under concurrent exchange,
-      a required missing tx_code is invalid_request, an unexpected tx_code is
-      invalid_request, and a wrong required tx_code is invalid_grant.
+      pre-authorized_code: REQUIRED. The code representing the Credential
+      Issuer's authorization for the Wallet to obtain Credentials of a
+      certain type. This code MUST be short lived and single use. [...]
+      invalid_request: The Authorization Server does not expect a
+      Transaction Code in the Pre-Authorized Code Flow but the Client
+      provides a Transaction Code. The Authorization Server expects a
+      Transaction Code in the Pre-Authorized Code Flow but the Client does
+      not provide a Transaction Code. invalid_grant: The Authorization
+      Server expects a Transaction Code in the Pre-Authorized Code Flow but
+      the Client provides the wrong Transaction Code.
     roles: [authorization_server]
     applicability: applicable
     looking_glass:
@@ -725,16 +819,27 @@ requirements:
       - package: ./internal/protocols/oid4vci
         file: backend/internal/protocols/oid4vci/plugin_test.go
         name: TestPreAuthorizedGrantExchangeIsAtomic
+    notes: >-
+      Behavior covered by this row: A pre-authorized code is accepted at
+      most once under concurrent exchange, a required missing tx_code is
+      invalid_request, an unexpected tx_code is invalid_request, and a wrong
+      required tx_code is invalid_grant.
 
   - id: CI-015
     specification: oid4vci
-    section: "7 and 8.2"
-    level: MUST
+    section: "13.8"
+    level: RECOMMENDED
     title: Credential proof nonce is short-lived and single-use
     question: "How long can an OID4VCI c_nonce be used, and how many times?"
     statement: >-
-      A credential proof nonce is short-lived and single-use, including when
-      two Credential Requests attempt to consume it concurrently.
+      The c_nonce parameter serves as the main defense against this, by
+      providing Credential Issuers with a mechanism to determine freshness
+      of a generated proof and thus reject a proof when required. It is
+      RECOMMENDED that Credential Issuers utilize the Nonce Endpoint as
+      specified in Section 7 to protect against this. A Wallet can continue
+      using a given nonce until it is rejected by the Credential Issuer. The
+      Credential Issuer determines for how long a particular nonce can be
+      used.
     roles: [issuer]
     applicability: applicable
     looking_glass:
@@ -746,16 +851,21 @@ requirements:
       - package: ./internal/protocols/oid4vci
         file: backend/internal/protocols/oid4vci/plugin_test.go
         name: TestCredentialNonceConsumptionIsAtomic
+    notes: >-
+      The specification leaves the lifetime and reuse of a nonce to the
+      Credential Issuer. Behavior covered by this row: A credential proof
+      nonce is short-lived and single-use, including when two Credential
+      Requests attempt to consume it concurrently.
 
   - id: CI-016
     specification: oid4vci
-    section: "6.2 and 9"
+    section: "9.1"
     level: MUST
     title: Authorization codes and deferred transaction identifiers accepted once
     question: "Can an OID4VCI authorization code or deferred transaction_id be redeemed twice?"
     statement: >-
-      Authorization codes and deferred transaction identifiers are accepted at
-      most once, including concurrent redemption attempts.
+      The Credential Issuer MUST invalidate the transaction_id after the
+      Credential for which it was meant has been obtained by the Wallet.
     roles: [authorization_server, issuer]
     applicability: applicable
     looking_glass:
@@ -770,19 +880,23 @@ requirements:
       - package: ./internal/protocols/oid4vci
         file: backend/internal/protocols/oid4vci/plugin_test.go
         name: TestDeferredIssuanceFlow
+    notes: >-
+      Single use of an authorization code is RFC 6749 Section 4.1.2.
+      Behavior covered by this row: Authorization codes and deferred
+      transaction identifiers are accepted at most once, including
+      concurrent redemption attempts.
 
   - id: CI-017
     specification: oid4vci
-    section: "8.2"
+    section: "8.3 and 12.2.4"
     level: MUST
     title: Batch credential issuance bound to distinct proof keys
     question: "How must an OID4VCI issuer handle several proofs in a batch Credential Request?"
     statement: >-
-      When batch_credential_issuance is advertised, the Credential Issuer
-      accepts multiple JWT proofs up to batch_size, binds each issued
-      Credential to a distinct proof key, rejects duplicate proof keys, rejects
-      proofs exceeding batch_size, and rejects duplicate known request
-      parameters while ignoring unknown extensions.
+      Each key provided by the Wallet is used to bind to, at most, one
+      Credential. [...] batch_size: REQUIRED. Integer value specifying the
+      maximum array size for the proofs parameter in a Credential Request.
+      It MUST be 2 or greater.
     roles: [issuer]
     applicability: applicable
     implementation:
@@ -804,16 +918,31 @@ requirements:
       - package: ./internal/protocols/oid4vci
         file: backend/internal/protocols/oid4vci/plugin_test.go
         name: TestDecodeNotificationRequestRejectsDuplicatesAndIgnoresUnknownParameters
+    notes: >-
+      Behavior covered by this row: When batch_credential_issuance is
+      advertised, the Credential Issuer accepts multiple JWT proofs up to
+      batch_size, binds each issued Credential to a distinct proof key,
+      rejects duplicate proof keys, rejects proofs exceeding batch_size, and
+      rejects duplicate known request parameters while ignoring unknown
+      extensions.
 
   - id: CI-018
     specification: oid4vci
-    section: "12.2.4"
-    level: MUST
+    section: "Appendix A.2.2"
+    level: SHOULD
     title: mso_mdoc signing algorithms as numeric COSE algorithm identifiers
     question: "How must mso_mdoc credential signing algorithms be advertised in OID4VCI metadata?"
     statement: >-
-      mso_mdoc Credential Configurations advertise credential signing
-      algorithms as numeric COSE algorithm identifiers.
+      Cryptographic algorithm identifiers used in the
+      credential_signing_alg_values_supported parameter correspond to the
+      numeric COSE algorithm identifiers used to secure the IssuerAuth COSE
+      structure, as defined in [ISO.18013-5]. The values SHOULD be chosen
+      from the following: The value exactly matches the alg value in the
+      IssuerAuth COSE header; Or, the value is a fully specified algorithm,
+      as defined in [I-D.ietf-jose-fully-specified-algorithms], and the
+      combination of the alg value and the signing key's curve in the
+      IssuerAuth COSE structure matches the combination specified by the
+      fully specified algorithm.
     roles: [issuer]
     applicability: applicable
     looking_glass:
@@ -826,20 +955,21 @@ requirements:
       - package: ./internal/protocols/oid4vci
         file: backend/internal/protocols/oid4vci/plugin_test.go
         name: TestCredentialIssuerMetadataIncludesMultiFormatConfigurations
+    notes: >-
+      Behavior covered by this row: mso_mdoc Credential Configurations
+      advertise credential signing algorithms as numeric COSE algorithm
+      identifiers.
 
   - id: CI-019
-    specification: oid4vci
-    section: "RFC 9126 Sections 2 and 4"
+    specification: haip
+    section: "4.4.1"
     level: MUST
     title: Pushed authorization request with client attestation and PKCE
     question: "What must an OID4VCI pushed authorization request carry under HAIP?"
     statement: >-
-      A pushed authorization request is client-attestation authenticated,
-      PKCE-bound, and represented by a short-lived request_uri bound to the
-      exact client and redirect URI. An optional PAR DPoP binding is retained,
-      while HAIP wallets may introduce DPoP at token redemption. Authorization
-      Server Metadata advertises the enforced client-attestation authentication
-      and signing algorithms.
+      Wallets MUST use, and Issuers MUST require, an OAuth2 Client
+      authentication mechanism at OAuth2 Endpoints that support client
+      authentication (such as the PAR and Token Endpoints).
     roles: [issuer, authorization_server]
     applicability: applicable
     looking_glass:
@@ -857,18 +987,30 @@ requirements:
       - package: ./internal/protocols/oid4vci
         file: backend/internal/protocols/oid4vci/haip_conformance_test.go
         name: TestAuthorizationServerMetadataAdvertisesAttestationWhenConfigured
+    notes: >-
+      Pushed Authorization Requests are RFC 9126; OpenID4VCI 1.0 Section
+      5.1.4 recommends them and HAIP Section 4 requires them where the
+      Authorization Endpoint is used. Behavior covered by this row: A pushed
+      authorization request is client-attestation authenticated, PKCE-bound,
+      and represented by a short-lived request_uri bound to the exact client
+      and redirect URI. An optional PAR DPoP binding is retained, while HAIP
+      wallets may introduce DPoP at token redemption. Authorization Server
+      Metadata advertises the enforced client-attestation authentication and
+      signing algorithms.
 
   - id: CI-020
-    specification: oid4vci
-    section: "11.2 and HAIP 6"
+    specification: haip
+    section: "6.1.1"
     level: MUST
     title: HAIP SD-JWT VC certificate-backed signer and status list references
     question: "How must a HAIP issuer sign SD-JWT VCs and reference their status?"
     statement: >-
-      HAIP SD-JWT VC metadata and credentials use an asymmetric
-      certificate-backed signer, and issued credentials carry unique OAuth
-      Status List references. URL-based vct values resolve to matching Type
-      Metadata, and SD-JWT claims use the top-level claim model.
+      This specification mandates the support for X.509 certificate-based
+      key resolution to validate the issuer signature of an SD-JWT VC. This
+      MUST be supported by all entities (Issuer, Wallet, Verifier). The
+      SD-JWT VC MUST contain the credential issuer's signing certificate
+      along with a trust chain in the x5c JOSE header parameter as described
+      in section 3.5 of [I-D.ietf-oauth-sd-jwt-vc].
     roles: [issuer]
     applicability: applicable
     implementation:
@@ -888,17 +1030,30 @@ requirements:
       - package: ./internal/protocols/oid4vci
         file: backend/internal/protocols/oid4vci/haip_conformance_test.go
         name: TestUniversityDegreeTypeMetadataMatchesAdvertisedVCT
+    notes: >-
+      Section 6.1 requires each Credential to have its own unique,
+      unpredictable status list index. Behavior covered by this row: HAIP
+      SD-JWT VC metadata and credentials use an asymmetric
+      certificate-backed signer, and issued credentials carry unique OAuth
+      Status List references. URL-based vct values resolve to matching Type
+      Metadata, and SD-JWT claims use the top-level claim model.
 
   - id: CI-021
     specification: oid4vci
-    section: "8.3"
+    section: "8.2"
     level: MUST
     title: Credential request encryption with advertised algorithms
     question: "How does an OID4VCI issuer process an encrypted Credential Request?"
     statement: >-
-      Advertised Credential Request Encryption is implemented with the
-      advertised algorithms and decrypts to the same validated Credential
-      Request contract.
+      The Credential Issuer indicates support for encrypted requests by
+      including the credential_request_encryption parameter in the
+      Credential Issuer Metadata. The Client MAY encrypt the request when
+      encryption_required is false and MUST do so when encryption_required
+      is true. When performing Credential Request encryption, the Client
+      MUST encode the information in the Credential Request in a JWT as
+      specified by Section 10, using the parameters from the
+      credential_request_encryption object in the Credential Issuer
+      Metadata.
     roles: [issuer]
     applicability: applicable
     looking_glass:
@@ -916,6 +1071,11 @@ requirements:
       - package: ./internal/protocols/oid4vci
         file: backend/internal/protocols/oid4vci/haip_conformance_test.go
         name: TestCredentialRequestEncryptionKeyIsDedicated
+    notes: >-
+      Section 10 defines the JWT encoding and key selection for an encrypted
+      request. Behavior covered by this row: Advertised Credential Request
+      Encryption is implemented with the advertised algorithms and decrypts
+      to the same validated Credential Request contract.
 
   - id: CI-022
     specification: oid4vci
@@ -1005,14 +1165,17 @@ requirements:
   - id: CI-026
     specification: oid4vci
     section: "12.2.4 and Appendix F.1"
-    level: MUST
+    level: MUST NOT
     title: DID-bound configurations take a DID URL in the proof kid
     question: "How does an OID4VCI jwt proof name its key when the Credential is bound to a DID?"
     statement: >-
-      A Credential Configuration bound to a DID lists its DID methods in
-      cryptographic_binding_methods_supported as a did: prefix followed by a
-      method-name, and its jwt proof names the key with a kid that is a DID
-      URL identifying a particular key in the DID Document, without jwk.
+      When the Cryptographic Key Binding method is a DID, valid values are a
+      did: prefix followed by a method-name using a syntax as defined in
+      Section 3.1 of [DID-Core], but without a : and method-specific-id.
+      [...] kid: OPTIONAL. JOSE Header containing the key ID. If the
+      Credential is to be bound to a DID, the kid refers to a DID URL which
+      identifies a particular key in the DID Document that the Credential is
+      to be bound to. It MUST NOT be present if jwk or x5c is present.
     roles: [issuer, wallet]
     applicability: applicable
     looking_glass:
@@ -1037,6 +1200,12 @@ requirements:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/main_test.go
         name: TestCredentialProofNamesItsKeyAsTheIssuerBinds
+    notes: >-
+      Behavior covered by this row: A Credential Configuration bound to a
+      DID lists its DID methods in cryptographic_binding_methods_supported
+      as a did: prefix followed by a method-name, and its jwt proof names
+      the key with a kid that is a DID URL identifying a particular key in
+      the DID Document, without jwk.
 
   - id: DP-001
     specification: rfc9449
@@ -1105,9 +1274,9 @@ requirements:
     title: alg is a registered asymmetric signature algorithm and not none
     question: "Which alg values are acceptable for a DPoP proof?"
     statement: >-
-      The alg JOSE Header Parameter indicates a registered asymmetric digital
-      signature algorithm, is not none, is supported by the application, and
-      is acceptable per local policy.
+      The alg JOSE Header Parameter indicates a registered asymmetric
+      digital signature algorithm [IANA.JOSE.ALGS], is not none, is
+      supported by the application, and is acceptable per local policy.
     roles: [authorization_server, resource_server]
     applicability: applicable
     looking_glass:
@@ -3091,14 +3260,16 @@ requirements:
 
   - id: SDJWT-005
     specification: rfc9901
-    section: "4.1.1 and 7.1"
+    section: "7.1"
     level: MUST
     title: Recursive disclosure processing at committed positions
     question: "How are nested SD-JWT Disclosures processed?"
     statement: >-
-      Disclosures are processed recursively at their committed object or array
-      positions, while nested _sd_alg and permanent-claim collisions are
-      rejected.
+      If the claim name already exists at the level of the _sd key, the
+      SD-JWT MUST be rejected. 4. Insert, at the level of the _sd key, a new
+      claim using the claim name and claim value from the Disclosure. 5.
+      Recursively process the value using the steps described in (*) and
+      (**).
     roles: [issuer, wallet, verifier]
     applicability: applicable
     looking_glass:
@@ -3120,6 +3291,11 @@ requirements:
       - package: ./internal/vc
         file: backend/internal/vc/sdjwt_test.go
         name: TestProcessSDJWTDisclosuresRejectsPermanentClaimCollision
+    notes: >-
+      Section 4.1.1 forbids _sd_alg in any object nested within the payload.
+      Behavior covered by this row: Disclosures are processed recursively at
+      their committed object or array positions, while nested _sd_alg and
+      permanent-claim collisions are rejected.
 
   # --- OID4VCI / HAIP wallet-role matrix (CW-*) ---
 
@@ -3130,8 +3306,9 @@ requirements:
     title: credential_offer not present when credential_offer_uri is present
     question: "Can a Credential Offer carry both credential_offer and credential_offer_uri?"
     statement: >-
-      credential_offer MUST NOT be present when credential_offer_uri is present
-      (and vice versa).
+      credential_offer: Object with the Credential Offer parameters. This
+      MUST NOT be present when the credential_offer_uri parameter is
+      present.
     roles: [wallet]
     applicability: applicable
     looking_glass:
@@ -3144,18 +3321,20 @@ requirements:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/oid4vci_client_test.go
         name: TestCredentialOfferEnvelopeRejectsBothTransports
+    notes: >-
+      The credential_offer_uri definition that follows carries the mirrored
+      rule.
 
   - id: CW-006
     specification: oid4vci
-    section: "4.1.1 and 6.1"
+    section: "4.1.1"
     level: MUST
     title: tx_code sent in the Token Request when offered
     question: "When must a wallet send tx_code in the OID4VCI Token Request?"
     statement: >-
-      If the Wallet decides to use the Pre-Authorized Code Flow and a tx_code
-      object was present in the Credential Offer (including if empty), the
-      Transaction Code value MUST be sent in the Token Request tx_code
-      parameter as defined in Section 6.1.
+      If the Wallet decides to use the Pre-Authorized Code Flow, the
+      Transaction Code value MUST be sent in the tx_code parameter with the
+      respective Token Request as defined in Section 6.1.
     roles: [wallet]
     applicability: applicable
     looking_glass:
@@ -3167,6 +3346,10 @@ requirements:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/oid4vci_external_test.go
         name: TestIssueFromExternalIssuerRequiresTxCode
+    notes: >-
+      The sentence is part of the tx_code definition, which says a
+      Transaction Code is required when the object is present, even if
+      empty.
 
   - id: CW-010
     specification: oid4vci
@@ -3175,9 +3358,13 @@ requirements:
     title: Credential Offer parameter values treated as not trustworthy
     question: "Should a wallet trust the parameter values in an OID4VCI Credential Offer?"
     statement: >-
-      The Wallet MUST treat Credential Offer parameter values as not
-      trustworthy and MUST perform the same Issuer validation as for a
-      Wallet-initiated flow.
+      The Wallet MUST consider the parameter values in the Credential Offer
+      as not trustworthy, since the origin is not authenticated and the
+      message integrity is not protected. The Credential Issuer is not
+      considered trustworthy just because it sent the Credential Offer.
+      Therefore, the Wallet MUST perform the same validation checks on the
+      Credential Issuer as it would when initiating the flow directly from
+      the Wallet.
     roles: [wallet]
     applicability: applicable
     looking_glass:
@@ -3200,10 +3387,9 @@ requirements:
     title: Issuer metadata retrieved from /.well-known/openid-credential-issuer
     question: "Where must a wallet fetch OID4VCI Credential Issuer Metadata from?"
     statement: >-
-      To retrieve Credential Issuer Metadata, the Wallet MUST send an HTTP GET
-      request to the Credential Issuer Identifier with path
-      /.well-known/openid-credential-issuer inserted between the host and any
-      path component.
+      To fetch the Credential Issuer Metadata, the Wallet MUST send an HTTP
+      request using the GET method and the path formed following the steps
+      above.
     roles: [wallet]
     applicability: applicable
     looking_glass:
@@ -3221,6 +3407,10 @@ requirements:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/oid4vci_external_test.go
         name: TestWellKnownMetadataURLCandidatesStripOAuthASTrailingSlash
+    notes: >-
+      The steps above it insert the well-known string
+      /.well-known/openid-credential-issuer between the host component and
+      the path component of the Credential Issuer Identifier.
 
   - id: CW-024
     specification: oid4vci
@@ -3229,9 +3419,11 @@ requirements:
     title: Metadata not used when credential_issuer mismatches the identifier
     question: "When must a wallet discard OID4VCI Credential Issuer Metadata?"
     statement: >-
-      If the credential_issuer value in metadata does not match the Credential
-      Issuer Identifier used to retrieve it (simple string comparison, no
-      normalization), the metadata MUST NOT be used.
+      The value MUST be identical to the Credential Issuer's identifier
+      value into which the well-known URI string was inserted to create the
+      URL used to retrieve the metadata. If these values are not identical
+      (when compared using a simple string comparison with no
+      normalization), the data contained in the response MUST NOT be used.
     roles: [wallet]
     applicability: applicable
     looking_glass:
@@ -3252,9 +3444,8 @@ requirements:
     title: Wallet uses returned credential_identifiers in credential requests
     question: "Which credential identifiers must a wallet use in OID4VCI Credential Requests?"
     statement: >-
-      When the Token Response includes authorization_details with
-      credential_identifiers, the Wallet MUST use those identifiers with the
-      Access Token in subsequent Credential Requests.
+      The Wallet MUST use these identifiers together with an Access Token in
+      subsequent Credential Requests.
     roles: [wallet]
     applicability: applicable
     looking_glass:
@@ -3267,6 +3458,9 @@ requirements:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/oid4vci_client_test.go
         name: TestCredentialRequestBuilderIdentifierExclusivity
+    notes: >-
+      These identifiers are the credential_identifiers in the Token
+      Response's authorization_details.
 
   - id: CW-065
     specification: oid4vci
@@ -3275,10 +3469,12 @@ requirements:
     title: JWT proof typ, alg, aud, iat, nonce and single key reference
     question: "What must an OID4VCI JWT proof contain?"
     statement: >-
-      A JWT proof has typ openid4vci-proof+jwt, alg that is neither none nor a
-      MAC algorithm, aud equal to the Credential Issuer Identifier, required
-      iat, nonce when the Issuer has a Nonce Endpoint, and exactly one of kid,
-      jwk, or x5c as the key reference.
+      The JWT MUST contain the following elements: in the JOSE header, alg:
+      REQUIRED. A digital signature algorithm identifier such as per IANA
+      "JSON Web Signature and Encryption Algorithms" registry [IANA.JOSE].
+      It MUST NOT be none or an identifier for a symmetric algorithm (MAC).
+      typ: REQUIRED. MUST be openid4vci-proof+jwt, which explicitly types
+      the key proof JWT as recommended in Section 3.11 of [RFC8725].
     roles: [wallet]
     applicability: applicable
     looking_glass:
@@ -3294,19 +3490,27 @@ requirements:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/main_test.go
         name: TestCredentialProofNamesItsKeyAsTheIssuerBinds
+    notes: >-
+      The same list makes aud and iat REQUIRED, requires nonce when the
+      issuer has a Nonce Endpoint, and allows only one of kid, jwk, or x5c.
+      Behavior covered by this row: A JWT proof has typ
+      openid4vci-proof+jwt, alg that is neither none nor a MAC algorithm,
+      aud equal to the Credential Issuer Identifier, required iat, nonce
+      when the Issuer has a Nonce Endpoint, and exactly one of kid, jwk, or
+      x5c as the key reference.
 
   - id: CW-070
     specification: oid4vci
     section: "8.2"
-    level: MUST
+    level: MUST NOT
     title: credential_identifier or credential_configuration_id, not both
     question: "Should a Credential Request use credential_identifier or credential_configuration_id?"
     statement: >-
-      credential_identifier is REQUIRED when the Token Response returned
-      openid_credential authorization_details with credential_identifiers and
-      MUST NOT be used otherwise; when used, credential_configuration_id MUST
-      NOT be present. credential_configuration_id is REQUIRED when
-      credential_identifiers were not returned and MUST NOT be used otherwise.
+      credential_identifier: REQUIRED when an Authorization Details of type
+      openid_credential was returned from the Token Response. It MUST NOT be
+      used otherwise. A string that identifies a Credential Dataset that is
+      requested for issuance. When this parameter is used, the
+      credential_configuration_id MUST NOT be present.
     roles: [wallet]
     applicability: applicable
     looking_glass:
@@ -3318,17 +3522,22 @@ requirements:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/oid4vci_client_test.go
         name: TestCredentialRequestBuilderIdentifierExclusivity
+    notes: >-
+      The credential_configuration_id definition that follows carries the
+      mirrored rule.
 
   - id: CW-072
     specification: oid4vci
-    section: "8.2 and 10"
+    section: "12.2.4 and 10"
     level: MUST
     title: Credential Response encryption and decryption as JWTs
     question: "How must a wallet handle encrypted OID4VCI Credential Responses?"
     statement: >-
-      When credential_response_encryption.encryption_required is true, or when
-      the Wallet includes credential_response_encryption, the Wallet encrypts
-      and decrypts Credential Responses as JWTs using the negotiated algorithms.
+      encryption_required: REQUIRED. Boolean value specifying whether the
+      Credential Issuer requires the additional encryption on top of TLS for
+      the Credential Response. If the value is true, the Credential Issuer
+      requires encryption for every Credential Response and therefore the
+      Wallet MUST provide encryption keys in the Credential Request.
     roles: [wallet]
     applicability: applicable
     looking_glass:
@@ -3342,6 +3551,13 @@ requirements:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/oid4vci_client_test.go
         name: TestCredentialResponseEncryptionJWERoundTrip
+    notes: >-
+      Section 10 defines the JWT encoding of an encrypted Credential
+      Response. Behavior covered by this row: When
+      credential_response_encryption.encryption_required is true, or when
+      the Wallet includes credential_response_encryption, the Wallet
+      encrypts and decrypts Credential Responses as JWTs using the
+      negotiated algorithms.
 
   - id: CW-081
     specification: oid4vci
@@ -3350,9 +3566,13 @@ requirements:
     title: Deferred Credential Request waits interval seconds with a valid token
     question: "How long should a wallet wait before polling for a deferred OID4VCI credential?"
     statement: >-
-      If a transaction_id is present, the Wallet SHOULD wait at least interval
-      seconds before sending a Deferred Credential Request and MUST present an
-      Access Token valid for the previously requested Credential(s).
+      interval: REQUIRED if transaction_id is present. Contains a positive
+      number that represents the minimum amount of time in seconds that the
+      Wallet SHOULD wait after receiving the response before sending a new
+      request to the Deferred Credential Endpoint. [...] The Wallet MUST
+      present to the Deferred Endpoint an Access Token that is valid for the
+      issuance of the Credential(s) previously requested at the Credential
+      Endpoint.
     roles: [wallet]
     applicability: applicable
     looking_glass:
@@ -3425,6 +3645,41 @@ requirements:
         file: backend/cmd/walletharness/main_test.go
         name: TestHAIPBatchProofsShareSingleKeyAttestation
 
+  - id: CW-102
+    specification: oid4vci
+    section: "15.4.1"
+    level: SHOULD
+    title: Wallet uses a unique Credential per presentation
+    question: "How should a wallet use batch-issued credentials so that verifiers cannot link its presentations?"
+    statement: >-
+      To prevent these types of correlation, Credential Issuers and Wallets
+      SHOULD use methods, including but not limited to the following ones:
+      Issue a batch of Credentials with the same Credential Dataset to
+      facilitate the use of a unique Credential per presentation or per
+      Verifier. This approach solely aids in achieving Verifier-to-Verifier
+      unlinkability.
+    roles: [wallet]
+    applicability: applicable
+    implementation:
+      - backend/cmd/walletharness/credential_instances.go
+      - backend/cmd/walletharness/main.go
+      - backend/cmd/walletharness/oid4vci_client.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/credential_instances_test.go
+        name: TestSettlePresentedInstanceDiscardsABatchInstance
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/credential_instances_test.go
+        name: TestLastBatchInstanceIsToppedUpWithTheRefreshToken
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/holder_keys_test.go
+        name: TestCreateCredentialProofJWTsUsesAKeyPerProof
+    notes: >-
+      The wallet presents each instance of a batch once and then discards it
+      with its key, the first of the two policies OpenID4VP 1.0 Section 15.5
+      describes. A Credential whose Credential Response held no other is kept
+      and presented again.
+
   - id: CW-H003
     specification: haip
     section: "4"
@@ -3433,9 +3688,12 @@ requirements:
     question: "Which FAPI 2.0 provisions apply to HAIP wallets and issuers?"
     statement: >-
       When implementing OpenID for Verifiable Credential Issuance, both the
-      Wallet and the Credential Issuer MUST comply with the provisions of the
-      FAPI 2.0 Security Profile that are applicable, including PKCE with S256,
-      PAR where applicable, and the iss value in the Authorization Response.
+      Wallet and the Credential Issuer: [...] MUST comply with the
+      provisions of [FAPI2_Security_Profile] that are applicable to this
+      specification. This includes, but is not limited to using PKCE
+      [RFC7636] with S256 as the code challenge method, Pushed Authorization
+      Requests (PAR) [RFC9126] (where applicable) and the iss value in the
+      Authorization response [RFC9207].
     roles: [wallet]
     applicability: applicable
     implementation:
@@ -3459,9 +3717,11 @@ requirements:
     title: Wallet supports DPoP and handles DPoP-Nonce from issuer endpoints
     question: "Must a HAIP wallet handle DPoP-Nonce challenges from issuer endpoints?"
     statement: >-
-      Wallets MUST support DPoP and MUST be prepared to handle DPoP-Nonce from
-      the Nonce Endpoint and other Credential Issuer and Authorization Server
-      endpoints.
+      Sender-constrained access token: MUST support DPoP as defined in
+      [RFC9449]. Note that this requires Wallets to be prepared to handle
+      the DPoP-Nonce HTTP response header from the Credential Issuer's Nonce
+      Endpoint, as well as from other applicable endpoints of the Credential
+      Issuer and Authorization Server.
     roles: [wallet]
     applicability: applicable
     looking_glass:
@@ -3490,8 +3750,9 @@ requirements:
     title: PAR endpoint authentication matches Token Endpoint rules
     question: "How must a wallet authenticate at the PAR endpoint under HAIP?"
     statement: >-
-      Wallets MUST authenticate at the PAR endpoint using the same client
-      authentication rules as at the Token Endpoint.
+      Wallets MUST authenticate themselves at the PAR endpoint using the
+      same rules as defined in Section 4.4 for client authentication at the
+      token endpoint.
     roles: [wallet]
     applicability: applicable
     looking_glass:
@@ -3518,11 +3779,11 @@ requirements:
     title: Wallet Attestation x5c, no reuse across Issuers, client_id equals sub
     question: "What rules apply to HAIP Wallet Attestations?"
     statement: >-
-      When using OID4VCI Appendix E Wallet Attestations, the validating
-      certificate and chain excluding the trust anchor are included in the
-      Client Attestation JWT x5c, attestations MUST NOT be reused across
-      Issuers, the attestation sub MUST be shared across Wallet instances of
-      that type, and PAR client_id MUST equal the attestation sub.
+      Wallet Attestations MUST NOT be reused across different Issuers. They
+      MUST NOT introduce a unique identifier specific to a single Wallet
+      instance. The subject claim for the Wallet Attestation MUST be a value
+      that is shared by all Wallet instances using the present type of
+      wallet implementation.
     roles: [wallet]
     applicability: applicable
     looking_glass:
@@ -3545,6 +3806,10 @@ requirements:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/oid4vci_client_test.go
         name: TestBuildClientAttestationPoPJWTIncludesChallengeClaim
+    notes: >-
+      The same list requires the validating certificate chain, without the
+      trust anchor, in the x5c header of the Client Attestation JWT, and the
+      PAR client_id to equal the attestation's sub.
 
   - id: CW-H014
     specification: haip
@@ -3553,12 +3818,10 @@ requirements:
     title: Key attestations supported with x5c excluding the trust anchor
     question: "What must a HAIP wallet's key attestation carry in its x5c header?"
     statement: >-
-      Wallets MUST support key attestations. When using the format specified
-      in Appendix D of [OIDF.OID4VCI]: The public key used to validate the
-      signature on the key attestation MUST be included in the x5c JOSE header
-      of the key attestation. The X.509 certificate of the trust anchor MUST
-      NOT be included in the x5c JOSE header of the key attestation. The X.509
-      certificate signing the key attestation MUST NOT be self-signed.
+      Wallets MUST support key attestations. [...] The X.509 certificate of
+      the trust anchor MUST NOT be included in the x5c JOSE header of the
+      key attestation. The X.509 certificate signing the key attestation
+      MUST NOT be self-signed.
     roles: [wallet]
     applicability: applicable
     implementation:
@@ -3574,6 +3837,9 @@ requirements:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/oid4vci_client_test.go
         name: TestConfigurationRequiresKeyAttestationFromMetadata
+    notes: >-
+      The first rule of the same list requires the validating public key in
+      the x5c header of the key attestation.
 
   - id: CW-H017
     specification: haip
@@ -3582,9 +3848,10 @@ requirements:
     title: ES256 with P-256 and SHA-256 supported for validation
     question: "Which algorithms must a HAIP wallet support for validation?"
     statement: >-
-      Wallets MUST, at minimum, support ECDSA with P-256 and SHA-256 (ES256 /
-      COSE -7) for validating Wallet Attestations including PoP, Key
-      Attestations, jwt proofs, and signed Issuer metadata as applicable.
+      Issuers, Verifiers, and Wallets MUST, at a minimum, support ECDSA with
+      P-256 and SHA-256 (JOSE algorithm identifier ES256; COSE algorithm
+      identifier -7 or -9, as applicable) for the purpose of validating the
+      following: [...] signed presentation requests. signed Issuer metadata.
     roles: [wallet]
     applicability: applicable
     implementation:
@@ -3597,6 +3864,10 @@ requirements:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/main_test.go
         name: TestHAIPAttestationJWTBuildersUseExpectedHeaders
+    notes: >-
+      The list is grouped by entity. The two items quoted are the ones under
+      Wallets; Wallet Attestations, Key Attestations, and the jwt proof type
+      are listed under Issuers.
 
   - id: CW-089
     specification: oid4vci

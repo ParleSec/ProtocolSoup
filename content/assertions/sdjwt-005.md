@@ -20,11 +20,12 @@ related_concepts:
 normative_level: MUST
 normative_anchors:
   - rfc: RFC 9901
-    sections: ["4.1.1", "7.1"]
+    sections: ["7.1"]
 assertion_text: >-
-  Disclosures are processed recursively at their committed object or array
-  positions, while nested _sd_alg and permanent-claim collisions are
-  rejected.
+  If the claim name already exists at the level of the _sd key, the SD-JWT
+  MUST be rejected. 4. Insert, at the level of the _sd key, a new claim
+  using the claim name and claim value from the Disclosure. 5. Recursively
+  process the value using the steps described in (*) and (**).
 summary: Each Disclosure is inserted where its digest sits, its value is processed recursively, and nested _sd_alg or a clash with a plaintext claim rejects the SD-JWT.
 aliases:
   - recursive disclosures
@@ -33,7 +34,7 @@ aliases:
 ---
 ## What this requires
 
-This row is ProtocolSoup's summary of several rules, not a single sentence from RFC 9901. Section 7.1 step 3 places each Disclosure at the position of its digest: an object-property Disclosure is inserted "at the level of the _sd key", an array-element Disclosure replaces the `{"...": digest}` element in place, and in both cases the value is recursively processed so that digests inside it are resolved too. Array markers without a matching Disclosure are removed, and the shape of each Disclosure must match its position (three elements for `_sd`, two for an array).
+This row covers several rules of RFC 9901, of which the registry statement quotes three steps. Section 7.1 step 3 places each Disclosure at the position of its digest: an object-property Disclosure is inserted "at the level of the _sd key", an array-element Disclosure replaces the `{"...": digest}` element in place, and in both cases the value is recursively processed so that digests inside it are resolved too. Array markers without a matching Disclosure are removed, and the shape of each Disclosure must match its position (three elements for `_sd`, two for an array).
 
 Two rejections go with it. Section 4.1.1 says `_sd_alg` "MUST NOT be used in any object nested within the payload", and Section 7.1 step 3.c.ii.3 states: "If the claim name already exists at the level of the _sd key, the SD-JWT MUST be rejected."
 
