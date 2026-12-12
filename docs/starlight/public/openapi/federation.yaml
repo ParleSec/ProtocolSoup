@@ -1593,7 +1593,13 @@ paths:
         response is then returned as Content-Type application/jwt instead of
         application/json. Credential configurations that declare
         key_attestations_required additionally require a key_attestation JOSE
-        header on the proof JWT. The proof JWT names its key with exactly one
+        header on the proof JWT. A key attestation on any proof must carry
+        iat, an unexpired exp, the proof key in attested_keys, and a nonce
+        that is a c_nonce this issuer provided (OID4VCI 1.0 Appendix D.1 and
+        Appendix F.1). When it verifies under a configured trust anchor, a
+        Credential is returned for each key in attested_keys, up to
+        batch_size. The request body is limited to 1 MiB in either encoding.
+        The proof JWT names its key with exactly one
         of the jwk and kid JOSE headers (OID4VCI 1.0 Appendix F.1). A
         configuration whose cryptographic_binding_methods_supported lists jwk
         or cose_key takes the key in jwk. A configuration that lists only DID
