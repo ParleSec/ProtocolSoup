@@ -1774,6 +1774,8 @@ func (p *Plugin) handleCredential(w http.ResponseWriter, r *http.Request) {
 	holderJWKs := make([]*crypto.JWK, 0, len(proofs))
 	credentialNonce := ""
 	seenHolderThumbprints := make(map[string]struct{}, len(proofs))
+	var attestedKeys []crypto.JWK
+	attestationNonces := make(map[string]struct{})
 	for _, proof := range proofs {
 		nonce, proofKey, keyAttestationJWT, err := p.validateProofJWT(
 			proof,
@@ -1821,35 +1823,94 @@ func (p *Plugin) handleCredential(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// OID4VCI 1.0 Appendix D.1/F.1 key_attestations_required (registry.go
-		// RequireKeyAttestation): gated per credential_configuration_id so the
-		// unattested Final plan keeps working while a HAIP-flavoured
-		// configuration can demand it.
+		// OID4VCI 1.0 Section 12.2.4, key_attestations_required: "Object that
+		// describes the requirement for key attestations as described in
+		// Appendix D, which the Credential Issuer expects the Wallet to send
+		// within the proof(s) of the Credential Request."
+		if err := ValidateKeyAttestationRequirement(credentialConfiguration.RequireKeyAttestation, keyAttestationJWT != ""); err != nil {
+			writeOID4VCIError(w, http.StatusBadRequest, "invalid_proof", err.Error())
+			return
+		}
+		if keyAttestationJWT == "" {
+			continue
+		}
+		// A key attestation a Wallet sends is read whether or not the
+		// Credential Configuration requires one (key_attestation.go).
+		rejectKeyAttestation := func(errorCode string, reason string) {
+			p.emitEvent(
+				sessionID,
+				lookingglass.EventTypeSecurityWarning,
+				"Credential Request Rejected",
+				map[string]interface{}{
+					"reason":        "key_attestation_invalid",
+					"proof_message": reason,
+				},
+				p.vcAnnotation("key_attestation")...,
+			)
+			writeOID4VCIError(w, http.StatusBadRequest, errorCode, fmt.Sprintf("key_attestation: %s", reason))
+		}
+		attestation, err := p.validateKeyAttestationJWT(keyAttestationJWT)
+		if err != nil {
+			rejectKeyAttestation("invalid_proof", err.Error())
+			return
+		}
+		if err := keyAttestationNamesProofKey(attestation, proofKey); err != nil {
+			rejectKeyAttestation("invalid_proof", err.Error())
+			return
+		}
+		if attestation.Nonce != credentialNonce {
+			if !p.credentialNonceIsLive(attestation.Nonce, time.Now().UTC()) {
+				rejectKeyAttestation("invalid_nonce", "nonce claim is not a c_nonce this Credential Issuer provided, or it has expired or been used")
+				return
+			}
+			attestationNonces[attestation.Nonce] = struct{}{}
+		}
 		if credentialConfiguration.RequireKeyAttestation {
-			if err := ValidateKeyAttestationRequirement(true, keyAttestationJWT != ""); err != nil {
-				writeOID4VCIError(w, http.StatusBadRequest, "invalid_proof", err.Error())
-				return
-			}
-			attestation, err := p.validateKeyAttestationJWT(keyAttestationJWT, credentialNonce)
-			if err != nil {
-				p.emitEvent(
-					sessionID,
-					lookingglass.EventTypeSecurityWarning,
-					"Credential Request Rejected",
-					map[string]interface{}{
-						"reason":        "key_attestation_invalid",
-						"proof_message": err.Error(),
-					},
-					p.vcAnnotation("proof_validation")...,
-				)
-				writeOID4VCIError(w, http.StatusBadRequest, "invalid_proof", fmt.Sprintf("key_attestation: %v", err))
-				return
-			}
-			if err := keyAttestationSatisfiesRequirement(attestation, proofKey, credentialConfiguration.KeyAttestationKeyStorage, credentialConfiguration.KeyAttestationUserAuth); err != nil {
-				writeOID4VCIError(w, http.StatusBadRequest, "invalid_proof", fmt.Sprintf("key_attestation: %v", err))
+			if err := keyAttestationSatisfiesRequirement(attestation, credentialConfiguration.KeyAttestationKeyStorage, credentialConfiguration.KeyAttestationUserAuth); err != nil {
+				rejectKeyAttestation("invalid_proof", err.Error())
 				return
 			}
 		}
+		keysToBind := attestedKeysToBind(attestation, proofKey)
+		attestedKeys = append(attestedKeys, keysToBind...)
+		evaluation := map[string]interface{}{
+			"trusted":             attestation.Trusted,
+			"required":            credentialConfiguration.RequireKeyAttestation,
+			"attested_keys":       len(attestation.AttestedKeys),
+			"proof_key_attested":  true,
+			"exp":                 attestation.ExpiresAt.Format(time.RFC3339),
+			"key_storage":         attestation.KeyStorage,
+			"user_authentication": attestation.UserAuthentication,
+		}
+		if !attestation.Trusted {
+			evaluation["not_trusted_because"] = attestation.Untrusted
+		}
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityInfo, "Key Attestation Evaluated", evaluation, p.vcAnnotation("key_attestation")...)
+	}
+	// OID4VCI 1.0 Appendix F.1: "The Credential Issuer SHOULD issue a
+	// Credential for each cryptographic public key specified in the
+	// attested_keys claim within the key_attestation parameter." The keys a
+	// trusted key attestation names beside the proof keys are bound after the
+	// proof keys, in the order the attestation lists them. Section 8.3: "Each
+	// key provided by the Wallet is used to bind to, at most, one Credential."
+	// One Credential Response carries no more Credentials than batch_size;
+	// Section 14.6: "The Credential Issuer determines the number of the
+	// Credentials issued in the Credential Response, regardless of number of
+	// proofs/keys contained in the proofs parameter in the Credential Request."
+	for _, attestedKey := range attestedKeys {
+		if len(holderJWKs) >= batchCredentialIssuanceBatchSize {
+			break
+		}
+		thumbprint := attestedKey.Thumbprint()
+		if thumbprint == "" {
+			continue
+		}
+		if _, bound := seenHolderThumbprints[thumbprint]; bound {
+			continue
+		}
+		seenHolderThumbprints[thumbprint] = struct{}{}
+		keyCopy := attestedKey
+		holderJWKs = append(holderJWKs, &keyCopy)
 	}
 	if !p.consumeCredentialNonce(credentialNonce, time.Now().UTC()) {
 		p.emitEvent(
@@ -1865,6 +1926,12 @@ func (p *Plugin) handleCredential(w http.ResponseWriter, r *http.Request) {
 		)
 		writeOID4VCIError(w, http.StatusBadRequest, "invalid_nonce", "c_nonce is unknown, expired, or already consumed")
 		return
+	}
+	for attestationNonce := range attestationNonces {
+		if !p.consumeCredentialNonce(attestationNonce, time.Now().UTC()) {
+			writeOID4VCIError(w, http.StatusBadRequest, "invalid_nonce", "key_attestation: nonce claim is unknown, expired, or already consumed")
+			return
+		}
 	}
 
 	// The credential is issued about the End-User the access token was granted
@@ -1888,9 +1955,10 @@ func (p *Plugin) handleCredential(w http.ResponseWriter, r *http.Request) {
 	// Credential Response, or waits in its deferred transaction until the
 	// Wallet collects it or the transaction expires. The issuer keeps no
 	// other copy and no record of the Credential or its holder key.
-	// OID4VCI 1.0 ?3.3.2 / ?8: one Credential per proof, same Credential
-	// Dataset and Format, distinct Cryptographic Data (per-proof key binding).
-	// Response MUST NOT contain more credentials than proofs submitted.
+	// OID4VCI 1.0 Section 3.3.2: "the batch of issued Credentials sent in
+	// response MUST share the same Credential Format and Credential Dataset,
+	// but SHOULD contain different Cryptographic Data." One Credential is
+	// issued for each key the Wallet provided, bound to that key.
 	issuedArtifacts := make([]deferredCredentialArtifact, 0, len(holderJWKs))
 	credentialEntries := make([]map[string]interface{}, 0, len(holderJWKs))
 	credentialIDs := make([]string, 0, len(holderJWKs))
@@ -1952,6 +2020,7 @@ func (p *Plugin) handleCredential(w http.ResponseWriter, r *http.Request) {
 				"deferred_ready_in_seconds":     int(deferredReadyDelay.Seconds()),
 				"deferred_credential_endpoint":  "/oid4vci/deferred_credential",
 				"proofs_submitted":              len(proofs),
+				"keys_provided":                 len(holderJWKs),
 				"credentials_prepared":          len(issuedArtifacts),
 				"credential_request_deferred":   true,
 				"credential_response_immediate": false,
@@ -1976,6 +2045,7 @@ func (p *Plugin) handleCredential(w http.ResponseWriter, r *http.Request) {
 			"credential_configuration_id": req.CredentialConfigurationID,
 			"format":                      issuedFormat,
 			"proofs_submitted":            len(proofs),
+			"keys_provided":               len(holderJWKs),
 			"credentials_issued":          len(credentialEntries),
 		},
 		p.vcAnnotation("credential_endpoint")...,
@@ -2352,6 +2422,15 @@ func (p *Plugin) consumeCredentialNonce(nonce string, now time.Time) bool {
 	return !now.After(expiry)
 }
 
+// credentialNonceIsLive reports whether nonce is a c_nonce this Credential
+// Issuer provided that has neither expired nor been used. It does not use it.
+func (p *Plugin) credentialNonceIsLive(nonce string, now time.Time) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	expiry, ok := p.credentialNonces[nonce]
+	return ok && !now.After(expiry)
+}
+
 func (p *Plugin) collectProofs(req credentialRequest) ([]credentialProof, error) {
 	if len(req.Proofs) == 0 {
 		return nil, nil
@@ -2583,17 +2662,19 @@ func didMethodPrefix(didURL string) string {
 	return "did:" + parts[1]
 }
 
-func parseProofJWK(raw interface{}) (crypto.JWK, error) {
+// parsePublicJWK reads a JWK that must be a public key. name is how the
+// errors refer to it.
+func parsePublicJWK(raw interface{}, name string) (crypto.JWK, error) {
 	jwkBytes, err := json.Marshal(raw)
 	if err != nil {
-		return crypto.JWK{}, fmt.Errorf("proof jwk is invalid JSON: %w", err)
+		return crypto.JWK{}, fmt.Errorf("%s is invalid JSON: %w", name, err)
 	}
 	var jwk crypto.JWK
 	if err := json.Unmarshal(jwkBytes, &jwk); err != nil {
-		return crypto.JWK{}, fmt.Errorf("proof jwk parse failed: %w", err)
+		return crypto.JWK{}, fmt.Errorf("%s parse failed: %w", name, err)
 	}
 	if strings.TrimSpace(jwk.Kty) == "" {
-		return crypto.JWK{}, fmt.Errorf("proof jwk kty is required")
+		return crypto.JWK{}, fmt.Errorf("%s kty is required", name)
 	}
 	if strings.TrimSpace(jwk.D) != "" ||
 		strings.TrimSpace(jwk.P) != "" ||
@@ -2603,7 +2684,15 @@ func parseProofJWK(raw interface{}) (crypto.JWK, error) {
 		strings.TrimSpace(jwk.QI) != "" ||
 		len(jwk.Oth) != 0 ||
 		strings.TrimSpace(jwk.K) != "" {
-		return crypto.JWK{}, fmt.Errorf("proof jwk must not contain private key material")
+		return crypto.JWK{}, fmt.Errorf("%s must not contain private key material", name)
+	}
+	return jwk, nil
+}
+
+func parseProofJWK(raw interface{}) (crypto.JWK, error) {
+	jwk, err := parsePublicJWK(raw, "proof jwk")
+	if err != nil {
+		return crypto.JWK{}, err
 	}
 	if use := strings.TrimSpace(jwk.Use); use != "" && use != "sig" {
 		return crypto.JWK{}, fmt.Errorf("proof jwk use must be sig when present")

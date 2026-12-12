@@ -43,7 +43,7 @@ Bootstrap against the configured ProtocolSoup issuer:
       "credential_configuration_id": "MobileDrivingLicenceMsoMdoc"
     }
 
-Omitted `credential_format` uses the wallet default (`mso_mdoc`). `force_issue: true` mints a new credential when the session already has one.
+Omitted `credential_format` uses the wallet default (`mso_mdoc`). A named `credential_configuration_id` is requested as named; with only a format, the wallet picks a configuration of that format from the issuer's metadata. `force_issue: true` mints a new credential when the session already has one.
 
 Redeem an offer (Looking Glass pre-authorized path):
 

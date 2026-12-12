@@ -1185,7 +1185,7 @@ func (s *walletHarnessServer) completeExternalCredentialImport(
 	}
 
 	proofJWTs := []string{}
-	proofThumbprints := []string{}
+	var proofKeys []*walletHolderKey
 	var err error
 	configurationMetadata := map[string]interface{}{}
 	if issuerMetadata != nil && issuerMetadata.CredentialConfigurationsSupported != nil {
@@ -1210,12 +1210,11 @@ func (s *walletHarnessServer) completeExternalCredentialImport(
 		proofCount = batchCredentialProofCount(
 			issuerMetadata.BatchCredentialIssuanceSize,
 			issuerMetadata.BatchCredentialIssuanceAdvertised,
-			credentialFormatForBatch,
 		)
 		// Defensive: re-parse from raw metadata if structured fields missed it.
 		if proofCount < 2 && issuerMetadata.Raw != nil {
 			if size, advertised := parseBatchCredentialIssuance(issuerMetadata.Raw["batch_credential_issuance"]); advertised {
-				proofCount = batchCredentialProofCount(size, true, credentialFormatForBatch)
+				proofCount = batchCredentialProofCount(size, true)
 			}
 		}
 	}
@@ -1232,57 +1231,43 @@ func (s *walletHarnessServer) completeExternalCredentialImport(
 			return nil, nonceErr
 		}
 		if haipIssuance {
-			proofJWTs, proofThumbprints, err = s.createHAIPCredentialProofJWTs(
+			proofJWTs, proofKeys, err = s.createHAIPCredentialProofJWTs(
 				wallet,
 				cNonce,
 				issuerMetadata.CredentialIssuer,
 				selectedConfigurationID,
 				credentialFormatHint,
+				stringSliceFromValue(configurationMetadata["cryptographic_binding_methods_supported"]),
 				proofCount,
 			)
 			if err != nil {
 				return nil, fmt.Errorf("create credential proof jwt: %w", err)
 			}
 		} else {
-			bindingMethods := stringSliceFromValue(configurationMetadata["cryptographic_binding_methods_supported"])
-			for proofIndex := 0; proofIndex < proofCount; proofIndex++ {
-				var proofJWT string
-				var thumbprint string
-				switch {
-				case isMdoc && proofIndex == 0:
-					// Non-HAIP mso_mdoc must bind the persistent device key on the
-					// first proof; additional batch proofs use distinct ephemeral keys.
-					proofJWT, err = s.createMdocDeviceProofJWT(cNonce, issuerMetadata.CredentialIssuer)
-					if s.deviceKey != nil {
-						thumbprint = strings.TrimSpace(intcrypto.JWKFromECPublicKey(&s.deviceKey.PublicKey, s.deviceKeyID).Thumbprint())
-					}
-				case proofIndex == 0:
-					proofJWT, err = s.createCredentialProofJWT(wallet, cNonce, issuerMetadata.CredentialIssuer, bindingMethods)
-					if pubJWK, tp, jwkErr := walletActiveJWK(wallet); jwkErr == nil {
-						_ = pubJWK
-						thumbprint = tp
-					}
-				default:
-					proofJWT, thumbprint, err = createDistinctBatchProofJWT(
-						wallet.SigningAlgorithm,
-						cNonce,
-						issuerMetadata.CredentialIssuer,
-						bindingMethods,
-					)
-				}
-				if err != nil {
-					return nil, fmt.Errorf("create credential proof jwt: %w", err)
-				}
-				proofJWTs = append(proofJWTs, proofJWT)
-				proofThumbprints = append(proofThumbprints, thumbprint)
+			proofJWTs, proofKeys, err = s.createCredentialProofJWTs(
+				wallet,
+				cNonce,
+				issuerMetadata.CredentialIssuer,
+				stringSliceFromValue(configurationMetadata["cryptographic_binding_methods_supported"]),
+				isMdoc,
+				proofCount,
+			)
+			if err != nil {
+				return nil, fmt.Errorf("create credential proof jwt: %w", err)
 			}
 		}
 		if transcript := protocolTranscriptFrom(ctx); transcript != nil {
+			// Every proof is recorded: a HAIP Credential Request is
+			// encrypted, so this is the only place its proofs can be read.
+			proofs := make([]map[string]interface{}, 0, len(proofJWTs))
+			for _, proofJWT := range proofJWTs {
+				proofs = append(proofs, decodeProofJWTForTranscript(proofJWT))
+			}
 			transcript.addEvent("crypto", "Build Credential Proof JWT", map[string]interface{}{
 				"rfc_reference": "OpenID4VCI 1.0 Section 8.2",
-				"proof_count":   len(proofJWTs),
+				"proof_keys":    holderKeyThumbprints(proofKeys),
 				"batch_size":    issuerMetadata.BatchCredentialIssuanceSize,
-				"proof":         decodeProofJWTForTranscript(proofJWTs[0]),
+				"proofs":        proofs,
 				"format":        firstNonEmpty(credentialFormatHint, asString(configurationMetadata["format"])),
 			})
 		}
@@ -1363,110 +1348,32 @@ func (s *walletHarnessServer) completeExternalCredentialImport(
 		}
 	}
 
-	rawCredentials, err := credentialResponseValues(credentialPayload)
+	primaryCredential, err := s.storeIssuedCredentials(
+		ctx,
+		wallet,
+		credentialPayload,
+		proofKeys,
+		selectedConfigurationID,
+		firstNonEmpty(strings.TrimSpace(credentialFormatHint), input.CredentialFormat),
+		func(credential string, credentialFormat string) error {
+			if _, validateErr := s.validateImportedCredential(
+				ctx,
+				credential,
+				credentialFormat,
+				issuerMetadata,
+				authorizationServerMetadata,
+				input.LookingGlassSessionID,
+			); validateErr != nil {
+				return fmt.Errorf("validate issuer signature: %v", validateErr)
+			}
+			return nil
+		},
+	)
 	if err != nil {
 		return nil, err
 	}
-	// OID4VCI 1.0: credentials array order is not correlated with proofs order.
-	// Prefer the credential bound to the wallet's primary proof key; otherwise
-	// take the first validated credential.
-	primaryThumbprint := ""
-	if len(proofThumbprints) > 0 {
-		primaryThumbprint = proofThumbprints[0]
-	}
-	var (
-		selectedCredentialJWT string
-		selectedFormat        string
-		selectedMatchesDevice bool
-	)
-	for _, rawCredential := range rawCredentials {
-		credentialJWT, jwtErr := credentialPayloadToString(rawCredential)
-		if jwtErr != nil {
-			return nil, jwtErr
-		}
-		if strings.TrimSpace(credentialJWT) == "" {
-			continue
-		}
-		credentialFormat := firstNonEmpty(
-			strings.TrimSpace(asString(credentialPayload["format"])),
-			strings.TrimSpace(credentialFormatHint),
-			input.CredentialFormat,
-			summaryFormat(summarizeCredential(credentialJWT)),
-		)
-		if _, validateErr := s.validateImportedCredential(
-			ctx,
-			credentialJWT,
-			credentialFormat,
-			issuerMetadata,
-			authorizationServerMetadata,
-			input.LookingGlassSessionID,
-		); validateErr != nil {
-			return nil, &walletAPIError{
-				Status:      http.StatusBadGateway,
-				Code:        "wallet_import_failed",
-				Description: fmt.Sprintf("validate issuer signature: %v", validateErr),
-			}
-		}
-		isMdocFormat := strings.EqualFold(strings.TrimSpace(credentialFormat), credentialFormatMsoMdoc)
-		matchesPrimary := false
-		if isMdocFormat {
-			// mso_mdoc has no JWT cnf; match the wallet device key from MSO
-			// deviceKeyInfo. Batch secondaries use ephemeral proof keys and are
-			// stored without requiring that device-key match.
-			matchesDevice := s.mdocCredentialMatchesWalletDeviceKey(credentialJWT)
-			if bindErr := s.bindMdocCredentialWithPolicy(wallet, credentialJWT, selectedConfigurationID, matchesDevice); bindErr != nil {
-				return nil, &walletAPIError{
-					Status:      http.StatusBadGateway,
-					Code:        "wallet_import_failed",
-					Description: fmt.Sprintf("bind credential: %v", bindErr),
-				}
-			}
-			matchesPrimary = matchesDevice
-		} else {
-			if bindErr := s.bindCredential(wallet, credentialJWT, selectedConfigurationID, credentialFormat); bindErr != nil {
-				return nil, &walletAPIError{
-					Status:      http.StatusBadGateway,
-					Code:        "wallet_import_failed",
-					Description: fmt.Sprintf("bind credential: %v", bindErr),
-				}
-			}
-			if primaryThumbprint != "" && holderKeyThumbprintFromCredential(credentialJWT) == primaryThumbprint {
-				matchesPrimary = true
-			}
-			// A W3C credential names its holder in credentialSubject.id. The
-			// one whose DID holds the wallet's own key is the one the wallet
-			// can present; the others are bound to the batch proof keys.
-			if vc.IsW3CCredentialFormat(credentialFormat) {
-				if parsed, parseErr := vc.DefaultCredentialFormatRegistry().ParseAnyCredential(credentialJWT); parseErr == nil && walletControlsDID(wallet, parsed.Subject) {
-					matchesPrimary = true
-				}
-			}
-		}
-		if selectedCredentialJWT == "" {
-			selectedCredentialJWT = credentialJWT
-			selectedFormat = credentialFormat
-			selectedMatchesDevice = matchesPrimary
-		}
-		if matchesPrimary {
-			selectedCredentialJWT = credentialJWT
-			selectedFormat = credentialFormat
-			selectedMatchesDevice = true
-		}
-	}
-	if strings.TrimSpace(selectedCredentialJWT) == "" {
-		return nil, &walletAPIError{
-			Status:      http.StatusBadGateway,
-			Code:        "wallet_import_failed",
-			Description: "credential response missing credential",
-		}
-	}
-	// Ensure the wallet-primary binding is the active credential after reverse-order batches.
-	if strings.EqualFold(strings.TrimSpace(selectedFormat), credentialFormatMsoMdoc) {
-		requireDevice := selectedMatchesDevice || s.mdocCredentialMatchesWalletDeviceKey(selectedCredentialJWT)
-		_ = s.bindMdocCredentialWithPolicy(wallet, selectedCredentialJWT, selectedConfigurationID, requireDevice)
-	} else {
-		_ = s.bindCredential(wallet, selectedCredentialJWT, selectedConfigurationID, selectedFormat)
-	}
+	selectedCredentialJWT := primaryCredential.CredentialJWT
+	selectedFormat := primaryCredential.Format
 
 	result := &externalIssuerImportResult{
 		Source: "external_oid4vci",

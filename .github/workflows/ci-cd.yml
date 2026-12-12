@@ -802,13 +802,6 @@ jobs:
             exit 1
           fi
 
-          old_error="$(echo "$submit_body" | jq -r '.error_description // empty')"
-          if [ "$old_error" = "credential_jwt is required for wallet submission" ]; then
-            echo "Wallet harness is still serving old behavior requiring credential_jwt"
-            echo "$submit_body"
-            exit 1
-          fi
-
           credential_source="$(echo "$submit_body" | jq -r '.credential_source // empty')"
           if [ "$credential_source" != "auto_issued_oid4vci" ] && [ "$credential_source" != "cached_wallet_store" ]; then
             echo "Unexpected credential source: '$credential_source'"

@@ -170,7 +170,7 @@ const LOOKING_GLASS_FAILURE_MATCHERS: LookingGlassFailureMatcher[] = [
       normalized.includes('no matching credential'),
     title: 'Wallet credential does not match the DCQL query',
     guidance:
-      'Choose a credential format that appears in the DCQL query (mso_mdoc or dc+sd-jwt), or paste a credential_jwt of that format. Looking Glass blocks one-click submit on a hard mismatch so the wallet is not asked to present the wrong evidence.',
+      'Choose a credential format that appears in the DCQL query. Looking Glass blocks one-click submit on a hard mismatch so the wallet is not asked to present the wrong evidence.',
     specReference: 'OpenID4VP 1.0; DCQL',
   },
   {

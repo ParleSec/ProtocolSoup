@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/ecdsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -10,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	intcose "github.com/ParleSec/ProtocolSoup/internal/cose"
 	intcrypto "github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/ParleSec/ProtocolSoup/internal/mdoc"
 	"github.com/ParleSec/ProtocolSoup/internal/vc"
@@ -69,26 +69,13 @@ func (s *walletHarnessServer) createMdocDeviceProofJWT(cNonce, audience string) 
 }
 
 // bindMdocCredential stores an issued mso_mdoc credential (base64url CBOR
-// IssuerSigned) in the wallet, after confirming it is bound to this wallet's
-// persistent device key. Storing the IssuerSigned plus its MSO doctype with the
-// device-key association is the holder-side of ISO/IEC 18013-5 clause 9.1.2:
-// the stored credential and the device key together enable later device
-// authentication (DeviceResponse) over the same persistent key.
+// IssuerSigned) in the wallet, after verifying issuer authentication and
+// confirming that deviceKeyInfo.deviceKey is a key this wallet holds: its
+// persistent device key, or a batch proof key it kept. Storing the IssuerSigned
+// plus its MSO doctype with the device-key association is the holder-side of
+// ISO/IEC 18013-5 clause 9.1.2: the stored credential and the device key
+// together enable later device authentication (DeviceResponse) over that key.
 func (s *walletHarnessServer) bindMdocCredential(wallet *walletMaterial, credentialB64 string, credentialConfigID string) error {
-	return s.bindMdocCredentialWithPolicy(wallet, credentialB64, credentialConfigID, true)
-}
-
-// bindMdocCredentialWithPolicy verifies issuer authentication, then optionally
-// requires deviceKeyInfo.deviceKey to match this wallet's persistent device key.
-// Batch OID4VCI responses may include additional mdocs bound to ephemeral proof
-// keys; those are stored for protocol visibility but cannot be presented with
-// DeviceResponse until/unless their holder key is retained separately.
-func (s *walletHarnessServer) bindMdocCredentialWithPolicy(
-	wallet *walletMaterial,
-	credentialB64 string,
-	credentialConfigID string,
-	requireWalletDeviceKey bool,
-) error {
 	trimmed := strings.TrimSpace(credentialB64)
 	if trimmed == "" {
 		return fmt.Errorf("mso_mdoc credential is required")
@@ -105,10 +92,9 @@ func (s *walletHarnessServer) bindMdocCredentialWithPolicy(
 	if err != nil {
 		return err
 	}
-	if requireWalletDeviceKey {
-		if err := s.assertMdocBoundToWalletDeviceKey(mso); err != nil {
-			return err
-		}
+	deviceKeyThumbprint := mdocDeviceKeyThumbprint(mso)
+	if _, held := s.holderKey(wallet, deviceKeyThumbprint); !held {
+		return fmt.Errorf("mso_mdoc credential is not bound to this wallet's device key or to a proof key it kept")
 	}
 
 	now := time.Now().UTC()
@@ -120,19 +106,21 @@ func (s *walletHarnessServer) bindMdocCredentialWithPolicy(
 		Format:                    credentialFormatMsoMdoc,
 		CredentialConfigurationID: strings.TrimSpace(credentialConfigID),
 		Doctype:                   mso.DocType,
+		HolderKeyThumbprint:       deviceKeyThumbprint,
 		IssuedAt:                  now,
 		UpdatedAt:                 now,
 	}
 	if wallet.Credentials == nil {
 		wallet.Credentials = make(map[string]walletCredentialMaterial)
 	}
-	if existing, ok := wallet.Credentials[credentialID]; ok && !existing.IssuedAt.IsZero() {
-		record.IssuedAt = existing.IssuedAt
+	if existing, ok := wallet.Credentials[credentialID]; ok {
+		if !existing.IssuedAt.IsZero() {
+			record.IssuedAt = existing.IssuedAt
+		}
+		record.BatchID = existing.BatchID
 	}
 	wallet.Credentials[credentialID] = record
-	if requireWalletDeviceKey {
-		activateWalletCredential(wallet, record)
-	}
+	activateWalletCredential(wallet, record)
 	return nil
 }
 
@@ -151,50 +139,28 @@ func (s *walletHarnessServer) verifyMdocIssuerSigned(issuerSigned mdoc.IssuerSig
 	return mso, nil
 }
 
-func (s *walletHarnessServer) assertMdocBoundToWalletDeviceKey(mso *mdoc.MobileSecurityObject) error {
-	if s.deviceKey == nil {
-		return fmt.Errorf("wallet device key is unavailable")
-	}
-	if mso == nil {
-		return fmt.Errorf("mso_mdoc MobileSecurityObject is required")
-	}
-	boundKey, err := intcose.COSEKeyToECPublicKey(mso.DeviceKeyInfo.DeviceKey)
-	if err != nil {
-		return fmt.Errorf("decode bound device key: %w", err)
-	}
-	if !boundKey.Equal(&s.deviceKey.PublicKey) {
-		return fmt.Errorf("mso_mdoc credential is not bound to this wallet's device key")
-	}
-	return nil
-}
-
-// mdocCredentialMatchesWalletDeviceKey reports whether an issued mso_mdoc is
-// bound to this wallet's persistent device key (ISO/IEC 18013-5 deviceKeyInfo).
-func (s *walletHarnessServer) mdocCredentialMatchesWalletDeviceKey(credentialB64 string) bool {
-	issuerSigned, err := decodeMdocIssuerSignedB64(credentialB64)
-	if err != nil {
-		return false
-	}
-	mso, err := s.verifyMdocIssuerSigned(issuerSigned)
-	if err != nil {
-		return false
-	}
-	return s.assertMdocBoundToWalletDeviceKey(mso) == nil
-}
-
 // buildMdocDeviceResponse produces an ISO/IEC 18013-5 DeviceResponse for a stored
 // mso_mdoc credential, disclosing the requested elements and authenticating the
-// device with the persistent device key over the shared SessionTranscript. The
+// device with the key the credential's deviceKeyInfo.deviceKey names (the
+// persistent device key, or a batch proof key) over the shared SessionTranscript. The
 // handover is supplied by the caller: Phases 4 and 5 use a fixed test handover,
 // and the OID4VP online profile defines the OpenID4VPHandover. The returned bytes are the
 // canonical-CBOR DeviceResponse.
 func (s *walletHarnessServer) buildMdocDeviceResponse(wallet *walletMaterial, credentialID string, requested map[mdoc.NameSpace][]string, handover []byte) ([]byte, error) {
-	if s.deviceKey == nil {
-		return nil, fmt.Errorf("wallet device key is unavailable")
-	}
 	record, ok := wallet.Credentials[strings.TrimSpace(credentialID)]
 	if !ok || !strings.EqualFold(record.Format, credentialFormatMsoMdoc) {
 		return nil, fmt.Errorf("no stored mso_mdoc credential %q", credentialID)
+	}
+	holderKey, held := s.holderKey(wallet, firstNonEmpty(
+		record.HolderKeyThumbprint,
+		credentialHolderKeyThumbprint(record.CredentialJWT, credentialFormatMsoMdoc),
+	))
+	if !held {
+		return nil, fmt.Errorf("wallet holds no private key for the mso_mdoc credential's deviceKeyInfo.deviceKey")
+	}
+	deviceKey, isEC := holderKey.PrivateKey.(*ecdsa.PrivateKey)
+	if !isEC {
+		return nil, fmt.Errorf("mso_mdoc device authentication needs an EC device key")
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(record.CredentialJWT))
 	if err != nil {
@@ -216,7 +182,7 @@ func (s *walletHarnessServer) buildMdocDeviceResponse(wallet *walletMaterial, cr
 	if docType == "" {
 		docType = mdoc.DocTypeMDL
 	}
-	response, err := mdoc.BuildDeviceResponse(s.deviceKey, issuerSigned, docType, transcriptBytes, requested, nil)
+	response, err := mdoc.BuildDeviceResponse(deviceKey, issuerSigned, docType, transcriptBytes, requested, nil)
 	if err != nil {
 		return nil, err
 	}

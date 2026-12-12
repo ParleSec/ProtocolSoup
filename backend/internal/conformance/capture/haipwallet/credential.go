@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/ParleSec/ProtocolSoup/internal/conformance"
 	"github.com/ParleSec/ProtocolSoup/internal/conformance/capture"
@@ -261,19 +262,21 @@ func counterpartyChallengeWithoutNonce(ctx context.Context, env *capture.Env) (c
 	return refused(result, "use_dpop_nonce without DPoP-Nonce header")
 }
 
-// walletKeyAttestation is the key attestation the wallet sent with the proof
-// of an encrypted Credential Request, read from the wallet's own Build
-// Credential Proof JWT record, with the proof's header.
+// walletKeyAttestation is the key attestation the wallet sent in the proofs of
+// an encrypted Credential Request, read from the wallet's own Build
+// Credential Proof JWT record, with the header of every proof of the request
+// and the wallet's answer to the import.
 type walletKeyAttestation struct {
-	Compact     string
-	Header      map[string]any
-	Claims      map[string]any
-	ProofHeader map[string]any
+	Compact      string
+	Header       map[string]any
+	Claims       map[string]any
+	ProofHeaders []map[string]any
+	Import       *capture.WalletResult
 }
 
 // importedKeyAttestation runs a HAIP pre-authorized import and returns the
-// key attestation its proof carried, checked to be a key-attestation+jwt
-// whose attested_keys include the proof key.
+// key attestation its first proof carried, checked to be a
+// key-attestation+jwt whose attested_keys include that proof's key.
 func importedKeyAttestation(ctx context.Context, env *capture.Env) (*walletKeyAttestation, error) {
 	result, err := preAuthorizedHAIPImport(ctx, env)
 	if err != nil {
@@ -281,15 +284,23 @@ func importedKeyAttestation(ctx context.Context, env *capture.Env) (*walletKeyAt
 	}
 	event := lookingGlassEvent(result, stepProofBuilt)
 	if event == nil {
-		return nil, fmt.Errorf("the wallet recorded no %q event, so the proof it sent cannot be read", stepProofBuilt)
+		return nil, fmt.Errorf("the wallet recorded no %q event, so the proofs it sent cannot be read", stepProofBuilt)
 	}
-	proof, _ := event["proof"].(map[string]any)
-	compact, _ := proof["raw"].(string)
-	proofHeader, _, err := capture.JWTParts(compact)
-	if err != nil {
-		return nil, fmt.Errorf("proof JWT: %w", err)
+	proofs, _ := event["proofs"].([]any)
+	if len(proofs) == 0 {
+		return nil, fmt.Errorf("the wallet's %q event records no proofs", stepProofBuilt)
 	}
-	keyAttestation, _ := proofHeader["key_attestation"].(string)
+	proofHeaders := make([]map[string]any, 0, len(proofs))
+	for index, raw := range proofs {
+		proof, _ := raw.(map[string]any)
+		compact, _ := proof["raw"].(string)
+		proofHeader, _, err := capture.JWTParts(compact)
+		if err != nil {
+			return nil, fmt.Errorf("proof JWT %d: %w", index, err)
+		}
+		proofHeaders = append(proofHeaders, proofHeader)
+	}
+	keyAttestation, _ := proofHeaders[0]["key_attestation"].(string)
 	if keyAttestation == "" {
 		return nil, fmt.Errorf("the proof carries no key_attestation header")
 	}
@@ -304,11 +315,154 @@ func importedKeyAttestation(ctx context.Context, env *capture.Env) (*walletKeyAt
 	if len(attestedKeys) == 0 {
 		return nil, fmt.Errorf("key attestation has no attested_keys")
 	}
-	proofKey, _ := proofHeader["jwk"].(map[string]any)
+	proofKey, _ := proofHeaders[0]["jwk"].(map[string]any)
 	if !attestsKey(attestedKeys, proofKey) {
 		return nil, fmt.Errorf("key attestation attested_keys do not include the proof jwk")
 	}
-	return &walletKeyAttestation{Compact: keyAttestation, Header: header, Claims: claims, ProofHeader: proofHeader}, nil
+	return &walletKeyAttestation{Compact: keyAttestation, Header: header, Claims: claims, ProofHeaders: proofHeaders, Import: result}, nil
+}
+
+// keyAttestationExpires checks OpenID4VCI 1.0 Appendix D.1 on the wallet's
+// key attestation: used with the jwt proof type, it carries exp, the time the
+// attestation and its keys expire, and that time is later than iat and has
+// not passed.
+func keyAttestationExpires(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
+	attestation, err := importedKeyAttestation(ctx, env)
+	if err != nil {
+		return "", err
+	}
+	exp, hasExp := attestation.Claims["exp"].(float64)
+	iat, hasIat := attestation.Claims["iat"].(float64)
+	if !hasExp || !hasIat {
+		return "", fmt.Errorf("key attestation carries iat %v and exp %v, want a NumericDate in each", attestation.Claims["iat"], attestation.Claims["exp"])
+	}
+	if exp <= iat || time.Unix(int64(exp), 0).Before(time.Now()) {
+		return "", fmt.Errorf("key attestation exp %d is not after its iat %d and the present", int64(exp), int64(iat))
+	}
+	return conformance.OutcomeAccepted, nil
+}
+
+// keyAttestationWithoutExp sends the issuer a jwt proof whose key attestation
+// is complete apart from exp. ProtocolSoup answers invalid_proof (OpenID4VCI
+// 1.0 Section 8.3.1.2: "one of the provided key proofs is invalid").
+func keyAttestationWithoutExp(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
+	resp, _, err := capture.AttestedCredentialRequest(ctx, env, func(claims, _ map[string]any) {
+		delete(claims, "exp")
+	})
+	if err != nil {
+		return "", err
+	}
+	return capture.CredentialRequestOutcome(resp, "invalid_proof")
+}
+
+// AttestedBatch is what a batch Credential Request of the hosted wallet's
+// HAIP issuance carried and brought back.
+type AttestedBatch struct {
+	// Proofs is how many jwt proofs the request carried, each by its own key.
+	Proofs int
+	// AttestedKeys is how many keys the one key attestation of the request
+	// names.
+	AttestedKeys int
+	// Stored is how many Credentials the wallet holds after the import, each
+	// bound to a different attested key.
+	Stored int
+	// Advertised reports whether the Credential Issuer Metadata the wallet
+	// fetched carries batch_credential_issuance.
+	Advertised bool
+	// Requests is how many Credential Requests the issuer answered 2xx.
+	Requests int
+}
+
+// ImportAttestedBatch runs a HAIP pre-authorized import in a new wallet
+// session and checks HAIP 1.0 Section 4.5.1 on its batch: every proof is by
+// its own key and carries the same key attestation, whose attested_keys
+// include every proof key, and every Credential the wallet stored is bound to
+// a different one of those keys.
+func ImportAttestedBatch(ctx context.Context, env *capture.Env) (*AttestedBatch, error) {
+	attestation, err := importedKeyAttestation(ctx, env)
+	if err != nil {
+		return nil, err
+	}
+	attestedKeys, _ := attestation.Claims["attested_keys"].([]any)
+	if len(attestation.ProofHeaders) < 2 {
+		return nil, fmt.Errorf("the wallet's Credential Request carries %d proof, so it asked for no batch", len(attestation.ProofHeaders))
+	}
+	proofKeys := map[string]bool{}
+	for index, proofHeader := range attestation.ProofHeaders {
+		if proofHeader["key_attestation"] != attestation.Compact {
+			return nil, fmt.Errorf("proof %d carries a different key attestation from proof 0", index)
+		}
+		proofKey, _ := proofHeader["jwk"].(map[string]any)
+		if !attestsKey(attestedKeys, proofKey) {
+			return nil, fmt.Errorf("the key attestation's attested_keys do not include the key of proof %d", index)
+		}
+		proofKeys[fmt.Sprint(proofKey["x"], ".", proofKey["y"])] = true
+	}
+	if len(proofKeys) != len(attestation.ProofHeaders) {
+		return nil, fmt.Errorf("the wallet's %d proofs are by %d keys, want one key per proof", len(attestation.ProofHeaders), len(proofKeys))
+	}
+	stored, _ := attestation.Import.Body["credentials"].([]any)
+	boundKeys := map[string]bool{}
+	for _, raw := range stored {
+		entry, _ := raw.(map[string]any)
+		thumbprint, _ := entry["holder_key_thumbprint"].(string)
+		if thumbprint == "" {
+			return nil, fmt.Errorf("a stored Credential names no holder key: %v", entry["credential_id"])
+		}
+		boundKeys[thumbprint] = true
+	}
+	if len(boundKeys) != len(stored) {
+		return nil, fmt.Errorf("the wallet's %d stored Credentials are bound to %d keys", len(stored), len(boundKeys))
+	}
+	metadata, err := issuerMetadataHop(attestation.Import)
+	if err != nil {
+		return nil, err
+	}
+	_, advertised := metadata["batch_credential_issuance"].(map[string]any)
+	requests := 0
+	for _, hop := range hopsOf(attestation.Import, stepCredential) {
+		if hop.ResponseStatus >= 200 && hop.ResponseStatus < 300 {
+			requests++
+		}
+	}
+	return &AttestedBatch{
+		Proofs:       len(attestation.ProofHeaders),
+		AttestedKeys: len(attestedKeys),
+		Stored:       len(stored),
+		Advertised:   advertised,
+		Requests:     requests,
+	}, nil
+}
+
+// batchKeysInOneAttestation checks HAIP 1.0 Section 4.5.1 on the wallet's
+// batch: all the public keys of the Credential Request are attested within a
+// single key attestation.
+func batchKeysInOneAttestation(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
+	batch, err := ImportAttestedBatch(ctx, env)
+	if err != nil {
+		return "", err
+	}
+	if batch.AttestedKeys != batch.Proofs {
+		return "", fmt.Errorf("the key attestation names %d keys for a request of %d proofs", batch.AttestedKeys, batch.Proofs)
+	}
+	return conformance.OutcomeAccepted, nil
+}
+
+// batchInOneRequest checks HAIP 1.0 Section 4 on the wallet's issuance: the
+// issuer's metadata carries batch_credential_issuance, and the wallet gets
+// its Credentials of one Credential Dataset from one Credential Request.
+func batchInOneRequest(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
+	batch, err := ImportAttestedBatch(ctx, env)
+	if err != nil {
+		return "", err
+	}
+	if !batch.Advertised {
+		return "", fmt.Errorf("the Credential Issuer Metadata the wallet fetched carries no batch_credential_issuance")
+	}
+	if batch.Requests != 1 || batch.Stored < 2 {
+		return "", fmt.Errorf("the wallet stored %d Credentials from %d Credential Requests, want several from one", batch.Stored, batch.Requests)
+	}
+	return conformance.OutcomeAccepted, nil
 }
 
 // keyAttestationChain checks HAIP 1.0 Section 4.5.1 on the wallet's key

@@ -897,12 +897,16 @@ requirements:
       Credential. [...] batch_size: REQUIRED. Integer value specifying the
       maximum array size for the proofs parameter in a Credential Request.
       It MUST be 2 or greater.
-    roles: [issuer]
+    roles: [issuer, wallet]
     applicability: applicable
     implementation:
       - backend/internal/protocols/oid4vci/handlers.go
       - backend/internal/protocols/oid4vci/plugin.go
+      - backend/cmd/walletharness/main.go
     tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/holder_keys_test.go
+        name: TestStoreIssuedCredentialsRefusesTwoCredentialsForOneKey
       - package: ./internal/protocols/oid4vci
         file: backend/internal/protocols/oid4vci/plugin_test.go
         name: TestCredentialIssuesBatchBoundToDistinctProofKeys
@@ -924,7 +928,8 @@ requirements:
       batch_size, binds each issued Credential to a distinct proof key,
       rejects duplicate proof keys, rejects proofs exceeding batch_size, and
       rejects duplicate known request parameters while ignoring unknown
-      extensions.
+      extensions. The hosted wallet keeps nothing of a Credential Response
+      that binds two Credentials to one of its keys.
 
   - id: CI-018
     specification: oid4vci
@@ -1186,8 +1191,16 @@ requirements:
       - backend/internal/protocols/oid4vci/registry.go
       - backend/internal/protocols/oid4vci/handlers.go
       - backend/internal/protocols/oid4vci/issuance_drivers.go
+      - backend/internal/protocols/oid4vci/key_attestation.go
       - backend/cmd/walletharness/main.go
+      - backend/cmd/walletharness/haip_issuance.go
     tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestAttestedProofNamesItsKeyByDIDForADIDBoundConfiguration
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/key_attestation_test.go
+        name: TestCredentialForEachAttestedKeyIsBoundToADID
       - package: ./internal/protocols/oid4vci
         file: backend/internal/protocols/oid4vci/plugin_test.go
         name: TestProofKeyReferenceFollowsBindingMethods
@@ -1205,7 +1218,10 @@ requirements:
       DID lists its DID methods in cryptographic_binding_methods_supported
       as a did: prefix followed by a method-name, and its jwt proof names
       the key with a kid that is a DID URL identifying a particular key in
-      the DID Document, without jwk.
+      the DID Document, without jwk. The hosted wallet names its key this way
+      in a proof that carries a key attestation too, and the issuer binds
+      each further attested key of a trusted key attestation to its DID in
+      the proof's DID method.
 
   - id: DP-001
     specification: rfc9449
@@ -3299,6 +3315,116 @@ requirements:
 
   # --- OID4VCI / HAIP wallet-role matrix (CW-*) ---
 
+  - id: CI-027
+    specification: oid4vci
+    section: "Appendix D.1"
+    level: MUST
+    title: Proof key is among the key attestation's attested_keys
+    question: "What must an OID4VCI issuer check when a jwt proof carries a key attestation?"
+    statement: >-
+      If used with the jwt proof type, the Credential Issuer MUST validate
+      that the JWT used as a proof is signed by a key contained in the
+      attestation in the JOSE Header.
+    roles: [issuer]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vci
+      flow: oid4vci-pre-authorized
+      credential_format: dc+sd-jwt
+      haip: true
+    implementation:
+      - backend/internal/protocols/oid4vci/key_attestation.go
+      - backend/internal/protocols/oid4vci/handlers.go
+    tests:
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/key_attestation_test.go
+        name: TestJWTProofKeyMustBeAmongTheAttestedKeys
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/key_attestation_test.go
+        name: TestKeyAttestationIsReadWhenNotRequired
+    notes: >-
+      The check is made on every key attestation a jwt proof carries, whether
+      or not the Credential Configuration has key_attestations_required and
+      whether or not the issuer has a trust anchor for the attestation's
+      signer.
+
+  - id: CI-028
+    specification: oid4vci
+    section: "Appendix F.1"
+    level: MUST
+    title: Key attestation nonce is a server-provided c_nonce
+    question: "What must the nonce claim of a key attestation in a jwt proof be?"
+    statement: >-
+      key_attestation: OPTIONAL. JOSE Header containing a key attestation as
+      described in Appendix D. If the Credential Issuer provided a c_nonce,
+      the nonce claim in the key attestation MUST be set to a server-provided
+      c_nonce.
+    roles: [issuer, wallet]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vci
+      flow: oid4vci-pre-authorized
+      credential_format: dc+sd-jwt
+      haip: true
+    implementation:
+      - backend/internal/protocols/oid4vci/key_attestation.go
+      - backend/internal/protocols/oid4vci/handlers.go
+      - backend/cmd/walletharness/haip_issuance.go
+    tests:
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/key_attestation_test.go
+        name: TestKeyAttestationNonceMustBeAServerProvidedCNonce
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestHAIPAttestationJWTBuildersUseExpectedHeaders
+    notes: >-
+      The issuer has a Nonce Endpoint (CI-009), so it provides a c_nonce to
+      every Wallet. It accepts the c_nonce of the proof or any other c_nonce
+      it provided that is still unused and unexpired, and consumes each one
+      with the request.
+
+  - id: CI-029
+    specification: oid4vci
+    section: "Appendix F.1"
+    level: SHOULD
+    title: A Credential for each attested key
+    question: "How many Credentials should an OID4VCI issuer return for a key attestation that names several keys?"
+    statement: >-
+      The Credential Issuer SHOULD issue a Credential for each cryptographic
+      public key specified in the attested_keys claim within the
+      key_attestation parameter.
+    roles: [issuer]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vci
+      flow: oid4vci-pre-authorized
+      credential_format: dc+sd-jwt
+      haip: true
+    implementation:
+      - backend/internal/protocols/oid4vci/key_attestation.go
+      - backend/internal/protocols/oid4vci/handlers.go
+      - backend/internal/protocols/oid4vci/credential_request_encryption.go
+    tests:
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/key_attestation_test.go
+        name: TestCredentialIssuedForEachAttestedKey
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/key_attestation_test.go
+        name: TestCredentialRequestAdmitsAFullBatchOfAttestedProofs
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/key_attestation_test.go
+        name: TestCredentialForEachAttestedKeyIsBoundToADID
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/key_attestation_test.go
+        name: TestKeyAttestationIsReadWhenNotRequired
+    notes: >-
+      The issuer issues for the attested keys of a key attestation whose
+      signature verifies under a chain to one of its trust anchors, the proof
+      keys first, up to batch_size Credentials (Section 12.2.4), and only for
+      keys of the proof key's kind whose use and key_ops, where present, allow
+      verifying a signature. For an attestation it has no trust anchor for, it
+      issues for the proof keys alone.
+
   - id: CW-001
     specification: oid4vci
     section: "4.1"
@@ -3645,6 +3771,87 @@ requirements:
         file: backend/cmd/walletharness/main_test.go
         name: TestHAIPBatchProofsShareSingleKeyAttestation
 
+  - id: CW-102
+    specification: oid4vci
+    section: "15.4.1"
+    level: SHOULD
+    title: Wallet uses a unique Credential per presentation
+    question: "How should a wallet use batch-issued credentials so that verifiers cannot link its presentations?"
+    statement: >-
+      To prevent these types of correlation, Credential Issuers and Wallets
+      SHOULD use methods, including but not limited to the following ones:
+      Issue a batch of Credentials with the same Credential Dataset to
+      facilitate the use of a unique Credential per presentation or per
+      Verifier. This approach solely aids in achieving Verifier-to-Verifier
+      unlinkability.
+    roles: [wallet]
+    applicability: applicable
+    implementation:
+      - backend/cmd/walletharness/credential_instances.go
+      - backend/cmd/walletharness/main.go
+      - backend/cmd/walletharness/oid4vci_client.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/credential_instances_test.go
+        name: TestSettlePresentedInstanceDiscardsABatchInstance
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/credential_instances_test.go
+        name: TestLastBatchInstanceIsToppedUpWithTheRefreshToken
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/holder_keys_test.go
+        name: TestCreateCredentialProofJWTsUsesAKeyPerProof
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/looking_glass_matrix_test.go
+        name: TestSubmitDoesNotTakeACredentialFromTheRequest
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestAPIRequestsRefuseACredentialInTheBody
+    notes: >-
+      The wallet presents each instance of a batch once and then discards it
+      with its key, the first of the two policies OpenID4VP 1.0 Section 15.5
+      describes. A Credential whose Credential Response held no other is kept
+      and presented again. No request can hand the wallet a Credential, so a
+      copy of a batch instance cannot be put back after it was discarded or
+      stored a second time outside its batch.
+
+  - id: CW-103
+    specification: oid4vci
+    section: "Appendix D.1"
+    level: MUST
+    title: Key attestation in a jwt proof carries exp
+    question: "When must an OID4VCI key attestation carry an exp claim?"
+    statement: >-
+      exp: OPTIONAL (number). Integer for the time at which the key
+      attestation and the key(s) it is attesting expire, using the syntax
+      defined in [RFC7519]. MUST be present if the attestation is used with
+      the JWT proof type.
+    roles: [wallet, issuer]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vci
+      flow: oid4vci-pre-authorized
+      credential_format: dc+sd-jwt
+      haip: true
+    implementation:
+      - backend/cmd/walletharness/haip_issuance.go
+      - backend/cmd/walletharness/holder_keys.go
+      - backend/internal/protocols/oid4vci/key_attestation.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestHAIPBatchProofsShareSingleKeyAttestation
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/holder_keys_test.go
+        name: TestWalletDoesNotUseAKeyAfterItsKeyAttestationExpires
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/key_attestation_test.go
+        name: TestKeyAttestationInAJWTProofMustCarryExp
+    notes: >-
+      The wallet sets exp 24 hours after iat and signs no proof and no
+      presentation with a key after the exp of the latest key attestation it
+      sent for it. The issuer refuses a jwt proof whose key attestation has
+      no exp or an exp that has passed.
+
   - id: CW-H003
     specification: haip
     section: "4"
@@ -3833,6 +4040,62 @@ requirements:
       The list is grouped by entity. The two items quoted are the ones under
       Wallets; Wallet Attestations, Key Attestations, and the jwt proof type
       are listed under Issuers.
+
+  - id: CW-H018
+    specification: haip
+    section: "4.5.1"
+    level: SHOULD
+    title: Batch keys attested in a single key attestation
+    question: "How should a HAIP wallet attest the keys of a batch Credential Request?"
+    statement: >-
+      If batch issuance is used and the Credential Issuer has indicated (via
+      cryptographic_binding_methods_supported metadata parameter) that
+      cryptographic holder binding is required, all public keys used in
+      Credential Request SHOULD be attested within a single key attestation.
+    roles: [wallet]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vci
+      flow: oid4vci-pre-authorized
+      credential_format: dc+sd-jwt
+      haip: true
+    implementation:
+      - backend/cmd/walletharness/haip_issuance.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestHAIPBatchProofsShareSingleKeyAttestation
+
+  - id: CW-H019
+    specification: haip
+    section: "4"
+    level: SHOULD
+    title: Batch issuance used instead of consecutive requests
+    question: "When should a HAIP wallet use batch issuance?"
+    statement: >-
+      If batch issuance is supported, the Wallet SHOULD use it rather than
+      making consecutive requests for a single Credential of the same
+      Credential Dataset.
+    roles: [wallet]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vci
+      flow: oid4vci-pre-authorized
+      credential_format: dc+sd-jwt
+      haip: true
+    implementation:
+      - backend/cmd/walletharness/oid4vci_client.go
+      - backend/cmd/walletharness/credential_refresh.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/oid4vci_client_test.go
+        name: TestBatchCredentialProofCountFollowsIssuerMetadata
+    notes: >-
+      The same paragraph requires the Issuer to "indicate whether batch
+      issuance is supported by including or omitting the
+      batch_credential_issuance metadata parameter" (CI-017). The wallet
+      reads that parameter and asks for a batch in one Credential Request,
+      at issuance and when it refreshes with a Refresh Token (CW-089).
 
   - id: CW-089
     specification: oid4vci

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/ParleSec/ProtocolSoup/internal/conformance"
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -401,6 +402,129 @@ func (k *HolderKey) Proof(audience, nonce string) (string, error) {
 	token.Header["typ"] = "openid4vci-proof+jwt"
 	token.Header["jwk"] = jwk
 	return token.SignedString(k.PrivateKey)
+}
+
+// AttestedProof is Proof with a key attestation in the key_attestation JOSE
+// header (Appendix F.1).
+func (k *HolderKey) AttestedProof(audience, nonce, keyAttestation string) (string, error) {
+	jwk, err := k.PublicJWK()
+	if err != nil {
+		return "", err
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{
+		"aud":   audience,
+		"iat":   time.Now().Unix(),
+		"nonce": nonce,
+	})
+	token.Header["typ"] = "openid4vci-proof+jwt"
+	token.Header["jwk"] = jwk
+	token.Header["key_attestation"] = keyAttestation
+	return token.SignedString(k.PrivateKey)
+}
+
+// SelfSignedKeyAttestation is a key attestation (Appendix D.1) the
+// conformance client signs with a key it has just generated and names by kid.
+// No Credential Issuer has a trust anchor for that key, so an Issuer can read
+// the attestation but has no reason to rely on it. The claims are signed as
+// given.
+func SelfSignedKeyAttestation(claims map[string]any) (string, error) {
+	attester, err := NewHolderKey()
+	if err != nil {
+		return "", err
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims(claims))
+	token.Header["typ"] = "key-attestation+jwt"
+	token.Header["kid"] = "conformance-client-key-attester"
+	return token.SignedString(attester.PrivateKey)
+}
+
+// AttestedCredentialRequest sends a Credential Request whose one jwt proof
+// carries a SelfSignedKeyAttestation, for a Credential Configuration that
+// requires no key attestation. The attestation starts as one a conformant
+// Wallet would send for the proof key: iat, exp, the proof key in
+// attested_keys, and the c_nonce the Issuer just provided in nonce. change,
+// when given, alters those claims before they are signed; other is a second
+// key the conformance client holds and sends no proof for. The Issuer's
+// answer is returned with the proof key.
+func AttestedCredentialRequest(ctx context.Context, env *Env, change func(claims map[string]any, other map[string]any)) (*Response, *HolderKey, error) {
+	issuer, err := DiscoverIssuer(ctx, env)
+	if err != nil {
+		return nil, nil, err
+	}
+	grant, err := PreAuthorizedGrant(ctx, env, issuer, GrantOptions{})
+	if err != nil {
+		return nil, nil, err
+	}
+	nonce, err := FreshNonce(ctx, env, issuer)
+	if err != nil {
+		return nil, nil, err
+	}
+	key, err := NewHolderKey()
+	if err != nil {
+		return nil, nil, err
+	}
+	keyJWK, err := key.PublicJWK()
+	if err != nil {
+		return nil, nil, err
+	}
+	otherKey, err := NewHolderKey()
+	if err != nil {
+		return nil, nil, err
+	}
+	otherJWK, err := otherKey.PublicJWK()
+	if err != nil {
+		return nil, nil, err
+	}
+	now := time.Now()
+	claims := map[string]any{
+		"iat":           now.Unix(),
+		"exp":           now.Add(CNonceLifetime).Unix(),
+		"attested_keys": []any{keyJWK},
+		"nonce":         nonce,
+	}
+	if change != nil {
+		change(claims, otherJWK)
+	}
+	keyAttestation, err := SelfSignedKeyAttestation(claims)
+	if err != nil {
+		return nil, nil, err
+	}
+	proof, err := key.AttestedProof(issuer.ID, nonce, keyAttestation)
+	if err != nil {
+		return nil, nil, err
+	}
+	req, err := BearerJSON(issuer.Credential, grant.AccessToken, grant.CredentialRequest(proof))
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := env.Do(ctx, req)
+	if err != nil {
+		return nil, nil, err
+	}
+	return resp, key, nil
+}
+
+// CredentialRequestOutcome classifies the answer to a Credential Request the
+// conformance client sent: HTTP 200 with a Credential is acceptance, and HTTP
+// 400 with the error code rejectedWith is rejection. Anything else fits
+// neither and is an error.
+func CredentialRequestOutcome(resp *Response, rejectedWith string) (conformance.ArtefactOutcome, error) {
+	switch resp.Status {
+	case http.StatusOK:
+		body, err := resp.JSON()
+		if err != nil {
+			return "", err
+		}
+		if _, err := IssuedCredentials(body); err != nil {
+			return "", err
+		}
+		return conformance.OutcomeAccepted, nil
+	case http.StatusBadRequest:
+		if resp.Error() == rejectedWith {
+			return conformance.OutcomeRejected, nil
+		}
+	}
+	return "", fmt.Errorf("credential endpoint answered %d %s", resp.Status, Truncate(resp.Body))
 }
 
 // DID is the did:jwk of the key: the method-specific identifier is the

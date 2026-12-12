@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
-	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -103,6 +102,13 @@ type walletMaterial struct {
 	CredentialFormat          string
 	CredentialConfigurationID string
 	Credentials               map[string]walletCredentialMaterial
+	// ProofKeys holds, by JWK Thumbprint, the batch proof keys that stored
+	// Credentials are bound to (holder_keys.go).
+	ProofKeys map[string]*walletHolderKey
+	// AttestedKeyExpiry holds, by JWK Thumbprint, the exp of the latest Key
+	// Attestation this wallet session sent for its own key or the mso_mdoc
+	// device key (holder_keys.go).
+	AttestedKeyExpiry map[string]time.Time
 	// Refresh holds, per credential ID, what refreshing that Credential
 	// needs when its issuance returned a refresh_token (credential_refresh.go).
 	Refresh    map[string]*credentialRefresh
@@ -117,8 +123,14 @@ type walletCredentialMaterial struct {
 	CredentialConfigurationID string
 	VCT                       string
 	Doctype                   string
-	IssuedAt                  time.Time
-	UpdatedAt                 time.Time
+	// HolderKeyThumbprint is the JWK Thumbprint (RFC 7638) of the key the
+	// Credential is bound to, "" when it names none.
+	HolderKeyThumbprint string
+	// BatchID is shared by the Credentials of one Credential Response that
+	// held more than one, "" otherwise.
+	BatchID   string
+	IssuedAt  time.Time
+	UpdatedAt time.Time
 }
 
 type walletRequestMatchSummary struct {
@@ -133,7 +145,6 @@ type walletRequestMatchSummary struct {
 type walletSubmitRequest struct {
 	RequestID             string   `json:"request_id"`
 	Request               string   `json:"request,omitempty"`
-	CredentialJWT         string   `json:"credential_jwt,omitempty"`
 	CredentialID          string   `json:"credential_id,omitempty"`
 	CredentialIDs         []string `json:"credential_ids,omitempty"`
 	CredentialFormat      string   `json:"credential_format,omitempty"`
@@ -202,7 +213,6 @@ type apiResolveRequest struct {
 }
 
 type apiWalletRequest struct {
-	CredentialJWT         string   `json:"credential_jwt,omitempty"`
 	CredentialID          string   `json:"credential_id,omitempty"`
 	CredentialIDs         []string `json:"credential_ids,omitempty"`
 	CredentialFormat      string   `json:"credential_format,omitempty"`
@@ -220,7 +230,6 @@ type apiWalletRequest struct {
 }
 
 type credentialSelectionOptions struct {
-	ProvidedCredentialJWT string
 	CredentialID          string
 	CredentialFormat      string
 	CredentialConfigID    string
@@ -684,7 +693,7 @@ func (s *walletHarnessServer) handleAPIResolve(w http.ResponseWriter, r *http.Re
 		"trust":                 trust,
 		"_looking_glass_events": lgEvents,
 	}
-	if inferredFormat, inferredConfigID := inferCredentialFormatFromVPRequest(envelope, s.haipIssuanceEnabled()); inferredFormat != "" {
+	if inferredFormat, inferredConfigID := s.inferCredentialSelection(r.Context(), envelope, ""); inferredFormat != "" {
 		resolveResponse["inferred_credential_format"] = inferredFormat
 		resolveResponse["inferred_credential_configuration_id"] = inferredConfigID
 	}
@@ -778,7 +787,6 @@ func (s *walletHarnessServer) handleAPIIssue(w http.ResponseWriter, r *http.Requ
 	}
 
 	options := credentialSelectionOptions{
-		ProvidedCredentialJWT: strings.TrimSpace(req.CredentialJWT),
 		CredentialID:          strings.TrimSpace(req.CredentialID),
 		CredentialFormat:      strings.TrimSpace(req.CredentialFormat),
 		CredentialConfigID:    strings.TrimSpace(req.CredentialConfigID),
@@ -875,13 +883,12 @@ func (s *walletHarnessServer) handleAPIPreview(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	credOpts := s.preparePresentationCredentialOptions(credentialSelectionOptions{
-		ProvidedCredentialJWT: req.CredentialJWT,
+	credOpts := s.preparePresentationCredentialOptions(r.Context(), credentialSelectionOptions{
 		CredentialID:          req.CredentialID,
 		CredentialFormat:      req.CredentialFormat,
 		CredentialConfigID:    req.CredentialConfigID,
 		LookingGlassSessionID: req.LookingGlassSessionID,
-	}, envelope)
+	}, wallet, envelope)
 	credentialSource, err := s.ensureWalletCredential(r.Context(), wallet, credOpts)
 	if err != nil {
 		// This is a request/credential-selection failure, not a gateway failure.
@@ -951,12 +958,7 @@ func (s *walletHarnessServer) handleAPIPreview(w http.ResponseWriter, r *http.Re
 			"claim_count":     len(disclosureClaims),
 		}))
 	}
-	lgEvents = append(lgEvents, newWalletEvent("vp_token_construction", "VP Token Constructed", map[string]interface{}{
-		"format":         vpFormat,
-		"algorithm":      wallet.SigningAlgorithm,
-		"credential_id":  wallet.CredentialID,
-		"holder_binding": wallet.Subject,
-	}))
+	lgEvents = append(lgEvents, s.vpTokenConstructedEvent(wallet, vpFormat))
 
 	previewResponse := map[string]interface{}{
 		"mode":                        "preview",
@@ -1049,13 +1051,12 @@ func (s *walletHarnessServer) handleAPIPresent(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	credOpts := s.preparePresentationCredentialOptions(credentialSelectionOptions{
-		ProvidedCredentialJWT: req.CredentialJWT,
+	credOpts := s.preparePresentationCredentialOptions(r.Context(), credentialSelectionOptions{
 		CredentialID:          req.CredentialID,
 		CredentialFormat:      req.CredentialFormat,
 		CredentialConfigID:    req.CredentialConfigID,
 		LookingGlassSessionID: req.LookingGlassSessionID,
-	}, envelope)
+	}, wallet, envelope)
 	credentialSource, err := s.ensureWalletCredential(r.Context(), wallet, credOpts)
 	if err != nil {
 		// Credential-selection failures are client-actionable. Do not return a
@@ -1118,19 +1119,16 @@ func (s *walletHarnessServer) handleAPIPresent(w http.ResponseWriter, r *http.Re
 			"matched_credential_ids":    matchSummary.MatchedCredentialIDs,
 		}))
 	}
-	lgEvents = append(lgEvents, newWalletEvent("vp_token_construction", "VP Token Constructed", map[string]interface{}{
-		"format":         wallet.CredentialFormat,
-		"algorithm":      wallet.SigningAlgorithm,
-		"credential_id":  wallet.CredentialID,
-		"holder_binding": wallet.Subject,
-	}))
+	lgEvents = append(lgEvents, s.vpTokenConstructedEvent(wallet, wallet.CredentialFormat))
 
-	upstreamStatus, upstreamBody, err := s.submitToVerifier(r.Context(), wallet, requestContext, vpToken, strings.TrimSpace(req.LookingGlassSessionID))
+	upstreamStatus, upstreamBody, instance, err := s.presentToVerifier(r.Context(), wallet, requestContext, vpToken, strings.TrimSpace(req.LookingGlassSessionID))
 	if err != nil {
-		respond(http.StatusBadGateway, map[string]string{
+		failure := map[string]interface{}{
 			"error":             "wallet_submission_failed",
 			"error_description": err.Error(),
-		})
+		}
+		instance.addTo(failure)
+		respond(http.StatusBadGateway, failure)
 		return
 	}
 	lgEvents = append(lgEvents, newWalletEvent("submission_result", "Submitted to Verifier", map[string]interface{}{
@@ -1138,6 +1136,7 @@ func (s *walletHarnessServer) handleAPIPresent(w http.ResponseWriter, r *http.Re
 		"response_uri":    requestContext.ResponseURI,
 		"response_mode":   requestContext.ResponseMode,
 	}))
+	lgEvents = append(lgEvents, instance.Events...)
 
 	presentResponse := map[string]interface{}{
 		"mode":                        "present",
@@ -1149,9 +1148,9 @@ func (s *walletHarnessServer) handleAPIPresent(w http.ResponseWriter, r *http.Re
 		"wallet_scope":                wallet.ScopeKey,
 		"credential_source":           credentialSource,
 		"credential_matches":          matchSummary,
-		"credential_id":               wallet.CredentialID,
-		"credential_format":           wallet.CredentialFormat,
-		"credential_configuration_id": wallet.CredentialConfigurationID,
+		"credential_id":               instance.Presented.CredentialID,
+		"credential_format":           instance.Presented.Format,
+		"credential_configuration_id": instance.Presented.CredentialConfigurationID,
 		"disclosure_claims":           disclosureClaims,
 		"upstream_status":             upstreamStatus,
 		"upstream_body":               upstreamBody,
@@ -1159,6 +1158,7 @@ func (s *walletHarnessServer) handleAPIPresent(w http.ResponseWriter, r *http.Re
 		"trust":                       trust,
 		"_looking_glass_events":       lgEvents,
 	}
+	instance.addTo(presentResponse)
 	if redirectURI := extractVerifierRedirectURI(upstreamBody); redirectURI != "" {
 		if safeRedirectURI, err := validateBrowserRedirectURI(redirectURI); err == nil {
 			presentResponse["redirect_uri"] = safeRedirectURI
@@ -1186,7 +1186,6 @@ func (s *walletHarnessServer) handleSubmit(w http.ResponseWriter, r *http.Reques
 	}
 	req.RequestID = strings.TrimSpace(req.RequestID)
 	req.Request = strings.TrimSpace(req.Request)
-	req.CredentialJWT = strings.TrimSpace(req.CredentialJWT)
 	req.CredentialID = strings.TrimSpace(req.CredentialID)
 	req.CredentialFormat = strings.TrimSpace(req.CredentialFormat)
 	req.CredentialConfigID = strings.TrimSpace(req.CredentialConfigID)
@@ -1257,13 +1256,12 @@ func (s *walletHarnessServer) handleSubmit(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	credOpts := s.preparePresentationCredentialOptions(credentialSelectionOptions{
-		ProvidedCredentialJWT: req.CredentialJWT,
+	credOpts := s.preparePresentationCredentialOptions(r.Context(), credentialSelectionOptions{
 		CredentialID:          req.CredentialID,
 		CredentialFormat:      req.CredentialFormat,
 		CredentialConfigID:    req.CredentialConfigID,
 		LookingGlassSessionID: req.LookingGlassSessionID,
-	}, envelope)
+	}, wallet, envelope)
 	credentialSource, err := s.ensureWalletCredential(r.Context(), wallet, credOpts)
 	if err != nil {
 		// Credential-selection failures are client-actionable. Do not return a
@@ -1318,19 +1316,16 @@ func (s *walletHarnessServer) handleSubmit(w http.ResponseWriter, r *http.Reques
 	}
 
 	var lgEvents []walletLifecycleEvent
-	lgEvents = append(lgEvents, newWalletEvent("vp_token_construction", "VP Token Constructed", map[string]interface{}{
-		"format":         wallet.CredentialFormat,
-		"algorithm":      wallet.SigningAlgorithm,
-		"credential_id":  wallet.CredentialID,
-		"holder_binding": wallet.Subject,
-	}))
+	lgEvents = append(lgEvents, s.vpTokenConstructedEvent(wallet, wallet.CredentialFormat))
 
-	upstreamStatus, upstreamBody, err := s.submitToVerifier(r.Context(), wallet, requestContext, vpToken, req.LookingGlassSessionID)
+	upstreamStatus, upstreamBody, instance, err := s.presentToVerifier(r.Context(), wallet, requestContext, vpToken, req.LookingGlassSessionID)
 	if err != nil {
-		respond(http.StatusBadGateway, map[string]string{
+		failure := map[string]interface{}{
 			"error":             "wallet_submission_failed",
 			"error_description": err.Error(),
-		})
+		}
+		instance.addTo(failure)
+		respond(http.StatusBadGateway, failure)
 		return
 	}
 	lgEvents = append(lgEvents, newWalletEvent("submission_result", "Submitted to Verifier", map[string]interface{}{
@@ -1338,6 +1333,7 @@ func (s *walletHarnessServer) handleSubmit(w http.ResponseWriter, r *http.Reques
 		"response_uri":    requestContext.ResponseURI,
 		"response_mode":   requestContext.ResponseMode,
 	}))
+	lgEvents = append(lgEvents, instance.Events...)
 
 	presentResponse := map[string]interface{}{
 		"mode":                        "one_click",
@@ -1348,9 +1344,9 @@ func (s *walletHarnessServer) handleSubmit(w http.ResponseWriter, r *http.Reques
 		"wallet_scope":                wallet.ScopeKey,
 		"credential_source":           credentialSource,
 		"credential_matches":          matchSummary,
-		"credential_id":               wallet.CredentialID,
-		"credential_format":           wallet.CredentialFormat,
-		"credential_configuration_id": wallet.CredentialConfigurationID,
+		"credential_id":               instance.Presented.CredentialID,
+		"credential_format":           instance.Presented.Format,
+		"credential_configuration_id": instance.Presented.CredentialConfigurationID,
 		"disclosure_claims":           disclosureClaims,
 		"upstream_status":             upstreamStatus,
 		"upstream_body":               upstreamBody,
@@ -1359,6 +1355,7 @@ func (s *walletHarnessServer) handleSubmit(w http.ResponseWriter, r *http.Reques
 		"wallet_stepwise_hint":        "use mode=stepwise for keygen/issuance/presentation ceremony controls",
 		"_looking_glass_events":       lgEvents,
 	}
+	instance.addTo(presentResponse)
 	if redirectURI := extractVerifierRedirectURI(upstreamBody); redirectURI != "" {
 		if safeRedirectURI, err := validateBrowserRedirectURI(redirectURI); err == nil {
 			presentResponse["redirect_uri"] = safeRedirectURI
@@ -2520,6 +2517,12 @@ func walletCredentialEntries(wallet *walletMaterial) []map[string]interface{} {
 			"is_active":                   strings.TrimSpace(wallet.CredentialID) == strings.TrimSpace(record.CredentialID),
 			"credential_summary":          summary,
 		}
+		if record.HolderKeyThumbprint != "" {
+			entry["holder_key_thumbprint"] = record.HolderKeyThumbprint
+		}
+		if record.BatchID != "" {
+			entry["batch_id"] = record.BatchID
+		}
 		entries = append(entries, entry)
 	}
 	return entries
@@ -2647,13 +2650,12 @@ func (s *walletHarnessServer) handleStepwiseSubmit(respond func(int, interface{}
 		return
 
 	case "issue_credential":
-		credentialSource, err := s.ensureWalletCredential(r.Context(), wallet, s.preparePresentationCredentialOptions(credentialSelectionOptions{
-			ProvidedCredentialJWT: req.CredentialJWT,
+		credentialSource, err := s.ensureWalletCredential(r.Context(), wallet, s.preparePresentationCredentialOptions(r.Context(), credentialSelectionOptions{
 			CredentialID:          req.CredentialID,
 			CredentialFormat:      req.CredentialFormat,
 			CredentialConfigID:    req.CredentialConfigID,
 			LookingGlassSessionID: req.LookingGlassSessionID,
-		}, nil))
+		}, wallet, nil))
 		if err != nil {
 			respond(http.StatusBadGateway, map[string]string{
 				"error":             "wallet_submission_failed",
@@ -2697,13 +2699,12 @@ func (s *walletHarnessServer) handleStepwiseSubmit(respond func(int, interface{}
 			})
 			return
 		}
-		buildCredOpts := s.preparePresentationCredentialOptions(credentialSelectionOptions{
-			ProvidedCredentialJWT: req.CredentialJWT,
+		buildCredOpts := s.preparePresentationCredentialOptions(r.Context(), credentialSelectionOptions{
 			CredentialID:          req.CredentialID,
 			CredentialFormat:      req.CredentialFormat,
 			CredentialConfigID:    req.CredentialConfigID,
 			LookingGlassSessionID: req.LookingGlassSessionID,
-		}, envelope)
+		}, wallet, envelope)
 		credentialSource, err := s.ensureWalletCredential(r.Context(), wallet, buildCredOpts)
 		if err != nil {
 			respond(http.StatusBadGateway, map[string]string{
@@ -2753,12 +2754,7 @@ func (s *walletHarnessServer) handleStepwiseSubmit(respond func(int, interface{}
 				"claim_count":     len(disclosureClaims),
 			}))
 		}
-		stepLGEvents = append(stepLGEvents, newWalletEvent("vp_token_construction", "VP Token Constructed", map[string]interface{}{
-			"format":         vpFormat,
-			"algorithm":      wallet.SigningAlgorithm,
-			"credential_id":  wallet.CredentialID,
-			"holder_binding": wallet.Subject,
-		}))
+		stepLGEvents = append(stepLGEvents, s.vpTokenConstructedEvent(wallet, vpFormat))
 		respond(http.StatusOK, map[string]interface{}{
 			"mode":                        "stepwise",
 			"step":                        "build_presentation",
@@ -2801,13 +2797,12 @@ func (s *walletHarnessServer) handleStepwiseSubmit(respond func(int, interface{}
 			})
 			return
 		}
-		submitCredOpts := s.preparePresentationCredentialOptions(credentialSelectionOptions{
-			ProvidedCredentialJWT: req.CredentialJWT,
+		submitCredOpts := s.preparePresentationCredentialOptions(r.Context(), credentialSelectionOptions{
 			CredentialID:          req.CredentialID,
 			CredentialFormat:      req.CredentialFormat,
 			CredentialConfigID:    req.CredentialConfigID,
 			LookingGlassSessionID: req.LookingGlassSessionID,
-		}, envelope)
+		}, wallet, envelope)
 		credentialSource, err := s.ensureWalletCredential(r.Context(), wallet, submitCredOpts)
 		if err != nil {
 			respond(http.StatusBadGateway, map[string]string{
@@ -2856,12 +2851,14 @@ func (s *walletHarnessServer) handleStepwiseSubmit(respond func(int, interface{}
 			}
 		}
 		var submitLGEvents []walletLifecycleEvent
-		upstreamStatus, upstreamBody, err := s.submitToVerifier(r.Context(), wallet, requestContext, vpToken, req.LookingGlassSessionID)
+		upstreamStatus, upstreamBody, instance, err := s.presentToVerifier(r.Context(), wallet, requestContext, vpToken, req.LookingGlassSessionID)
 		if err != nil {
-			respond(http.StatusBadGateway, map[string]string{
+			failure := map[string]interface{}{
 				"error":             "wallet_submission_failed",
 				"error_description": err.Error(),
-			})
+			}
+			instance.addTo(failure)
+			respond(http.StatusBadGateway, failure)
 			return
 		}
 		submitLGEvents = append(submitLGEvents, newWalletEvent("submission_result", "Submitted to Verifier", map[string]interface{}{
@@ -2869,6 +2866,7 @@ func (s *walletHarnessServer) handleStepwiseSubmit(respond func(int, interface{}
 			"response_uri":    requestContext.ResponseURI,
 			"response_mode":   requestContext.ResponseMode,
 		}))
+		submitLGEvents = append(submitLGEvents, instance.Events...)
 		presentResponse := map[string]interface{}{
 			"mode":                        "stepwise",
 			"step":                        "submit_response",
@@ -2879,9 +2877,9 @@ func (s *walletHarnessServer) handleStepwiseSubmit(respond func(int, interface{}
 			"wallet_scope":                wallet.ScopeKey,
 			"credential_source":           credentialSource,
 			"credential_matches":          matchSummary,
-			"credential_id":               wallet.CredentialID,
-			"credential_format":           wallet.CredentialFormat,
-			"credential_configuration_id": wallet.CredentialConfigurationID,
+			"credential_id":               instance.Presented.CredentialID,
+			"credential_format":           instance.Presented.Format,
+			"credential_configuration_id": instance.Presented.CredentialConfigurationID,
 			"disclosure_claims":           disclosureClaims,
 			"upstream_status":             upstreamStatus,
 			"upstream_body":               upstreamBody,
@@ -2889,6 +2887,7 @@ func (s *walletHarnessServer) handleStepwiseSubmit(respond func(int, interface{}
 			"trust":                       trust,
 			"_looking_glass_events":       submitLGEvents,
 		}
+		instance.addTo(presentResponse)
 		if redirectURI := extractVerifierRedirectURI(upstreamBody); redirectURI != "" {
 			if safeRedirectURI, err := validateBrowserRedirectURI(redirectURI); err == nil {
 				presentResponse["redirect_uri"] = safeRedirectURI
@@ -2921,31 +2920,21 @@ func (s *walletHarnessServer) ensureWalletCredential(
 	}
 
 	credentialSource := ""
-	if strings.TrimSpace(options.ProvidedCredentialJWT) != "" {
-		if err := s.bindCredential(wallet, options.ProvidedCredentialJWT, options.CredentialConfigID, options.CredentialFormat); err != nil {
-			return "", fmt.Errorf("bind provided credential_jwt: %w", err)
-		}
-		credentialSource = "provided"
-	}
 	if normalizedCredentialID := strings.TrimSpace(options.CredentialID); normalizedCredentialID != "" {
 		if selectedCredential, ok := wallet.Credentials[normalizedCredentialID]; ok {
 			activateWalletCredential(wallet, selectedCredential)
 		}
 	}
 	// The active credential stays when it already is of the requested
-	// configuration and format. Import makes the copy bound to the wallet's
-	// own key the active one; choosing again here could replace it with a
-	// batch copy bound to another proof key, which this wallet cannot sign for.
+	// configuration and format, so a request does not move the wallet from
+	// one copy of a batch to another.
 	if strings.TrimSpace(options.CredentialID) == "" && walletCredentialSelectionMismatch(wallet, options.CredentialConfigID, options.CredentialFormat) {
 		if selectedCredential, ok := selectWalletCredential(wallet, options.CredentialConfigID, options.CredentialFormat); ok {
 			activateWalletCredential(wallet, selectedCredential)
 		}
 	}
 
-	selectionMismatch := false
-	if credentialSource != "provided" {
-		selectionMismatch = walletCredentialSelectionMismatch(wallet, options.CredentialConfigID, options.CredentialFormat)
-	}
+	selectionMismatch := walletCredentialSelectionMismatch(wallet, options.CredentialConfigID, options.CredentialFormat)
 	needsCredentialBootstrap := strings.TrimSpace(wallet.CredentialJWT) == "" || selectionMismatch
 	needsCredentialRefresh := false
 	if !needsCredentialBootstrap {
@@ -3243,23 +3232,34 @@ func validateBrowserRedirectURI(raw string) (string, error) {
 	return parsed.String(), nil
 }
 
-// preparePresentationCredentialOptions infers a credential format/config from
-// the VP request when the caller omitted both. A HAIP configuration ID is kept:
-// HAIP 1.0 Sections 4.4.1 and 4.5.1 apply to that issuance hop. Missing
-// attestation material or key_storage that does not satisfy
-// key_attestations_required is the issuer's HTTP 400, not a rewrite to a
-// general configuration.
+// preparePresentationCredentialOptions decides which Credential a request is
+// answered with when the caller named neither a format nor a configuration.
+// A Credential the wallet holds comes first: the one the caller named by id,
+// otherwise one that satisfies the request's query. Only when the wallet
+// holds none is a format and configuration inferred from the VP request, for
+// the wallet to obtain from its own issuer. A configuration the caller names
+// is the one the wallet asks for, whether or not it can obtain it: missing
+// attestation material, or key_storage that does not satisfy
+// key_attestations_required, is reported, not answered with another
+// configuration.
 func (s *walletHarnessServer) preparePresentationCredentialOptions(
+	ctx context.Context,
 	options credentialSelectionOptions,
+	wallet *walletMaterial,
 	envelope *resolvedRequestEnvelope,
 ) credentialSelectionOptions {
 	options.CredentialConfigID = strings.TrimSpace(options.CredentialConfigID)
 	options.CredentialFormat = strings.TrimSpace(options.CredentialFormat)
 	options.CredentialID = strings.TrimSpace(options.CredentialID)
-	options.ProvidedCredentialJWT = strings.TrimSpace(options.ProvidedCredentialJWT)
 	options.LookingGlassSessionID = strings.TrimSpace(options.LookingGlassSessionID)
 	if options.CredentialFormat == "" && options.CredentialConfigID == "" {
-		inferredFormat, inferredConfigID := inferCredentialFormatFromVPRequest(envelope, s.haipIssuanceEnabled())
+		if held, ok := heldCredentialForRequest(wallet, options.CredentialID, envelope); ok {
+			options.CredentialID = strings.TrimSpace(held.CredentialID)
+			options.CredentialFormat = strings.TrimSpace(held.Format)
+			options.CredentialConfigID = strings.TrimSpace(held.CredentialConfigurationID)
+			return options
+		}
+		inferredFormat, inferredConfigID := s.inferCredentialSelection(ctx, envelope, options.LookingGlassSessionID)
 		if inferredFormat != "" {
 			options.CredentialFormat = inferredFormat
 			options.CredentialConfigID = inferredConfigID
@@ -3268,19 +3268,57 @@ func (s *walletHarnessServer) preparePresentationCredentialOptions(
 	return options
 }
 
-// inferCredentialFormatFromVPRequest extracts the expected credential format
-// and configuration ID from a resolved VP request envelope. It examines the
-// DCQL query for an explicit format constraint, and falls back to
-// vp_formats_supported in client_metadata to pick the most specific match.
-func inferCredentialFormatFromVPRequest(envelope *resolvedRequestEnvelope, haipEnabled bool) (format string, configID string) {
+// heldCredentialForRequest returns the Credential the wallet already holds
+// for a request: the one named by credentialID, otherwise one that satisfies
+// the request's query. Among several that do, the active Credential is kept,
+// then the most recently stored, then the lowest id, so the choice never
+// depends on map iteration order.
+func heldCredentialForRequest(wallet *walletMaterial, credentialID string, envelope *resolvedRequestEnvelope) (walletCredentialMaterial, bool) {
+	if wallet == nil || len(wallet.Credentials) == 0 {
+		return walletCredentialMaterial{}, false
+	}
+	if credentialID != "" {
+		held, ok := wallet.Credentials[credentialID]
+		return held, ok
+	}
 	if envelope == nil || envelope.DecodedPayload == nil {
-		return "", ""
+		return walletCredentialMaterial{}, false
+	}
+	query, _, err := requestedDCQLQuery(envelope.DecodedPayload)
+	if err != nil {
+		return walletCredentialMaterial{}, false
+	}
+	matched, _ := matchWalletCredentialsToDCQL(wallet.Credentials, query)
+	var (
+		selected walletCredentialMaterial
+		found    bool
+	)
+	for _, candidate := range matched {
+		if strings.TrimSpace(candidate.CredentialID) == strings.TrimSpace(wallet.CredentialID) {
+			return candidate, true
+		}
+		if !found || candidate.UpdatedAt.After(selected.UpdatedAt) ||
+			(candidate.UpdatedAt.Equal(selected.UpdatedAt) && candidate.CredentialID < selected.CredentialID) {
+			selected = candidate
+			found = true
+		}
+	}
+	return selected, found
+}
+
+// inferCredentialQueryFromVPRequest returns the Credential Format a request
+// asks for: the format of its first Credential Query that names one, together
+// with that query, otherwise the first OpenID4VP format the Verifier's
+// vp_formats_supported names.
+func inferCredentialQueryFromVPRequest(envelope *resolvedRequestEnvelope) (string, *vc.DCQLCredentialRequirement) {
+	if envelope == nil || envelope.DecodedPayload == nil {
+		return "", nil
 	}
 
 	if query, _, err := requestedDCQLQuery(envelope.DecodedPayload); err == nil {
-		for _, req := range vc.ParseDCQLCredentialRequirements(query) {
-			if req.Format != "" {
-				return req.Format, formatToDefaultConfigurationID(req.Format, haipEnabled)
+		for _, requirement := range vc.ParseDCQLCredentialRequirements(query) {
+			if requirement.Format != "" {
+				return requirement.Format, &requirement
 			}
 		}
 	}
@@ -3289,32 +3327,80 @@ func inferCredentialFormatFromVPRequest(envelope *resolvedRequestEnvelope, haipE
 		if vpFormats, ok := clientMetadata["vp_formats_supported"].(map[string]interface{}); ok {
 			for _, candidate := range []string{"dc+sd-jwt", "jwt_vc_json", "ldp_vc"} {
 				if _, supported := vpFormats[candidate]; supported {
-					return candidate, formatToDefaultConfigurationID(candidate, haipEnabled)
+					return candidate, nil
 				}
 			}
 		}
 	}
-	return "", ""
+	return "", nil
 }
 
-func formatToDefaultConfigurationID(format string, haipEnabled bool) string {
-	switch format {
-	case credentialFormatMsoMdoc:
-		if haipEnabled {
-			return "MobileDrivingLicenceMsoMdocHAIP"
-		}
-		return "MobileDrivingLicenceMsoMdoc"
-	case "dc+sd-jwt":
-		return preferHAIPBootstrapConfigurationID("UniversityDegreeCredential", haipEnabled)
-	case "jwt_vc_json":
-		return "UniversityDegreeCredentialJWT"
-	case "jwt_vc_json-ld":
-		return "UniversityDegreeCredentialJWTLD"
-	case "ldp_vc":
-		return "UniversityDegreeCredentialLDP"
-	default:
-		return ""
+// inferCredentialSelection names the format a request asks for and the
+// Credential Configuration of the wallet's own issuer that can answer it. The
+// configuration is empty when the issuer's metadata cannot be read or
+// advertises none that satisfies the request; issuance for the format alone
+// then reports what is wrong.
+func (s *walletHarnessServer) inferCredentialSelection(ctx context.Context, envelope *resolvedRequestEnvelope, lookingGlassSessionID string) (string, string) {
+	format, query := inferCredentialQueryFromVPRequest(envelope)
+	if format == "" {
+		return "", ""
 	}
+	configurations, err := s.ownIssuerCredentialConfigurations(ctx, lookingGlassSessionID)
+	if err != nil {
+		return format, ""
+	}
+	configurationID, _ := selectCredentialConfiguration(configurations, format, query, s.haipIssuanceEnabled())
+	return format, configurationID
+}
+
+// selectCredentialConfiguration picks, from the Credential Configurations an
+// issuer advertises (OID4VCI 1.0 Section 12.2.4), the one the wallet obtains
+// when no configuration was named: one in the requested format whose type
+// is one the Credential Query asks for. An SD-JWT VC configuration is compared
+// by vct (OID4VCI 1.0 Appendix A.3.2) with the query's vct_values (OID4VP 1.0
+// Appendix B.3.5), an mdoc configuration by doctype (Appendix A.2.2) with
+// doctype_value (Appendix B.2.3). The W3C formats are compared by format
+// alone: type_values holds expanded types, and issuer metadata does not.
+//
+// Among those, a wallet that has attestation material prefers a configuration
+// that requires a key attestation, and a wallet without it prefers one that
+// does not; the lowest configuration id then decides.
+func selectCredentialConfiguration(
+	configurations map[string]interface{},
+	format string,
+	query *vc.DCQLCredentialRequirement,
+	attested bool,
+) (string, map[string]interface{}) {
+	configurationIDs := make([]string, 0, len(configurations))
+	for configurationID := range configurations {
+		configurationIDs = append(configurationIDs, configurationID)
+	}
+	sort.Strings(configurationIDs)
+	var (
+		selectedID            string
+		selectedConfiguration map[string]interface{}
+	)
+	for _, configurationID := range configurationIDs {
+		configuration, _ := configurations[configurationID].(map[string]interface{})
+		if strings.TrimSpace(asString(configuration["format"])) != format {
+			continue
+		}
+		if query != nil {
+			if len(query.VCTValues) > 0 && format == "dc+sd-jwt" && !containsExactString(query.VCTValues, asString(configuration["vct"])) {
+				continue
+			}
+			if len(query.DoctypeValues) > 0 && format == credentialFormatMsoMdoc && !containsExactString(query.DoctypeValues, asString(configuration["doctype"])) {
+				continue
+			}
+		}
+		if configurationRequiresKeyAttestation(configuration) == attested {
+			return configurationID, configuration
+		}
+		if selectedID == "" {
+			selectedID, selectedConfiguration = configurationID, configuration
+		}
+	}
+	return selectedID, selectedConfiguration
 }
 
 // matchWalletCredentialsToDCQL reports which stored wallet credentials are
@@ -3579,7 +3665,7 @@ func (s *walletHarnessServer) submitToVerifier(
 	}
 	upstreamResp, err := s.doHTTP(withProtocolStep(ctx, responseStep), upstreamReq)
 	if err != nil {
-		return 0, nil, fmt.Errorf("upstream request failed: %w", err)
+		return 0, nil, &authorizationResponseTransitError{cause: err}
 	}
 	defer upstreamResp.Body.Close()
 	upstreamBody, _ := io.ReadAll(upstreamResp.Body)
@@ -3832,43 +3918,11 @@ func walletActiveKeyID(wallet *walletMaterial) (string, error) {
 }
 
 func walletSignToken(wallet *walletMaterial, claims jwt.MapClaims, headerOverrides map[string]interface{}) (string, error) {
-	if wallet == nil || wallet.KeySet == nil {
-		return "", fmt.Errorf("wallet key material is unavailable")
+	key, err := walletActiveHolderKey(wallet)
+	if err != nil {
+		return "", err
 	}
-	var signingMethod jwt.SigningMethod
-	var signingKey interface{}
-	var kid string
-	switch wallet.SigningAlgorithm {
-	case "ES256":
-		signingMethod = jwt.SigningMethodES256
-		signingKey = wallet.KeySet.ECPrivateKey()
-		kid = wallet.KeySet.ECKeyID()
-	case "EdDSA":
-		signingMethod = jwt.SigningMethodEdDSA
-		signingKey = wallet.KeySet.Ed25519PrivateKey()
-		kid = wallet.KeySet.Ed25519KeyID()
-	case "RS256":
-		signingMethod = jwt.SigningMethodRS256
-		signingKey = wallet.KeySet.RSAPrivateKey()
-		kid = wallet.KeySet.RSAKeyID()
-	default:
-		return "", fmt.Errorf("unsupported signing algorithm %q", wallet.SigningAlgorithm)
-	}
-	token := jwt.NewWithClaims(signingMethod, claims)
-	// OID4VCI proof JWTs identify their verification key with an embedded JWK.
-	// OID4VCI 1.0 permits exactly one of kid, jwk, or x5c in that header, so do
-	// not add the default wallet kid when the caller selected jwk.
-	//
-	// SD-JWT key-binding JWTs (typ=kb+jwt) likewise omit kid: SD-JWT §4.3
-	// only allows alg+typ in the binding JWT header.
-	typOverride := strings.TrimSpace(asString(headerOverrides["typ"]))
-	if _, embedsJWK := headerOverrides["jwk"]; !embedsJWK && !strings.EqualFold(typOverride, "kb+jwt") {
-		token.Header["kid"] = kid
-	}
-	for key, value := range headerOverrides {
-		token.Header[key] = value
-	}
-	return token.SignedString(signingKey)
+	return signHolderJWT(key, claims, headerOverrides)
 }
 
 func walletActiveJWK(wallet *walletMaterial) (intcrypto.JWK, string, error) {
@@ -3914,50 +3968,30 @@ func walletVerificationMethodID(wallet *walletMaterial) (string, error) {
 	}
 }
 
-func walletSignBytes(wallet *walletMaterial, payload []byte) ([]byte, error) {
-	if wallet == nil || wallet.KeySet == nil {
-		return nil, fmt.Errorf("wallet key material is unavailable")
+// vpTokenConstructedEvent reports the key the wallet signed a presentation of
+// its active Credential with.
+func (s *walletHarnessServer) vpTokenConstructedEvent(wallet *walletMaterial, format string) walletLifecycleEvent {
+	record := walletActiveCredential(wallet, "")
+	data := map[string]interface{}{
+		"format":        format,
+		"credential_id": wallet.CredentialID,
 	}
-	switch wallet.SigningAlgorithm {
-	case "EdDSA":
-		return ed25519.Sign(wallet.KeySet.Ed25519PrivateKey(), payload), nil
-	case "ES256":
-		digest := sha256.Sum256(payload)
-		rValue, sValue, err := ecdsa.Sign(rand.Reader, wallet.KeySet.ECPrivateKey(), digest[:])
-		if err != nil {
-			return nil, err
+	if vc.IsW3CCredentialFormat(record.Format) {
+		if summary := summarizeCredential(record.CredentialJWT); summary != nil {
+			data["holder"] = summary.Subject
+			if key, ok := s.holderKeyForDID(wallet, summary.Subject); ok {
+				data["algorithm"] = key.Algorithm
+				data["holder_key_thumbprint"] = key.Thumbprint
+			}
 		}
-		componentSize := 32
-		signature := make([]byte, componentSize*2)
-		rBytes := rValue.Bytes()
-		sBytes := sValue.Bytes()
-		copy(signature[componentSize-len(rBytes):componentSize], rBytes)
-		copy(signature[len(signature)-len(sBytes):], sBytes)
-		return signature, nil
-	default:
-		return nil, fmt.Errorf("wallet signing algorithm %q does not support Data Integrity proof generation", wallet.SigningAlgorithm)
+	} else if key, err := s.presentationHolderKey(wallet, record, record.CredentialJWT); err == nil {
+		data["algorithm"] = key.Algorithm
+		data["holder_key_thumbprint"] = key.Thumbprint
 	}
-}
-
-// walletControlsDID reports whether did names this wallet: its own subject, or
-// a did:jwk or did:key that contains the wallet's active public key.
-func walletControlsDID(wallet *walletMaterial, did string) bool {
-	did = strings.TrimSpace(did)
-	if wallet == nil || did == "" {
-		return false
+	if record.BatchID != "" {
+		data["batch_id"] = record.BatchID
 	}
-	if did == strings.TrimSpace(wallet.Subject) {
-		return true
-	}
-	if !strings.HasPrefix(did, "did:jwk:") && !strings.HasPrefix(did, "did:key:") {
-		return false
-	}
-	didKey, err := vc.RetrieveVerificationMethodJWK(vc.DefaultVerificationMethodID(did), "authentication", nil)
-	if err != nil {
-		return false
-	}
-	_, walletThumbprint, err := walletActiveJWK(wallet)
-	return err == nil && strings.TrimSpace(didKey.Thumbprint()) == walletThumbprint
+	return newWalletEvent("vp_token_construction", "VP Token Constructed", data)
 }
 
 func (s *walletHarnessServer) createVPToken(wallet *walletMaterial, requestContext *resolvedRequestContext, presentedCredentialJWT string) (string, string, error) {
@@ -3975,14 +4009,6 @@ func (s *walletHarnessServer) createVPToken(wallet *walletMaterial, requestConte
 		return s.createMdocVPToken(wallet, requestContext, activeCredential)
 	}
 
-	pubJWK, thumbprint, err := walletActiveJWK(wallet)
-	if err != nil {
-		return "", "", err
-	}
-	holderVerificationMethod, err := walletVerificationMethodID(wallet)
-	if err != nil {
-		return "", "", err
-	}
 	registry := vc.DefaultCredentialFormatRegistry()
 	// The format a credential was issued in decides how it is presented.
 	// jwt_vc_json and jwt_vc_json-ld share one encoding, so only the issuance
@@ -4007,25 +4033,41 @@ func (s *walletHarnessServer) createVPToken(wallet *walletMaterial, requestConte
 	if err != nil {
 		return "", "", fmt.Errorf("parse %s credential: %w", credentialFormat, err)
 	}
-	holder := wallet.Subject
+	// The presentation is signed with the key the Credential is bound to: the
+	// wallet's own key or, for a copy from a batch Credential Response, the
+	// proof key the wallet kept for it (OpenID4VCI 1.0 Section 8.3: "Each key
+	// provided by the Wallet is used to bind to, at most, one Credential").
+	holder := strings.TrimSpace(wallet.Subject)
+	var holderKey *walletHolderKey
 	if vc.IsW3CCredentialFormat(credentialFormat) {
 		// A W3C credential names its holder in credentialSubject.id. The
-		// wallet presents as that DID, and only when the DID contains the
-		// wallet's own key: the Verifier retrieves the key from the DID.
+		// wallet presents as that DID, and only when it holds the DID's key:
+		// the Verifier retrieves the key from the DID.
 		holder = strings.TrimSpace(parsedCredential.Subject)
-		if !walletControlsDID(wallet, holder) {
+		key, ok := s.holderKeyForDID(wallet, holder)
+		if !ok {
 			return "", "", fmt.Errorf("credentialSubject.id %q is not a DID of this wallet's key, so the wallet cannot present the credential as its holder", holder)
 		}
-		if holder != strings.TrimSpace(wallet.Subject) {
-			holderVerificationMethod = vc.DefaultVerificationMethodID(holder)
+		holderKey = key
+	} else {
+		holderKey, err = s.presentationHolderKey(wallet, activeCredential, presentedCredential)
+		if err != nil {
+			return "", "", err
+		}
+	}
+	holderVerificationMethod := vc.DefaultVerificationMethodID(holder)
+	if holder == strings.TrimSpace(wallet.Subject) {
+		holderVerificationMethod, err = walletVerificationMethodID(wallet)
+		if err != nil {
+			return "", "", err
 		}
 	}
 	vpResult, err := formatHandler.BuildPresentation(vc.PresentationBuildInput{
 		Credential:               presentedCredential,
 		ParsedCredential:         parsedCredential,
 		Holder:                   holder,
-		HolderPublicJWK:          pubJWK,
-		HolderJWKThumbprint:      thumbprint,
+		HolderPublicJWK:          holderKey.PublicJWK,
+		HolderJWKThumbprint:      holderKey.Thumbprint,
 		HolderVerificationMethod: holderVerificationMethod,
 		Audience:                 requestContext.ClientID,
 		Nonce:                    requestContext.Nonce,
@@ -4034,10 +4076,10 @@ func (s *walletHarnessServer) createVPToken(wallet *walletMaterial, requestConte
 			for key, value := range claims {
 				jwtClaims[key] = value
 			}
-			return walletSignToken(wallet, jwtClaims, headerOverrides)
+			return signHolderJWT(holderKey, jwtClaims, headerOverrides)
 		},
 		ProofSigner: func(data []byte) ([]byte, error) {
-			return walletSignBytes(wallet, data)
+			return signHolderBytes(holderKey, data)
 		},
 	})
 	if err != nil {
@@ -4086,7 +4128,7 @@ func (s *walletHarnessServer) issueCredentialForWallet(ctx context.Context, wall
 	}
 	credentialConfigID, proofSigningAlgorithm, bindingMethods, err := s.resolveCredentialConfigurationForIssue(
 		ctx,
-		preferHAIPBootstrapConfigurationID(options.CredentialConfigID, s.haipIssuanceEnabled()),
+		options.CredentialConfigID,
 		options.CredentialFormat,
 		strings.TrimSpace(options.LookingGlassSessionID),
 	)
@@ -4138,22 +4180,6 @@ func (s *walletHarnessServer) issueCredentialForWallet(ctx context.Context, wall
 	if preAuthorizedCode == "" {
 		return nil, fmt.Errorf("offer response missing pre_authorized_code")
 	}
-	if credentialConfigID == "" {
-		if offeredIDs, ok := offerPayload["credential_configuration_ids"].([]interface{}); ok {
-			for _, offeredID := range offeredIDs {
-				candidateID := strings.TrimSpace(asString(offeredID))
-				if candidateID == "" {
-					continue
-				}
-				credentialConfigID = candidateID
-				break
-			}
-		}
-	}
-	if credentialConfigID == "" {
-		credentialConfigID = preferHAIPBootstrapConfigurationID("UniversityDegreeCredential", s.haipIssuanceEnabled())
-	}
-
 	haipIssuance := isHAIPCredentialConfigurationID(credentialConfigID)
 	var haipSession *haipIssuanceSession
 	if haipIssuance {
@@ -4225,43 +4251,6 @@ func (s *walletHarnessServer) issueCredentialForWallet(ctx context.Context, wall
 		return nil, fmt.Errorf("nonce request failed: %w", err)
 	}
 
-	var proofJWT string
-	issuerAudience := s.oid4vciIssuerAudience()
-	proofJWTs := []string{}
-	if haipIssuance {
-		proofJWTs, _, err = s.createHAIPCredentialProofJWTs(
-			wallet,
-			cNonce,
-			issuerAudience,
-			credentialConfigID,
-			strings.TrimSpace(options.CredentialFormat),
-			walletBatchCredentialProofCount,
-		)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		if strings.EqualFold(strings.TrimSpace(options.CredentialFormat), credentialFormatMsoMdoc) {
-			// mso_mdoc binds the persistent device key (ISO/IEC 18013-5 clause
-			// 9.1.2): the proof carries and is signed by the device key, so the
-			// issuer binds that exact key into the MSO deviceKeyInfo.deviceKey.
-			proofJWT, err = s.createMdocDeviceProofJWT(cNonce, issuerAudience)
-		} else {
-			proofJWT, err = s.createCredentialProofJWT(wallet, cNonce, issuerAudience, bindingMethods)
-		}
-		if err != nil {
-			return nil, err
-		}
-		proofJWTs = append(proofJWTs, proofJWT)
-		// Issuer advertises batch_credential_issuance; request a second
-		// distinct-key proof (OID4VCI 1.0 §11.2.3: batch_size MUST be >= 2).
-		if ephemeralKey, keyErr := ecdsa.GenerateKey(elliptic.P256(), rand.Reader); keyErr == nil {
-			if batchProof, _, batchErr := createCredentialProofJWTFromECKey(ephemeralKey, cNonce, issuerAudience, bindingMethods); batchErr == nil {
-				proofJWTs = append(proofJWTs, batchProof)
-			}
-		}
-	}
-
 	credentialURL := s.issuerBaseURL + "/oid4vci/credential"
 	tokenType := firstNonEmpty(strings.TrimSpace(asString(tokenPayload["token_type"])), "Bearer")
 	credentialIdentifiers := credentialIdentifiersFromTokenResponse(tokenPayload)
@@ -4270,13 +4259,50 @@ func (s *walletHarnessServer) issueCredentialForWallet(ctx context.Context, wall
 		EncValuesSupported: []string{"A128GCM", "A256GCM"},
 	}
 	var requestEncryptionSupport *credentialRequestEncryptionSupport
+	// One proof, unless the Issuer's metadata carries batch_credential_issuance
+	// (OpenID4VCI 1.0 Section 12.2.4).
+	proofCount := 1
 	if issuerMetadata, metaErr := s.resolveExternalIssuerMetadata(ctx, s.issuerBaseURL+"/oid4vci", options.LookingGlassSessionID); metaErr == nil && issuerMetadata != nil {
 		reqEnc := issuerMetadata.CredentialRequestEncryption
 		requestEncryptionSupport = &reqEnc
 		if len(issuerMetadata.CredentialResponseEncryption.AlgValuesSupported) > 0 {
 			encryptionSupport = issuerMetadata.CredentialResponseEncryption
 		}
+		proofCount = batchCredentialProofCount(
+			issuerMetadata.BatchCredentialIssuanceSize,
+			issuerMetadata.BatchCredentialIssuanceAdvertised,
+		)
 	}
+
+	issuerAudience := s.oid4vciIssuerAudience()
+	var (
+		proofJWTs []string
+		proofKeys []*walletHolderKey
+	)
+	if haipIssuance {
+		proofJWTs, proofKeys, err = s.createHAIPCredentialProofJWTs(
+			wallet,
+			cNonce,
+			issuerAudience,
+			credentialConfigID,
+			strings.TrimSpace(options.CredentialFormat),
+			bindingMethods,
+			proofCount,
+		)
+	} else {
+		proofJWTs, proofKeys, err = s.createCredentialProofJWTs(
+			wallet,
+			cNonce,
+			issuerAudience,
+			bindingMethods,
+			strings.EqualFold(strings.TrimSpace(options.CredentialFormat), credentialFormatMsoMdoc),
+			proofCount,
+		)
+	}
+	if err != nil {
+		return nil, err
+	}
+
 	var credentialPayload map[string]interface{}
 	if haipIssuance {
 		credentialPayload, err = s.requestHAIPCredential(
@@ -4325,27 +4351,13 @@ func (s *walletHarnessServer) issueCredentialForWallet(ctx context.Context, wall
 		credentialPayload = deferredPayload
 	}
 
-	rawCredential, err := credentialResponseValue(credentialPayload)
+	primaryCredential, err := s.storeIssuedCredentials(ctx, wallet, credentialPayload, proofKeys, credentialConfigID, strings.TrimSpace(options.CredentialFormat), nil)
 	if err != nil {
 		return nil, err
-	}
-	credentialJWT, err := credentialPayloadToString(rawCredential)
-	if err != nil {
-		return nil, err
-	}
-	if credentialJWT == "" {
-		return nil, fmt.Errorf("credential response missing credential")
-	}
-	credentialFormat := strings.TrimSpace(asString(credentialPayload["format"]))
-	if credentialFormat == "" {
-		credentialFormat = strings.TrimSpace(options.CredentialFormat)
-	}
-	if credentialFormat == "" {
-		credentialFormat = summaryFormat(summarizeCredential(credentialJWT))
 	}
 	return &issuedWalletCredential{
-		CredentialJWT:      credentialJWT,
-		CredentialFormat:   credentialFormat,
+		CredentialJWT:      primaryCredential.CredentialJWT,
+		CredentialFormat:   primaryCredential.Format,
 		CredentialConfigID: credentialConfigID,
 		NotificationID:     strings.TrimSpace(asString(credentialPayload["notification_id"])),
 		NotificationURL:    s.issuerBaseURL + "/oid4vci/notification",
@@ -4391,6 +4403,11 @@ func (s *walletHarnessServer) pollDeferredCredential(
 	)
 }
 
+// resolveCredentialConfigurationForIssue names the Credential Configuration
+// the wallet requests from its own issuer. A configuration the caller named is
+// requested as named when the issuer advertises it. Otherwise the issuer's
+// metadata decides (selectCredentialConfiguration) for the requested format,
+// or for the wallet's default format when none was requested.
 func (s *walletHarnessServer) resolveCredentialConfigurationForIssue(
 	ctx context.Context,
 	requestedCredentialConfigID string,
@@ -4400,16 +4417,34 @@ func (s *walletHarnessServer) resolveCredentialConfigurationForIssue(
 	normalizedCredentialConfigID := strings.TrimSpace(requestedCredentialConfigID)
 	normalizedCredentialFormat := strings.TrimSpace(requestedCredentialFormat)
 	if normalizedCredentialFormat == "" {
-		// No explicit selection: resolve the configuration for the wallet's
-		// default credential format (mso_mdoc) from issuer
-		// metadata below, rather than assuming a fixed SD-JWT VC configuration.
 		normalizedCredentialFormat = s.defaultCredentialFormat()
 	}
 
+	configurations, err := s.ownIssuerCredentialConfigurations(ctx, lookingGlassSessionID)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if normalizedCredentialConfigID != "" {
+		configuration, found := configurations[normalizedCredentialConfigID].(map[string]interface{})
+		if !found {
+			return "", "", nil, fmt.Errorf("issuer metadata does not advertise credential configuration %q", normalizedCredentialConfigID)
+		}
+		return normalizedCredentialConfigID, preferredCredentialProofSigningAlgorithm(configuration), stringSliceFromValue(configuration["cryptographic_binding_methods_supported"]), nil
+	}
+	configurationID, configuration := selectCredentialConfiguration(configurations, normalizedCredentialFormat, nil, s.haipIssuanceEnabled())
+	if configurationID == "" {
+		return "", "", nil, fmt.Errorf("no credential configuration supports requested format %q", normalizedCredentialFormat)
+	}
+	return configurationID, preferredCredentialProofSigningAlgorithm(configuration), stringSliceFromValue(configuration["cryptographic_binding_methods_supported"]), nil
+}
+
+// ownIssuerCredentialConfigurations fetches the Credential Issuer Metadata of
+// the wallet's own issuer and returns its credential_configurations_supported.
+func (s *walletHarnessServer) ownIssuerCredentialConfigurations(ctx context.Context, lookingGlassSessionID string) (map[string]interface{}, error) {
 	metadataURL := s.issuerBaseURL + "/oid4vci/.well-known/openid-credential-issuer"
 	metadataReq, err := http.NewRequestWithContext(ctx, http.MethodGet, metadataURL, nil)
 	if err != nil {
-		return "", "", nil, fmt.Errorf("build issuer metadata request: %w", err)
+		return nil, fmt.Errorf("build issuer metadata request: %w", err)
 	}
 	metadataReq.Header.Set("Accept", "application/json")
 	if strings.TrimSpace(lookingGlassSessionID) != "" {
@@ -4417,41 +4452,22 @@ func (s *walletHarnessServer) resolveCredentialConfigurationForIssue(
 	}
 	metadataResp, err := s.doHTTP(ctx, metadataReq)
 	if err != nil {
-		return "", "", nil, fmt.Errorf("issuer metadata request failed: %w", err)
+		return nil, fmt.Errorf("issuer metadata request failed: %w", err)
 	}
 	defer metadataResp.Body.Close()
 	metadataBody, _ := io.ReadAll(metadataResp.Body)
 	if metadataResp.StatusCode != http.StatusOK {
-		return "", "", nil, fmt.Errorf("issuer metadata request returned %d: %s", metadataResp.StatusCode, oneLine(string(metadataBody)))
+		return nil, fmt.Errorf("issuer metadata request returned %d: %s", metadataResp.StatusCode, oneLine(string(metadataBody)))
 	}
 	var metadataPayload map[string]interface{}
 	if err := json.Unmarshal(metadataBody, &metadataPayload); err != nil {
-		return "", "", nil, fmt.Errorf("decode issuer metadata response: %w", err)
+		return nil, fmt.Errorf("decode issuer metadata response: %w", err)
 	}
-	rawSupportedConfigurations, _ := metadataPayload["credential_configurations_supported"].(map[string]interface{})
-	if len(rawSupportedConfigurations) == 0 {
-		return "", "", nil, fmt.Errorf("issuer metadata missing credential_configurations_supported")
+	configurations, _ := metadataPayload["credential_configurations_supported"].(map[string]interface{})
+	if len(configurations) == 0 {
+		return nil, fmt.Errorf("issuer metadata missing credential_configurations_supported")
 	}
-	if normalizedCredentialConfigID != "" {
-		rawConfiguration, found := rawSupportedConfigurations[normalizedCredentialConfigID].(map[string]interface{})
-		if !found {
-			return "", "", nil, fmt.Errorf("issuer metadata does not advertise credential configuration %q", normalizedCredentialConfigID)
-		}
-		return normalizedCredentialConfigID, preferredCredentialProofSigningAlgorithm(rawConfiguration), stringSliceFromValue(rawConfiguration["cryptographic_binding_methods_supported"]), nil
-	}
-	configurationIDs := make([]string, 0, len(rawSupportedConfigurations))
-	for configurationID := range rawSupportedConfigurations {
-		configurationIDs = append(configurationIDs, configurationID)
-	}
-	sort.Strings(configurationIDs)
-	for _, configurationID := range configurationIDs {
-		rawConfiguration, _ := rawSupportedConfigurations[configurationID].(map[string]interface{})
-		if strings.TrimSpace(asString(rawConfiguration["format"])) != normalizedCredentialFormat {
-			continue
-		}
-		return preferHAIPBootstrapConfigurationID(configurationID, s.haipIssuanceEnabled()), preferredCredentialProofSigningAlgorithm(rawConfiguration), stringSliceFromValue(rawConfiguration["cryptographic_binding_methods_supported"]), nil
-	}
-	return "", "", nil, fmt.Errorf("no credential configuration supports requested format %q", normalizedCredentialFormat)
+	return configurations, nil
 }
 
 func preferredCredentialProofSigningAlgorithm(configuration map[string]interface{}) string {
@@ -4692,83 +4708,266 @@ func (s *walletHarnessServer) createCredentialProofJWT(wallet *walletMaterial, c
 	})
 }
 
-func createCredentialProofJWTFromECKey(privateKey *ecdsa.PrivateKey, cNonce string, audience string, bindingMethods []string) (string, string, error) {
-	if privateKey == nil {
-		return "", "", fmt.Errorf("holder private key is required")
+// createCredentialProofJWTs builds proofs.jwt for a Credential Request. A
+// request for one Credential carries one proof, by the wallet's own key, or
+// by the persistent device key for mso_mdoc, which the Issuer binds into the
+// MSO deviceKeyInfo.deviceKey. Every proof of a batch request is by a new key
+// (OpenID4VCI 1.0 Section 3.3.2: "each credential should be bound to different
+// cryptographic keys"), and none is by a key the wallet uses again: OpenID4VP
+// 1.0 Section 15.5 names "the public key a Credential is bound to" as a way to
+// link presentations, and each instance of a batch is presented once
+// (credential_instances.go). The keys are returned in proof order; the caller
+// keeps the ones a Credential comes back bound to.
+func (s *walletHarnessServer) createCredentialProofJWTs(
+	wallet *walletMaterial,
+	cNonce string,
+	audience string,
+	bindingMethods []string,
+	mdocFormat bool,
+	proofCount int,
+) ([]string, []*walletHolderKey, error) {
+	batchAlgorithm := "ES256"
+	if !mdocFormat {
+		ownKey, err := walletActiveHolderKey(wallet)
+		if err != nil {
+			return nil, nil, err
+		}
+		batchAlgorithm = ownKey.Algorithm
+		if proofCount <= 1 {
+			if err := refuseExpiredKey(wallet, ownKey, time.Now()); err != nil {
+				return nil, nil, err
+			}
+			proof, err := s.createCredentialProofJWT(wallet, cNonce, audience, bindingMethods)
+			if err != nil {
+				return nil, nil, err
+			}
+			return []string{proof}, []*walletHolderKey{ownKey}, nil
+		}
+	} else if proofCount <= 1 {
+		deviceKey, ok := s.deviceHolderKey()
+		if !ok {
+			return nil, nil, fmt.Errorf("wallet device key is unavailable")
+		}
+		if err := refuseExpiredKey(wallet, deviceKey, time.Now()); err != nil {
+			return nil, nil, err
+		}
+		proof, err := s.createMdocDeviceProofJWT(cNonce, audience)
+		if err != nil {
+			return nil, nil, err
+		}
+		return []string{proof}, []*walletHolderKey{deviceKey}, nil
 	}
-	if strings.TrimSpace(cNonce) == "" {
-		return "", "", fmt.Errorf("c_nonce is required for proof")
+	proofJWTs := make([]string, 0, proofCount)
+	proofKeys := make([]*walletHolderKey, 0, proofCount)
+	for len(proofJWTs) < proofCount {
+		batchKey, err := newBatchProofKey(batchAlgorithm)
+		if err != nil {
+			return nil, nil, err
+		}
+		batchProof, err := createBatchProofJWT(batchKey, cNonce, audience, bindingMethods)
+		if err != nil {
+			return nil, nil, err
+		}
+		proofJWTs = append(proofJWTs, batchProof)
+		proofKeys = append(proofKeys, batchKey)
 	}
-	pubJWK := intcrypto.JWKFromECPublicKey(&privateKey.PublicKey, "wallet-batch-proof")
-	thumbprint := strings.TrimSpace(pubJWK.Thumbprint())
-	keyHeader, keyReference, err := proofKeyReference(bindingMethods, pubJWK, "")
-	if err != nil {
-		return "", "", err
-	}
-	now := time.Now().UTC()
-	claims := jwt.MapClaims{
-		"aud":   strings.TrimSpace(audience),
-		"nonce": strings.TrimSpace(cNonce),
-		"iat":   now.Unix(),
-		"jti":   randomValue(20),
-	}
-	token := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
-	token.Header["typ"] = "openid4vci-proof+jwt"
-	token.Header[keyHeader] = keyReference
-	signed, err := token.SignedString(privateKey)
-	if err != nil {
-		return "", "", err
-	}
-	return signed, thumbprint, nil
+	return proofJWTs, proofKeys, nil
 }
 
-func createDistinctBatchProofJWT(algorithm, cNonce, audience string, bindingMethods []string) (string, string, error) {
-	switch strings.TrimSpace(algorithm) {
-	case "", "ES256":
-		ephemeralKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			return "", "", fmt.Errorf("generate batch proof key: %w", err)
-		}
-		return createCredentialProofJWTFromECKey(ephemeralKey, cNonce, audience, bindingMethods)
-	case "RS256":
-		ephemeralKey, err := rsa.GenerateKey(rand.Reader, 2048)
-		if err != nil {
-			return "", "", fmt.Errorf("generate batch RSA proof key: %w", err)
-		}
-		return createCredentialProofJWTFromRSAKey(ephemeralKey, cNonce, audience, bindingMethods)
-	default:
-		return "", "", fmt.Errorf("unsupported batch proof algorithm %q", algorithm)
+// storeIssuedCredentials stores every Credential of a Credential Response and
+// leaves active, and returns, the one bound to the key of the request's first
+// proof. offeredKeys are the keys of the request's proofs in proof order; it
+// is empty when the request carried none.
+//
+// OpenID4VCI 1.0 Section 8.3: "Each key provided by the Wallet is used to bind
+// to, at most, one Credential." The response does not say which proof a
+// Credential answers, so each Credential is matched to its key by the key it
+// names. A Credential that names a key the wallet sent no proof for is one the
+// wallet could never present, so it is refused, and so is a second Credential
+// for a key the response has already used: two Credentials on one key are
+// linkable by that key wherever they are presented. Section 11.1: "Partial errors
+// during issuance of multiple Credentials as a batch (e.g., one of the
+// Credentials could not be stored) MUST be treated as the overall issuance
+// flow failing", so when one Credential fails, none of the response is kept.
+func (s *walletHarnessServer) storeIssuedCredentials(
+	ctx context.Context,
+	wallet *walletMaterial,
+	credentialPayload map[string]interface{},
+	offeredKeys []*walletHolderKey,
+	credentialConfigID string,
+	credentialFormatHint string,
+	validate func(credential string, credentialFormat string) error,
+) (walletCredentialMaterial, error) {
+	rawCredentials, err := credentialResponseValues(credentialPayload)
+	if err != nil {
+		return walletCredentialMaterial{}, err
 	}
+	if wallet.Credentials == nil {
+		wallet.Credentials = make(map[string]walletCredentialMaterial)
+	}
+	if wallet.ProofKeys == nil {
+		wallet.ProofKeys = make(map[string]*walletHolderKey)
+	}
+	previousActive := walletActiveCredential(wallet, "")
+	hadActive := strings.TrimSpace(wallet.CredentialID) != ""
+	previousRecords := make(map[string]walletCredentialMaterial)
+	var (
+		stored        []walletCredentialMaterial
+		newRecordIDs  []string
+		keptProofKeys []string
+	)
+	fail := func(failure error) (walletCredentialMaterial, error) {
+		for _, credentialID := range newRecordIDs {
+			delete(wallet.Credentials, credentialID)
+		}
+		for credentialID, record := range previousRecords {
+			wallet.Credentials[credentialID] = record
+		}
+		for _, thumbprint := range keptProofKeys {
+			delete(wallet.ProofKeys, thumbprint)
+		}
+		if hadActive {
+			activateWalletCredential(wallet, previousActive)
+		} else {
+			activateWalletCredential(wallet, walletCredentialMaterial{})
+		}
+		return walletCredentialMaterial{}, failure
+	}
+
+	batchID := ""
+	if len(rawCredentials) > 1 {
+		batchID = randomValue(16)
+	}
+	proofIndexes := make(map[string]int, len(offeredKeys))
+	for proofIndex, key := range offeredKeys {
+		proofIndexes[key.Thumbprint] = proofIndex
+	}
+	boundKeys := make(map[string]struct{}, len(rawCredentials))
+	eventCredentials := make([]map[string]interface{}, 0, len(rawCredentials))
+	for _, rawCredential := range rawCredentials {
+		credential, err := credentialPayloadToString(rawCredential)
+		if err != nil {
+			return fail(err)
+		}
+		if strings.TrimSpace(credential) == "" {
+			continue
+		}
+		credentialFormat := firstNonEmpty(
+			strings.TrimSpace(asString(credentialPayload["format"])),
+			strings.TrimSpace(credentialFormatHint),
+			summaryFormat(summarizeCredential(credential)),
+		)
+		if validate != nil {
+			if err := validate(credential, credentialFormat); err != nil {
+				return fail(&walletAPIError{Status: http.StatusBadGateway, Code: "wallet_import_failed", Description: err.Error()})
+			}
+		}
+		thumbprint := credentialHolderKeyThumbprint(credential, credentialFormat)
+		proofIndex, offered := proofIndexes[thumbprint]
+		if thumbprint != "" && len(offeredKeys) > 0 {
+			if !offered {
+				return fail(&walletAPIError{
+					Status: http.StatusBadGateway,
+					Code:   "wallet_import_failed",
+					Description: fmt.Sprintf(
+						"the Credential is bound to a key with JWK Thumbprint %s, which is not one of the %d the wallet sent a proof for (OpenID4VCI 1.0 Section 8.3)",
+						thumbprint, len(offeredKeys),
+					),
+				})
+			}
+			if _, bound := boundKeys[thumbprint]; bound {
+				return fail(&walletAPIError{
+					Status: http.StatusBadGateway,
+					Code:   "wallet_import_failed",
+					Description: fmt.Sprintf(
+						"the Credential Response binds more than one Credential to the key with JWK Thumbprint %s (OpenID4VCI 1.0 Section 8.3)",
+						thumbprint,
+					),
+				})
+			}
+			boundKeys[thumbprint] = struct{}{}
+			if _, held := s.holderKey(wallet, thumbprint); !held {
+				wallet.ProofKeys[thumbprint] = offeredKeys[proofIndex]
+				keptProofKeys = append(keptProofKeys, thumbprint)
+			}
+		}
+		knownIDs := make(map[string]walletCredentialMaterial, len(wallet.Credentials))
+		for credentialID, record := range wallet.Credentials {
+			knownIDs[credentialID] = record
+		}
+		if err := s.bindCredential(wallet, credential, credentialConfigID, credentialFormat); err != nil {
+			return fail(&walletAPIError{Status: http.StatusBadGateway, Code: "wallet_import_failed", Description: fmt.Sprintf("bind credential: %v", err)})
+		}
+		record := walletActiveCredential(wallet, "")
+		if previous, existed := knownIDs[record.CredentialID]; existed {
+			if _, saved := previousRecords[record.CredentialID]; !saved {
+				previousRecords[record.CredentialID] = previous
+			}
+		} else {
+			newRecordIDs = append(newRecordIDs, record.CredentialID)
+		}
+		if batchID != "" {
+			record.BatchID = batchID
+			wallet.Credentials[record.CredentialID] = record
+		}
+		stored = append(stored, record)
+		eventCredential := map[string]interface{}{
+			"credential_id": record.CredentialID,
+			"format":        record.Format,
+		}
+		if thumbprint != "" {
+			eventCredential["holder_key_thumbprint"] = thumbprint
+		}
+		if offered {
+			eventCredential["proof_index"] = proofIndex
+		}
+		eventCredentials = append(eventCredentials, eventCredential)
+	}
+	if len(stored) == 0 {
+		return fail(&walletAPIError{Status: http.StatusBadGateway, Code: "wallet_import_failed", Description: "credential response missing credential"})
+	}
+	primary := stored[0]
+	if len(offeredKeys) > 0 {
+		for _, record := range stored {
+			if record.HolderKeyThumbprint == offeredKeys[0].Thumbprint {
+				primary = record
+				break
+			}
+		}
+	}
+	activateWalletCredential(wallet, primary)
+	if transcript := protocolTranscriptFrom(ctx); transcript != nil {
+		eventData := map[string]interface{}{
+			"rfc_reference":        "OpenID4VCI 1.0 Section 8.3",
+			"proof_count":          len(offeredKeys),
+			"credential_count":     len(stored),
+			"credentials":          eventCredentials,
+			"active_credential_id": primary.CredentialID,
+		}
+		if batchID != "" {
+			eventData["batch_id"] = batchID
+		}
+		transcript.addEvent("crypto", "Store Issued Credentials", eventData)
+	}
+	return primary, nil
 }
 
-func createCredentialProofJWTFromRSAKey(privateKey *rsa.PrivateKey, cNonce string, audience string, bindingMethods []string) (string, string, error) {
-	if privateKey == nil {
-		return "", "", fmt.Errorf("holder private key is required")
+// removeWalletCredential deletes a stored Credential together with the other
+// instances of its batch, their refresh context, and the proof keys that only
+// they were bound to.
+func removeWalletCredential(wallet *walletMaterial, credentialID string) {
+	if wallet == nil {
+		return
 	}
-	if strings.TrimSpace(cNonce) == "" {
-		return "", "", fmt.Errorf("c_nonce is required for proof")
+	record, found := wallet.Credentials[credentialID]
+	if !found {
+		return
 	}
-	pubJWK := intcrypto.JWKFromRSAPublicKey(&privateKey.PublicKey, "wallet-batch-proof")
-	thumbprint := strings.TrimSpace(pubJWK.Thumbprint())
-	keyHeader, keyReference, err := proofKeyReference(bindingMethods, pubJWK, "")
-	if err != nil {
-		return "", "", err
+	for _, instance := range credentialInstances(wallet, record) {
+		delete(wallet.Credentials, instance.CredentialID)
 	}
-	now := time.Now().UTC()
-	claims := jwt.MapClaims{
-		"aud":   strings.TrimSpace(audience),
-		"nonce": strings.TrimSpace(cNonce),
-		"iat":   now.Unix(),
-		"jti":   randomValue(20),
-	}
-	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
-	token.Header["typ"] = "openid4vci-proof+jwt"
-	token.Header[keyHeader] = keyReference
-	signed, err := token.SignedString(privateKey)
-	if err != nil {
-		return "", "", err
-	}
-	return signed, thumbprint, nil
+	delete(wallet.Refresh, credentialRefreshKey(record))
+	dropUnboundProofKeys(wallet)
 }
 
 func confirmationClaimPresent(claims map[string]interface{}) bool {
@@ -4844,14 +5043,6 @@ func credentialResponseValues(payload map[string]interface{}) ([]interface{}, er
 		values = append(values, credential)
 	}
 	return values, nil
-}
-
-func credentialResponseValue(payload map[string]interface{}) (interface{}, error) {
-	values, err := credentialResponseValues(payload)
-	if err != nil {
-		return nil, err
-	}
-	return values[0], nil
 }
 
 func (s *walletHarnessServer) resolveWalletScopeKey(req walletSubmitRequest) (string, error) {
@@ -5124,9 +5315,9 @@ func (s *walletHarnessServer) bindCredential(wallet *walletMaterial, credentialJ
 	// below. vc.MSOMdocFormat means vc.DefaultCredentialFormatRegistry() can
 	// parse mso_mdoc now, so this is no longer a parse-capability gap, but
 	// bindMdocCredential still does two things the generic path has no
-	// concept of: verifying the credential is bound to this wallet's
-	// persistent device key (s.deviceKey), and storing it with that device
-	// binding rather than a bearer JWT's holder-key binding.
+	// concept of: verifying issuer authentication against the wallet's IACA
+	// trust anchors, and refusing a credential whose device key the wallet
+	// does not hold.
 	if strings.EqualFold(strings.TrimSpace(credentialFormat), credentialFormatMsoMdoc) {
 		return s.bindMdocCredential(wallet, normalizedCredential, credentialConfigID)
 	}
@@ -5171,6 +5362,7 @@ func (s *walletHarnessServer) bindCredential(wallet *walletMaterial, credentialJ
 		CredentialConfigurationID: normalizedCredentialConfigID,
 		VCT:                       summaryVCT(summary),
 		Doctype:                   summaryDoctype(summary),
+		HolderKeyThumbprint:       credentialHolderKeyThumbprint(normalizedCredential, normalizedCredentialFormat),
 		IssuedAt:                  now,
 		UpdatedAt:                 now,
 	}
@@ -5178,6 +5370,7 @@ func (s *walletHarnessServer) bindCredential(wallet *walletMaterial, credentialJ
 		if !existing.IssuedAt.IsZero() {
 			record.IssuedAt = existing.IssuedAt
 		}
+		record.BatchID = existing.BatchID
 		if record.CredentialConfigurationID == "" {
 			record.CredentialConfigurationID = existing.CredentialConfigurationID
 		}

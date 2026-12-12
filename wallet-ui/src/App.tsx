@@ -36,6 +36,8 @@ type WalletCredentialEntry = {
   issued_at?: string
   updated_at?: string
   credential_summary?: CredentialSummary
+  holder_key_thumbprint?: string
+  batch_id?: string
 }
 
 type SessionPayload = {
@@ -142,6 +144,7 @@ type PresentResponse = {
   upstream_status?: number
   upstream_body?: Record<string, unknown>
   trust?: TrustPayload
+  credential_instance?: Record<string, unknown>
 }
 
 type ImportResponse = SessionPayload & {
@@ -1064,6 +1067,25 @@ export default function WalletApp() {
     return credentialEntries[0] || null
   }, [credentialEntries, selectedCredentialID, session])
 
+  // The instances of one batch are one Credential the wallet presents once
+  // each, so they are listed together.
+  const credentialGroups = useMemo(() => {
+    const groups: { key: string; batchID: string; entries: WalletCredentialEntry[] }[] = []
+    for (const entry of credentialEntries) {
+      const batchID = String(entry.batch_id || '').trim()
+      const group = batchID ? groups.find((candidate) => candidate.batchID === batchID) : undefined
+      if (group) { group.entries.push(entry); continue }
+      groups.push({ key: batchID || String(entry.credential_id || '').trim(), batchID, entries: [entry] })
+    }
+    return groups
+  }, [credentialEntries])
+
+  const activeCredentialGroup = useMemo(() => {
+    const activeID = String(activeCredentialEntry?.credential_id || '').trim()
+    if (!activeID) return null
+    return credentialGroups.find((group) => group.entries.some((entry) => String(entry.credential_id || '').trim() === activeID)) || null
+  }, [activeCredentialEntry?.credential_id, credentialGroups])
+
   const activeCredentialSummary = useMemo(
     () => activeCredentialEntry?.credential_summary || session?.credential_summary || null,
     [activeCredentialEntry?.credential_summary, session?.credential_summary],
@@ -1564,6 +1586,12 @@ export default function WalletApp() {
       const payload = buildWalletPayload()
       const response = await apiRequest<PresentResponse>('/api/present', 'POST', payload, 'present')
       setResult(response); setActiveView('result')
+      // The wallet discards a batch instance once it has presented it, so the
+      // stored Credentials are read again. The presentation result stands
+      // whether or not that read succeeds.
+      try {
+        setSession(await apiRequest<SessionPayload>('/api/session', 'GET'))
+      } catch { /* the next session load reports it */ }
       const redirectURI = String(response.redirect_uri || '').trim()
       if (redirectURI) {
         try {
@@ -2202,16 +2230,20 @@ export default function WalletApp() {
                 <MetricRow label="active_credential_id" value={String(activeCredentialEntry?.credential_id || session?.credential_id || 'n/a')} />
                 <MetricRow label="active_format" value={String(activeCredentialEntry?.credential_format || session?.credential_format || credentialSummary?.format || 'n/a')} />
                 <MetricRow label="active_configuration" value={String(activeCredentialEntry?.credential_configuration_id || session?.credential_configuration_id || 'n/a')} />
+                <MetricRow label="holder_key_thumbprint" value={String(activeCredentialEntry?.holder_key_thumbprint || 'n/a')} />
+                <MetricRow label="batch_id" value={String(activeCredentialEntry?.batch_id || 'n/a')} />
+                <MetricRow label="use" value={!activeCredentialGroup ? 'n/a' : activeCredentialGroup.batchID ? `presented once, then discarded (${activeCredentialGroup.entries.length} unused)` : 'presented again'} />
               </div>
 
-              {credentialEntries.length > 0 && (
+              {credentialGroups.length > 0 && (
                 <div className="grid grid-cols-1 xs:grid-cols-2 md:grid-cols-3 gap-2">
-                  {credentialEntries.map((entry, index) => {
+                  {credentialGroups.map((group, index) => {
+                    const entry = group.entries.find((candidate) => Boolean(candidate.is_active)) || group.entries[0]
                     const entryID = String(entry.credential_id || '').trim()
-                    const isSelected = entryID !== '' && entryID === String(activeCredentialEntry?.credential_id || '').trim()
+                    const isSelected = group === activeCredentialGroup
                     return (
                       <button
-                        key={entryID || `credential-${index}`}
+                        key={group.key || `credential-${index}`}
                         type="button"
                         className={`flex flex-col gap-1 rounded-lg border p-2.5 text-left transition-all text-[11px] cursor-pointer ${
                           isSelected
@@ -2222,6 +2254,9 @@ export default function WalletApp() {
                       >
                         <span className="font-medium truncate">{String(entry.credential_format || entry.credential_summary?.format || 'credential')}</span>
                         {entry.credential_configuration_id && <span className="text-[10px] text-surface-500 truncate">{String(entry.credential_configuration_id)}</span>}
+                        <span className="text-[10px] text-surface-400 truncate">
+                          {group.batchID ? `${group.entries.length} unused ${group.entries.length === 1 ? 'instance' : 'instances'}` : 'one instance, presented again'}
+                        </span>
                       </button>
                     )
                   })}
@@ -2392,6 +2427,11 @@ export default function WalletApp() {
                   {result.credential_matches && (
                     <Expandable title="Credential Matching" icon={FileSearch}>
                       {formatJSON(result.credential_matches)}
+                    </Expandable>
+                  )}
+                  {result.credential_instance && (
+                    <Expandable title="Presented Credential Instance" icon={FileCode2}>
+                      {formatJSON(result.credential_instance)}
                     </Expandable>
                   )}
                   <Expandable title="Verifier Response" icon={FileCode2} defaultOpen>

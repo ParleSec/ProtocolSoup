@@ -213,19 +213,6 @@ func isHAIPCredentialConfigurationID(configurationID string) bool {
 	}
 }
 
-func preferHAIPBootstrapConfigurationID(configurationID string, haipEnabled bool) string {
-	normalized := strings.TrimSpace(configurationID)
-	if !haipEnabled {
-		return normalized
-	}
-	switch normalized {
-	case "", "UniversityDegreeCredential", "UniversityDegreeCredentialSDJWT":
-		return "UniversityDegreeCredentialSDJWTHAIP"
-	default:
-		return normalized
-	}
-}
-
 func (s *walletHarnessServer) newHAIPIssuanceSession() (*haipIssuanceSession, error) {
 	dpopPrivateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -294,21 +281,26 @@ func buildClientAttestationPoPJWT(instanceKey *ecdsa.PrivateKey, clientID string
 }
 
 // buildKeyAttestationJWT builds an OID4VCI 1.0 Appendix D.1 key attestation
-// for attestedKeys. It carries no key_storage or user_authentication: each
-// Appendix D.2 value asserts an ISO/IEC 18045 attack-potential resistance, and
-// the hosted wallet's software keys have none it can back (see
-// refuseUnbackedKeyAttestationLevels).
+// for attestedKeys. exp "MUST be present if the attestation is used with the
+// JWT proof type", which is the only way the wallet uses one; the caller
+// records it against the keys (rememberAttestedKeyExpiry). It carries no
+// key_storage or user_authentication: each Appendix D.2 value asserts an
+// ISO/IEC 18045 attack-potential resistance, and the hosted wallet's software
+// keys have none it can back (see refuseUnbackedKeyAttestationLevels).
 func buildKeyAttestationJWT(
 	attesterKey *ecdsa.PrivateKey,
 	x5c []string,
 	attestedKeys []intcrypto.JWK,
 	nonce string,
+	issuedAt time.Time,
+	expiresAt time.Time,
 ) (string, error) {
 	if attesterKey == nil {
 		return "", fmt.Errorf("key attestation private key is required")
 	}
 	claims := jwt.MapClaims{
-		"iat":           time.Now().UTC().Unix(),
+		"iat":           issuedAt.UTC().Unix(),
+		"exp":           expiresAt.UTC().Unix(),
 		"attested_keys": attestedKeys,
 	}
 	if strings.TrimSpace(nonce) != "" {
@@ -324,10 +316,12 @@ func buildKeyAttestationJWT(
 // path. OID4VCI 1.0 Appendix F.1: iss "MUST be the client_id of the Client
 // making the Credential request" and is omitted when there is none (anonymous
 // Pre-Authorized Code access). The proof names no holder subject: the Issuer
-// takes that from the access token.
+// takes that from the access token. keyHeader and keyReference are the JOSE
+// header the proof names its key with and its value, from proofKeyReference.
 func createCredentialProofJWTWithKeyAttestation(
 	holderKey *ecdsa.PrivateKey,
-	holderJWK intcrypto.JWK,
+	keyHeader string,
+	keyReference interface{},
 	nonce string,
 	clientID string,
 	audience string,
@@ -349,7 +343,7 @@ func createCredentialProofJWTWithKeyAttestation(
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
 	token.Header["typ"] = "openid4vci-proof+jwt"
-	token.Header["jwk"] = holderJWK
+	token.Header[keyHeader] = keyReference
 	token.Header["key_attestation"] = strings.TrimSpace(keyAttestationJWT)
 	return token.SignedString(holderKey)
 }
@@ -464,34 +458,41 @@ func cloneURLValues(values url.Values) url.Values {
 	return cloned
 }
 
-type haipProofHolder struct {
-	key *ecdsa.PrivateKey
-	jwk intcrypto.JWK
-}
-
 func haipProofIsMdoc(credentialConfigID string, credentialFormat string) bool {
 	return strings.EqualFold(strings.TrimSpace(credentialFormat), credentialFormatMsoMdoc) ||
 		strings.EqualFold(strings.TrimSpace(credentialConfigID), "MobileDrivingLicenceMsoMdocHAIP")
 }
 
-func (s *walletHarnessServer) haipProofHolders(
+// haipProofKeys returns the keys of a HAIP Credential Request's proofs: the
+// wallet's ES256 key (the device key for mso_mdoc) for a request with one
+// proof, and a new key for every proof of a batch (createCredentialProofJWTs
+// says why).
+func (s *walletHarnessServer) haipProofKeys(
 	wallet *walletMaterial,
 	credentialConfigID string,
 	credentialFormat string,
 	proofCount int,
-) ([]haipProofHolder, error) {
+) ([]*walletHolderKey, error) {
 	if proofCount < 1 {
 		proofCount = 1
 	}
-	holders := make([]haipProofHolder, 0, proofCount)
+	keys := make([]*walletHolderKey, 0, proofCount)
+	if proofCount > 1 {
+		for len(keys) < proofCount {
+			batchKey, err := newBatchProofKey("ES256")
+			if err != nil {
+				return nil, err
+			}
+			keys = append(keys, batchKey)
+		}
+		return keys, nil
+	}
 	if haipProofIsMdoc(credentialConfigID, credentialFormat) {
-		if s.deviceKey == nil {
+		deviceKey, ok := s.deviceHolderKey()
+		if !ok {
 			return nil, fmt.Errorf("wallet device key is unavailable")
 		}
-		holders = append(holders, haipProofHolder{
-			key: s.deviceKey,
-			jwk: intcrypto.JWKFromECPublicKey(&s.deviceKey.PublicKey, s.deviceKeyID),
-		})
+		keys = append(keys, deviceKey)
 	} else {
 		if wallet == nil || wallet.KeySet == nil {
 			return nil, fmt.Errorf("wallet key material is unavailable")
@@ -499,27 +500,13 @@ func (s *walletHarnessServer) haipProofHolders(
 		if err := selectWalletSigningAlgorithm(wallet, "ES256"); err != nil {
 			return nil, err
 		}
-		holderJWK, _, err := walletActiveJWK(wallet)
+		holderKey, err := walletActiveHolderKey(wallet)
 		if err != nil {
 			return nil, err
 		}
-		holderKey := wallet.KeySet.ECPrivateKey()
-		if holderKey == nil {
-			return nil, fmt.Errorf("wallet has no ES256 holder key")
-		}
-		holders = append(holders, haipProofHolder{key: holderKey, jwk: holderJWK})
+		keys = append(keys, holderKey)
 	}
-	for proofIndex := 1; proofIndex < proofCount; proofIndex++ {
-		ephemeralKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			return nil, fmt.Errorf("generate batch proof key: %w", err)
-		}
-		holders = append(holders, haipProofHolder{
-			key: ephemeralKey,
-			jwk: intcrypto.JWKFromECPublicKey(&ephemeralKey.PublicKey, fmt.Sprintf("wallet-batch-%d", proofIndex)),
-		})
-	}
-	return holders, nil
+	return keys, nil
 }
 
 // createHAIPCredentialProofJWTs builds proofs.jwt for a HAIP credential
@@ -527,44 +514,71 @@ func (s *walletHarnessServer) haipProofHolders(
 // requires cryptographic holder binding, all public keys used in the Credential
 // Request SHOULD be attested within a single key attestation. Each jwt proof
 // still carries that same Key Attestation JWT in its key_attestation header
-// (OID4VCI 1.0 Appendix F.1).
+// (OID4VCI 1.0 Appendix F.1), and names its key the way the Credential
+// Configuration's cryptographic_binding_methods_supported asks: with jwk, or
+// with a kid that is a DID URL when the Credential is bound to a DID
+// (proofKeyReference). The keys are returned in proof order; the caller keeps
+// the ones a Credential comes back bound to.
 func (s *walletHarnessServer) createHAIPCredentialProofJWTs(
 	wallet *walletMaterial,
 	cNonce string,
 	audience string,
 	credentialConfigID string,
 	credentialFormat string,
+	bindingMethods []string,
 	proofCount int,
-) (proofJWTs []string, thumbprints []string, err error) {
+) (proofJWTs []string, proofKeys []*walletHolderKey, err error) {
 	if !s.haipIssuanceEnabled() {
 		return nil, nil, fmt.Errorf("haip attestation material is not configured")
 	}
 	if s.haipKeyAttestation == nil {
 		return nil, nil, fmt.Errorf("key attestation private key is required")
 	}
-	holders, err := s.haipProofHolders(wallet, credentialConfigID, credentialFormat, proofCount)
+	proofKeys, err = s.haipProofKeys(wallet, credentialConfigID, credentialFormat, proofCount)
 	if err != nil {
 		return nil, nil, err
 	}
-	attestedKeys := make([]intcrypto.JWK, 0, len(holders))
-	for _, holder := range holders {
-		attestedKeys = append(attestedKeys, holder.jwk)
+	attestedAt := time.Now().UTC()
+	attestedKeys := make([]intcrypto.JWK, 0, len(proofKeys))
+	for _, proofKey := range proofKeys {
+		if err := refuseExpiredKey(wallet, proofKey, attestedAt); err != nil {
+			return nil, nil, err
+		}
+		attestedKeys = append(attestedKeys, proofKey.PublicJWK)
 	}
+	attestedUntil := attestedAt.Add(walletAttestedKeyLifetime)
 	keyAttestationJWT, err := buildKeyAttestationJWT(
 		s.haipKeyAttestation.PrivateKey,
 		s.haipKeyAttestation.X5C,
 		attestedKeys,
 		cNonce,
+		attestedAt,
+		attestedUntil,
 	)
 	if err != nil {
 		return nil, nil, fmt.Errorf("build key attestation jwt: %w", err)
 	}
-	proofJWTs = make([]string, 0, len(holders))
-	thumbprints = make([]string, 0, len(holders))
-	for _, holder := range holders {
+	rememberAttestedKeyExpiry(wallet, proofKeys, attestedUntil)
+	// Only a request with one proof is by the wallet's own key, which the
+	// wallet's own DID may already name.
+	ownKeyDIDURL := ""
+	if len(proofKeys) == 1 && !haipProofIsMdoc(credentialConfigID, credentialFormat) {
+		ownKeyDIDURL = walletOwnKeyDIDURL(wallet)
+	}
+	proofJWTs = make([]string, 0, len(proofKeys))
+	for _, proofKey := range proofKeys {
+		signingKey, isEC := proofKey.PrivateKey.(*ecdsa.PrivateKey)
+		if !isEC {
+			return nil, nil, fmt.Errorf("haip proof key must be an ES256 key")
+		}
+		keyHeader, keyReference, referenceErr := proofKeyReference(bindingMethods, proofKey.PublicJWK, ownKeyDIDURL)
+		if referenceErr != nil {
+			return nil, nil, referenceErr
+		}
 		proofJWT, proofErr := createCredentialProofJWTWithKeyAttestation(
-			holder.key,
-			holder.jwk,
+			signingKey,
+			keyHeader,
+			keyReference,
 			cNonce,
 			s.haipAttestedClientID,
 			audience,
@@ -574,9 +588,8 @@ func (s *walletHarnessServer) createHAIPCredentialProofJWTs(
 			return nil, nil, proofErr
 		}
 		proofJWTs = append(proofJWTs, proofJWT)
-		thumbprints = append(thumbprints, strings.TrimSpace(holder.jwk.Thumbprint()))
 	}
-	return proofJWTs, thumbprints, nil
+	return proofJWTs, proofKeys, nil
 }
 
 func (s *walletHarnessServer) requestHAIPCredential(

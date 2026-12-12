@@ -67,19 +67,19 @@ func TestResolveWalletScopeKeyPrecedence(t *testing.T) {
 	}
 }
 
-func TestCredentialResponseValueRequiresFinalCredentialsArray(t *testing.T) {
-	value, err := credentialResponseValue(map[string]interface{}{
+func TestCredentialResponseValuesRequireFinalCredentialsArray(t *testing.T) {
+	values, err := credentialResponseValues(map[string]interface{}{
 		"credentials": []interface{}{
 			map[string]interface{}{"credential": "signed-credential"},
 		},
 	})
 	if err != nil {
-		t.Fatalf("credentialResponseValue returned error: %v", err)
+		t.Fatalf("credentialResponseValues returned error: %v", err)
 	}
-	if value != "signed-credential" {
-		t.Fatalf("credentialResponseValue = %v, want signed-credential", value)
+	if len(values) != 1 || values[0] != "signed-credential" {
+		t.Fatalf("credentialResponseValues = %v, want [signed-credential]", values)
 	}
-	if _, err := credentialResponseValue(map[string]interface{}{
+	if _, err := credentialResponseValues(map[string]interface{}{
 		"credential": "removed-draft-shape",
 	}); err == nil {
 		t.Fatal("expected singular credential response shape to be rejected")
@@ -466,7 +466,11 @@ func TestCredentialProofNamesItsKeyAsTheIssuerBinds(t *testing.T) {
 	}
 
 	// A batch proof key is named the same way.
-	batchProof, _, err := createDistinctBatchProofJWT("ES256", "c-nonce", "https://issuer.example/oid4vci", []string{"did:jwk", "did:key"})
+	batchKey, err := newBatchProofKey("ES256")
+	if err != nil {
+		t.Fatalf("newBatchProofKey: %v", err)
+	}
+	batchProof, err := createBatchProofJWT(batchKey, "c-nonce", "https://issuer.example/oid4vci", []string{"did:jwk", "did:key"})
 	if err != nil {
 		t.Fatalf("batch proof: %v", err)
 	}
@@ -479,29 +483,46 @@ func TestCredentialProofNamesItsKeyAsTheIssuerBinds(t *testing.T) {
 	}
 }
 
-func TestCreateDistinctBatchProofJWTMatchesAlgorithm(t *testing.T) {
-	esJWT, _, err := createDistinctBatchProofJWT("ES256", "c-nonce", "https://issuer.example/oid4vci", []string{"jwk"})
-	if err != nil {
-		t.Fatalf("ES256 batch proof: %v", err)
+// TestCreateBatchProofJWTIsSignedByItsOwnKey proves a batch proof carries the
+// batch key in its jwk header and is signed by it, in each algorithm.
+func TestCreateBatchProofJWTIsSignedByItsOwnKey(t *testing.T) {
+	for _, algorithm := range []string{"ES256", "RS256", "EdDSA"} {
+		t.Run(algorithm, func(t *testing.T) {
+			batchKey, err := newBatchProofKey(algorithm)
+			if err != nil {
+				t.Fatalf("newBatchProofKey: %v", err)
+			}
+			if batchKey.PublicJWK.Kid != batchKey.Thumbprint {
+				t.Fatalf("batch key kid = %q, want its thumbprint %q", batchKey.PublicJWK.Kid, batchKey.Thumbprint)
+			}
+			proofJWT, err := createBatchProofJWT(batchKey, "c-nonce", "https://issuer.example/oid4vci", []string{"jwk"})
+			if err != nil {
+				t.Fatalf("createBatchProofJWT: %v", err)
+			}
+			parsed, err := jwt.Parse(proofJWT, func(*jwt.Token) (interface{}, error) {
+				return batchKey.PrivateKey.Public(), nil
+			}, jwt.WithValidMethods([]string{algorithm}))
+			if err != nil {
+				t.Fatalf("the proof does not verify under the batch key: %v", err)
+			}
+			headerJWK, err := json.Marshal(parsed.Header["jwk"])
+			if err != nil {
+				t.Fatalf("marshal jwk header: %v", err)
+			}
+			var proofJWK intcrypto.JWK
+			if err := json.Unmarshal(headerJWK, &proofJWK); err != nil {
+				t.Fatalf("decode jwk header: %v", err)
+			}
+			if proofJWK.Thumbprint() != batchKey.Thumbprint {
+				t.Fatalf("jwk header thumbprint = %q, want %q", proofJWK.Thumbprint(), batchKey.Thumbprint)
+			}
+			if _, hasKID := parsed.Header["kid"]; hasKID {
+				t.Fatal("proof JOSE header must not combine kid with jwk")
+			}
+		})
 	}
-	unverified, _, err := jwt.NewParser().ParseUnverified(esJWT, jwt.MapClaims{})
-	if err != nil {
-		t.Fatalf("parse ES256 proof: %v", err)
-	}
-	if unverified.Method.Alg() != "ES256" {
-		t.Fatalf("ES256 batch proof alg = %q", unverified.Method.Alg())
-	}
-
-	rsJWT, _, err := createDistinctBatchProofJWT("RS256", "c-nonce", "https://issuer.example/oid4vci", []string{"jwk"})
-	if err != nil {
-		t.Fatalf("RS256 batch proof: %v", err)
-	}
-	unverifiedRSA, _, err := jwt.NewParser().ParseUnverified(rsJWT, jwt.MapClaims{})
-	if err != nil {
-		t.Fatalf("parse RS256 proof: %v", err)
-	}
-	if unverifiedRSA.Method.Alg() != "RS256" {
-		t.Fatalf("RS256 batch proof alg = %q", unverifiedRSA.Method.Alg())
+	if _, err := newBatchProofKey("HS256"); err == nil {
+		t.Fatal("an algorithm the wallet has no key type for must be refused")
 	}
 }
 
@@ -1416,6 +1437,50 @@ func TestPresentationAPIsRejectUnsupportedTransactionData(t *testing.T) {
 	}
 }
 
+// TestAPIRequestsRefuseACredentialInTheBody proves a caller cannot hand the
+// wallet a Credential to hold or present: credential_jwt is a member of the
+// wallet's responses only, and the /api endpoints refuse a body that sends it.
+func TestAPIRequestsRefuseACredentialInTheBody(t *testing.T) {
+	server := &walletHarnessServer{
+		targetHost:        "verifier.example",
+		targetResponseURI: "https://verifier.example/oid4vp/response",
+		walletSessionTTL:  10 * time.Minute,
+		wallets:           make(map[string]*walletMaterial),
+	}
+	for name, handler := range map[string]http.HandlerFunc{
+		"issue":   server.handleAPIIssue,
+		"preview": server.handleAPIPreview,
+		"present": server.handleAPIPresent,
+	} {
+		t.Run(name, func(t *testing.T) {
+			request := httptest.NewRequest(
+				http.MethodPost,
+				"https://wallet.example/api/"+name,
+				strings.NewReader(`{"credential_jwt":"eyJhbGciOiJFUzI1NiJ9.e30.c2ln"}`),
+			)
+			recorder := httptest.NewRecorder()
+			handler(recorder, request)
+
+			if recorder.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want %d; body=%s", recorder.Code, http.StatusBadRequest, recorder.Body.String())
+			}
+			var response map[string]interface{}
+			if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+				t.Fatalf("decode error response: %v", err)
+			}
+			if response["error"] != "invalid_request" {
+				t.Fatalf("error = %q, want invalid_request", response["error"])
+			}
+			if description := fmt.Sprint(response["error_description"]); !strings.Contains(description, `unknown field "credential_jwt"`) {
+				t.Fatalf("error_description = %q, want it to name the unknown member", description)
+			}
+			if len(server.wallets) != 0 {
+				t.Fatalf("a refused request created %d wallet(s)", len(server.wallets))
+			}
+		})
+	}
+}
+
 func buildTestRequestJWTWithTransactionData(t *testing.T, transactionData interface{}) string {
 	t.Helper()
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
@@ -1772,39 +1837,152 @@ func rawLDPCredentialWithClaims(t *testing.T, subject string) string {
 	return string(serialized)
 }
 
-func TestInferCredentialFormatFromVPRequestDCQLFormat(t *testing.T) {
-	testCases := []struct {
-		name             string
-		format           string
-		expectedConfigID string
-	}{
-		{"dc+sd-jwt", "dc+sd-jwt", "UniversityDegreeCredential"},
-		{"jwt_vc_json", "jwt_vc_json", "UniversityDegreeCredentialJWT"},
-		{"jwt_vc_json-ld", "jwt_vc_json-ld", "UniversityDegreeCredentialJWTLD"},
-		{"ldp_vc", "ldp_vc", "UniversityDegreeCredentialLDP"},
-	}
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
+func TestInferCredentialQueryFromVPRequestDCQLFormat(t *testing.T) {
+	for _, wantFormat := range []string{"dc+sd-jwt", "jwt_vc_json", "jwt_vc_json-ld", "ldp_vc", "mso_mdoc"} {
+		t.Run(wantFormat, func(t *testing.T) {
 			envelope := &resolvedRequestEnvelope{
 				DecodedPayload: map[string]interface{}{
 					"dcql_query": map[string]interface{}{
 						"credentials": []interface{}{
 							map[string]interface{}{
 								"id":     "test_cred",
-								"format": tc.format,
+								"format": wantFormat,
+								"meta": map[string]interface{}{
+									"vct_values":    []interface{}{"https://issuer.example/types/degree"},
+									"doctype_value": "org.iso.18013.5.1.mDL",
+								},
 							},
 						},
 					},
 				},
 			}
-			format, configID := inferCredentialFormatFromVPRequest(envelope, false)
-			if format != tc.format {
-				t.Fatalf("expected format %q, got %q", tc.format, format)
+			format, query := inferCredentialQueryFromVPRequest(envelope)
+			if format != wantFormat {
+				t.Fatalf("expected format %q, got %q", wantFormat, format)
 			}
-			if configID != tc.expectedConfigID {
-				t.Fatalf("expected config ID %q, got %q", tc.expectedConfigID, configID)
+			if query == nil || query.ID != "test_cred" {
+				t.Fatalf("expected the Credential Query the format came from, got %+v", query)
 			}
 		})
+	}
+}
+
+// ownIssuerTestConfigurations is credential_configurations_supported as the
+// ProtocolSoup issuer advertises its two SD-JWT VC types and its mDL: the
+// configurations that require a key attestation carry their own vct.
+func ownIssuerTestConfigurations() map[string]interface{} {
+	attested := map[string]interface{}{
+		"jwt": map[string]interface{}{
+			"proof_signing_alg_values_supported": []interface{}{"ES256"},
+			"key_attestations_required":          map[string]interface{}{},
+		},
+	}
+	plain := map[string]interface{}{
+		"jwt": map[string]interface{}{"proof_signing_alg_values_supported": []interface{}{"ES256"}},
+	}
+	return map[string]interface{}{
+		"UniversityDegreeCredential":          map[string]interface{}{"format": "dc+sd-jwt", "vct": "https://issuer.example/credentials/university_degree", "proof_types_supported": plain},
+		"UniversityDegreeCredentialSDJWT":     map[string]interface{}{"format": "dc+sd-jwt", "vct": "https://issuer.example/credentials/university_degree", "proof_types_supported": plain},
+		"UniversityDegreeCredentialSDJWTHAIP": map[string]interface{}{"format": "dc+sd-jwt", "vct": "https://issuer.example/oid4vci/credential-types/university-degree", "proof_types_supported": attested},
+		"UniversityDegreeCredentialJWT":       map[string]interface{}{"format": "jwt_vc_json", "proof_types_supported": plain},
+		"MobileDrivingLicenceMsoMdoc":         map[string]interface{}{"format": "mso_mdoc", "doctype": "org.iso.18013.5.1.mDL", "proof_types_supported": plain},
+		"MobileDrivingLicenceMsoMdocHAIP":     map[string]interface{}{"format": "mso_mdoc", "doctype": "org.iso.18013.5.1.mDL", "proof_types_supported": attested},
+	}
+}
+
+// TestSelectCredentialConfigurationFollowsTheCredentialQuery proves the
+// configuration the wallet obtains for a request is one whose vct or doctype
+// the request's Credential Query names (OpenID4VP 1.0 Appendix B.3.5 and
+// B.2.3), read from the issuer's metadata, and that attestation material only
+// decides between configurations that satisfy the query.
+func TestSelectCredentialConfigurationFollowsTheCredentialQuery(t *testing.T) {
+	configurations := ownIssuerTestConfigurations()
+	generalVCT := &vc.DCQLCredentialRequirement{Format: "dc+sd-jwt", VCTValues: []string{"https://issuer.example/credentials/university_degree"}}
+	attestedVCT := &vc.DCQLCredentialRequirement{Format: "dc+sd-jwt", VCTValues: []string{"https://issuer.example/oid4vci/credential-types/university-degree"}}
+	eitherVCT := &vc.DCQLCredentialRequirement{Format: "dc+sd-jwt", VCTValues: append(append([]string{}, generalVCT.VCTValues...), attestedVCT.VCTValues...)}
+	unknownVCT := &vc.DCQLCredentialRequirement{Format: "dc+sd-jwt", VCTValues: []string{"https://other.example/types/pid"}}
+	mdl := &vc.DCQLCredentialRequirement{Format: "mso_mdoc", DoctypeValues: []string{"org.iso.18013.5.1.mDL"}}
+	otherDoctype := &vc.DCQLCredentialRequirement{Format: "mso_mdoc", DoctypeValues: []string{"org.iso.7367.1.mVRC"}}
+
+	testCases := []struct {
+		name     string
+		format   string
+		query    *vc.DCQLCredentialRequirement
+		attested bool
+		want     string
+	}{
+		{"general vct with attestation material", "dc+sd-jwt", generalVCT, true, "UniversityDegreeCredential"},
+		{"general vct without attestation material", "dc+sd-jwt", generalVCT, false, "UniversityDegreeCredential"},
+		{"attested vct with attestation material", "dc+sd-jwt", attestedVCT, true, "UniversityDegreeCredentialSDJWTHAIP"},
+		{"attested vct without attestation material", "dc+sd-jwt", attestedVCT, false, "UniversityDegreeCredentialSDJWTHAIP"},
+		{"either vct with attestation material", "dc+sd-jwt", eitherVCT, true, "UniversityDegreeCredentialSDJWTHAIP"},
+		{"either vct without attestation material", "dc+sd-jwt", eitherVCT, false, "UniversityDegreeCredential"},
+		{"vct the issuer does not issue", "dc+sd-jwt", unknownVCT, true, ""},
+		{"mDL with attestation material", "mso_mdoc", mdl, true, "MobileDrivingLicenceMsoMdocHAIP"},
+		{"mDL without attestation material", "mso_mdoc", mdl, false, "MobileDrivingLicenceMsoMdoc"},
+		{"doctype the issuer does not issue", "mso_mdoc", otherDoctype, true, ""},
+		{"format alone with attestation material", "dc+sd-jwt", nil, true, "UniversityDegreeCredentialSDJWTHAIP"},
+		{"format alone without attestation material", "dc+sd-jwt", nil, false, "UniversityDegreeCredential"},
+		{"format with one configuration", "jwt_vc_json", nil, true, "UniversityDegreeCredentialJWT"},
+		{"format the issuer does not issue", "ldp_vc", nil, false, ""},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			got, configuration := selectCredentialConfiguration(configurations, testCase.format, testCase.query, testCase.attested)
+			if got != testCase.want {
+				t.Fatalf("selected %q, want %q", got, testCase.want)
+			}
+			if (configuration == nil) != (testCase.want == "") {
+				t.Fatalf("configuration metadata = %v for %q", configuration, got)
+			}
+		})
+	}
+}
+
+// ownIssuerMetadataServer serves Credential Issuer Metadata with the given
+// credential_configurations_supported at the path the wallet reads its own
+// issuer's metadata from.
+func ownIssuerMetadataServer(t *testing.T, configurations map[string]interface{}) *httptest.Server {
+	t.Helper()
+	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/oid4vci/.well-known/openid-credential-issuer" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"credential_configurations_supported": configurations})
+	}))
+	t.Cleanup(issuer.Close)
+	return issuer
+}
+
+// TestNamedCredentialConfigurationIsRequestedAsNamed proves the wallet asks
+// its issuer for the Credential Configuration a caller named. It used to
+// replace a general SD-JWT VC configuration with the one that requires a key
+// attestation whenever it had attestation material, and so obtained a
+// Credential of another vct than the one asked for.
+func TestNamedCredentialConfigurationIsRequestedAsNamed(t *testing.T) {
+	issuer := ownIssuerMetadataServer(t, ownIssuerTestConfigurations())
+	server := &walletHarnessServer{
+		issuerBaseURL:         issuer.URL,
+		httpClient:            issuer.Client(),
+		haipClientAttestation: &attestationJWKMaterial{},
+		haipKeyAttestation:    &attestationJWKMaterial{},
+	}
+	if !server.haipIssuanceEnabled() {
+		t.Fatal("test wallet must have attestation material")
+	}
+	for _, named := range []string{"UniversityDegreeCredential", "UniversityDegreeCredentialSDJWT", "UniversityDegreeCredentialSDJWTHAIP", "MobileDrivingLicenceMsoMdoc"} {
+		got, _, _, err := server.resolveCredentialConfigurationForIssue(context.Background(), named, "", "")
+		if err != nil || got != named {
+			t.Fatalf("named %q: got %q, err %v", named, got, err)
+		}
+	}
+	if got, _, _, err := server.resolveCredentialConfigurationForIssue(context.Background(), "", "mso_mdoc", ""); err != nil || got != "MobileDrivingLicenceMsoMdocHAIP" {
+		t.Fatalf("mso_mdoc by format: got %q, err %v", got, err)
+	}
+	if _, _, _, err := server.resolveCredentialConfigurationForIssue(context.Background(), "NotAdvertised", "", ""); err == nil {
+		t.Fatal("a configuration the issuer does not advertise must be refused")
 	}
 }
 
@@ -1820,16 +1998,16 @@ func TestInferCredentialFormatFromVerifierMetadataIgnoresJWTVCJSONLD(t *testing.
 			},
 		}
 	}
-	if format, configID := inferCredentialFormatFromVPRequest(envelopeWith(map[string]interface{}{
+	if format, query := inferCredentialQueryFromVPRequest(envelopeWith(map[string]interface{}{
 		"jwt_vc_json-ld": map[string]interface{}{},
-	}), false); format != "" || configID != "" {
-		t.Fatalf("jwt_vc_json-ld alone must select nothing, got format=%q configID=%q", format, configID)
+	})); format != "" || query != nil {
+		t.Fatalf("jwt_vc_json-ld alone must select nothing, got format=%q query=%+v", format, query)
 	}
-	if format, configID := inferCredentialFormatFromVPRequest(envelopeWith(map[string]interface{}{
+	if format, query := inferCredentialQueryFromVPRequest(envelopeWith(map[string]interface{}{
 		"jwt_vc_json-ld": map[string]interface{}{},
 		"ldp_vc":         map[string]interface{}{},
-	}), false); format != "ldp_vc" || configID != "UniversityDegreeCredentialLDP" {
-		t.Fatalf("expected ldp_vc to be selected, got format=%q configID=%q", format, configID)
+	})); format != "ldp_vc" || query != nil {
+		t.Fatalf("expected ldp_vc to be selected, got format=%q query=%+v", format, query)
 	}
 }
 
@@ -1845,19 +2023,68 @@ func TestInferCredentialFormatFromVPRequestNoFormat(t *testing.T) {
 			},
 		},
 	}
-	format, configID := inferCredentialFormatFromVPRequest(envelope, false)
+	format, query := inferCredentialQueryFromVPRequest(envelope)
 	if format != "" {
 		t.Fatalf("expected empty format, got %q", format)
 	}
-	if configID != "" {
-		t.Fatalf("expected empty config ID, got %q", configID)
+	if query != nil {
+		t.Fatalf("expected no Credential Query, got %+v", query)
+	}
+}
+
+// TestPresentationOptionsPreferAHeldCredential proves a request that names
+// neither a format nor a configuration is answered with a Credential the
+// wallet holds that satisfies its query, whatever configuration that
+// Credential is of, and that a configuration is inferred for the wallet to
+// obtain only when it holds none.
+func TestPresentationOptionsPreferAHeldCredential(t *testing.T) {
+	raw := signedCredentialJWTWithClaims(t, "did:key:zExampleHolder")
+	var query map[string]interface{}
+	if err := json.Unmarshal([]byte(w3cDegreeQuery("jwt_vc_json", `[["`+expandedUniversityDegreeCredentialType+`"]]`)), &query); err != nil {
+		t.Fatalf("decode query: %v", err)
+	}
+	envelope := &resolvedRequestEnvelope{DecodedPayload: map[string]interface{}{"dcql_query": query}}
+	issuer := ownIssuerMetadataServer(t, ownIssuerTestConfigurations())
+	server := &walletHarnessServer{issuerBaseURL: issuer.URL, httpClient: issuer.Client()}
+	ctx := context.Background()
+
+	held := walletCredentialMaterial{
+		CredentialID:              "imported",
+		CredentialJWT:             raw,
+		Format:                    "jwt_vc_json",
+		CredentialConfigurationID: "AnIssuersOwnConfiguration",
+		UpdatedAt:                 time.Now().UTC(),
+	}
+	other := held
+	other.CredentialID = "another"
+	wallet := &walletMaterial{Credentials: map[string]walletCredentialMaterial{"imported": held, "another": other}}
+
+	options := server.preparePresentationCredentialOptions(ctx, credentialSelectionOptions{}, wallet, envelope)
+	if options.CredentialID != "another" || options.CredentialConfigID != "AnIssuersOwnConfiguration" || options.CredentialFormat != "jwt_vc_json" {
+		t.Fatalf("want the held Credential with the lowest id, got %+v", options)
+	}
+	wallet.CredentialID = "imported"
+	if options := server.preparePresentationCredentialOptions(ctx, credentialSelectionOptions{}, wallet, envelope); options.CredentialID != "imported" {
+		t.Fatalf("want the active Credential kept, got %q", options.CredentialID)
+	}
+	if options := server.preparePresentationCredentialOptions(ctx, credentialSelectionOptions{CredentialID: "another"}, wallet, envelope); options.CredentialID != "another" || options.CredentialConfigID != "AnIssuersOwnConfiguration" {
+		t.Fatalf("want the Credential named by id with its own configuration, got %+v", options)
+	}
+	if options := server.preparePresentationCredentialOptions(ctx, credentialSelectionOptions{CredentialConfigID: "UniversityDegreeCredentialJWT"}, wallet, envelope); options.CredentialID != "" || options.CredentialConfigID != "UniversityDegreeCredentialJWT" {
+		t.Fatalf("a named configuration must be followed, got %+v", options)
+	}
+
+	empty := &walletMaterial{}
+	options = server.preparePresentationCredentialOptions(ctx, credentialSelectionOptions{}, empty, envelope)
+	if options.CredentialID != "" || options.CredentialConfigID != "UniversityDegreeCredentialJWT" || options.CredentialFormat != "jwt_vc_json" {
+		t.Fatalf("a wallet that holds no match must infer the configuration to obtain, got %+v", options)
 	}
 }
 
 func TestInferCredentialFormatFromVPRequestNilEnvelope(t *testing.T) {
-	format, configID := inferCredentialFormatFromVPRequest(nil, false)
-	if format != "" || configID != "" {
-		t.Fatalf("expected empty results for nil envelope, got format=%q configID=%q", format, configID)
+	format, query := inferCredentialQueryFromVPRequest(nil)
+	if format != "" || query != nil {
+		t.Fatalf("expected empty results for nil envelope, got format=%q query=%+v", format, query)
 	}
 }
 
@@ -2280,6 +2507,8 @@ func TestHAIPAttestationJWTBuildersUseExpectedHeaders(t *testing.T) {
 		encodeCertificateChain(keyAttesterChain),
 		[]intcrypto.JWK{holderJWK},
 		"test-c-nonce",
+		time.Now(),
+		time.Now().Add(walletAttestedKeyLifetime),
 	)
 	if err != nil {
 		t.Fatalf("buildKeyAttestationJWT: %v", err)
@@ -2297,6 +2526,7 @@ func TestHAIPAttestationJWTBuildersUseExpectedHeaders(t *testing.T) {
 
 	proofJWT, err := createCredentialProofJWTWithKeyAttestation(
 		holderKey,
+		"jwk",
 		holderJWK,
 		"test-c-nonce",
 		"protocolsoup-wallet",
@@ -2328,7 +2558,7 @@ func TestHAIPAttestationJWTBuildersUseExpectedHeaders(t *testing.T) {
 		t.Fatal("proof must not carry sub")
 	}
 
-	anonymousProof, err := createCredentialProofJWTWithKeyAttestation(holderKey, holderJWK, "test-c-nonce", "", "https://issuer.example/oid4vci", keyAttestationJWT)
+	anonymousProof, err := createCredentialProofJWTWithKeyAttestation(holderKey, "jwk", holderJWK, "test-c-nonce", "", "https://issuer.example/oid4vci", keyAttestationJWT)
 	if err != nil {
 		t.Fatalf("createCredentialProofJWTWithKeyAttestation without client_id: %v", err)
 	}
@@ -2338,15 +2568,6 @@ func TestHAIPAttestationJWTBuildersUseExpectedHeaders(t *testing.T) {
 	}
 	if _, ok := decodedAnonymous.Payload["iss"]; ok {
 		t.Fatal("proof without a client_id must omit iss")
-	}
-}
-
-func TestPreferHAIPBootstrapConfigurationID(t *testing.T) {
-	if got := preferHAIPBootstrapConfigurationID("UniversityDegreeCredential", true); got != "UniversityDegreeCredentialSDJWTHAIP" {
-		t.Fatalf("unexpected haip bootstrap config id %q", got)
-	}
-	if got := preferHAIPBootstrapConfigurationID("UniversityDegreeCredential", false); got != "UniversityDegreeCredential" {
-		t.Fatalf("unexpected non-haip bootstrap config id %q", got)
 	}
 }
 
@@ -2367,12 +2588,13 @@ func TestHAIPBatchProofsShareSingleKeyAttestation(t *testing.T) {
 			X5C:        encodeCertificateChain(keyAttesterChain),
 		},
 	}
-	proofJWTs, thumbprints, err := s.createHAIPCredentialProofJWTs(
+	proofJWTs, proofKeys, err := s.createHAIPCredentialProofJWTs(
 		wallet,
 		"test-c-nonce",
 		"https://issuer.example/oid4vci",
 		"UniversityDegreeCredentialSDJWTHAIP",
 		"dc+sd-jwt",
+		[]string{"jwk"},
 		2,
 	)
 	if err != nil {
@@ -2381,8 +2603,17 @@ func TestHAIPBatchProofsShareSingleKeyAttestation(t *testing.T) {
 	if len(proofJWTs) != 2 {
 		t.Fatalf("proof count = %d, want 2", len(proofJWTs))
 	}
-	if len(thumbprints) != 2 || thumbprints[0] == "" || thumbprints[0] == thumbprints[1] {
-		t.Fatalf("expected two distinct proof thumbprints, got %#v", thumbprints)
+	if len(proofKeys) != 2 || proofKeys[0].Thumbprint == "" || proofKeys[0].Thumbprint == proofKeys[1].Thumbprint {
+		t.Fatalf("expected the keys of two distinct proofs, got %#v", holderKeyThumbprints(proofKeys))
+	}
+	ownKey, err := walletActiveHolderKey(wallet)
+	if err != nil {
+		t.Fatalf("walletActiveHolderKey: %v", err)
+	}
+	for index, proofKey := range proofKeys {
+		if proofKey.Thumbprint == ownKey.Thumbprint {
+			t.Fatalf("proof %d of a batch is by the wallet's own key, which the wallet uses again", index)
+		}
 	}
 
 	var sharedAttestation string
@@ -2418,6 +2649,79 @@ func TestHAIPBatchProofsShareSingleKeyAttestation(t *testing.T) {
 	attestedKeys, ok := decodedAttestation.Payload["attested_keys"].([]interface{})
 	if !ok || len(attestedKeys) != 2 {
 		t.Fatalf("attested_keys count = %#v, want 2", decodedAttestation.Payload["attested_keys"])
+	}
+	// OID4VCI 1.0 Appendix D.1, exp: "MUST be present if the attestation is
+	// used with the JWT proof type." The wallet records it against each key.
+	exp, ok := decodedAttestation.Payload["exp"].(float64)
+	if !ok {
+		t.Fatalf("key attestation exp = %#v, want a NumericDate", decodedAttestation.Payload["exp"])
+	}
+	for index, proofKey := range proofKeys {
+		if proofKey.AttestedUntil.Unix() != int64(exp) {
+			t.Fatalf("proof key %d is recorded to expire at %s, want the key attestation's exp %d", index, proofKey.AttestedUntil, int64(exp))
+		}
+	}
+}
+
+// TestAttestedProofNamesItsKeyByDIDForADIDBoundConfiguration proves a proof
+// that carries a key attestation still names its key the way the Credential
+// Configuration binds the Credential. OID4VCI 1.0 Appendix F.1: "If the
+// Credential is to be bound to a DID, the kid refers to a DID URL which
+// identifies a particular key in the DID Document that the Credential is to
+// be bound to. It MUST NOT be present if jwk or x5c is present."
+func TestAttestedProofNamesItsKeyByDIDForADIDBoundConfiguration(t *testing.T) {
+	keyAttesterKey, keyAttesterChain := createECDSACertificateChain(t, []string{"key-attestation.example"}, "Key Attester")
+	keySet, err := intcrypto.NewKeySet()
+	if err != nil {
+		t.Fatalf("create wallet keyset: %v", err)
+	}
+	wallet := &walletMaterial{KeySet: keySet, SigningAlgorithm: "ES256"}
+	s := &walletHarnessServer{
+		haipClientAttestation: &attestationJWKMaterial{},
+		haipKeyAttestation: &attestationJWKMaterial{
+			PrivateKey: keyAttesterKey,
+			X5C:        encodeCertificateChain(keyAttesterChain),
+		},
+	}
+	for _, proofCount := range []int{1, 2} {
+		proofJWTs, proofKeys, err := s.createHAIPCredentialProofJWTs(
+			wallet,
+			"test-c-nonce",
+			"https://issuer.example/oid4vci",
+			"UniversityDegreeCredentialJWT",
+			"jwt_vc_json",
+			[]string{"did:jwk", "did:key"},
+			proofCount,
+		)
+		if err != nil {
+			t.Fatalf("createHAIPCredentialProofJWTs(%d proofs): %v", proofCount, err)
+		}
+		if len(proofJWTs) != proofCount {
+			t.Fatalf("proof count = %d, want %d", len(proofJWTs), proofCount)
+		}
+		for index, proofJWT := range proofJWTs {
+			decoded, err := intcrypto.DecodeTokenWithoutValidation(proofJWT)
+			if err != nil {
+				t.Fatalf("decode proof %d: %v", index, err)
+			}
+			if _, present := decoded.Header["jwk"]; present {
+				t.Fatalf("proof %d of a DID-bound configuration carries jwk beside kid", index)
+			}
+			kid := asString(decoded.Header["kid"])
+			if !strings.HasPrefix(kid, "did:jwk:") {
+				t.Fatalf("proof %d kid = %q, want a did:jwk DID URL", index, kid)
+			}
+			named, err := vc.RetrieveVerificationMethodJWK(kid, "authentication", nil)
+			if err != nil {
+				t.Fatalf("resolve proof %d kid: %v", index, err)
+			}
+			if named.Thumbprint() != proofKeys[index].Thumbprint {
+				t.Fatalf("proof %d kid names key %s, want the proof key %s", index, named.Thumbprint(), proofKeys[index].Thumbprint)
+			}
+			if asString(decoded.Header["key_attestation"]) == "" {
+				t.Fatalf("proof %d carries no key_attestation", index)
+			}
+		}
 	}
 }
 
@@ -2609,7 +2913,13 @@ func signedLDPDegreeCredential(t *testing.T, subject string) string {
 			"verificationMethod": vc.DefaultVerificationMethodID(issuer.holderDID),
 		},
 		issuerJWK,
-		func(data []byte) ([]byte, error) { return walletSignBytes(issuer.wallet, data) },
+		func(data []byte) ([]byte, error) {
+			issuerKey, err := walletActiveHolderKey(issuer.wallet)
+			if err != nil {
+				return nil, err
+			}
+			return signHolderBytes(issuerKey, data)
+		},
 	)
 	if err != nil {
 		t.Fatalf("SecureDataIntegrityDocument: %v", err)
@@ -2635,9 +2945,10 @@ func keyedPresentation(t *testing.T, vpToken string) json.RawMessage {
 	return keyed["degree_requirement"][0]
 }
 
-// TestWalletControlsDID proves the wallet presents as a DID only when that DID
-// is its own subject or contains its own key.
-func TestWalletControlsDID(t *testing.T) {
+// TestHolderKeyForDID proves the wallet presents as a DID only when it holds
+// the DID's key: its own subject, a DID that contains one of its own keys, or
+// a DID that contains a batch proof key it kept.
+func TestHolderKeyForDID(t *testing.T) {
 	fixture := newW3CWalletFixture(t, "key")
 	other := newW3CWalletFixture(t, "key")
 	other.wallet.KeySet = mustNewKeySet(t)
@@ -2653,29 +2964,52 @@ func TestWalletControlsDID(t *testing.T) {
 		KeySet:           fixture.wallet.KeySet,
 		SigningAlgorithm: "ES256",
 	}
+	keptKey, err := newBatchProofKey("ES256")
+	if err != nil {
+		t.Fatalf("newBatchProofKey: %v", err)
+	}
+	keptDID, err := didForPublicJWK("did:jwk", keptKey.PublicJWK)
+	if err != nil {
+		t.Fatalf("didForPublicJWK: %v", err)
+	}
+	discardedKey, err := newBatchProofKey("ES256")
+	if err != nil {
+		t.Fatalf("newBatchProofKey: %v", err)
+	}
+	discardedDID, err := didForPublicJWK("did:key", discardedKey.PublicJWK)
+	if err != nil {
+		t.Fatalf("didForPublicJWK: %v", err)
+	}
+	fixture.wallet.ProofKeys = map[string]*walletHolderKey{keptKey.Thumbprint: keptKey}
 
 	testCases := []struct {
-		name   string
-		wallet *walletMaterial
-		did    string
-		want   bool
+		name           string
+		wallet         *walletMaterial
+		did            string
+		wantThumbprint string
 	}{
-		{"own did:key subject", fixture.wallet, fixture.wallet.Subject, true},
-		{"did:jwk of the wallet key", fixture.wallet, fixture.holderDID, true},
-		{"did:jwk of another key", fixture.wallet, publicMembersDIDJWK(t, other.wallet), false},
-		{"did:key of another key", fixture.wallet, otherDIDKey, false},
-		{"own did:web subject", webWallet, webWallet.Subject, true},
-		{"another did:web", webWallet, "did:web:wallet.example:wallet:mallory", false},
-		{"did:web for a did:key wallet", fixture.wallet, "did:web:wallet.example:wallet:alice", false},
-		{"placeholder did", fixture.wallet, "did:example:wallet:alice", false},
-		{"malformed did:jwk", fixture.wallet, "did:jwk:not-base64url-json", false},
-		{"empty", fixture.wallet, "", false},
-		{"nil wallet", nil, fixture.holderDID, false},
+		{"own did:key subject", fixture.wallet, fixture.wallet.Subject, didKeyThumbprint(fixture.holderDID)},
+		{"did:jwk of the wallet key", fixture.wallet, fixture.holderDID, didKeyThumbprint(fixture.holderDID)},
+		{"did:jwk of a batch proof key the wallet kept", fixture.wallet, keptDID, keptKey.Thumbprint},
+		{"did:key of a batch proof key the wallet did not keep", fixture.wallet, discardedDID, ""},
+		{"did:jwk of another key", fixture.wallet, publicMembersDIDJWK(t, other.wallet), ""},
+		{"did:key of another key", fixture.wallet, otherDIDKey, ""},
+		{"own did:web subject", webWallet, webWallet.Subject, didKeyThumbprint(fixture.holderDID)},
+		{"another did:web", webWallet, "did:web:wallet.example:wallet:mallory", ""},
+		{"did:web for a did:key wallet", fixture.wallet, "did:web:wallet.example:wallet:alice", ""},
+		{"placeholder did", fixture.wallet, "did:example:wallet:alice", ""},
+		{"malformed did:jwk", fixture.wallet, "did:jwk:not-base64url-json", ""},
+		{"empty", fixture.wallet, "", ""},
+		{"nil wallet", nil, fixture.holderDID, ""},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			if got := walletControlsDID(testCase.wallet, testCase.did); got != testCase.want {
-				t.Fatalf("walletControlsDID(%q) = %v, want %v", testCase.did, got, testCase.want)
+			key, held := fixture.server.holderKeyForDID(testCase.wallet, testCase.did)
+			if held != (testCase.wantThumbprint != "") {
+				t.Fatalf("holderKeyForDID(%q) held = %v, want %v", testCase.did, held, testCase.wantThumbprint != "")
+			}
+			if held && key.Thumbprint != testCase.wantThumbprint {
+				t.Fatalf("holderKeyForDID(%q) key = %q, want %q", testCase.did, key.Thumbprint, testCase.wantThumbprint)
 			}
 		})
 	}

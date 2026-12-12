@@ -132,19 +132,19 @@ func TestCredentialRequestBuilderIdentifierExclusivity(t *testing.T) {
 	}
 }
 
-func TestBatchCredentialProofCountRespectsMetadataAndFormat(t *testing.T) {
+func TestBatchCredentialProofCountFollowsIssuerMetadata(t *testing.T) {
 	t.Parallel()
-	if got := batchCredentialProofCount(10, true, "dc+sd-jwt"); got != 2 {
-		t.Fatalf("sd-jwt batch count = %d, want 2", got)
+	if got := batchCredentialProofCount(10, true); got != walletBatchCredentialProofCount {
+		t.Fatalf("batch count = %d, want %d", got, walletBatchCredentialProofCount)
 	}
-	if got := batchCredentialProofCount(10, true, "mso_mdoc"); got != 2 {
-		t.Fatalf("mdoc batch count = %d, want 2", got)
+	if got := batchCredentialProofCount(3, true); got != 3 {
+		t.Fatalf("batch count under a batch_size of 3 = %d, want 3", got)
 	}
-	if got := batchCredentialProofCount(10, false, "dc+sd-jwt"); got != 1 {
+	if got := batchCredentialProofCount(10, false); got != 1 {
 		t.Fatalf("unadvertised batch count = %d, want 1", got)
 	}
-	if got := batchCredentialProofCount(0, true, "dc+sd-jwt"); got != 2 {
-		t.Fatalf("advertised with missing batch_size count = %d, want 2", got)
+	if got := batchCredentialProofCount(0, true); got != walletBatchCredentialProofCount {
+		t.Fatalf("advertised with missing batch_size count = %d, want %d", got, walletBatchCredentialProofCount)
 	}
 	size, advertised := parseBatchCredentialIssuance(map[string]interface{}{"batch_size": "10"})
 	if !advertised || size != 10 {
