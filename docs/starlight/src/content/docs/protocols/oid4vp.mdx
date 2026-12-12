@@ -51,8 +51,6 @@ HAIP `direct_post.jwt` wallet handoff.
 
 The Looking Glass OID4VP controls preflight the selected credential format against the DCQL query before wallet submission. Format (`mso_mdoc`, `dc+sd-jwt`, `jwt_vc_json` or `ldp_vc`) and HAIP (`general` or `HAIP`) are separate selectors. HAIP is available for `mso_mdoc` and `dc+sd-jwt` only, the two formats HAIP 1.0 Section 6 profiles. The default is the mDL `mso_mdoc`. HAIP on OID4VP issues the key-attested configuration of that format (`MobileDrivingLicenceMsoMdocHAIP` or `UniversityDegreeCredentialSDJWTHAIP`) and applies HAIP presentation: `x509_hash` plus encrypted `direct_post.jwt` (HAIP 1.0 Section 5). Wallet and key attestation (HAIP 1.0 Sections 4.4.1 and 4.5.1) are the issuance half of that selector, not a second dropdown. Custom DCQL can still be pasted under Advanced; the wallet action is blocked unless the selected or pasted credential matches the requested format. On the unencrypted `direct_post` flow, Looking Glass shows that HAIP coerces the response to `direct_post.jwt` before Execute. Wallet `x5c` trust failures against `WALLET_VERIFIER_X509_TRUST_ANCHOR_PEM` keep the protocol error; the hosted wallet already trusts the showcase verifier CA.
 
-When a `credential_jwt` is pasted manually, the UI allows submission but warns when the selected auto-issue format does not match the DCQL format. The wallet and verifier still validate the actual credential and will reject the presentation if the credential evidence does not satisfy the request.
-
 The verifier decides whether it trusts a credential's issuer from its own
 configuration and the credential itself. It consults no record of what an
 issuer issued: the issuer keeps none (OID4VCI 1.0 Section 15.3). A `dc+sd-jwt`

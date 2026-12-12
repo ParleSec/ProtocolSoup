@@ -1,5 +1,3 @@
-import { decodeBase64URLToString } from '../../utils/crypto'
-
 export interface OID4VPDCQLPreset {
   id: string
   label: string
@@ -242,43 +240,6 @@ export function getOID4VPDCQLCredentialFormats(rawQuery: string): string[] {
     .filter(Boolean)
 
   return Array.from(new Set(formats)).sort()
-}
-
-export function parseSDJWTDisclosureClaimNames(rawCredential: string): string[] {
-  const normalized = rawCredential.trim()
-  if (!normalized) {
-    return []
-  }
-
-  const parts = normalized
-    .split('~')
-    .map((part) => part.trim())
-    .filter(Boolean)
-  if (parts.length < 2) {
-    return []
-  }
-
-  const claimNames = new Set<string>()
-  for (const encodedDisclosure of parts.slice(1)) {
-    const decodedDisclosure = decodeBase64URLToString(encodedDisclosure) || ''
-    if (!decodedDisclosure) {
-      continue
-    }
-    try {
-      const parsedDisclosure = JSON.parse(decodedDisclosure) as unknown
-      if (
-        Array.isArray(parsedDisclosure) &&
-        parsedDisclosure.length >= 3 &&
-        typeof parsedDisclosure[1] === 'string'
-      ) {
-        claimNames.add(parsedDisclosure[1])
-      }
-    } catch {
-      // Ignore malformed segments (for example optional KB-JWT segment).
-    }
-  }
-
-  return Array.from(claimNames).sort()
 }
 
 export function humanizeOID4VPTrustMode(mode: string): string {
