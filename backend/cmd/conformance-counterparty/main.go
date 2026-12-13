@@ -88,6 +88,7 @@ func newServer(cfg config) (http.Handler, error) {
 	mux := http.NewServeMux()
 	c.registerVerifierRoutes(mux)
 	c.registerIssuerRoutes(mux)
+	c.registerIdentifierRoutes(mux)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = fmt.Fprintf(w, "%s\n\nScenario routes live under /scenarios/ and each serves the invalid message one requirement's failing case needs.\n", notice)

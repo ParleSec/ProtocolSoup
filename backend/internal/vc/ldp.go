@@ -646,6 +646,14 @@ func validateProofMetadataLDP(proof map[string]interface{}, expectedProofPurpose
 	if !ok || strings.TrimSpace(verificationMethod) == "" {
 		return fmt.Errorf("ldp_vc proof verificationMethod must be a URL string")
 	}
+	// Controlled Identifiers v1.0 Section 3.3: "If vmIdentifier is not a
+	// valid URL, an error MUST be raised and SHOULD convey an error type of
+	// INVALID_VERIFICATION_METHOD_URL." The check is made here, before the
+	// proof configuration is canonicalized, so that this is the error a proof
+	// with such a value is refused with.
+	if parsed, err := url.Parse(strings.TrimSpace(verificationMethod)); err != nil || parsed.Scheme == "" {
+		return fmt.Errorf("INVALID_VERIFICATION_METHOD_URL: verificationMethod %q is not a URL", verificationMethod)
+	}
 	return nil
 }
 
@@ -1123,7 +1131,10 @@ func fetchControlledIdentifierDocument(documentURL string, httpClient *http.Clie
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept", "application/did+json, application/json")
+	// Controlled Identifiers v1.0 Appendix A.1 registers application/cid for
+	// a controlled identifier document; a did:web DID Document is
+	// application/did+json.
+	req.Header.Set("Accept", "application/cid, application/did+json, application/json")
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, err

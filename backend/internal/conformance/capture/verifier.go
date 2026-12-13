@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+
+	"github.com/ParleSec/ProtocolSoup/internal/conformance"
 )
 
 // The conformance client's side of an OID4VP verifier exchange: it has the
@@ -233,4 +235,39 @@ func FetchResult(ctx context.Context, env *Env, requestID string) (*Policy, erro
 		return nil, fmt.Errorf("result status is %q, want completed", body.Status)
 	}
 	return &body.Result.Policy, nil
+}
+
+// PresentationDecision POSTs vp_token with the request's state to the
+// response_uri and reads the verifier's decision. A denial counts as the
+// rejection a scenario expects only when it reports the reason code
+// rejectedWith, with a reason message containing detail when detail is not
+// empty.
+func PresentationDecision(ctx context.Context, env *Env, object *RequestObject, requestID, vpToken, rejectedWith, detail string) (conformance.ArtefactOutcome, error) {
+	state := object.Claim("state")
+	if state == "" {
+		return "", fmt.Errorf("request object carries no state")
+	}
+	resp, err := PostResponse(ctx, env, object, url.Values{"vp_token": {vpToken}, "state": {state}})
+	if err != nil {
+		return "", err
+	}
+	if resp.Status != http.StatusOK {
+		return "", fmt.Errorf("response_uri answered %d %s", resp.Status, Truncate(resp.Body))
+	}
+	policy, err := FetchResult(ctx, env, requestID)
+	if err != nil {
+		return "", err
+	}
+	if policy.Allowed {
+		return conformance.OutcomeAccepted, nil
+	}
+	if !policy.HasReason(rejectedWith, detail) {
+		expected := rejectedWith
+		if detail != "" {
+			expected += " (" + detail + ")"
+		}
+		return "", fmt.Errorf("verifier denied the presentation without reporting %s: %s (%s)",
+			expected, strings.Join(policy.ReasonCodes, ", "), strings.Join(policy.Reasons, "; "))
+	}
+	return conformance.OutcomeRejected, nil
 }

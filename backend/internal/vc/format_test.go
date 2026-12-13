@@ -1058,6 +1058,17 @@ func TestRetrieveDataIntegrityIssuerKeys(t *testing.T) {
 	if err := VerifyDataIntegrityDocument(byIssuer, []intcrypto.JWK{issuerJWK}); err == nil {
 		t.Fatalf("a proof whose verificationMethod is not a URL verified")
 	}
+
+	// Controlled Identifiers v1.0 Section 3.3: a verificationMethod string
+	// that is not a URL is refused with INVALID_VERIFICATION_METHOD_URL when
+	// securing and when verifying, before anything else in the proof is read.
+	if _, err := secureDataIntegrityTestCredential(issuerDID, issuerKeySet, issuerJWK, "key-1"); err == nil || !strings.HasPrefix(err.Error(), "INVALID_VERIFICATION_METHOD_URL:") {
+		t.Fatalf("securing with verificationMethod key-1: expected INVALID_VERIFICATION_METHOD_URL, got %v", err)
+	}
+	byIssuer["proof"].(map[string]interface{})["verificationMethod"] = "key-1"
+	if err := VerifyDataIntegrityDocument(byIssuer, []intcrypto.JWK{issuerJWK}); err == nil || !strings.HasPrefix(err.Error(), "INVALID_VERIFICATION_METHOD_URL:") {
+		t.Fatalf("verifying with verificationMethod key-1: expected INVALID_VERIFICATION_METHOD_URL, got %v", err)
+	}
 }
 
 // TestDataIntegrityCredentialVerifiesOnlyUnderSuppliedKeys covers the trust

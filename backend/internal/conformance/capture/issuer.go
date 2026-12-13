@@ -534,11 +534,7 @@ func (k *HolderKey) DID() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	encoded, err := json.Marshal(jwk)
-	if err != nil {
-		return "", err
-	}
-	return "did:jwk:" + base64.RawURLEncoding.EncodeToString(encoded), nil
+	return DIDJWK(jwk)
 }
 
 // DIDProof builds a jwt key proof for a Credential Configuration bound to a

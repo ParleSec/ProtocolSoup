@@ -42,8 +42,12 @@ func init() {
 	})
 
 	capture.Register("HAIP-VP-002", capture.Entry{
-		Unavailable: map[conformance.ArtefactKind]string{
-			conformance.KindPassing: "Acceptance needs an SD-JWT VC whose x5c chain reaches a trust anchor of this verifier, and the conformance client holds no issuer key under one. A credential from ProtocolSoup's own issuer passes this same check; this capture does not obtain one.",
+		Passing: &capture.Scenario{
+			Name:        "issuer-credential-through-x5c",
+			Description: "The conformance client obtains an SD-JWT VC from the issuer and reads the x5c header of its issuer-signed JWT: the signing certificate comes first, each certificate is signed by the next, and none is self-signed, so the trust anchor is left out. It presents the credential, with a Key Binding JWT, in an encrypted response to a HAIP request. The verifier resolves the issuer key through that chain to a trust anchor it holds.",
+			Actor:       conformance.ActorConformanceClient,
+			Expected:    conformance.OutcomeAccepted,
+			Run:         issuerCredentialThroughX5C,
 		},
 		Failing: []*capture.Scenario{{
 			Name:        "self-made-issuer-ca",
@@ -66,32 +70,9 @@ func leafOnlyX5C(ctx context.Context, env *capture.Env) (conformance.ArtefactOut
 	if err != nil {
 		return "", err
 	}
-	rawChain, _ := object.Header["x5c"].([]any)
-	if len(rawChain) == 0 {
-		return "", fmt.Errorf("request object header has no x5c")
-	}
-	chain := make([]*x509.Certificate, 0, len(rawChain))
-	for index, raw := range rawChain {
-		encoded, _ := raw.(string)
-		der, err := base64.StdEncoding.DecodeString(encoded)
-		if err != nil {
-			return "", fmt.Errorf("x5c[%d] is not base64 DER: %w", index, err)
-		}
-		certificate, err := x509.ParseCertificate(der)
-		if err != nil {
-			return "", fmt.Errorf("x5c[%d] is not a certificate: %w", index, err)
-		}
-		chain = append(chain, certificate)
-	}
-	for index, certificate := range chain {
-		if certificate.CheckSignatureFrom(certificate) == nil {
-			return "", fmt.Errorf("x5c[%d] (%s) is self-signed; the trust anchor must not be included", index, certificate.Subject.CommonName)
-		}
-		if index+1 < len(chain) {
-			if err := certificate.CheckSignatureFrom(chain[index+1]); err != nil {
-				return "", fmt.Errorf("x5c[%d] is not signed by x5c[%d]: %w", index, index+1, err)
-			}
-		}
+	chain, err := anchorlessChain(object.Header["x5c"])
+	if err != nil {
+		return "", fmt.Errorf("request object: %w", err)
 	}
 	leaf := chain[0]
 	digest := sha256.Sum256(leaf.Raw)
@@ -104,6 +85,40 @@ func leafOnlyX5C(ctx context.Context, env *capture.Env) (conformance.ArtefactOut
 	return conformance.OutcomeAccepted, nil
 }
 
+// anchorlessChain parses an x5c header value and checks that each
+// certificate is signed by the next and that none is self-signed, so the
+// chain leaves its trust anchor out.
+func anchorlessChain(x5c any) ([]*x509.Certificate, error) {
+	rawChain, _ := x5c.([]any)
+	if len(rawChain) == 0 {
+		return nil, fmt.Errorf("header has no x5c")
+	}
+	chain := make([]*x509.Certificate, 0, len(rawChain))
+	for index, raw := range rawChain {
+		encoded, _ := raw.(string)
+		der, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			return nil, fmt.Errorf("x5c[%d] is not base64 DER: %w", index, err)
+		}
+		certificate, err := x509.ParseCertificate(der)
+		if err != nil {
+			return nil, fmt.Errorf("x5c[%d] is not a certificate: %w", index, err)
+		}
+		chain = append(chain, certificate)
+	}
+	for index, certificate := range chain {
+		if certificate.CheckSignatureFrom(certificate) == nil {
+			return nil, fmt.Errorf("x5c[%d] (%s) is self-signed; the trust anchor must not be included", index, certificate.Subject.CommonName)
+		}
+		if index+1 < len(chain) {
+			if err := certificate.CheckSignatureFrom(chain[index+1]); err != nil {
+				return nil, fmt.Errorf("x5c[%d] is not signed by x5c[%d]: %w", index, index+1, err)
+			}
+		}
+	}
+	return chain, nil
+}
+
 // selfMadeIssuerCA presents an SD-JWT VC whose x5c chain leads only to a CA
 // the conformance client made (HAIP 1.0 Section 6.1.1).
 func selfMadeIssuerCA(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
@@ -111,30 +126,7 @@ func selfMadeIssuerCA(ctx context.Context, env *capture.Env) (conformance.Artefa
 	if err != nil {
 		return "", err
 	}
-	requestID, requestURI, err := capture.CreateRequest(ctx, env, capture.RequestOptions{HAIP: true, ResponseMode: "direct_post.jwt", Credential: capture.SDJWTQuery(h.VCT)})
-	if err != nil {
-		return "", err
-	}
-	object, err := capture.FetchRequestObject(ctx, env, requestURI)
-	if err != nil {
-		return "", err
-	}
-	vpToken, err := h.Present(object.Claim("client_id"), object.Claim("nonce"))
-	if err != nil {
-		return "", err
-	}
-	response, err := capture.EncryptResponse(object, map[string]any{"vp_token": json.RawMessage(vpToken), "state": object.Claim("state")})
-	if err != nil {
-		return "", err
-	}
-	resp, err := capture.PostResponse(ctx, env, object, url.Values{"response": {response}})
-	if err != nil {
-		return "", err
-	}
-	if resp.Status != http.StatusOK {
-		return "", fmt.Errorf("response_uri answered %d %s", resp.Status, capture.Truncate(resp.Body))
-	}
-	decision, err := capture.FetchResult(ctx, env, requestID)
+	decision, err := haipDecision(ctx, env, h)
 	if err != nil {
 		return "", err
 	}
@@ -153,6 +145,61 @@ func selfMadeIssuerCA(ctx context.Context, env *capture.Env) (conformance.Artefa
 		return "", fmt.Errorf("verifier denied the presentation without a reason code")
 	}
 	return conformance.OutcomeRejected, nil
+}
+
+// issuerCredentialThroughX5C presents an SD-JWT VC the issuer signed, after
+// checking its x5c header against HAIP 1.0 Section 6.1.1.
+func issuerCredentialThroughX5C(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
+	h, err := capture.IssueSDJWTHolder(ctx, env)
+	if err != nil {
+		return "", err
+	}
+	issuerJWT, _, _ := strings.Cut(h.Credential, "~")
+	header, _, err := capture.JWTParts(issuerJWT)
+	if err != nil {
+		return "", err
+	}
+	if _, err := anchorlessChain(header["x5c"]); err != nil {
+		return "", fmt.Errorf("issuer-signed JWT: %w", err)
+	}
+	decision, err := haipDecision(ctx, env, h)
+	if err != nil {
+		return "", err
+	}
+	if !decision.Allowed {
+		return "", fmt.Errorf("verifier denied the issuer's credential: %s (%s)",
+			strings.Join(decision.ReasonCodes, ", "), strings.Join(decision.Reasons, "; "))
+	}
+	return conformance.OutcomeAccepted, nil
+}
+
+// haipDecision presents h's credential in an encrypted response to a HAIP
+// request and returns the verifier's decision.
+func haipDecision(ctx context.Context, env *capture.Env, h *capture.SDJWTHolder) (*capture.Policy, error) {
+	requestID, requestURI, err := capture.CreateRequest(ctx, env, capture.RequestOptions{HAIP: true, ResponseMode: "direct_post.jwt", Credential: capture.SDJWTQuery(h.VCT)})
+	if err != nil {
+		return nil, err
+	}
+	object, err := capture.FetchRequestObject(ctx, env, requestURI)
+	if err != nil {
+		return nil, err
+	}
+	vpToken, err := h.Present(object.Claim("client_id"), object.Claim("nonce"))
+	if err != nil {
+		return nil, err
+	}
+	response, err := capture.EncryptResponse(object, map[string]any{"vp_token": json.RawMessage(vpToken), "state": object.Claim("state")})
+	if err != nil {
+		return nil, err
+	}
+	resp, err := capture.PostResponse(ctx, env, object, url.Values{"response": {response}})
+	if err != nil {
+		return nil, err
+	}
+	if resp.Status != http.StatusOK {
+		return nil, fmt.Errorf("response_uri answered %d %s", resp.Status, capture.Truncate(resp.Body))
+	}
+	return capture.FetchResult(ctx, env, requestID)
 }
 
 // untrustedIssuerHolder mints an SD-JWT VC under a CA the conformance client
