@@ -376,6 +376,16 @@ func Validate(registry Registry, repoRoot string) error {
 			}
 			if err := validateRepoPath(repoRoot, test.File); err != nil {
 				issues = append(issues, testPrefix+": file "+err.Error())
+				continue
+			}
+			// The report runs each test by name in its package. A row that
+			// names a test the file no longer declares gets no result, and
+			// its verdict is MISSING_TEST.
+			if packageDir := "backend/" + strings.TrimPrefix(test.Package, "./"); filepath.ToSlash(filepath.Dir(filepath.FromSlash(test.File))) != packageDir {
+				issues = append(issues, fmt.Sprintf("%s: file %q is not in package %s", testPrefix, test.File, test.Package))
+			}
+			if TestLine(repoRoot, test.File, test.Name) == 0 {
+				issues = append(issues, fmt.Sprintf("%s: file %q declares no test function %s", testPrefix, test.File, test.Name))
 			}
 		}
 	}

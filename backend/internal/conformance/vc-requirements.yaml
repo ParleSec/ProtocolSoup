@@ -672,7 +672,7 @@ requirements:
     tests:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/main_test.go
-        name: TestCredentialResponseValueRequiresFinalCredentialsArray
+        name: TestCredentialResponseValuesRequireFinalCredentialsArray
     notes: >-
       Behavior covered by this row: An immediate Credential Response
       contains a non-empty credentials array whose entries contain the
@@ -3709,8 +3709,11 @@ requirements:
       - backend/cmd/walletharness/main.go
     tests:
       - package: ./cmd/walletharness
-        file: backend/cmd/walletharness/main_test.go
-        name: TestCredentialResponseValueRequiresFinalCredentialsArray
+        file: backend/cmd/walletharness/oid4vci_client_test.go
+        name: TestDeferredPollWaitsIntervalAndPresentsTheAccessToken
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/oid4vci_client_test.go
+        name: TestDeferredIntervalKeepsTheFraction
 
   - id: CW-100
     specification: oid4vci

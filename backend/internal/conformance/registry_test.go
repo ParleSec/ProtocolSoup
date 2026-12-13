@@ -23,7 +23,10 @@ func validRegistryFixture(t *testing.T) (Registry, string) {
 	t.Helper()
 	root := t.TempDir()
 	writeTestFile(t, root, "backend/internal/example/example.go")
-	writeTestFile(t, root, "backend/internal/example/example_test.go")
+	testSource := "package example\n\nimport \"testing\"\n\nfunc TestExample(t *testing.T) {}\n"
+	if err := os.WriteFile(filepath.Join(root, "backend", "internal", "example", "example_test.go"), []byte(testSource), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	writeTestFile(t, root, "docs/decisions/0001-example.md")
 
 	registry := Registry{
@@ -72,6 +75,23 @@ func TestRegistryValidationRequiresExecutableEvidence(t *testing.T) {
 	registry.Requirements[0].Tests = nil
 	if err := Validate(registry, root); err == nil || !strings.Contains(err.Error(), "executable test") {
 		t.Fatalf("Validate(missing test) = %v, want executable-test error", err)
+	}
+}
+
+// TestRegistryValidationRequiresMappedTestToExist proves a row whose test was
+// renamed or moved fails validation, so it cannot reach a report as
+// MISSING_TEST.
+func TestRegistryValidationRequiresMappedTestToExist(t *testing.T) {
+	registry, root := validRegistryFixture(t)
+	registry.Requirements[0].Tests[0].Name = "TestRenamedAway"
+	if err := Validate(registry, root); err == nil || !strings.Contains(err.Error(), "declares no test function TestRenamedAway") {
+		t.Fatalf("Validate(renamed test) = %v, want a missing test function error", err)
+	}
+
+	registry, root = validRegistryFixture(t)
+	registry.Requirements[0].Tests[0].Package = "./internal/other"
+	if err := Validate(registry, root); err == nil || !strings.Contains(err.Error(), "is not in package ./internal/other") {
+		t.Fatalf("Validate(test in another package) = %v, want a package error", err)
 	}
 }
 

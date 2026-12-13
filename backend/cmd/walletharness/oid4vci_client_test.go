@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -755,6 +756,91 @@ func TestDeferredIntervalKeepsTheFraction(t *testing.T) {
 	}
 	if _, ok := deferredInterval(map[string]interface{}{}); ok {
 		t.Error("a response without interval must report none")
+	}
+}
+
+// TestDeferredPollWaitsIntervalAndPresentsTheAccessToken proves OID4VCI 1.0
+// Section 8.3 and Section 9 on the wallet's Deferred Credential Requests: a
+// request that follows a response naming an interval is sent no sooner than
+// that interval, every request carries the Access Token the Credential
+// Request used, and the wait before the first request is the interval of the
+// Credential Response.
+func TestDeferredPollWaitsIntervalAndPresentsTheAccessToken(t *testing.T) {
+	t.Parallel()
+	const interval = 300 * time.Millisecond
+	session, err := (&walletHarnessServer{}).newHAIPIssuanceSession()
+	if err != nil {
+		t.Fatalf("newHAIPIssuanceSession: %v", err)
+	}
+	var (
+		mu             sync.Mutex
+		receivedAt     []time.Time
+		authorizations []string
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		receivedAt = append(receivedAt, time.Now())
+		authorizations = append(authorizations, r.Header.Get("Authorization"))
+		first := len(receivedAt) == 1
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if first {
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"transaction_id":"tx-1","interval":0.3}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"credentials":[{"credential":"deferred-credential"}]}`))
+	}))
+	defer upstream.Close()
+
+	server := &walletHarnessServer{httpClient: upstream.Client(), issuerBaseURL: upstream.URL}
+	payload, err := server.pollDeferredCredentialAt(
+		context.Background(),
+		upstream.URL+"/deferred_credential",
+		"access-token",
+		"DPoP",
+		"tx-1",
+		"",
+		session,
+		nil,
+		nil,
+		false,
+	)
+	if err != nil {
+		t.Fatalf("pollDeferredCredentialAt: %v", err)
+	}
+	values, err := credentialResponseValues(payload)
+	if err != nil || len(values) != 1 || asString(values[0]) != "deferred-credential" {
+		t.Fatalf("deferred credential = %v, %v", values, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(receivedAt) != 2 {
+		t.Fatalf("the issuer received %d Deferred Credential Requests, want 2", len(receivedAt))
+	}
+	if waited := receivedAt[1].Sub(receivedAt[0]); waited < interval {
+		t.Fatalf("the second request came %v after the first, sooner than the interval of %v", waited, interval)
+	}
+	for index, authorization := range authorizations {
+		if authorization != "DPoP access-token" {
+			t.Fatalf("request %d carried Authorization %q, want the Access Token of the Credential Request", index+1, authorization)
+		}
+	}
+
+	started := time.Now()
+	if err := waitDeferredInterval(context.Background(), map[string]interface{}{"transaction_id": "tx-1", "interval": 0.3}); err != nil {
+		t.Fatalf("waitDeferredInterval: %v", err)
+	}
+	if waited := time.Since(started); waited < interval {
+		t.Fatalf("the wait before the first request was %v, shorter than the interval of %v", waited, interval)
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := waitDeferredInterval(cancelled, map[string]interface{}{"interval": float64(30)}); err == nil {
+		t.Fatal("a cancelled request must end the wait with an error")
+	}
+	if err := waitDeferredInterval(cancelled, map[string]interface{}{"transaction_id": "tx-1"}); err != nil {
+		t.Fatalf("a response that names no interval is not waited for: %v", err)
 	}
 }
 
