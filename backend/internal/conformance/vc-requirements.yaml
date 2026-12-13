@@ -4264,6 +4264,9 @@ requirements:
       - package: ./internal/vc
         file: backend/internal/vc/format_test.go
         name: TestRetrieveVerificationMethod
+      - package: ./internal/vc
+        file: backend/internal/vc/format_test.go
+        name: TestRetrieveDataIntegrityIssuerKeys
 
   - id: CID-002
     specification: cid

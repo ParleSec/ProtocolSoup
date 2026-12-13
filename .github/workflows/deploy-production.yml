@@ -1,0 +1,508 @@
+name: Deploy Production
+
+# Called by the CI/CD Pipeline for a push to master, as one job. The calling
+# job holds the deploy-production concurrency group from the first deploy to
+# the last check, so no job here takes a group of its own.
+on:
+  workflow_call:
+    secrets:
+      FLY_API_TOKEN:
+        required: true
+      FLY_WALLET_API_TOKEN:
+        required: true
+      FLY_COUNTERPARTY_API_TOKEN:
+        required: true
+
+# Set default permissions to read-only for security
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: '1.26.6'
+
+jobs:
+  # Deploy the main app to Fly.io.
+  deploy:
+    name: Deploy Main App to Fly.io
+    runs-on: ubuntu-latest
+    # A stalled job here holds the calling job's concurrency group, and with
+    # it every later deploy. Each job stops well short of the six-hour
+    # runner limit.
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      indexable_before: ${{ steps.indexable_before.outputs.pages }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: backend/go.sum
+
+      # Kept for the verify-indexable-pages job, which fails if one of these
+      # pages is no longer indexable once this run's deploys are done.
+      - name: Read the pages production lists as indexable now
+        id: indexable_before
+        run: |
+          pages="$(curl -fsS https://protocolsoup.com/api/conformance/sitemap | jq -c '[.[] | {path}]' || true)"
+          echo "pages=${pages}" >> "$GITHUB_OUTPUT"
+          echo "indexable before this deploy: $(jq 'length' <<<"${pages:-[]}")"
+
+      # The report's commit is GITHUB_SHA, matching the BUILD_COMMIT staged
+      # below, so the deployed server can attribute verdicts to this build.
+      - name: Generate VC conformance report
+        working-directory: backend
+        run: go run ./cmd/conformance-report
+        continue-on-error: true
+
+      # Example pages show the last capture production published until this
+      # build's own is published. Only values production already publishes are
+      # read. Without the file the pages have no value in the meantime.
+      - name: Read the examples production publishes now
+        working-directory: backend
+        run: go run ./cmd/conformance-capture -target production -published-examples
+        continue-on-error: true
+
+      - name: Set up Fly.io CLI
+        uses: superfly/flyctl-actions/setup-flyctl@1.6
+
+      - name: Stage deployed source revision
+        run: flyctl secrets set --stage BUILD_COMMIT="${GITHUB_SHA}"
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+      
+      - name: Deploy to Fly.io
+        run: >-
+          .github/scripts/fly-deploy-or-migrate-host.sh
+          --app protocolsoup
+          --
+          --remote-only
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+      
+      - name: Deployment notification
+        if: success()
+        run: echo "✅ Main app deployment to Fly.io successful!"
+
+  # Deploy the wallet harness to Fly.io.
+  deploy-wallet:
+    name: Deploy Wallet Harness to Fly.io
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [deploy]
+    permissions:
+      contents: read
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      
+      - name: Set up Fly.io CLI
+        uses: superfly/flyctl-actions/setup-flyctl@1.6
+
+      - name: Validate wallet Fly token
+        run: |
+          if [ -z "${FLY_API_TOKEN:-}" ]; then
+            echo "FLY_WALLET_API_TOKEN is not configured"
+            exit 1
+          fi
+          flyctl auth whoami
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_WALLET_API_TOKEN }}
+
+      - name: Sync issuer mdoc trust anchor to wallet
+        env:
+          MAIN_FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          WALLET_FLY_API_TOKEN: ${{ secrets.FLY_WALLET_API_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          trust_anchor="${RUNNER_TEMP}/protocolsoup-mdoc-iaca.pem"
+          FLY_API_TOKEN="${MAIN_FLY_API_TOKEN}" flyctl ssh console \
+            --app protocolsoup \
+            --quiet \
+            --command "cat /data/mdoc/iaca_root.pem" > "${trust_anchor}"
+
+          openssl x509 -in "${trust_anchor}" -noout -subject -issuer
+          openssl verify -CAfile "${trust_anchor}" "${trust_anchor}"
+
+          FLY_API_TOKEN="${WALLET_FLY_API_TOKEN}" flyctl secrets set \
+            --app protocolsoup-wallet \
+            --stage \
+            "WALLET_MDOC_IACA_ROOT_PEM=$(cat "${trust_anchor}")"
+
+      - name: Sync verifier x509 trust anchor to wallet
+        env:
+          MAIN_FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          WALLET_FLY_API_TOKEN: ${{ secrets.FLY_WALLET_API_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          chain="${RUNNER_TEMP}/oid4vp-request-signer-chain.pem"
+          ca="${RUNNER_TEMP}/oid4vp-request-ca.pem"
+          FLY_API_TOKEN="${MAIN_FLY_API_TOKEN}" flyctl ssh console \
+            --app protocolsoup \
+            --quiet \
+            --command "cat /data/oid4vp/x509_request_signer_chain.pem" > "${chain}"
+
+          python3 -c '
+          from pathlib import Path
+          import sys
+          text = Path(sys.argv[1]).read_text()
+          certs = []
+          buf = []
+          for line in text.splitlines():
+              buf.append(line)
+              if "END CERTIFICATE" in line:
+                  certs.append("\n".join(buf) + "\n")
+                  buf = []
+          if not certs:
+              raise SystemExit("no certificates in oid4vp request-signer chain")
+          Path(sys.argv[2]).write_text(certs[-1])
+          ' "${chain}" "${ca}"
+
+          openssl x509 -in "${ca}" -noout -subject -issuer
+          openssl verify -CAfile "${ca}" "${ca}"
+
+          FLY_API_TOKEN="${WALLET_FLY_API_TOKEN}" flyctl secrets set \
+            --app protocolsoup-wallet \
+            --stage \
+            "WALLET_VERIFIER_X509_TRUST_ANCHOR_PEM=$(cat "${ca}")"
+
+      - name: Stage wallet source revision
+        run: >-
+          flyctl secrets set
+          --app protocolsoup-wallet
+          --stage
+          BUILD_COMMIT="${GITHUB_SHA}"
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_WALLET_API_TOKEN }}
+      
+      - name: Deploy wallet harness to Fly.io
+        run: >-
+          .github/scripts/fly-deploy-or-migrate-host.sh
+          --app protocolsoup-wallet
+          --config fly.wallet.toml
+          --
+          --remote-only
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_WALLET_API_TOKEN }}
+      
+      - name: Smoke test wallet health (direct Fly hostname)
+        run: |
+          curl -fsS "https://protocolsoup-wallet.fly.dev/health" | jq -e '.status == "ok"' > /dev/null
+
+      - name: Check wallet subdomain health
+        run: |
+          curl -fsS "https://wallet.protocolsoup.com/health" \
+            | jq -e '.status == "ok"' > /dev/null
+
+      - name: Canary wallet authorize endpoint
+        run: |
+          set -euo pipefail
+          # Public /authorize must redirect into the consent SPA with request_uri preserved.
+          headers="${RUNNER_TEMP}/wallet-authorize-headers.txt"
+          code="$(curl -sS -o /dev/null -D "$headers" -w '%{http_code}' \
+            "https://wallet.protocolsoup.com/authorize?client_id=x509_hash%3Acanary&request_uri=https%3A%2F%2Fwww.example.com%2Frequest&request_uri_method=get")"
+          if [ "$code" != "302" ]; then
+            echo "expected /authorize to redirect with 302, got ${code}"
+            cat "$headers"
+            exit 1
+          fi
+          location="$(awk 'tolower($1)=="location:" {print substr($0, index($0,$2))}' "$headers" | tr -d '\r')"
+          echo "location=${location}"
+          # Location carries query params, so openid4vp:// appears as openid4vp%3A%2F%2F.
+          if ! echo "$location" | grep -F "request_uri=https%3A%2F%2Fwww.example.com%2Frequest" >/dev/null; then
+            echo "expected Location to preserve request_uri"
+            exit 1
+          fi
+          if ! echo "$location" | grep -E 'openid4vp(%3A%2F%2F|://)' >/dev/null; then
+            echo "expected Location to include openid4vp URI"
+            exit 1
+          fi
+          echo "wallet /authorize canary passed"
+      - name: Smoke test OID4VP wallet bootstrap
+        run: |
+          set -euo pipefail
+
+          CREATE_PAYLOAD='{"response_mode":"direct_post","response_uri":"https://protocolsoup.com/oid4vp/response"}'
+          create_response=""
+          create_status=""
+          create_endpoint=""
+          for endpoint in \
+            "https://protocolsoup.fly.dev/oid4vp/request/create" \
+            "https://protocolsoup.com/oid4vp/request/create"
+          do
+            create_attempt="$(curl -sS -w '\n%{http_code}' -X POST "$endpoint" \
+              -H "Accept: application/json" \
+              -H "Content-Type: application/json" \
+              -d "$CREATE_PAYLOAD" || true)"
+            attempt_body="$(echo "$create_attempt" | sed '$d')"
+            attempt_status="$(echo "$create_attempt" | tail -n1)"
+            if [ "${attempt_status}" -ge 200 ] && [ "${attempt_status}" -lt 300 ]; then
+              create_response="$attempt_body"
+              create_status="$attempt_status"
+              create_endpoint="$endpoint"
+              break
+            fi
+            echo "OID4VP create request via ${endpoint} failed with HTTP ${attempt_status}"
+            echo "$attempt_body"
+          done
+          if [ -z "$create_response" ]; then
+            echo "OID4VP create request failed across all endpoints"
+            exit 1
+          fi
+          echo "OID4VP create request succeeded via ${create_endpoint} (HTTP ${create_status})"
+
+          request_id="$(echo "$create_response" | jq -r '.request_id // empty')"
+          request_jwt="$(echo "$create_response" | jq -r '.request // empty')"
+          if [ -z "$request_id" ] || [ -z "$request_jwt" ]; then
+            echo "OID4VP create request missing request_id or request JWT"
+            echo "$create_response"
+            exit 1
+          fi
+
+          wallet_payload="$(jq -n \
+            --arg rid "$request_id" \
+            --arg req "$request_jwt" \
+            '{
+              request_id:$rid,
+              request:$req,
+              response_mode:"direct_post",
+              credential_format:"mso_mdoc",
+              credential_configuration_id:"MobileDrivingLicenceMsoMdoc"
+            }')"
+
+          submit_headers="${RUNNER_TEMP}/wallet-submit-headers.txt"
+          submit_response="$(curl -sS -D "$submit_headers" -w '\n%{http_code}' -X POST "https://wallet.protocolsoup.com/submit" \
+            -H "Accept: application/json" \
+            -H "Content-Type: application/json" \
+            -H "Origin: https://protocolsoup.com" \
+            -d "$wallet_payload")"
+          submit_body="$(echo "$submit_response" | sed '$d')"
+          submit_status="$(echo "$submit_response" | tail -n1)"
+
+          if [ "${submit_status}" -lt 200 ] || [ "${submit_status}" -ge 300 ]; then
+            echo "Wallet submit failed with HTTP ${submit_status}"
+            echo "$submit_body"
+            exit 1
+          fi
+
+          allowed_origin="$(tr -d '\r' < "$submit_headers" \
+            | awk -F': ' 'tolower($1) == "access-control-allow-origin" { print $2; exit }')"
+          if [ "$allowed_origin" != "https://protocolsoup.com" ]; then
+            echo "Wallet submit returned unexpected Access-Control-Allow-Origin: '$allowed_origin'"
+            exit 1
+          fi
+
+          credential_source="$(echo "$submit_body" | jq -r '.credential_source // empty')"
+          if [ "$credential_source" != "auto_issued_oid4vci" ] && [ "$credential_source" != "cached_wallet_store" ]; then
+            echo "Unexpected credential source: '$credential_source'"
+            echo "$submit_body"
+            exit 1
+          fi
+      
+      - name: Wallet deployment notification
+        if: success()
+        run: echo "✅ Wallet harness deployment + smoke checks successful!"
+
+  # Deploy the conformance counterparty to Fly.io. It serves the deliberately
+  # invalid protocol messages the capture points the hosted wallet at. It
+  # runs after the wallet job: the capture needs both, so a failed wallet
+  # deploy stops the run before this app changes.
+  deploy-counterparty:
+    name: Deploy Conformance Counterparty to Fly.io
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [deploy-wallet]
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Fly.io CLI
+        uses: superfly/flyctl-actions/setup-flyctl@1.6
+
+      - name: Stage counterparty source revision
+        run: >-
+          flyctl secrets set
+          --app protocolsoup-counterparty
+          --stage
+          BUILD_COMMIT="${GITHUB_SHA}"
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_COUNTERPARTY_API_TOKEN }}
+
+      # One Machine, so the scenario state of an exchange stays on the
+      # Machine that serves the rest of it.
+      - name: Deploy counterparty to Fly.io
+        run: >-
+          flyctl deploy
+          --app protocolsoup-counterparty
+          --config fly.counterparty.toml
+          --remote-only
+          --ha=false
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_COUNTERPARTY_API_TOKEN }}
+
+      - name: Smoke test counterparty health
+        run: |
+          curl -fsS "https://protocolsoup-counterparty.fly.dev/health" \
+            | jq -e --arg c "$GITHUB_SHA" '.status == "ok" and .commit == $c' > /dev/null
+
+  # Capture requirement-page artefacts from the deployed build.
+  # The verdict report is baked into the image before deploy, but captured
+  # exchanges only exist once the build is live, so this job captures them
+  # against production and redeploys the same commit with them baked in.
+  # Each Fly machine then serves them from its image; no volume or ssh write.
+  capture-artefacts:
+    name: Capture Conformance Artefacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    needs: [deploy, deploy-wallet, deploy-counterparty]
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: backend/go.sum
+
+      - name: Wait for every app to serve this commit
+        run: |
+          for origin in https://protocolsoup.com https://wallet.protocolsoup.com https://protocolsoup-counterparty.fly.dev; do
+            for attempt in $(seq 1 30); do
+              commit="$(curl -fsS "${origin}/health" | jq -r '.commit // empty' || true)"
+              if [ "$commit" = "$GITHUB_SHA" ]; then
+                echo "${origin} serves ${commit}"
+                continue 2
+              fi
+              echo "${origin} reports '${commit}', waiting for ${GITHUB_SHA} (${attempt}/30)"
+              sleep 10
+            done
+            echo "${origin} never reported ${GITHUB_SHA}"
+            exit 1
+          done
+
+      # The rebuilt image needs the report too, for the same commit.
+      - name: Generate VC conformance report
+        working-directory: backend
+        run: go run ./cmd/conformance-report
+        continue-on-error: true
+
+      # The rebuilt image replaces the first, so it carries these again.
+      - name: Read the examples production publishes now
+        working-directory: backend
+        run: go run ./cmd/conformance-capture -target production -published-examples
+        continue-on-error: true
+
+      # Writes artifacts/vc-conformance/artefacts.json even when a scenario
+      # does not behave conformantly; that outcome is published as it
+      # happened, and the job fails at the end so it is seen.
+      - name: Capture artefacts from production
+        id: capture
+        working-directory: backend
+        run: |
+          set +e
+          go run ./cmd/conformance-capture \
+            -target production \
+            -commit "$GITHUB_SHA"
+          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+          test -s ../artifacts/vc-conformance/artefacts.json
+
+      - name: Set up Fly.io CLI
+        uses: superfly/flyctl-actions/setup-flyctl@1.6
+
+      - name: Redeploy this commit with the artefacts
+        run: >-
+          .github/scripts/fly-deploy-or-migrate-host.sh
+          --app protocolsoup
+          --
+          --remote-only
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+
+      - name: Check the artefacts are served for this commit
+        run: |
+          for attempt in $(seq 1 30); do
+            body="$(curl -fsS "https://protocolsoup.com/api/conformance/requirements/dp-001/artefacts" || true)"
+            if echo "$body" | jq -e --arg c "$GITHUB_SHA" '.commit == $c and (.status == "pending" or .status == "published")' > /dev/null 2>&1; then
+              echo "$body" | jq '{id, status, commit, publish_after}'
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Artefacts for ${GITHUB_SHA} are not being served"
+          echo "$body"
+          exit 1
+
+      - name: Fail if a scenario did not behave conformantly
+        if: steps.capture.outputs.exit_code != '0'
+        run: |
+          echo "conformance-capture exited ${{ steps.capture.outputs.exit_code }}; see the capture step for the mismatches"
+          exit 1
+
+  # A build without a valid conformance report for its own commit, or with a
+  # MUST-family requirement that no longer passes, serves every requirement,
+  # specification and example page as noindex and an empty sitemap. The report
+  # steps above continue on error, so this job is what notices. It runs once
+  # the capture job has finished, whatever its result, so it sees the image
+  # that job redeploys.
+  verify-indexable-pages:
+    name: Verify Indexable Pages
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [deploy, capture-artefacts]
+    if: ${{ !cancelled() && needs.deploy.result == 'success' && needs.capture-artefacts.result != 'cancelled' }}
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Check every page indexable before the deploy still is
+        env:
+          INDEXABLE_BEFORE: ${{ needs.deploy.outputs.indexable_before }}
+        run: |
+          printf '%s' "$INDEXABLE_BEFORE" > indexable-before.json
+          bash .github/scripts/check-indexable-pages.sh \
+            --origin https://protocolsoup.com \
+            --commit "$GITHUB_SHA" \
+            --before indexable-before.json
+
+  # Lighthouse performance audit of the deployed site.
+  lighthouse:
+    name: Lighthouse Performance Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [deploy, deploy-wallet]
+    permissions:
+      contents: read
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      
+      - name: Wait for deployment to be ready
+        run: sleep 30
+      
+      - name: Run Lighthouse CI
+        uses: treosh/lighthouse-ci-action@v12
+        with:
+          urls: |
+            https://protocolsoup.com
+            https://protocolsoup.com/protocols
+          uploadArtifacts: true
+          temporaryPublicStorage: true

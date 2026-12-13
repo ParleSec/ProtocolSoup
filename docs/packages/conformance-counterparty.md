@@ -5,8 +5,8 @@
 ## Service Summary
 
 - **Image:** none published. CI builds `docker/Dockerfile.conformance-counterparty` and deploys it to the Fly app `protocolsoup-counterparty`; it is not part of the GHCR publishing matrix.
-- **Purpose:** the deliberately broken peer that `cmd/conformance-capture` points the hosted wallet at, so a requirement page can show the wallet refusing an invalid protocol message.
-- **Topology role:** standalone. Only the capture job calls it, for a few minutes after each deploy of `master`. The hosted wallet reaches it as an external issuer or verifier over public HTTPS.
+- **Purpose:** the deliberately broken peer of `cmd/conformance-capture`. The capture points the hosted wallet at it, so a requirement page can show the wallet refusing an invalid protocol message, and has the verifier dereference controlled identifier documents it serves, so a page can show the verifier refusing a proof whose verification method breaks a rule.
+- **Topology role:** standalone. Only the capture job calls it, for a few minutes after each deploy of `master`. The hosted wallet reaches it as an external issuer or verifier over public HTTPS, and the verifier reaches it as the host of a controlled identifier document.
 
 Every response carries `X-Conformance-Counterparty`, a notice that it serves deliberately invalid protocol messages, plus `X-Robots-Tag: noindex, nofollow`. `robots.txt` disallows everything.
 
@@ -63,6 +63,14 @@ Every scenario named `<id>` is identified by `https://<host>/scenarios/<id>`. Re
 | CW-H004 | offer, issuer and AS metadata, `POST /scenarios/cw-h004/token` | The AS metadata advertises DPoP and `attest_jwt_client_auth`; the Token Endpoint answers a DPoP-bound Token Request with `400 use_dpop_nonce` and no `DPoP-Nonce` header |
 | CW-101 | offer, issuer and AS metadata | `key_attestations_required` demands `iso_18045_high` levels a software wallet cannot back |
 
+| CID-003 | `GET /scenarios/cid-003/keys/{key}` | The controlled identifier document's `id` is another URL than the one it is served at |
+| CID-004 | `GET /scenarios/cid-004/keys/{key}` | The verification method has no `type` |
+| CID-006 | `GET /scenarios/cid-006/keys/{key}` | The verification method's `controller` is another URL than its document |
+| CID-008 | `GET /scenarios/cid-008/keys/{key}` | The verification method states a `revoked` time in the past |
+| CID-009 | `GET /scenarios/cid-009/keys/{key}` | The verification method states an `expires` time in the past |
+
+The `cid-*` routes serve a controlled identifier document (Controlled Identifiers v1.0, media type `application/cid`) for the key in the path: `{key}` is the base64url encoding of a P-256 public JWK with only `kty`, `crv`, `x` and `y`, and anything else is answered with `400`. The document publishes that key as the verification method `#key-1`, listed under `authentication`. The conformance client puts its own public key in the URL and names the method in the proof of a presentation it sends the verifier, so the proof is made by the matching private key and the document is the only thing wrong. The routes keep no state.
+
 Pre-authorized codes are single use and last 15 minutes; access tokens last 5 minutes. `cw-h004` never redeems its code, since its Token Endpoint only challenges. No scenario issues a Credential, so the counterparty holds no credential-signing key.
 
 ## Local Use
@@ -71,8 +79,8 @@ Pre-authorized codes are single use and last 15 minutes; access tokens last 5 mi
 cd backend && COUNTERPARTY_LISTEN_ADDR=:8282 COUNTERPARTY_BASE_URL=http://localhost:8282 BUILD_COMMIT=localcapture go run ./cmd/conformance-counterparty
 ```
 
-The hosted wallet reaches only public https hosts other than its own issuer, so a local wallet cannot be pointed at a local counterparty. Local capture of the wallet rows runs a local main app and wallet against the deployed counterparty: `go run ./cmd/conformance-capture -target local -port 8080 -wallet-port 8081 -production-counterparty`, or `CAPTURE_PORT=8080 CAPTURE_WALLET_PORT=8081 CAPTURE_PRODUCTION_COUNTERPARTY=true go test ./internal/conformance/capture/<package> -run TestLive`.
+The hosted wallet reaches only public https hosts other than its own issuer, so a local wallet cannot be pointed at a local counterparty. The verifier retrieves a controlled identifier document over https from public addresses only, so the `cid-*` scenarios need the deployed counterparty as well. Local capture of the wallet rows runs a local main app and wallet against the deployed counterparty: `go run ./cmd/conformance-capture -target local -port 8080 -wallet-port 8081 -production-counterparty`, or `CAPTURE_PORT=8080 CAPTURE_WALLET_PORT=8081 CAPTURE_PRODUCTION_COUNTERPARTY=true go test ./internal/conformance/capture/<package> -run TestLive`.
 
 ## Versioning And Tags
 
-- Deployed from every push to `master` by the `deploy-counterparty` job in `.github/workflows/ci-cd.yml`, before `capture-artefacts`.
+- Deployed from every push to `master` by the `deploy-counterparty` job in `.github/workflows/deploy-production.yml`, before `capture-artefacts`.

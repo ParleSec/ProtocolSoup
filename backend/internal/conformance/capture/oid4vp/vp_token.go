@@ -4,10 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/url"
 	"regexp"
-	"strings"
 
 	"github.com/ParleSec/ProtocolSoup/internal/conformance"
 	"github.com/ParleSec/ProtocolSoup/internal/conformance/capture"
@@ -178,7 +175,7 @@ func scopeAliasedPresentation(ctx context.Context, env *capture.Env, key string)
 	if err != nil {
 		return "", err
 	}
-	return presentationDecision(ctx, env, object, requestID, string(vpToken), "vp_token_invalid")
+	return capture.PresentationDecision(ctx, env, object, requestID, string(vpToken), "vp_token_invalid", "")
 }
 
 // twoScopeValues answers a request made with two scope values at once, one
@@ -220,7 +217,7 @@ func twoScopeValues(ctx context.Context, env *capture.Env) (conformance.Artefact
 	if err != nil {
 		return "", err
 	}
-	return presentationDecision(ctx, env, object, requestID, string(vpToken), "vp_token_invalid")
+	return capture.PresentationDecision(ctx, env, object, requestID, string(vpToken), "vp_token_invalid", "")
 }
 
 // keyedVPToken presents an SD-JWT VC over direct_post with the vp_token
@@ -248,7 +245,7 @@ func keyedVPToken(ctx context.Context, env *capture.Env, keyed bool) (conformanc
 			return "", err
 		}
 	}
-	return presentationDecision(ctx, env, object, requestID, vpToken, "vp_token_invalid")
+	return capture.PresentationDecision(ctx, env, object, requestID, vpToken, "vp_token_invalid", "")
 }
 
 // jwtPresentationBinding presents a jwt_vc_json credential with the nonce of
@@ -277,36 +274,7 @@ func jwtPresentationBinding(ctx context.Context, env *capture.Env, requestNonce 
 	if err != nil {
 		return "", err
 	}
-	return presentationDecision(ctx, env, object, requestID, vpToken, "nonce_mismatch")
-}
-
-// presentationDecision POSTs vp_token with the request's state to the
-// response_uri and reads the verifier's decision. A denial counts as this
-// requirement's rejection only when it reports rejectedWith.
-func presentationDecision(ctx context.Context, env *capture.Env, object *capture.RequestObject, requestID, vpToken, rejectedWith string) (conformance.ArtefactOutcome, error) {
-	state := object.Claim("state")
-	if state == "" {
-		return "", fmt.Errorf("request object carries no state")
-	}
-	resp, err := capture.PostResponse(ctx, env, object, url.Values{"vp_token": {vpToken}, "state": {state}})
-	if err != nil {
-		return "", err
-	}
-	if resp.Status != http.StatusOK {
-		return "", fmt.Errorf("response_uri answered %d %s", resp.Status, capture.Truncate(resp.Body))
-	}
-	policy, err := capture.FetchResult(ctx, env, requestID)
-	if err != nil {
-		return "", err
-	}
-	if policy.Allowed {
-		return conformance.OutcomeAccepted, nil
-	}
-	if !policy.HasReason(rejectedWith, "") {
-		return "", fmt.Errorf("verifier denied the presentation without reporting %s: %s (%s)",
-			rejectedWith, strings.Join(policy.ReasonCodes, ", "), strings.Join(policy.Reasons, "; "))
-	}
-	return conformance.OutcomeRejected, nil
+	return capture.PresentationDecision(ctx, env, object, requestID, vpToken, "nonce_mismatch", "")
 }
 
 // credentialQueryIDPattern is the id syntax of OID4VP 1.0 Section 6.1: "a
