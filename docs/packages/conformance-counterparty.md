@@ -83,4 +83,4 @@ The hosted wallet reaches only public https hosts other than its own issuer, so 
 
 ## Versioning And Tags
 
-- Deployed from every push to `master` by the `deploy-counterparty` job in `.github/workflows/ci-cd.yml`, before `capture-artefacts`.
+- Deployed from every push to `master` by the `deploy-counterparty` job in `.github/workflows/deploy-production.yml`, before `capture-artefacts`.
