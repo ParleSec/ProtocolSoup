@@ -1355,6 +1355,17 @@ func TestControlledIdentifierDocumentRetrievalIsGuarded(t *testing.T) {
 	if err == nil || !strings.HasPrefix(err.Error(), "INVALID_CONTROLLED_IDENTIFIER_DOCUMENT:") {
 		t.Fatalf("over plain http: expected INVALID_CONTROLLED_IDENTIFIER_DOCUMENT, got %v", err)
 	}
+	// The local resolver takes no client: a verification method that would
+	// have to be fetched is an error, whatever its URL.
+	for _, vmIdentifier := range []string{
+		secure.URL + "/holder#key-1",
+		"did:web:" + strings.TrimPrefix(secure.URL, "https://") + "#key-1",
+	} {
+		_, err = RetrieveLocalVerificationMethodJWK(vmIdentifier, "authentication")
+		if err == nil || !strings.HasPrefix(err.Error(), "INVALID_CONTROLLED_IDENTIFIER_DOCUMENT:") {
+			t.Fatalf("local resolver for %q: expected INVALID_CONTROLLED_IDENTIFIER_DOCUMENT, got %v", vmIdentifier, err)
+		}
+	}
 	if requests != 0 {
 		t.Fatalf("expected no request without a client or over plain http, the servers received %d", requests)
 	}

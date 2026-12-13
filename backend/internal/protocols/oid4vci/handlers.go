@@ -2624,7 +2624,7 @@ func proofVerificationKeyFromHeader(header map[string]interface{}, bindingMethod
 		if !stringSliceContains(bindingMethods, didMethodPrefix(kid)) {
 			return nil, "", crypto.JWK{}, fmt.Errorf("proof kid %q is not a DID URL of a method in cryptographic_binding_methods_supported %v (OID4VCI 1.0 Appendix F.1)", kid, bindingMethods)
 		}
-		resolved, err := vc.RetrieveVerificationMethodJWK(kid, "authentication", nil)
+		resolved, err := vc.RetrieveLocalVerificationMethodJWK(kid, "authentication")
 		if err != nil {
 			return nil, "", crypto.JWK{}, fmt.Errorf("proof kid: %w", err)
 		}

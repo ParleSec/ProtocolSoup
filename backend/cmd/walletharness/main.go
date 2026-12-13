@@ -4671,7 +4671,7 @@ func walletOwnKeyDIDURL(wallet *walletMaterial) string {
 		return ""
 	}
 	methodID := vc.DefaultVerificationMethodID(subject)
-	didKey, err := vc.RetrieveVerificationMethodJWK(methodID, "authentication", nil)
+	didKey, err := vc.RetrieveLocalVerificationMethodJWK(methodID, "authentication")
 	if err != nil {
 		return ""
 	}

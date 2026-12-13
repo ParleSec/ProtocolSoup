@@ -825,6 +825,28 @@ func RetrieveVerificationMethodJWK(vmIdentifier string, verificationRelationship
 	return *resolved.PublicJWK, nil
 }
 
+// RetrieveLocalVerificationMethodJWK retrieves the public JWK of a
+// verification method of a did:key or did:jwk DID. Such a DID contains its
+// key, so its controlled identifier document is derived from the DID and
+// nothing is fetched: this function makes no network request, and a
+// verification method of any other URL is an error.
+func RetrieveLocalVerificationMethodJWK(vmIdentifier string, verificationRelationship string) (intcrypto.JWK, error) {
+	vmIdentifier = strings.TrimSpace(vmIdentifier)
+	controllerDocumentURL, _, _ := strings.Cut(vmIdentifier, "#")
+	controllerDocument, err := didKeyOrJWKDocument(controllerDocumentURL)
+	if err != nil {
+		return intcrypto.JWK{}, fmt.Errorf("INVALID_CONTROLLED_IDENTIFIER_DOCUMENT: dereference %q: %w", controllerDocumentURL, err)
+	}
+	resolved, err := verificationMethodInDocument(vmIdentifier, verificationRelationship, controllerDocumentURL, controllerDocument)
+	if err != nil {
+		return intcrypto.JWK{}, err
+	}
+	if resolved.PublicJWK == nil {
+		return intcrypto.JWK{}, fmt.Errorf("verificationMethod did not resolve to a public jwk")
+	}
+	return *resolved.PublicJWK, nil
+}
+
 // retrieveVerificationMethod implements Controlled Identifiers v1.0 Section
 // 3.3, Retrieve Verification Method. Each error starts with the error type
 // that section names for the failed step.
@@ -838,6 +860,14 @@ func retrieveVerificationMethod(vmIdentifier string, verificationRelationship st
 	if err != nil {
 		return resolvedVerificationKey{}, fmt.Errorf("INVALID_CONTROLLED_IDENTIFIER_DOCUMENT: dereference %q: %w", controllerDocumentURL, err)
 	}
+	return verificationMethodInDocument(vmIdentifier, verificationRelationship, controllerDocumentURL, controllerDocument)
+}
+
+// verificationMethodInDocument carries out the steps of Controlled
+// Identifiers v1.0 Section 3.3 that follow the dereferencing of the
+// controlled identifier document: it finds vmIdentifier in the document and
+// checks it against the verification relationship.
+func verificationMethodInDocument(vmIdentifier string, verificationRelationship string, controllerDocumentURL string, controllerDocument map[string]interface{}) (resolvedVerificationKey, error) {
 	// Section 2.1.1: the id of a controlled identifier document is REQUIRED
 	// and is a string.
 	documentID, hasID := controllerDocument["id"].(string)
@@ -924,6 +954,25 @@ func retrieveVerificationMethod(vmIdentifier string, verificationRelationship st
 // network, through httpClient.
 func dereferenceControlledIdentifierDocument(controllerDocumentURL string, httpClient *http.Client) (map[string]interface{}, error) {
 	switch {
+	case strings.HasPrefix(controllerDocumentURL, "did:key:"), strings.HasPrefix(controllerDocumentURL, "did:jwk:"):
+		return didKeyOrJWKDocument(controllerDocumentURL)
+	case strings.HasPrefix(controllerDocumentURL, "did:web:"):
+		documentURL, err := didWebDocumentURLForLDP(controllerDocumentURL)
+		if err != nil {
+			return nil, err
+		}
+		return fetchControlledIdentifierDocument(documentURL, httpClient)
+	case strings.HasPrefix(controllerDocumentURL, "https://"):
+		return fetchControlledIdentifierDocument(controllerDocumentURL, httpClient)
+	default:
+		return nil, fmt.Errorf("unsupported verificationMethod URL scheme")
+	}
+}
+
+// didKeyOrJWKDocument returns the controlled identifier document a did:key or
+// did:jwk DID expands to. The DID contains the key, so nothing is retrieved.
+func didKeyOrJWKDocument(controllerDocumentURL string) (map[string]interface{}, error) {
+	switch {
 	case strings.HasPrefix(controllerDocumentURL, "did:key:"):
 		multibaseKey := strings.TrimPrefix(controllerDocumentURL, "did:key:")
 		if _, _, err := DecodeMultibaseMulticodecKey(multibaseKey); err != nil {
@@ -970,16 +1019,8 @@ func dereferenceControlledIdentifierDocument(controllerDocumentURL string, httpC
 			document[relationship] = []interface{}{methodID}
 		}
 		return document, nil
-	case strings.HasPrefix(controllerDocumentURL, "did:web:"):
-		documentURL, err := didWebDocumentURLForLDP(controllerDocumentURL)
-		if err != nil {
-			return nil, err
-		}
-		return fetchControlledIdentifierDocument(documentURL, httpClient)
-	case strings.HasPrefix(controllerDocumentURL, "https://"):
-		return fetchControlledIdentifierDocument(controllerDocumentURL, httpClient)
 	default:
-		return nil, fmt.Errorf("unsupported verificationMethod URL scheme")
+		return nil, fmt.Errorf("%q is not a did:key or did:jwk DID", controllerDocumentURL)
 	}
 }
 

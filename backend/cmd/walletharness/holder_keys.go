@@ -248,7 +248,7 @@ func didKeyThumbprint(did string) string {
 	if !strings.HasPrefix(did, "did:jwk:") && !strings.HasPrefix(did, "did:key:") {
 		return ""
 	}
-	didKey, err := vc.RetrieveVerificationMethodJWK(vc.DefaultVerificationMethodID(did), "authentication", nil)
+	didKey, err := vc.RetrieveLocalVerificationMethodJWK(vc.DefaultVerificationMethodID(did), "authentication")
 	if err != nil {
 		return ""
 	}
