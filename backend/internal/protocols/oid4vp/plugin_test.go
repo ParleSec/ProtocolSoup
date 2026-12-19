@@ -2679,8 +2679,6 @@ func newCombinedVCServerWithOptions(t *testing.T, options combinedServerOptions)
 	})
 	server := httptest.NewServer(router)
 	vpPlugin.baseURL = server.URL
-	vpPlugin.didWebAllowedHosts = vpPlugin.allowedDIDWebHosts()
-	vpPlugin.trustResolver = NewDIDWebResolver(vpPlugin.didWebAllowedHosts)
 	if err := vpPlugin.configureVerifierIdentities(); err != nil {
 		t.Fatalf("reconfigure oid4vp verifier identities: %v", err)
 	}

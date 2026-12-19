@@ -230,12 +230,6 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 		writeOID4VPError(w, http.StatusBadRequest, "invalid_client", err.Error())
 		return
 	}
-	if clientIDPrefix == ClientIDPrefixDecentralizedIdentifier && p.trustResolver != nil {
-		if _, err := p.trustResolver.ResolveVerifier(r.Context(), req.ClientID); err != nil {
-			writeOID4VPError(w, http.StatusBadRequest, "invalid_client", err.Error())
-			return
-		}
-	}
 
 	// HAIP 1.0 Section 5: in HAIP mode the verifier enforces the pinned profile
 	// (DCQL, encrypted response mode, x509_hash for signed requests) and rejects
@@ -375,18 +369,16 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 	p.mu.Unlock()
 
 	eventData := map[string]interface{}{
-		"request_id":            requestID,
-		"client_id":             req.ClientID,
-		"client_id_prefix":      string(clientIDPrefix),
-		"response_mode":         req.ResponseMode,
-		"response_uri":          req.ResponseURI,
-		"has_dcql_query":        dcqlQuery != "",
-		"scope_alias":           req.Scope,
-		"nonce":                 nonce,
-		"state":                 state,
-		"trust_mode":            p.trustMode(),
-		"did_web_allowed_hosts": p.didWebAllowedHosts,
-		"profile":               firstNonEmpty(req.Profile, "general"),
+		"request_id":       requestID,
+		"client_id":        req.ClientID,
+		"client_id_prefix": string(clientIDPrefix),
+		"response_mode":    req.ResponseMode,
+		"response_uri":     req.ResponseURI,
+		"has_dcql_query":   dcqlQuery != "",
+		"scope_alias":      req.Scope,
+		"nonce":            nonce,
+		"state":            state,
+		"profile":          firstNonEmpty(req.Profile, "general"),
 	}
 	if isDCAPI {
 		eventData["invocation"] = "w3c_digital_credentials_api"
@@ -429,20 +421,18 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 	)
 
 	responsePayload := map[string]interface{}{
-		"request_id":            requestID,
-		"request_uri":           p.verifierBaseURL() + "/request/" + requestID,
-		"request_uri_method":    requestURIMethod,
-		"request":               requestJWT,
-		"response_mode":         req.ResponseMode,
-		"response_uri":          req.ResponseURI,
-		"state":                 state,
-		"nonce":                 nonce,
-		"client_id":             req.ClientID,
-		"expires_in_seconds":    int(requestObjectTTL.Seconds()),
-		"dcql_query_supplied":   dcqlQuery != "",
-		"trust_mode":            p.trustMode(),
-		"did_web_allowed_hosts": p.didWebAllowedHosts,
-		"profile":               firstNonEmpty(req.Profile, "general"),
+		"request_id":          requestID,
+		"request_uri":         p.verifierBaseURL() + "/request/" + requestID,
+		"request_uri_method":  requestURIMethod,
+		"request":             requestJWT,
+		"response_mode":       req.ResponseMode,
+		"response_uri":        req.ResponseURI,
+		"state":               state,
+		"nonce":               nonce,
+		"client_id":           req.ClientID,
+		"expires_in_seconds":  int(requestObjectTTL.Seconds()),
+		"dcql_query_supplied": dcqlQuery != "",
+		"profile":             firstNonEmpty(req.Profile, "general"),
 	}
 	if isDCAPI {
 		responsePayload["origin"] = verifierOrigin

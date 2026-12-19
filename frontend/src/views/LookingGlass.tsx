@@ -46,7 +46,6 @@ import {
   OID4VP_DEFAULT_DISCLOSURE_HINTS,
   oid4vpPresentationScopeForFormat,
   getOID4VPDCQLCredentialFormats,
-  humanizeOID4VPTrustMode,
   withHAIPUniversityDegreeVCT,
 } from '../protocols/config/oid4vp'
 import {
@@ -619,16 +618,6 @@ export function LookingGlass() {
     const handoffMetadata = (walletHandoffArtifact?.metadata || {}) as Record<string, unknown>
     return String(requestMetadata.responseMode || handoffMetadata.responseMode || 'direct_post').trim()
   }, [oid4vpRequestObjectArtifact, walletHandoffArtifact])
-  const oid4vpRequestClientID = useMemo(() => {
-    const requestMetadata = (oid4vpRequestObjectArtifact?.metadata || {}) as Record<string, unknown>
-    const handoffMetadata = (walletHandoffArtifact?.metadata || {}) as Record<string, unknown>
-    return String(requestMetadata.clientID || handoffMetadata.clientID || '').trim()
-  }, [oid4vpRequestObjectArtifact, walletHandoffArtifact])
-  const oid4vpRequestClientIDPrefix = useMemo(() => {
-    const requestMetadata = (oid4vpRequestObjectArtifact?.metadata || {}) as Record<string, unknown>
-    const handoffMetadata = (walletHandoffArtifact?.metadata || {}) as Record<string, unknown>
-    return String(requestMetadata.clientIDPrefix || handoffMetadata.clientIDPrefix || '').trim()
-  }, [oid4vpRequestObjectArtifact, walletHandoffArtifact])
 
   const selectedOID4VPCredentialProfileLabel = `${selectedOID4VCICredentialProfile.label} (${selectedOID4VCICredentialProfile.id})`
   const oid4vpWalletCredentialCompatibility = useMemo(() => {
@@ -683,18 +672,6 @@ export function LookingGlass() {
     }
     setOID4VPClientIDPrefix((current) => (current === 'x509_hash' ? 'redirect_uri' : current))
   }, [isOID4VPFlow, oid4vciHaip])
-  const oid4vpTrustMode = useMemo(() => {
-    const metadata = (oid4vpRequestObjectArtifact?.metadata || walletHandoffArtifact?.metadata || {}) as Record<string, unknown>
-    return String(metadata.trustMode || '').trim()
-  }, [oid4vpRequestObjectArtifact, walletHandoffArtifact])
-  const oid4vpDidWebAllowedHosts = useMemo(() => {
-    const metadata = (oid4vpRequestObjectArtifact?.metadata || walletHandoffArtifact?.metadata || {}) as Record<string, unknown>
-    const hosts = metadata.didWebAllowedHosts
-    if (!Array.isArray(hosts)) {
-      return [] as string[]
-    }
-    return hosts.map((host) => String(host).trim()).filter(Boolean)
-  }, [oid4vpRequestObjectArtifact, walletHandoffArtifact])
   const canSubmitOID4VPWalletInteraction =
     !!oid4vpRequestID &&
     !!oid4vpRequestJWT &&
@@ -2361,31 +2338,6 @@ export function LookingGlass() {
                 )}
               </div>
             )}
-            {isOID4VPFlow && !!oid4vpTrustMode && (
-              <details className="mb-3 p-3 rounded-lg border border-violet-500/30 bg-violet-500/5 text-[11px] sm:text-xs text-violet-200">
-                <summary className="cursor-pointer font-medium">
-                  Verifier trust mode: {humanizeOID4VPTrustMode(oid4vpTrustMode)}
-                </summary>
-                {!!oid4vpRequestClientIDPrefix && (
-                  <div className="text-surface-300 mt-2">
-                    Client Identifier Prefix: <code>{oid4vpRequestClientIDPrefix}</code>
-                  </div>
-                )}
-                {!!oid4vpRequestClientID && (
-                  <div className="text-surface-300 mt-2">
-                    client_id: <code>{oid4vpRequestClientID}</code>
-                  </div>
-                )}
-                {oid4vpDidWebAllowedHosts.length > 0 && (
-                  <div className="text-surface-300 mt-2">
-                    did:web host allowlist: <code>{oid4vpDidWebAllowedHosts.join(', ')}</code>
-                  </div>
-                )}
-                {oid4vpDidWebAllowedHosts.length === 0 && (
-                  <div className="text-surface-300 mt-2">No did:web host allowlist is active for this request.</div>
-                )}
-              </details>
-            )}
             {selectedProtocol?.id === 'oid4vp' && oid4vpWalletSubmitError && (
               <div className="mb-3">
                 <ProtocolNotice tone="error" protocolError={oid4vpWalletSubmitError} />
@@ -2429,10 +2381,8 @@ export function LookingGlass() {
             submitPending={oid4vpWalletSubmitPending}
             requestID={oid4vpRequestID}
             responseMode={oid4vpResponseMode}
-            trustMode={oid4vpTrustMode}
             clientIDPrefix={oid4vpClientIDPrefix}
             requestURI={oid4vpRequestURI}
-            didWebAllowedHosts={oid4vpDidWebAllowedHosts}
             walletHandoffPayload={oid4vpWalletHandoffPayload}
             walletHandoffQRCodeDataURL={oid4vpWalletHandoffQRCodeObjectURL}
             walletHandoffQRCodeError={oid4vpWalletHandoffQRCodeError}

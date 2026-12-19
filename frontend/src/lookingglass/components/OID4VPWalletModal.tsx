@@ -1,6 +1,5 @@
 import { motion } from 'framer-motion'
 import { Loader2, X } from 'lucide-react'
-import { humanizeOID4VPTrustMode } from '../../protocols/config/oid4vp'
 import { lookingGlassX509HashGuidance } from '../wallet-client'
 import { ProtocolNotice } from './shared'
 
@@ -12,10 +11,8 @@ interface OID4VPWalletModalProps {
   submitPending: boolean
   requestID: string
   responseMode: string
-  trustMode: string
   clientIDPrefix?: string
   requestURI: string
-  didWebAllowedHosts: string[]
   walletHandoffPayload: string
   walletHandoffQRCodeDataURL: string
   walletHandoffQRCodeError: string | null
@@ -40,10 +37,8 @@ export function OID4VPWalletModal({
   submitPending,
   requestID,
   responseMode,
-  trustMode,
   clientIDPrefix,
   requestURI,
-  didWebAllowedHosts,
   walletHandoffPayload,
   walletHandoffQRCodeDataURL,
   walletHandoffQRCodeError,
@@ -103,11 +98,6 @@ export function OID4VPWalletModal({
             <div className="grid gap-1 text-[11px] sm:text-xs font-mono text-surface-300">
               <div><span className="text-surface-400">request_id:</span> <code>{requestID || 'missing'}</code></div>
               <div><span className="text-surface-400">response_mode:</span> <code>{responseMode || 'direct_post'}</code></div>
-              {trustMode && (
-                <div>
-                  <span className="text-surface-400">trust_mode:</span> <code>{humanizeOID4VPTrustMode(trustMode)}</code>
-                </div>
-              )}
               {clientIDPrefix && (
                 <div>
                   <span className="text-surface-400">Client Identifier Prefix:</span> <code>{clientIDPrefix}</code>
@@ -116,11 +106,6 @@ export function OID4VPWalletModal({
               {requestURI && (
                 <div className="break-all">
                   <span className="text-surface-400">request_uri:</span> <code>{requestURI}</code>
-                </div>
-              )}
-              {didWebAllowedHosts.length > 0 && (
-                <div className="break-all">
-                  <span className="text-surface-400">did:web allowlist:</span> <code>{didWebAllowedHosts.join(', ')}</code>
                 </div>
               )}
               {credentialProfileLabel && (

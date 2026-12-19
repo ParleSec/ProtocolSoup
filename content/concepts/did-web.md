@@ -27,5 +27,7 @@ summary: DNS-backed DID method that publishes a DID Document via HTTPS.
 
 did:web is a DID method that resolves to an HTTPS-hosted DID Document. The
 DNS name in the DID is converted to an HTTPS URL (with optional path) and the
-DID Document is fetched from there. Used in OID4VP for verifier and issuer
-identifiers when a wallet is configured with a did:web host allowlist.
+DID Document is fetched from there. In OID4VP the hosted wallet resolves one
+when a verifier's Client Identifier carries the `decentralized_identifier`
+prefix with a did:web DID. A did:web verification method of a W3C credential
+or presentation is retrieved the same way.

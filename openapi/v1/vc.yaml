@@ -1399,8 +1399,6 @@ components:
           type: integer
         dcql_query_supplied:
           type: boolean
-        trust_mode:
-          type: string
         profile:
           type: string
           description: Active profile for this request ("haip" or "general").

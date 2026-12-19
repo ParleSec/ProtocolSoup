@@ -246,10 +246,6 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
     const requestURI = String(requestData.request_uri || '')
     const requestJWT = String(requestData.request || '')
     const decodedRequestJWT = requestJWT ? decodeJWTWithoutValidation(requestJWT) : null
-    const trustMode = String(requestData.trust_mode || '').trim()
-    const didWebAllowedHosts = Array.isArray(requestData.did_web_allowed_hosts)
-      ? requestData.did_web_allowed_hosts.map(host => String(host).trim()).filter(Boolean)
-      : []
     const requestClientID = String(requestData.client_id || configuredClientID || '')
     const requestURIMethod = String(requestData.request_uri_method || '').trim().toLowerCase()
     const deepLink = requestURI && requestClientID
@@ -273,8 +269,6 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
           responseMode,
           requestURI,
           requestURIMethod: requestURIMethod || 'get',
-          trustMode,
-          didWebAllowedHosts,
           scopeAlias: configuredScopeAlias || undefined,
           dcqlQueryConfigured: Boolean(dcqlQuery),
         },
@@ -294,8 +288,6 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
           clientID: requestClientID,
           clientIDPrefix: configuredClientIDPrefix,
           responseMode,
-          trustMode,
-          didWebAllowedHosts,
         },
       })
     }
@@ -309,8 +301,6 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
         request_uri: requestURI,
         deep_link: deepLink,
         qr_payload: deepLink || requestURI,
-        trust_mode: trustMode || undefined,
-        did_web_allowed_hosts: didWebAllowedHosts,
       },
     })
     this.updateState({
@@ -333,8 +323,6 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
         responseMode,
         state: requestData.state,
         nonce: requestData.nonce,
-        trustMode: trustMode || undefined,
-        didWebAllowedHosts,
       },
     })
 

@@ -9,11 +9,9 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -135,9 +133,7 @@ type Plugin struct {
 	lookingGlass *lookingglass.Engine
 	baseURL      string
 
-	trustResolver             TrustResolver
 	supportedClientIDPrefixes map[ClientIDPrefix]struct{}
-	didWebAllowedHosts        []string
 	verifierAttestation       *verifierAttestationIssuer
 	x509SANDNSSigner          *x509RequestSigner
 
@@ -208,8 +204,6 @@ func (p *Plugin) Initialize(ctx context.Context, config plugin.PluginConfig) err
 		p.lookingGlass = lg
 	}
 	p.trustedW3CIssuerID = p.baseURL + "/oid4vci"
-	p.didWebAllowedHosts = p.allowedDIDWebHosts()
-	p.trustResolver = NewDIDWebResolver(p.didWebAllowedHosts)
 	if err := p.configureVerifierIdentities(); err != nil {
 		return fmt.Errorf("configure verifier identities: %w", err)
 	}
@@ -521,44 +515,6 @@ func (p *Plugin) vpAnnotation(key string) []lookingglass.Annotation {
 
 func (p *Plugin) verifierBaseURL() string {
 	return p.baseURL + "/oid4vp"
-}
-
-func (p *Plugin) allowedDIDWebHosts() []string {
-	hosts := []string{
-		"localhost",
-		"127.0.0.1",
-		"protocolsoup.com",
-		"www.protocolsoup.com",
-	}
-	parsed, err := url.Parse(p.baseURL)
-	if err == nil {
-		host := strings.TrimSpace(parsed.Hostname())
-		if host != "" {
-			hosts = append(hosts, host)
-		}
-	}
-	unique := make(map[string]struct{}, len(hosts))
-	normalizedHosts := make([]string, 0, len(hosts))
-	for _, host := range hosts {
-		normalized := strings.ToLower(strings.TrimSpace(host))
-		if normalized == "" {
-			continue
-		}
-		if _, exists := unique[normalized]; exists {
-			continue
-		}
-		unique[normalized] = struct{}{}
-		normalizedHosts = append(normalizedHosts, normalized)
-	}
-	sort.Strings(normalizedHosts)
-	return normalizedHosts
-}
-
-func (p *Plugin) trustMode() string {
-	if len(p.didWebAllowedHosts) == 0 {
-		return "interop_mode"
-	}
-	return "controlled_trust_mode"
 }
 
 // requestSessionGrace is how long a request session is kept after it expires,
