@@ -692,8 +692,6 @@ paths:
                     items:
                       type: object
                       additionalProperties: true
-        "404":
-          description: Type metadata is unavailable outside certification mode.
   /oid4vci/contexts/university-degree/v1:
     get:
       tags: [OID4VCI]

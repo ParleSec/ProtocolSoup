@@ -242,13 +242,13 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 				{
 					Order:       3,
 					Name:        "User Consent",
-					Description: "Authorization Server displays consent screen showing requested scopes. User explicitly grants or denies access to their data.",
+					Description: "Authorization Server establishes whether the resource owner grants the Client's request (RFC 6749 §4.1, step B). This server shows no separate consent screen: the sign-in page of the previous step names the client and lists the requested scopes, and signing in approves them. The page has no control for refusing the request.",
 					From:        "User",
 					To:          "Authorization Server",
 					Type:        "internal",
 					Parameters: map[string]string{
-						"scopes":      "Permissions being requested (profile, email, etc.)",
-						"client_info": "Application name and verified publisher",
+						"scopes":      "Requested scope values, listed on the sign-in page",
+						"client_info": "Client name, shown on the sign-in page",
 					},
 					Security: []string{
 						"User must understand what access they are granting",

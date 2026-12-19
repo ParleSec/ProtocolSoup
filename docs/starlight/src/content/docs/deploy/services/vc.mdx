@@ -18,8 +18,8 @@ Use VC service when you want standalone OID4VCI and OID4VP capabilities without 
 | Port | `8080` |
 | Health | `GET /health` |
 | API index | `GET /api` |
-| Credential formats | `dc+sd-jwt` (SD-JWT VC), `jwt_vc_json`, `jwt_vc_json-ld`, `ldp_vc` (W3C Data Integrity with `ecdsa-rdfc-2019` / `eddsa-rdfc-2022`) |
-| Credential type | `UniversityDegreeCredential` |
+| Credential formats | `dc+sd-jwt` (SD-JWT VC), `mso_mdoc` (ISO/IEC 18013-5 mdoc), `jwt_vc_json`, `jwt_vc_json-ld`, `ldp_vc` (W3C Data Integrity with `ecdsa-rdfc-2019` / `eddsa-rdfc-2022`) |
+| Credential types | `UniversityDegreeCredential` in every format but `mso_mdoc`; the mobile driving licence, doctype `org.iso.18013.5.1.mDL`, as `mso_mdoc` |
 
 ## Key Endpoints
 
