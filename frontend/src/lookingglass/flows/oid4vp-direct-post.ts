@@ -321,12 +321,13 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
         raw: deepLink || requestURI,
         metadata: {
           deepLink,
-          // OpenID4VP 1.0 Section 5.7 recommends request_uri for a request
-          // passed across devices, because the request might not fit in a QR
-          // code. An unsigned request has no request_uri, so it gets no QR
-          // payload and is handed to a wallet on this device.
-          qrPayload: unsignedParameters ? '' : deepLink || requestURI,
-          sameDeviceOnly: Boolean(unsignedParameters),
+          // An unsigned request has no request_uri, so its QR code carries
+          // every Authorization Request parameter (OpenID4VP 1.0 Section
+          // 5.9.3). Section 5.7 recommends request_uri because such a request
+          // "might not fit in a QR code"; Looking Glass says so when it does
+          // not.
+          qrPayload: deepLink || requestURI,
+          carriesWholeRequest: Boolean(unsignedParameters),
           requestURI,
           clientID: requestClientID,
           clientIDPrefix: configuredClientIDPrefix,
@@ -338,13 +339,14 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
       type: 'user_action',
       title: 'Wallet Handoff Ready',
       description: unsignedParameters
-        ? 'Hand the deep link to a wallet on this device and wait for the direct_post callback. The request is unsigned and has no request_uri, so it is not offered as a QR code (OpenID4VP 1.0 Section 5.7)'
+        ? 'Share the deep link or QR code with a wallet and wait for the direct_post callback. The request is unsigned and has no request_uri, so both carry the Authorization Request parameters themselves'
         : 'Share the deep link or QR payload with a wallet and wait for the direct_post callback',
       rfcReference: unsignedParameters ? 'OpenID4VP 1.0 Section 5.9.3' : 'OpenID4VP 1.0 Section 5',
       data: unsignedParameters
         ? {
             request_id: requestID,
             deep_link: deepLink,
+            qr_payload: deepLink,
           }
         : {
             request_id: requestID,
@@ -355,9 +357,7 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
     })
     this.updateState({
       status: 'awaiting_user',
-      currentStep: unsignedParameters
-        ? 'Wallet handoff prepared (deep link)'
-        : 'Wallet handoff prepared (deep-link/QR)',
+      currentStep: 'Wallet handoff prepared (deep-link/QR)',
       securityParams: {
         ...this.state.securityParams,
         requestId: requestID,

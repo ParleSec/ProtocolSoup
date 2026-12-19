@@ -50,6 +50,7 @@ The OID4VP implementation is mounted as plugin ID `oid4vp` in the backend protoc
 | POST | `/oid4vp/request/create` | Create an OID4VP Authorization Request: a signed request object, or `authorization_request_parameters` for an unsigned `redirect_uri` request |
 | GET | `/oid4vp/request/{requestID}` | Retrieve a signed request object by URI |
 | POST | `/oid4vp/request/{requestID}` | Retrieve request object via POST transport |
+| GET | `/oid4vp/request-signer-ca.cer` | Trust anchor of the request-signing chain, one DER certificate (`application/pkix-cert`), for wallets not deployed beside this verifier |
 | POST | `/oid4vp/response` | Wallet submission endpoint (`direct_post` / `direct_post.jwt` correlated by `state`; `dc_api.jwt` correlated by `request_id`) |
 | GET | `/oid4vp/result/{requestID}` | Fetch verification status/result (`pending` or `completed`) |
 

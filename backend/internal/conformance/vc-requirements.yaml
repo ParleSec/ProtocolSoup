@@ -280,6 +280,9 @@ requirements:
       - package: ./internal/protocols/oid4vp
         file: backend/internal/protocols/oid4vp/plugin_test.go
         name: TestCreateAuthorizationRequestBuildsX509SANDNSRequestObject
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/plugin_test.go
+        name: TestRequestSignerCAIsPublished
     notes: >-
       Behavior covered by this row: The x5c request-object certificate chain
       excludes the root trust anchor.

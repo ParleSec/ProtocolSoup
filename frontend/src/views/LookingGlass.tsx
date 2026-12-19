@@ -55,7 +55,7 @@ import {
 } from '../protocols/presentation/protocol-catalog-data'
 import { toDataURL as toQRCodeDataURL } from 'qrcode'
 
-import { describeWalletAPIError, walletAPIURL, LOOKING_GLASS_HAIP_COERCION_GUIDANCE } from '../lookingglass/wallet-client'
+import { describeWalletAPIError, walletAPIURL, LOOKING_GLASS_HAIP_COERCION_GUIDANCE, OID4VP_REQUEST_SIGNER_CA_PATH } from '../lookingglass/wallet-client'
 
 const OID4VP_WALLET_SUBMIT_URL = walletAPIURL('/submit')
 const SAFE_QR_DATA_URL_PREFIX = 'data:image/png;base64,'
@@ -695,10 +695,11 @@ export function LookingGlass() {
     () => String(walletHandoffArtifact?.metadata?.qrPayload || walletHandoffArtifact?.metadata?.deepLink || walletHandoffArtifact?.raw || '').trim(),
     [walletHandoffArtifact],
   )
-  // OpenID4VP 1.0 Section 5.7 recommends request_uri for a request passed
-  // across devices. An unsigned request has none, so it is not drawn as a QR
-  // code: it is handed to a wallet on this device.
-  const walletHandoffSameDeviceOnly = walletHandoffArtifact?.metadata?.sameDeviceOnly === true
+  // An unsigned request has no request_uri, so its QR code carries every
+  // Authorization Request parameter (OpenID4VP 1.0 Section 5.9.3). That is a
+  // dense code: it is drawn with the lowest error correction level and at a
+  // larger size, so that its modules stay readable on a screen.
+  const walletHandoffCarriesWholeRequest = walletHandoffArtifact?.metadata?.carriesWholeRequest === true
   useEffect(() => {
     setOID4VPWalletHandoffQRCodeObjectURL((previous) => {
       if (previous) {
@@ -707,7 +708,7 @@ export function LookingGlass() {
       return ''
     })
 
-    if ((!isOID4VPFlow && !isOID4VCIIssuerInitiatedFlow) || !oid4vpWalletHandoffPayload || walletHandoffSameDeviceOnly) {
+    if ((!isOID4VPFlow && !isOID4VCIIssuerInitiatedFlow) || !oid4vpWalletHandoffPayload) {
       setOID4VPWalletHandoffQRCodeError(null)
       return
     }
@@ -717,9 +718,9 @@ export function LookingGlass() {
     setOID4VPWalletHandoffQRCodeError(null)
 
     toQRCodeDataURL(oid4vpWalletHandoffPayload, {
-      width: 300,
+      width: walletHandoffCarriesWholeRequest ? 1024 : 300,
       margin: 1,
-      errorCorrectionLevel: 'M',
+      errorCorrectionLevel: walletHandoffCarriesWholeRequest ? 'L' : 'M',
     })
       .then(async (dataURL) => {
         const safeDataURL = sanitizeQRCodeDataURL(dataURL)
@@ -759,7 +760,7 @@ export function LookingGlass() {
         URL.revokeObjectURL(generatedObjectURL)
       }
     }
-  }, [isOID4VPFlow, isOID4VCIIssuerInitiatedFlow, oid4vpWalletHandoffPayload, walletHandoffSameDeviceOnly])
+  }, [isOID4VPFlow, isOID4VCIIssuerInitiatedFlow, oid4vpWalletHandoffPayload, walletHandoffCarriesWholeRequest])
 
   useEffect(() => {
     if (!isOID4VPFlow) {
@@ -2099,6 +2100,10 @@ export function LookingGlass() {
                       {' '}<code className="text-violet-300">verifier_attestation</code> uses a live attestation issuer and JWKS.
                       {' '}<code className="text-violet-300">redirect_uri</code> sends the request unsigned, as Authorization Request parameters (OpenID4VP 1.0 Section 5.9.3).
                     </p>
+                    <p className="text-[10px] sm:text-xs text-surface-500 leading-relaxed">
+                      A wallet that is not deployed beside this verifier needs the verifier&apos;s CA certificate to accept an <code className="text-violet-300">x509_hash</code> or <code className="text-violet-300">x509_san_dns</code> request:
+                      {' '}<a href={OID4VP_REQUEST_SIGNER_CA_PATH} download className="text-cyan-300 underline underline-offset-2 hover:text-cyan-200">request-signer-ca.cer</a> (DER).
+                    </p>
                   </div>
                 )}
 
@@ -2326,8 +2331,8 @@ export function LookingGlass() {
                       <span className="text-sm font-medium">Wallet Handoff Ready</span>
                     </div>
                     <p className="text-xs text-surface-300">
-                      {walletHandoffSameDeviceOnly
-                        ? 'The request is unsigned, so the deep link carries the Authorization Request parameters themselves. It has no request_uri, so it is handed to a wallet on this device and not drawn as a QR code (OpenID4VP 1.0 Section 5.7). Pick a signed Client Identifier Prefix to pass a request across devices.'
+                      {walletHandoffCarriesWholeRequest
+                        ? 'The request is unsigned and has no request_uri, so the deep link and the QR code carry the Authorization Request parameters themselves (OpenID4VP 1.0 Section 5.9.3). The code is dense; a signed Client Identifier Prefix gives a short request_uri instead (Section 5.7).'
                         : 'Deep-link/QR payload is generated from the live request object and can be used with an external wallet agent.'}
                     </p>
                   </div>
@@ -2354,7 +2359,9 @@ export function LookingGlass() {
                     <img
                       src={oid4vpWalletHandoffQRCodeObjectURL}
                       alt="Wallet handoff QR"
-                      className="w-44 h-44 rounded-lg border border-white/10 bg-white p-2"
+                      className={walletHandoffCarriesWholeRequest
+                        ? 'w-full max-w-lg h-auto rounded-lg border border-white/10 bg-white p-2'
+                        : 'w-44 h-44 rounded-lg border border-white/10 bg-white p-2'}
                     />
                     <p className="text-[11px] text-surface-400 text-center max-w-[260px]">
                       Open wallet.protocolsoup.com on your wallet device and scan to complete the presentation
@@ -2364,6 +2371,7 @@ export function LookingGlass() {
                 {!oid4vpWalletHandoffQRCodeObjectURL && oid4vpWalletHandoffQRCodeError && (
                   <p className="mt-2 text-[11px] text-amber-300">
                     QR generation failed: {oid4vpWalletHandoffQRCodeError}
+                    {walletHandoffCarriesWholeRequest && ' An unsigned request puts every parameter in the code. Hand the deep link to a wallet on this device, or choose a signed Client Identifier Prefix (OpenID4VP 1.0 Section 5.7).'}
                   </p>
                 )}
               </div>
@@ -2414,7 +2422,7 @@ export function LookingGlass() {
             clientIDPrefix={oid4vpClientIDPrefix}
             requestURI={oid4vpRequestURI}
             walletHandoffPayload={oid4vpWalletHandoffPayload}
-            walletHandoffSameDeviceOnly={walletHandoffSameDeviceOnly}
+            walletHandoffCarriesWholeRequest={walletHandoffCarriesWholeRequest}
             walletHandoffQRCodeDataURL={oid4vpWalletHandoffQRCodeObjectURL}
             walletHandoffQRCodeError={oid4vpWalletHandoffQRCodeError}
             credentialProfileLabel={selectedOID4VPCredentialProfileLabel}

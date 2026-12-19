@@ -294,9 +294,17 @@ profile, but is rejected when `profile: "haip"` is selected.
 
 OpenID4VP 1.0 Section 5.9 defines the Client Identifier Prefixes: the part of `client_id` before the first colon tells the wallet how to identify and authenticate the verifier. The verifier creates requests under `x509_hash`, `x509_san_dns`, `verifier_attestation` and `redirect_uri`.
 
-The default is `x509_hash`, in the API and in Looking Glass. HAIP 1.0 Section 5 makes it the one prefix a wallet is obliged to accept for signed requests: "For signed requests, the Verifier MUST use, and the Wallet MUST accept the Client Identifier Prefix x509_hash as defined in Section 5.9.3 of [OIDF.OID4VP]." A signed request is also published at a `request_uri`, which OpenID4VP 1.0 Section 5.7 recommends for a request passed across devices, so Looking Glass can draw it as a QR code.
+The default is `x509_hash`, in the API and in Looking Glass. HAIP 1.0 Section 5 makes it the one prefix a wallet is obliged to accept for signed requests: "For signed requests, the Verifier MUST use, and the Wallet MUST accept the Client Identifier Prefix x509_hash as defined in Section 5.9.3 of [OIDF.OID4VP]." A signed request is also published at a `request_uri`, which OpenID4VP 1.0 Section 5.7 recommends for a request passed across devices, so its QR code holds one short URL.
 
-Earlier releases used `redirect_uri` when `client_id` and `client_id_prefix` were omitted. The new default is a breaking change to `POST /oid4vp/request/create`: the wallet has to trust the CA of the verifier's request-signing certificate. The default compose file copies that CA to its wallet; see [Using your own wallet deployment](/deploy/services/wallet/#using-your-own-wallet-deployment) for any other.
+Earlier releases used `redirect_uri` when `client_id` and `client_id_prefix` were omitted. The new default is a breaking change to `POST /oid4vp/request/create`: the wallet has to trust the CA of the verifier's request-signing certificate. The default compose file copies that CA to its wallet; see [Using your own wallet deployment](/deploy/services/wallet/#using-your-own-wallet-deployment) for another ProtocolSoup wallet, and the next section for a wallet that is not ProtocolSoup's.
+
+### Giving a wallet the verifier's CA
+
+A signed request leaves the trust anchor out of `x5c`, so a wallet that validates an `x509_hash` or `x509_san_dns` request has to hold it already. The verifier serves it at `GET /oid4vp/request-signer-ca.cer`: one DER-encoded certificate with the media type `application/pkix-cert` (RFC 2585 Sections 3 and 4.1). Looking Glass links it from the **Verifier trust** control and from the wallet dialog. Add it to the wallet's trust anchors for verifier certificates, and fetch it again after the chain is renewed.
+
+No specification defines this download. HAIP 1.0 Section 3.4: "the methods for establishing trust or obtaining root certificates are out of the scope of this specification." A CA certificate fetched from the verifier it vouches for shows only that a request was signed by the verifier at that origin. That suits a sandbox. It is not how a wallet in production learns which verifiers to trust.
+
+The endpoint answers `404 not_found` when the verifier was configured with a chain that ends below its root, because it then holds no trust anchor. A wallet with no configurable trust anchors can use `redirect_uri`, which needs none.
 
 ### `redirect_uri`
 
@@ -307,7 +315,7 @@ The `client_id` is `redirect_uri:` followed by the verifier's Response URI. A re
 - All verifier metadata travels in `client_metadata`, including the response encryption key for `direct_post.jwt` (Section 5.9.3).
 - The hosted wallet reads the request from its parameters, at `GET /authorize` or as `openid4vp_uri` on its JSON API. It sends the response to the URI the `client_id` names and refuses a `response_uri` that names another.
 - The hosted wallet refuses a Request Object under this prefix with `invalid_request_object`: no key is associated with the client, so RFC 9101 Section 6.2 cannot be met.
-- In Looking Glass, choose it under **Advanced**. It needs no trust configuration in the wallet, and it tells the wallet nothing about who is asking beyond where the response goes. The hand-off is same-device: the deep link carries the whole request, and no QR code is drawn. Section 5.7 recommends `request_uri` across devices, "since Authorization Request size might be large and might not fit in a QR code".
+- In Looking Glass, choose it under **Advanced**. It needs no trust configuration in the wallet, and it tells the wallet nothing about who is asking beyond where the response goes. The deep link and the QR code carry the whole request, between 800 and 1,600 bytes for the built-in queries on the hosted deployment, so Looking Glass draws a larger, denser code. Section 5.7 recommends `request_uri` across devices, "since Authorization Request size might be large and might not fit in a QR code"; when a request does not fit, Looking Glass shows the encoder's error and draws no code.
 
 Earlier releases signed `redirect_uri` requests and returned `request` and `request_uri` for them. That response shape is gone, which is a breaking change to `POST /oid4vp/request/create` for callers that select this prefix.
 

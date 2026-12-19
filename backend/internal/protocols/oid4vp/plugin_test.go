@@ -3124,6 +3124,137 @@ func TestDefaultClientIdentifierPrefixIsX509Hash(t *testing.T) {
 // an IP address. OID4VP 1.0 Section 5.9.3 says the x509_san_dns Client
 // Identifier "MUST be a DNS name", so that prefix is not offered; x509_hash
 // names the certificate by its hash and stays available.
+// TestRequestSignerCAIsPublished covers the verifier's own trust anchor
+// distribution: the certificate it serves is the one that anchors the x5c
+// chain of a default request, and the request does not carry it.
+func TestRequestSignerCAIsPublished(t *testing.T) {
+	for _, envName := range []string{x509SANDNSClientIDEnv, x509SANDNSCertificateChainPEMEnv, x509SANDNSPrivateKeyPEMEnv} {
+		t.Setenv(envName, "")
+	}
+	env := newCombinedVCServer(t)
+	defer env.Server.Close()
+
+	response, err := http.Get(env.Server.URL + "/oid4vp/request-signer-ca.cer")
+	if err != nil {
+		t.Fatalf("GET request-signer-ca.cer: %v", err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read request-signer-ca.cer: %v", err)
+	}
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", response.StatusCode, body)
+	}
+	if contentType := response.Header.Get("Content-Type"); contentType != "application/pkix-cert" {
+		t.Fatalf("Content-Type = %q, want application/pkix-cert", contentType)
+	}
+	// x509.ParseCertificate refuses trailing data, so this also asserts that
+	// the body is exactly one DER certificate (RFC 2585 Section 3).
+	anchor, err := x509.ParseCertificate(body)
+	if err != nil {
+		t.Fatalf("the body is not one DER certificate: %v", err)
+	}
+	if !anchor.IsCA || anchor.CheckSignatureFrom(anchor) != nil {
+		t.Fatal("the published certificate must be a self-signed CA certificate")
+	}
+
+	createPayload := createVPRequestPayload(t, env.Server.URL, map[string]interface{}{
+		"response_mode": "direct_post",
+	})
+	if clientID := asVPString(createPayload["client_id"]); !strings.HasPrefix(clientID, "x509_hash:") {
+		t.Fatalf("client_id = %q, want the default x509_hash Client Identifier", clientID)
+	}
+	decodedRequest, err := crypto.DecodeTokenWithoutValidation(asVPString(createPayload["request"]))
+	if err != nil {
+		t.Fatalf("DecodeTokenWithoutValidation(request): %v", err)
+	}
+	chain, err := crypto.ParseX5CCertificateChain(decodedRequest.Header["x5c"])
+	if err != nil {
+		t.Fatalf("ParseX5CCertificateChain: %v", err)
+	}
+	for _, certificate := range chain {
+		if certificate.Equal(anchor) {
+			t.Fatal("x5c must not carry the trust anchor")
+		}
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(anchor)
+	if _, err := crypto.ValidateCertificateChainAgainstRoots(chain, roots, time.Now().UTC()); err != nil {
+		t.Fatalf("the x5c chain does not validate to the published certificate: %v", err)
+	}
+}
+
+// TestRequestSignerCAIsAbsentWithoutATrustAnchor covers a configured chain
+// that ends below its root: the verifier has no trust anchor to publish, and
+// says so instead of serving a certificate that anchors nothing.
+func TestRequestSignerCAIsAbsentWithoutATrustAnchor(t *testing.T) {
+	verifierKey, certificateChain := createECDSACertificateChain(t, []string{"verifier.example"}, "Verifier Certificate")
+	t.Setenv(x509SANDNSClientIDEnv, "x509_san_dns:verifier.example")
+	t.Setenv(x509SANDNSCertificateChainPEMEnv, encodeCertificateChainPEM(certificateChain[:1]))
+	t.Setenv(x509SANDNSPrivateKeyPEMEnv, encodeECDSAPrivateKeyPEM(t, verifierKey))
+
+	env := newCombinedVCServer(t)
+	defer env.Server.Close()
+
+	response, err := http.Get(env.Server.URL + "/oid4vp/request-signer-ca.cer")
+	if err != nil {
+		t.Fatalf("GET request-signer-ca.cer: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", response.StatusCode)
+	}
+	var errorBody map[string]string
+	if err := json.NewDecoder(response.Body).Decode(&errorBody); err != nil {
+		t.Fatalf("decode error body: %v", err)
+	}
+	if errorBody["error"] != "not_found" {
+		t.Fatalf("error = %q, want not_found", errorBody["error"])
+	}
+
+	createPayload := createVPRequestPayload(t, env.Server.URL, map[string]interface{}{
+		"client_id_prefix": "x509_san_dns",
+		"response_mode":    "direct_post",
+		"response_uri":     "https://verifier.example/oid4vp/response",
+	})
+	decodedRequest, err := crypto.DecodeTokenWithoutValidation(asVPString(createPayload["request"]))
+	if err != nil {
+		t.Fatalf("DecodeTokenWithoutValidation(request): %v", err)
+	}
+	chain, err := crypto.ParseX5CCertificateChain(decodedRequest.Header["x5c"])
+	if err != nil {
+		t.Fatalf("ParseX5CCertificateChain: %v", err)
+	}
+	if len(chain) != 1 {
+		t.Fatalf("x5c holds %d certificates, want the leaf", len(chain))
+	}
+}
+
+// TestX509ChainEventDataNamesTheTrustAnchor covers what the request-created
+// Looking Glass event says about the signer's chain: where the trust anchor
+// that x5c leaves out is published.
+func TestX509ChainEventDataNamesTheTrustAnchor(t *testing.T) {
+	for _, envName := range []string{x509SANDNSClientIDEnv, x509SANDNSCertificateChainPEMEnv, x509SANDNSPrivateKeyPEMEnv} {
+		t.Setenv(envName, "")
+	}
+	keySet, err := crypto.NewKeySet()
+	if err != nil {
+		t.Fatalf("new key set: %v", err)
+	}
+	p := NewPlugin()
+	p.baseURL = "https://verifier.example"
+	p.keySet = keySet
+	p.dataDir = t.TempDir()
+	if err := p.configureVerifierIdentities(); err != nil {
+		t.Fatalf("configureVerifierIdentities: %v", err)
+	}
+	want := "https://verifier.example/oid4vp/request-signer-ca.cer"
+	if got := p.describeX509Chain()["trust_anchor_uri"]; got != want {
+		t.Fatalf("trust_anchor_uri = %v, want %q", got, want)
+	}
+}
+
 func TestRequestSignerForAnIPAddressHost(t *testing.T) {
 	for _, envName := range []string{x509SANDNSClientIDEnv, x509SANDNSCertificateChainPEMEnv, x509SANDNSPrivateKeyPEMEnv} {
 		t.Setenv(envName, "")

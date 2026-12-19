@@ -1,6 +1,6 @@
 import { motion } from 'framer-motion'
 import { Loader2, X } from 'lucide-react'
-import { LOOKING_GLASS_X509_HASH_GUIDANCE } from '../wallet-client'
+import { LOOKING_GLASS_X509_TRUST_GUIDANCE, OID4VP_REQUEST_SIGNER_CA_PATH } from '../wallet-client'
 import { ProtocolNotice } from './shared'
 
 export type OID4VPWalletMode = 'one_click' | 'stepwise'
@@ -14,7 +14,7 @@ interface OID4VPWalletModalProps {
   clientIDPrefix?: string
   requestURI: string
   walletHandoffPayload: string
-  walletHandoffSameDeviceOnly: boolean
+  walletHandoffCarriesWholeRequest: boolean
   walletHandoffQRCodeDataURL: string
   walletHandoffQRCodeError: string | null
   credentialProfileLabel: string
@@ -41,7 +41,7 @@ export function OID4VPWalletModal({
   clientIDPrefix,
   requestURI,
   walletHandoffPayload,
-  walletHandoffSameDeviceOnly,
+  walletHandoffCarriesWholeRequest,
   walletHandoffQRCodeDataURL,
   walletHandoffQRCodeError,
   credentialProfileLabel,
@@ -124,9 +124,9 @@ export function OID4VPWalletModal({
               <pre className="p-2 rounded bg-surface-950 text-[11px] text-surface-300 overflow-x-auto">
                 {walletHandoffPayload}
               </pre>
-              {walletHandoffSameDeviceOnly && (
+              {walletHandoffCarriesWholeRequest && (
                 <p className="pt-1 text-[11px] sm:text-xs text-surface-400">
-                  Unsigned request: the deep link carries the Authorization Request parameters and has no request_uri, so it is not drawn as a QR code (OpenID4VP 1.0 Section 5.7).
+                  Unsigned request: there is no request_uri, so the deep link and the QR code carry the Authorization Request parameters themselves (OpenID4VP 1.0 Section 5.9.3).
                 </p>
               )}
               {walletHandoffQRCodeDataURL && (
@@ -134,7 +134,9 @@ export function OID4VPWalletModal({
                   <img
                     src={walletHandoffQRCodeDataURL}
                     alt="OID4VP wallet handoff QR"
-                    className="w-48 h-48 rounded-lg border border-white/10 bg-white p-2"
+                    className={walletHandoffCarriesWholeRequest
+                      ? 'w-full max-w-lg h-auto rounded-lg border border-white/10 bg-white p-2'
+                      : 'w-48 h-48 rounded-lg border border-white/10 bg-white p-2'}
                   />
                   <p className="text-[11px] sm:text-xs text-surface-400 text-center max-w-[280px]">
                     Open wallet.protocolsoup.com on your wallet device and scan to complete the presentation
@@ -144,6 +146,7 @@ export function OID4VPWalletModal({
               {!walletHandoffQRCodeDataURL && walletHandoffQRCodeError && (
                 <p className="pt-1 text-[11px] sm:text-xs text-amber-300">
                   QR generation failed: {walletHandoffQRCodeError}
+                  {walletHandoffCarriesWholeRequest && ' An unsigned request puts every parameter in the code. Hand the deep link to a wallet on this device, or choose a signed Client Identifier Prefix (OpenID4VP 1.0 Section 5.7).'}
                 </p>
               )}
             </div>
@@ -154,13 +157,18 @@ export function OID4VPWalletModal({
               {walletCompatibilityError}
             </ProtocolNotice>
           )}
-          {clientIDPrefix === 'x509_hash' && (
+          {(clientIDPrefix === 'x509_hash' || clientIDPrefix === 'x509_san_dns') && (
             <ProtocolNotice
               tone="info"
-              title="x509_hash verifier trust"
+              title="Verifier certificate trust"
               specReference="OpenID4VP 1.0 Section 5.9.3; RFC 5280"
             >
-              {LOOKING_GLASS_X509_HASH_GUIDANCE}
+              {LOOKING_GLASS_X509_TRUST_GUIDANCE}
+              {' '}
+              <a href={OID4VP_REQUEST_SIGNER_CA_PATH} download className="text-cyan-300 underline underline-offset-2 hover:text-cyan-200">
+                Download request-signer-ca.cer
+              </a>
+              {' '}(DER).
             </ProtocolNotice>
           )}
 

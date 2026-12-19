@@ -81,6 +81,7 @@ code grants do not.
 - `GET /oid4vp/verifier-attestation/.well-known/openid-configuration`
 - `GET /oid4vp/verifier-attestation/.well-known/oauth-authorization-server`
 - `GET /oid4vp/verifier-attestation/jwks`
+- `GET /oid4vp/request-signer-ca.cer`
 - `POST /oid4vp/response`
 - `GET /oid4vp/result/{requestID}`
 

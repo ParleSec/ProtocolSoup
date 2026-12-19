@@ -994,6 +994,34 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+  /oid4vp/request-signer-ca.cer:
+    get:
+      tags: [OID4VP]
+      summary: Request-signing CA certificate
+      operationId: vcGetRequestSignerCA
+      description: |
+        Returns the trust anchor of the certificate chain the verifier signs
+        `x509_hash` and `x509_san_dns` requests with: one DER-encoded X.509
+        certificate (RFC 2585 Sections 3 and 4.1). A signed request leaves
+        the trust anchor out of `x5c` (HAIP 1.0 Section 5), and a wallet
+        validates the chain against its own trust store (OpenID4VP 1.0
+        Section 5.9.3), so a wallet that is not deployed beside this verifier
+        is given the certificate from here. No specification defines this
+        endpoint: HAIP 1.0 Section 3.4 leaves obtaining root certificates out
+        of scope. The certificate vouches only for requests this verifier
+        signed.
+      responses:
+        "200":
+          description: One DER-encoded X.509 certificate.
+          content:
+            application/pkix-cert:
+              schema: {type: string, format: binary}
+        "404":
+          description: The verifier holds no trust anchor, because the chain it was configured with ends below its root.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
   /oid4vp/request/create:
     post:
       tags: [OID4VP]

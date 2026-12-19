@@ -45,6 +45,10 @@ const (
 	// Prefix: a chain that expired under a running verifier would stop every
 	// default request, and a new leaf is a new Client Identifier.
 	x509SignerValidity = 365 * 24 * time.Hour
+
+	// requestSignerCAPath is where the verifier publishes the trust anchor of
+	// its request-signing chain, relative to the plugin mount.
+	requestSignerCAPath = "/request-signer-ca.cer"
 )
 
 type verifierAttestationIssuer struct {
@@ -765,25 +769,65 @@ func (p *Plugin) describeX509Chain() map[string]interface{} {
 			"not_after":   root.NotAfter.Format(time.RFC3339),
 		}
 	}
+	if p.x509SANDNSSigner.trustAnchor() != nil {
+		chain["trust_anchor_uri"] = strings.TrimRight(p.baseURL, "/") + "/oid4vp" + requestSignerCAPath
+	}
 	return chain
 }
 
+// trustAnchor returns the certificate a wallet has to hold to validate the
+// signer's chain: the self-signed CA certificate that ends it. A chain given
+// through OID4VP_X509_SANDNS_CERT_CHAIN_PEM may end below its root, and then
+// the verifier does not hold the trust anchor and this returns nil.
+func (s *x509RequestSigner) trustAnchor() *x509.Certificate {
+	if s == nil || len(s.certificates) == 0 {
+		return nil
+	}
+	last := s.certificates[len(s.certificates)-1]
+	if last == nil || !last.IsCA || last.CheckSignatureFrom(last) != nil {
+		return nil
+	}
+	return last
+}
+
 func (s *x509RequestSigner) x5cHeader() []string {
+	anchor := s.trustAnchor()
 	values := make([]string, 0, len(s.certificates))
-	for index, certificate := range s.certificates {
-		if certificate == nil {
-			continue
-		}
+	for _, certificate := range s.certificates {
 		// RFC 7515 Section 4.1.6 carries the certificate chain used to sign the
-		// JWS. The trust anchor is configured out of band and is not part of the
-		// chain conveyed by HAIP request objects.
-		isLast := index == len(s.certificates)-1
-		if isLast && certificate.IsCA && certificate.CheckSignatureFrom(certificate) == nil {
+		// JWS. HAIP 1.0 Section 5: "The X.509 certificate of the trust anchor
+		// MUST NOT be included in the x5c JOSE header of the signed request."
+		// A wallet obtains it apart from the request (handleRequestSignerCA).
+		if certificate == nil || certificate == anchor {
 			continue
 		}
 		values = append(values, base64.StdEncoding.EncodeToString(certificate.Raw))
 	}
 	return values
+}
+
+// handleRequestSignerCA serves the trust anchor of the chain the verifier signs
+// x509_hash and x509_san_dns requests with, so that a wallet which is not
+// deployed beside this verifier can be configured to trust it. A wallet "MUST
+// validate the signature and the trust chain of the X.509 leaf certificate"
+// (OpenID4VP 1.0 Section 5.9.3), and the request does not carry the anchor.
+//
+// No specification defines this endpoint. HAIP 1.0 Section 3.4: "the methods
+// for establishing trust or obtaining root certificates are out of the scope
+// of this specification." The response follows RFC 2585 Section 3: "Each
+// ".cer" file contains exactly one certificate, encoded in DER format.", with
+// the media type application/pkix-cert that Section 4.1 registers.
+func (p *Plugin) handleRequestSignerCA(w http.ResponseWriter, _ *http.Request) {
+	anchor := p.x509SANDNSSigner.trustAnchor()
+	if anchor == nil {
+		writeOID4VPError(w, http.StatusNotFound, "not_found", "this verifier holds no trust anchor certificate for its request-signing chain")
+		return
+	}
+	w.Header().Set("Content-Type", "application/pkix-cert")
+	w.Header().Set("Content-Disposition", `attachment; filename="request-signer-ca.cer"`)
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(anchor.Raw)
 }
 
 func normalizePEMValue(raw string) string {

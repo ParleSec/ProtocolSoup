@@ -270,6 +270,7 @@ func (p *Plugin) RegisterRoutes(router chi.Router) {
 	router.Get("/verifier-attestation/.well-known/openid-configuration", p.handleVerifierAttestationOpenIDConfiguration)
 	router.Get("/verifier-attestation/.well-known/oauth-authorization-server", p.handleVerifierAttestationAuthorizationServerMetadata)
 	router.Get("/verifier-attestation/jwks", p.handleVerifierAttestationJWKS)
+	router.Get(requestSignerCAPath, p.handleRequestSignerCA)
 	router.Post("/response", p.handleWalletResponse)
 	router.Get("/result/{requestID}", p.handleGetVerificationResult)
 }
