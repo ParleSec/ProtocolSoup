@@ -1006,7 +1006,7 @@ paths:
         resulting OpenID4VP request carries the prefix only inside `client_id`
         (OpenID4VP 1.0 Section 5.9); it does not emit the removed draft
         `client_id_scheme` parameter.
-        For `x509_san_dns`, the `x5c` JOSE header carries the certificate chain.
+        For `x509_san_dns` and `x509_hash`, the `x5c` JOSE header carries the certificate chain.
         For `verifier_attestation`, the verifier attestation JWT is included.
       requestBody:
         required: true
@@ -1034,14 +1034,14 @@ paths:
                   origin: https://protocolsoup.com
                   expected_origins: [https://protocolsoup.com]
       responses:
-        "200":
+        "201":
           description: Request object creation response with request_uri and signed request JWT.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/CreateAuthorizationResponse"
         "400":
-          description: Invalid request contract (missing fields, unsupported Client Identifier Prefix, DCQL+scope conflict, a scope value that is not an alias for a DCQL query (invalid_scope), or a Credential Query without the id, format and meta members of OpenID4VP 1.0 Section 6.1).
+          description: Invalid request contract (unsupported response_mode or request_uri_method, unsupported Client Identifier Prefix, DCQL+scope conflict, a scope value that is not an alias for a DCQL query (invalid_scope), or a Credential Query without the id, format and meta members of OpenID4VP 1.0 Section 6.1).
           content:
             application/json:
               schema:
@@ -1064,15 +1064,27 @@ paths:
             application/oauth-authz-req+jwt:
               schema:
                 type: string
+        "400":
+          description: The request object has expired (invalid_request_uri).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
         "404":
           description: Request not found.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/OAuthError"
+        "405":
+          description: This request URI was created for POST retrieval. The Allow header names POST.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
     post:
       tags: [OID4VP]
-      summary: Retrieve and wallet-nonce-bind an OID4VP request object
+      summary: Retrieve an OID4VP request object, binding wallet_nonce when one is sent
       operationId: vcPostOid4vpRequest
       parameters:
         - in: path
@@ -1081,32 +1093,40 @@ paths:
           schema:
             type: string
       requestBody:
-        required: true
+        required: false
         content:
           application/x-www-form-urlencoded:
             schema:
               type: object
-              required: [wallet_nonce]
               properties:
                 wallet_nonce:
                   type: string
+                  maxLength: 256
+                  description: OPTIONAL (OpenID4VP 1.0 Section 5.10). When sent, the verifier uses it as the wallet_nonce claim of the request object it returns. Without it, the request object is returned as signed at creation.
                 wallet_metadata:
                   type: string
-                  description: Optional JSON-encoded wallet metadata object.
+                  description: OPTIONAL. A JSON-encoded wallet metadata object.
       responses:
         "200":
-          description: Compact signed Authorization Request JWT bound to wallet_nonce. Repeating the same request is safe and returns the same JWT.
+          description: Compact signed Authorization Request JWT, bound to wallet_nonce when one was sent. Repeating the same request returns the same JWT.
           content:
             application/oauth-authz-req+jwt:
-              schema: {type: string}
+              schema:
+                type: string
         "400":
-          description: Missing, changed, or invalid wallet nonce/metadata.
+          description: A wallet_nonce that differs from the one first bound or is longer than 256 characters, a wallet_metadata value that is not a JSON object, or an expired request object.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+        "404":
+          description: Request not found.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/OAuthError"
         "405":
-          description: This request URI was created for GET retrieval.
+          description: This request URI was created for GET retrieval. The Allow header names GET.
           content:
             application/json:
               schema:
@@ -1293,7 +1313,6 @@ components:
           type: string
     CreateAuthorizationRequest:
       type: object
-      required: [response_mode]
       properties:
         client_id:
           type: string
@@ -1305,11 +1324,12 @@ components:
         response_mode:
           type: string
           enum: [direct_post, direct_post.jwt, dc_api, dc_api.jwt]
+          default: direct_post
           description: VP token delivery mode. dc_api / dc_api.jwt select the W3C Digital Credentials API path.
         response_uri:
           type: string
           format: uri
-          description: URI where the wallet submits the VP response. Required for direct_post / direct_post.jwt; not used for dc_api / dc_api.jwt.
+          description: URI where the wallet submits the VP response for direct_post / direct_post.jwt. Defaults to the verifier's own /oid4vp/response when omitted; not used for dc_api / dc_api.jwt.
         request_uri_method:
           type: string
           enum: [get, post]
@@ -1333,6 +1353,10 @@ components:
             type: string
             format: uri
           description: Expected origins included in signed DC API requests so the wallet can detect verifier request replay.
+        client_metadata:
+          type: object
+          additionalProperties: true
+          description: Verifier metadata for the client_metadata claim of the request object. The verifier adds vp_formats_supported when it is absent and, for the encrypted response modes, the response encryption key (jwks) and encrypted_response_enc_values_supported.
         scope:
           type: string
           description: >
@@ -1375,6 +1399,9 @@ components:
     CreateAuthorizationResponse:
       type: object
       properties:
+        request_id:
+          type: string
+          description: Identifier of the request session, the requestID path parameter of the request and result endpoints.
         request_uri:
           type: string
           format: uri
@@ -1408,6 +1435,11 @@ components:
         response_audience:
           type: string
           description: Origin-prefixed (origin:&lt;origin&gt;) response audience for the DC API path.
+        expected_origins:
+          type: array
+          items:
+            type: string
+          description: The expected_origins claim of a signed DC API request, when the request carries one.
         encrypted_response_enc_values_supported:
           type: array
           items:
