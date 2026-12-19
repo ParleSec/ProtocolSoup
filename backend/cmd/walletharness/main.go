@@ -261,7 +261,7 @@ type trustEvaluation struct {
 	TrustedTarget             bool                             `json:"trusted_target"`
 	RequiresExternalAccept    bool                             `json:"requires_external_approval"`
 	AllowExternalVerifiers    bool                             `json:"allow_external_verifiers"`
-	ClientIDScheme            string                           `json:"client_id_scheme,omitempty"`
+	ClientIDPrefix            string                           `json:"client_id_prefix,omitempty"`
 	DidWeb                    *didWebResolutionResult          `json:"did_web,omitempty"`
 	RequestObjectVerification *requestObjectVerificationResult `json:"request_object_verification,omitempty"`
 }
@@ -660,7 +660,7 @@ func (s *walletHarnessServer) handleAPIResolve(w http.ResponseWriter, r *http.Re
 		"client_id":     requestContext.ClientID,
 	}))
 	lgEvents = append(lgEvents, newWalletEvent("trust_evaluation", "Trust Evaluation", map[string]interface{}{
-		"client_id_scheme":            trust.ClientIDScheme,
+		"client_id_prefix":            trust.ClientIDPrefix,
 		"trusted_target":              trust.TrustedTarget,
 		"did_web":                     trust.DidWeb,
 		"request_object_verification": trust.RequestObjectVerification,
@@ -939,7 +939,7 @@ func (s *walletHarnessServer) handleAPIPreview(w http.ResponseWriter, r *http.Re
 	}
 	var lgEvents []walletLifecycleEvent
 	lgEvents = append(lgEvents, newWalletEvent("trust_evaluation", "Trust Evaluation", map[string]interface{}{
-		"client_id_scheme":            trust.ClientIDScheme,
+		"client_id_prefix":            trust.ClientIDPrefix,
 		"trusted_target":              trust.TrustedTarget,
 		"request_object_verification": trust.RequestObjectVerification,
 	}))
@@ -1106,7 +1106,7 @@ func (s *walletHarnessServer) handleAPIPresent(w http.ResponseWriter, r *http.Re
 	}
 	var lgEvents []walletLifecycleEvent
 	lgEvents = append(lgEvents, newWalletEvent("trust_evaluation", "Trust Evaluation", map[string]interface{}{
-		"client_id_scheme":            trust.ClientIDScheme,
+		"client_id_prefix":            trust.ClientIDPrefix,
 		"trusted_target":              trust.TrustedTarget,
 		"request_object_verification": trust.RequestObjectVerification,
 	}))
@@ -1481,15 +1481,15 @@ func (s *walletHarnessServer) ensurePresentationRequestTrust(
 	requireExternalApproval bool,
 	externalApproval bool,
 ) error {
-	if requiresRequestObjectVerification(trust.ClientIDScheme) {
+	if requiresRequestObjectVerification(trust.ClientIDPrefix) {
 		if trust.RequestObjectVerification == nil {
-			return fmt.Errorf("request object verification is required for client_id_scheme %q", trust.ClientIDScheme)
+			return fmt.Errorf("request object verification is required for Client Identifier Prefix %q", trust.ClientIDPrefix)
 		}
 		if !trust.RequestObjectVerification.Verified {
 			if errDescription := strings.TrimSpace(trust.RequestObjectVerification.Error); errDescription != "" {
 				return fmt.Errorf("request object verification failed: %s", errDescription)
 			}
-			return fmt.Errorf("request object verification failed for client_id_scheme %q", trust.ClientIDScheme)
+			return fmt.Errorf("request object verification failed for Client Identifier Prefix %q", trust.ClientIDPrefix)
 		}
 	}
 	if !trust.TrustedTarget {
@@ -1503,8 +1503,8 @@ func (s *walletHarnessServer) ensurePresentationRequestTrust(
 	return nil
 }
 
-func requiresRequestObjectVerification(clientIDScheme string) bool {
-	switch strings.TrimSpace(clientIDScheme) {
+func requiresRequestObjectVerification(clientIDPrefix string) bool {
+	switch strings.TrimSpace(clientIDPrefix) {
 	case "decentralized_identifier", "verifier_attestation", "x509_san_dns", "x509_hash", "openid_federation":
 		return true
 	default:
@@ -1764,12 +1764,12 @@ func requireRequestObjectWalletNonce(requestJWT string, walletNonce string) erro
 }
 
 func (s *walletHarnessServer) evaluateTrust(ctx context.Context, requestContext *resolvedRequestContext, requestPayload map[string]interface{}) trustEvaluation {
-	clientIDScheme := inferClientIDScheme(requestContext.ClientID, requestPayload)
+	clientIDPrefix := inferClientIDPrefix(requestContext.ClientID, requestPayload)
 	trust := trustEvaluation{
 		TrustedTarget:          requestContext.Trusted,
 		RequiresExternalAccept: !requestContext.Trusted && s.allowExternal,
 		AllowExternalVerifiers: s.allowExternal,
-		ClientIDScheme:         clientIDScheme,
+		ClientIDPrefix:         clientIDPrefix,
 	}
 	didWebID := extractDidWebIdentifier(requestContext.ClientID)
 	if didWebID != "" {
@@ -1779,7 +1779,7 @@ func (s *walletHarnessServer) evaluateTrust(ctx context.Context, requestContext 
 	return trust
 }
 
-func inferClientIDScheme(clientID string, _ map[string]interface{}) string {
+func inferClientIDPrefix(clientID string, _ map[string]interface{}) string {
 	normalizedClientID := strings.TrimSpace(clientID)
 	switch {
 	case strings.HasPrefix(normalizedClientID, "verifier_attestation:"):
@@ -1797,20 +1797,20 @@ func inferClientIDScheme(clientID string, _ map[string]interface{}) string {
 	case strings.HasPrefix(normalizedClientID, "https://"), strings.HasPrefix(normalizedClientID, "http://"):
 		// URL-shaped pre-registered identifiers are legitimate without a Client
 		// Identifier Prefix (OID4VP 1.0 §5.9.2).
-		return "pre_registered"
+		return "pre-registered"
 	default:
-		if _, ok := clientIDSchemePrefix(normalizedClientID); ok {
+		if _, ok := clientIDPrefixShape(normalizedClientID); ok {
 			// Syntactically prefixed but unrecognized schemes must be rejected
-			// rather than silently falling through to pre_registered.
+			// rather than silently falling through to pre-registered.
 			return "unknown"
 		}
-		return "pre_registered"
+		return "pre-registered"
 	}
 }
 
-// clientIDSchemePrefix reports whether clientID uses a Client Identifier Prefix
+// clientIDPrefixShape reports whether clientID uses a Client Identifier Prefix
 // shape (name:value) rather than a bare pre-registered identifier or URL.
-func clientIDSchemePrefix(clientID string) (string, bool) {
+func clientIDPrefixShape(clientID string) (string, bool) {
 	idx := strings.Index(clientID, ":")
 	if idx <= 0 {
 		return "", false
@@ -1931,11 +1931,11 @@ func (s *walletHarnessServer) verifyRequestObjectSignature(
 	requestContext *resolvedRequestContext,
 	trust trustEvaluation,
 ) (string, error) {
-	switch trust.ClientIDScheme {
-	case "", "pre_registered", "redirect_uri":
+	switch trust.ClientIDPrefix {
+	case "", "pre-registered", "redirect_uri":
 		return "", nil
 	case "unknown":
-		return "", fmt.Errorf("unsupported client_id scheme prefix")
+		return "", fmt.Errorf("unsupported Client Identifier Prefix")
 	case "x509_san_dns":
 		return s.verifyX509SANDNSRequestObjectSignature(envelope, requestContext)
 	case "x509_hash":
@@ -1943,11 +1943,11 @@ func (s *walletHarnessServer) verifyRequestObjectSignature(
 	case "verifier_attestation":
 		return s.verifyVerifierAttestationRequestObjectSignature(ctx, envelope, requestContext)
 	case "openid_federation":
-		return "", fmt.Errorf("client_id_scheme %q is not yet supported by the wallet", trust.ClientIDScheme)
+		return "", fmt.Errorf("the wallet does not yet support Client Identifier Prefix %q", trust.ClientIDPrefix)
 	case "decentralized_identifier":
 		// Proceed with DID-based verification below
 	default:
-		return "", fmt.Errorf("unsupported client_id_scheme %q", trust.ClientIDScheme)
+		return "", fmt.Errorf("unsupported Client Identifier Prefix %q", trust.ClientIDPrefix)
 	}
 	if trust.DidWeb == nil || !trust.DidWeb.Resolved || trust.DidWeb.Document == nil {
 		return "", fmt.Errorf("verifier DID document could not be resolved for signature verification")
@@ -1979,7 +1979,7 @@ func (s *walletHarnessServer) verifyX509SANDNSRequestObjectSignature(
 	if err != nil {
 		return "", fmt.Errorf("validate request object x5c chain: %w", err)
 	}
-	clientDNSName := stripClientIDSchemePrefix(requestContext.ClientID, "x509_san_dns")
+	clientDNSName := stripClientIDPrefix(requestContext.ClientID, "x509_san_dns")
 	if clientDNSName == "" {
 		return "", fmt.Errorf("x509_san_dns client_id is invalid")
 	}
@@ -2006,7 +2006,7 @@ func (s *walletHarnessServer) verifyX509SANDNSRequestObjectSignature(
 }
 
 // verifyX509HashRequestObjectSignature validates a request object signed under
-// the x509_hash Client Identifier scheme (OID4VP 1.0 Section 5.9.3; HAIP 1.0
+// the x509_hash Client Identifier Prefix (OID4VP 1.0 Section 5.9.3; HAIP 1.0
 // Section 5, which mandates x509_hash for encrypted mso_mdoc presentations). The
 // client_id is "x509_hash:" + base64url(SHA-256(DER(leaf))); unlike x509_san_dns
 // the binding is the leaf certificate's hash rather than a DNS SAN, so there is
@@ -2025,7 +2025,7 @@ func (s *walletHarnessServer) verifyX509HashRequestObjectSignature(
 	if err != nil {
 		return "", fmt.Errorf("validate request object x5c chain: %w", err)
 	}
-	expectedHash := strings.TrimSpace(stripClientIDSchemePrefix(requestContext.ClientID, "x509_hash"))
+	expectedHash := strings.TrimSpace(stripClientIDPrefix(requestContext.ClientID, "x509_hash"))
 	if expectedHash == "" {
 		return "", fmt.Errorf("x509_hash client_id is missing the certificate hash")
 	}
@@ -2075,7 +2075,7 @@ func (s *walletHarnessServer) verifyVerifierAttestationRequestObjectSignature(
 	if time.Unix(int64(expFloat), 0).Before(time.Now().Add(-attestationClockSkew)) {
 		return "", fmt.Errorf("verifier attestation has expired (exp=%d)", int64(expFloat))
 	}
-	originalClientID := stripClientIDSchemePrefix(requestContext.ClientID, "verifier_attestation")
+	originalClientID := stripClientIDPrefix(requestContext.ClientID, "verifier_attestation")
 	if originalClientID == "" {
 		return "", fmt.Errorf("verifier_attestation client_id is invalid")
 	}
@@ -2325,8 +2325,8 @@ func describePublicKeyType(key interface{}) string {
 	}
 }
 
-func stripClientIDSchemePrefix(clientID string, scheme string) string {
-	prefix := strings.TrimSpace(scheme)
+func stripClientIDPrefix(clientID string, name string) string {
+	prefix := strings.TrimSpace(name)
 	normalizedClientID := strings.TrimSpace(clientID)
 	if prefix == "" {
 		return normalizedClientID
@@ -3744,8 +3744,8 @@ func (s *walletHarnessServer) resolveRequestContextWithOptions(requestID string,
 	if clientID == "" {
 		return nil, fmt.Errorf("request object is missing client_id")
 	}
-	if inferClientIDScheme(clientID, decodedRequest.Payload) == "unknown" {
-		return nil, fmt.Errorf("unsupported client_id scheme prefix in %q", clientID)
+	if inferClientIDPrefix(clientID, decodedRequest.Payload) == "unknown" {
+		return nil, fmt.Errorf("unsupported Client Identifier Prefix in %q", clientID)
 	}
 	// OID4VP Section 5.10: URI client_id and request object client_id MUST be identical
 	if len(uriClientID) > 0 && uriClientID[0] != "" {

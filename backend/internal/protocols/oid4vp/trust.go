@@ -11,16 +11,16 @@ import (
 	"time"
 )
 
-// TrustResolver resolves verifier trust material based on client_id scheme rules.
+// TrustResolver resolves verifier trust material based on Client Identifier Prefix rules.
 type TrustResolver interface {
 	ResolveVerifier(ctx context.Context, clientID string) (*ResolvedVerifier, error)
-	SupportsScheme(scheme ClientIDScheme) bool
+	SupportsPrefix(prefix ClientIDPrefix) bool
 }
 
 // ResolvedVerifier captures minimal trust-resolution output used by verification paths.
 type ResolvedVerifier struct {
 	ClientID       string         `json:"client_id"`
-	Scheme         ClientIDScheme `json:"scheme"`
+	Prefix         ClientIDPrefix `json:"client_id_prefix"`
 	Subject        string         `json:"subject"`
 	DIDDocumentURL string         `json:"did_document_url,omitempty"`
 	ResolvedAt     time.Time      `json:"resolved_at"`
@@ -59,24 +59,24 @@ func NewDIDWebResolverWithClient(allowedHosts []string, client *http.Client) *DI
 	}
 }
 
-// SupportsScheme indicates whether this resolver can handle the given client_id scheme.
-func (r *DIDWebResolver) SupportsScheme(scheme ClientIDScheme) bool {
-	return scheme == ClientIDSchemeDecentralizedIdentifier
+// SupportsPrefix indicates whether this resolver can handle the given Client Identifier Prefix.
+func (r *DIDWebResolver) SupportsPrefix(prefix ClientIDPrefix) bool {
+	return prefix == ClientIDPrefixDecentralizedIdentifier
 }
 
 // ResolveVerifier resolves a decentralized_identifier client_id to a did:web document URL.
 func (r *DIDWebResolver) ResolveVerifier(ctx context.Context, clientID string) (*ResolvedVerifier, error) {
 	_ = ctx
 
-	scheme, err := ParseClientIDScheme(clientID)
+	prefix, err := ParseClientIDPrefix(clientID)
 	if err != nil {
 		return nil, err
 	}
-	if !r.SupportsScheme(scheme) {
-		return nil, fmt.Errorf("resolver does not support client_id scheme %q", scheme)
+	if !r.SupportsPrefix(prefix) {
+		return nil, fmt.Errorf("resolver does not support Client Identifier Prefix %q", prefix)
 	}
 
-	did := strings.TrimPrefix(strings.TrimSpace(clientID), string(ClientIDSchemeDecentralizedIdentifier)+":")
+	did := strings.TrimPrefix(strings.TrimSpace(clientID), string(ClientIDPrefixDecentralizedIdentifier)+":")
 	documentURL, host, err := DIDWebDocumentURL(did)
 	if err != nil {
 		return nil, err
@@ -94,7 +94,7 @@ func (r *DIDWebResolver) ResolveVerifier(ctx context.Context, clientID string) (
 
 	return &ResolvedVerifier{
 		ClientID:       clientID,
-		Scheme:         scheme,
+		Prefix:         prefix,
 		Subject:        did,
 		DIDDocumentURL: documentURL,
 		ResolvedAt:     time.Now().UTC(),

@@ -1501,7 +1501,7 @@ func buildTestRequestJWTWithTransactionData(t *testing.T, transactionData interf
 	return signed
 }
 
-func TestInferClientIDSchemeUsesClientIDPrefixOnly(t *testing.T) {
+func TestInferClientIDPrefixReadsClientIDOnly(t *testing.T) {
 	testCases := []struct {
 		clientID string
 		payload  map[string]interface{}
@@ -1517,20 +1517,20 @@ func TestInferClientIDSchemeUsesClientIDPrefixOnly(t *testing.T) {
 		{
 			clientID: "https://verifier.example/callback",
 			payload:  map[string]interface{}{"client_id_scheme": "verifier_attestation"},
-			want:     "pre_registered",
+			want:     "pre-registered",
 		},
 		{
 			clientID: "did:web:verifier.example",
 			payload:  map[string]interface{}{"client_id_scheme": "decentralized_identifier"},
-			want:     "pre_registered",
+			want:     "pre-registered",
 		},
-		{clientID: "example-client", want: "pre_registered"},
+		{clientID: "example-client", want: "pre-registered"},
 		{clientID: "invalid_scheme:attacker", want: "unknown"},
 	}
 
 	for _, testCase := range testCases {
-		if got := inferClientIDScheme(testCase.clientID, testCase.payload); got != testCase.want {
-			t.Fatalf("inferClientIDScheme(%q) = %q, want %q", testCase.clientID, got, testCase.want)
+		if got := inferClientIDPrefix(testCase.clientID, testCase.payload); got != testCase.want {
+			t.Fatalf("inferClientIDPrefix(%q) = %q, want %q", testCase.clientID, got, testCase.want)
 		}
 	}
 }
@@ -1539,7 +1539,7 @@ func TestEnsurePresentationRequestTrustRequiresVerifiedRequestObject(t *testing.
 	server := &walletHarnessServer{allowExternal: true}
 
 	err := server.ensurePresentationRequestTrust(trustEvaluation{
-		ClientIDScheme:         "verifier_attestation",
+		ClientIDPrefix:         "verifier_attestation",
 		TrustedTarget:          false,
 		RequiresExternalAccept: true,
 		RequestObjectVerification: &requestObjectVerificationResult{
@@ -1556,7 +1556,7 @@ func TestEnsurePresentationRequestTrustRequiresExternalApproval(t *testing.T) {
 	server := &walletHarnessServer{allowExternal: true}
 
 	err := server.ensurePresentationRequestTrust(trustEvaluation{
-		ClientIDScheme:         "redirect_uri",
+		ClientIDPrefix:         "redirect_uri",
 		TrustedTarget:          false,
 		RequiresExternalAccept: true,
 	}, true, false)
@@ -1565,17 +1565,17 @@ func TestEnsurePresentationRequestTrustRequiresExternalApproval(t *testing.T) {
 	}
 }
 
-func TestVerifyRequestObjectSignatureRejectsUnsupportedScheme(t *testing.T) {
+func TestVerifyRequestObjectSignatureRejectsUnsupportedPrefix(t *testing.T) {
 	server := &walletHarnessServer{}
 
 	_, err := server.verifyRequestObjectSignature(
 		context.Background(),
 		&resolvedRequestEnvelope{},
 		&resolvedRequestContext{},
-		trustEvaluation{ClientIDScheme: "openid_federation"},
+		trustEvaluation{ClientIDPrefix: "openid_federation"},
 	)
-	if err == nil || !strings.Contains(err.Error(), "not yet supported") {
-		t.Fatalf("expected unsupported scheme error, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "does not yet support Client Identifier Prefix") {
+		t.Fatalf("expected unsupported prefix error, got %v", err)
 	}
 }
 
@@ -1609,7 +1609,7 @@ func TestVerifyRequestObjectSignatureX509SANDNS(t *testing.T) {
 			ClientID:    "x509_san_dns:verifier.example",
 			ResponseURI: "https://verifier.example/callback",
 		},
-		trustEvaluation{ClientIDScheme: "x509_san_dns"},
+		trustEvaluation{ClientIDPrefix: "x509_san_dns"},
 	)
 	if err != nil {
 		t.Fatalf("verifyRequestObjectSignature(x509_san_dns): %v", err)
@@ -1668,7 +1668,7 @@ func TestVerifyRequestObjectSignatureVerifierAttestation(t *testing.T) {
 			ClientID:    "verifier_attestation:verifier.example",
 			ResponseURI: "https://verifier.example/callback",
 		},
-		trustEvaluation{ClientIDScheme: "verifier_attestation"},
+		trustEvaluation{ClientIDPrefix: "verifier_attestation"},
 	)
 	if err != nil {
 		t.Fatalf("verifyRequestObjectSignature(verifier_attestation): %v", err)
@@ -2286,7 +2286,7 @@ func TestResolveRequestContextIgnoresUnrecognizedParameters(t *testing.T) {
 	}
 }
 
-func TestResolveRequestContextRejectsUnknownClientIDScheme(t *testing.T) {
+func TestResolveRequestContextRejectsUnknownClientIDPrefix(t *testing.T) {
 	responseURI := "https://protocolsoup.com/oid4vp/response"
 	server := &walletHarnessServer{
 		targetHost:        "protocolsoup.com",
@@ -2310,7 +2310,7 @@ func TestResolveRequestContextRejectsUnknownClientIDScheme(t *testing.T) {
 		t.Fatalf("sign request: %v", err)
 	}
 	_, err = server.resolveRequestContextWithOptions("req-123", requestJWT, true)
-	if err == nil || !strings.Contains(err.Error(), "unsupported client_id scheme") {
+	if err == nil || !strings.Contains(err.Error(), "unsupported Client Identifier Prefix") {
 		t.Fatalf("expected unknown scheme rejection, got %v", err)
 	}
 }

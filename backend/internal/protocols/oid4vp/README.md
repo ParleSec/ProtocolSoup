@@ -16,8 +16,7 @@ This implementation provides:
 - **ISO mdoc Online Profile**: `mso_mdoc` presentations with DCQL-keyed base64url CBOR `DeviceResponse`, verifier-reconstructed `OpenID4VPHandover` (redirect, Appendix B.2.6.1) or `OpenID4VPDCAPIHandover` (DC API, Appendix B.2.6.2), and ECDH-ES + A128GCM/A256GCM encrypted responses
 - **W3C Digital Credentials API**: Handover/response-processing building blocks exist, but browser invocation is absent and the wallet harness rejects these modes
 - **Credential Evidence**: Produces deterministic verifier diagnostics and reason codes
-- **DID:web Trust Resolution**: Runtime trust checks for decentralized identifier client IDs
-- **Verifier Attestation**: Signed attestation JWTs with published JWKS for `verifier_attestation` scheme
+- **Verifier Attestation**: Signed attestation JWTs with published JWKS for the `verifier_attestation` Client Identifier Prefix
 - **X.509 (`x509_san_dns` / `x509_hash`)**: PKIX chain validation with ephemeral auto-provisioning; `x509_hash` is the HAIP-mandated prefix
 - **Durable Session State**: Optional persistence of request sessions and verification outcomes
 - **Looking Glass Integration**: Live events for request generation, wallet submission, and policy decisions
@@ -40,8 +39,8 @@ The OID4VP implementation is mounted as plugin ID `oid4vp` in the backend protoc
 | `mdoc_online.go` | ISO `mso_mdoc` OID4VP online profile: handover reconstruction (redirect + DC API), ECDH-ES + A128GCM/A256GCM JWE encrypt/decrypt |
 | `mdoc_presentation.go` | mdoc `DeviceResponse` decoding and verification against the reconstructed `SessionTranscript` and IACA trust anchor |
 | `issuer_trust.go` | Issuer trust for presented credentials: SD-JWT VC `x5c` trust anchors, the trusted issuer key set for W3C formats, and OAuth Token Status List fetch/validation |
-| `trust.go` | DID:web trust resolver and DID document validation |
-| `verifier_identity.go` | Verifier identity signers for `verifier_attestation`, `x509_san_dns`, and `x509_hash` schemes, including ephemeral certificate auto-provisioning |
+| `trust.go` | DID:web resolver and DID document validation for `decentralized_identifier` client IDs. Not reached: the verifier enables no DID prefix |
+| `verifier_identity.go` | Verifier identity signers for `verifier_attestation`, `x509_san_dns`, and `x509_hash` prefixes, including ephemeral certificate auto-provisioning |
 | `contracts.go` | OID4VP contract checks (`dcql_query` xor scope, DCQL Credential Query members, response mode constraints, type headers) |
 | `plugin_test.go` | OID4VP behavior, security, and regression tests |
 
@@ -66,7 +65,7 @@ The OID4VP implementation is mounted as plugin ID `oid4vp` in the backend protoc
 
 ### Request Object Rules
 
-- `client_id` must use a supported scheme for this profile
+- `client_id` must use a Client Identifier Prefix this profile supports
 - Exactly one of `dcql_query` or `scope` must be provided
 - A `scope` value must be one of the values below, each an alias for a DCQL query (OID4VP 1.0 Section 5.5: "Such a scope parameter value MUST be an alias for a well-defined DCQL query"). Any other value is refused with `invalid_scope`. The request object carries `scope` and no `dcql_query`; the response is checked against the aliased query, so `vp_token` is keyed by its Credential Query `id`. Several values, space-delimited, ask for the credential of each. The Looking Glass event for the created request shows the aliased query as `scope_dcql_query`
 
@@ -84,7 +83,7 @@ The OID4VP implementation is mounted as plugin ID `oid4vp` in the backend protoc
 - For `dc_api` modes (W3C Digital Credentials API):
   - `origin` (Verifier Web Origin) is used; `response_uri` and `state` are not
   - `expected_origins` is included for signed requests
-- In HAIP mode (`profile: "haip"`): DCQL is required, the response mode must be encrypted (`direct_post.jwt`/`dc_api.jwt`), and the signed-request scheme must be `x509_hash`; out-of-profile choices are rejected with `invalid_request`
+- In HAIP mode (`profile: "haip"`): DCQL is required, the response mode must be encrypted (`direct_post.jwt`/`dc_api.jwt`), and the signed-request Client Identifier Prefix must be `x509_hash`; out-of-profile choices are rejected with `invalid_request`
 - Request JWT header `typ` must be `oauth-authz-req+jwt`
 
 ### Wallet Response Rules
@@ -113,21 +112,17 @@ Failures are emitted with deterministic machine-readable reason codes (for examp
 
 ## Trust Model
 
-### Supported `client_id` Schemes
+### Supported Client Identifier Prefixes
 
 - `redirect_uri`
-- `decentralized_identifier` (`did:web`)
 - `verifier_attestation`
 - `x509_san_dns`
 - `x509_hash` (HAIP-mandated; `client_id` = `x509_hash:<base64url(SHA-256(leaf-cert-DER))>`)
 
-#### `decentralized_identifier` (did:web)
+#### `decentralized_identifier`
 
-- DID document URL is derived from DID syntax
-- DID document is fetched and validated at runtime
-- Document `id` must match presented DID
-- Verification material must be present (`authentication`, `assertionMethod`, or `verificationMethod`)
-- Host allowlist controls where DID resolution is permitted
+- Not in the supported set. OpenID4VP 1.0 Section 5.9.3 requires the request to be signed with a private key associated with the DID, and the verifier holds no DID key
+- Request creation answers `invalid_client` when the prefix is selected with `client_id_prefix` or carried in `client_id` (`TestCreateAuthorizationRequestRefusesDecentralizedIdentifier`)
 
 #### `verifier_attestation`
 
@@ -157,7 +152,7 @@ The verifier reads these files once, at startup, and answers every request from 
 | Error | Typical Trigger |
 |-------|-----------------|
 | `invalid_request` | Missing/malformed request parameters or invalid state mapping |
-| `invalid_client` | Unsupported/invalid `client_id` scheme or trust resolution failure |
+| `invalid_client` | Unsupported or invalid Client Identifier Prefix, or trust resolution failure |
 | `invalid_request_uri` | Unknown or expired request object |
 | `invalid_request_object` | Request object type/header contract failure |
 | `server_error` | Internal failure (signing/persistence/decryption pipeline) |
@@ -171,9 +166,9 @@ Verifier policy denials are returned as successful transport responses with poli
 | `SHOWCASE_BASE_URL` | Base URL used for generated `request_uri` and verifier endpoints | `http://localhost:8080` |
 | `SHOWCASE_DATA_DIR` | Durable state root for request and wallet credential persistence | (unset) |
 | `OID4VP_VERIFIER_ATTESTATION_ISSUER` | Issuer URL for `verifier_attestation` metadata and JWKS | `<SHOWCASE_BASE_URL>/oid4vp/verifier-attestation` |
-| `OID4VP_VERIFIER_ATTESTATION_CLIENT_ID` | Verifier `client_id` for `verifier_attestation` scheme | `verifier_attestation:<host>` |
+| `OID4VP_VERIFIER_ATTESTATION_CLIENT_ID` | Verifier `client_id` for the `verifier_attestation` prefix | `verifier_attestation:<host>` |
 | `OID4VP_VERIFIER_ATTESTATION_PRIVATE_KEY_PEM` | PEM-encoded signing key for verifier attestation JWTs | Ephemeral in-memory key |
-| `OID4VP_X509_SANDNS_CLIENT_ID` | Verifier `client_id` for `x509_san_dns` scheme | `x509_san_dns:<host>` |
+| `OID4VP_X509_SANDNS_CLIENT_ID` | Verifier `client_id` for the `x509_san_dns` prefix | `x509_san_dns:<host>` |
 | `OID4VP_X509_SANDNS_CERT_CHAIN_PEM` | PEM-encoded certificate chain for `x5c` JOSE header | Ephemeral self-signed chain |
 | `OID4VP_X509_SANDNS_PRIVATE_KEY_PEM` | PEM-encoded private key matching the leaf certificate | Ephemeral key |
 
@@ -191,4 +186,4 @@ Verifier policy denials are returned as successful transport responses with poli
 - JOSE (JWT/JWS/JWE) profiles used for request and response transport
 - DCQL request contract semantics used by verifier request generation
 - RFC 5280 / PKIX (X.509 certificate chain validation for `x509_san_dns`)
-- DID Core / did:web (for `decentralized_identifier` trust resolution)
+- DID Core, with `did:web`, `did:jwk` and `did:key` (verification methods of W3C credentials and presentations)

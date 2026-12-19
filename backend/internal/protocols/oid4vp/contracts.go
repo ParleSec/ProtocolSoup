@@ -7,85 +7,88 @@ import (
 	"strings"
 )
 
-// ClientIDScheme represents an OpenID4VP client_id prefix profile.
-type ClientIDScheme string
+// ClientIDPrefix is a Client Identifier Prefix (OpenID4VP 1.0 Section 5.9), or
+// pre-registered for a Client Identifier that carries none.
+type ClientIDPrefix string
 
 const (
-	ClientIDSchemePreRegistered           ClientIDScheme = "pre_registered"
-	ClientIDSchemeRedirectURI             ClientIDScheme = "redirect_uri"
-	ClientIDSchemeDecentralizedIdentifier ClientIDScheme = "decentralized_identifier"
-	ClientIDSchemeOpenIDFederation        ClientIDScheme = "openid_federation"
-	ClientIDSchemeX509SANDNS              ClientIDScheme = "x509_san_dns"
-	ClientIDSchemeX509Hash                ClientIDScheme = "x509_hash"
-	ClientIDSchemeVerifierAttestation     ClientIDScheme = "verifier_attestation"
-	ClientIDSchemeUnknown                 ClientIDScheme = "unknown"
+	ClientIDPrefixPreRegistered           ClientIDPrefix = "pre-registered"
+	ClientIDPrefixRedirectURI             ClientIDPrefix = "redirect_uri"
+	ClientIDPrefixDecentralizedIdentifier ClientIDPrefix = "decentralized_identifier"
+	ClientIDPrefixOpenIDFederation        ClientIDPrefix = "openid_federation"
+	ClientIDPrefixX509SANDNS              ClientIDPrefix = "x509_san_dns"
+	ClientIDPrefixX509Hash                ClientIDPrefix = "x509_hash"
+	ClientIDPrefixVerifierAttestation     ClientIDPrefix = "verifier_attestation"
+	ClientIDPrefixUnknown                 ClientIDPrefix = "unknown"
 )
 
-var prefixedClientIDSchemes = map[string]ClientIDScheme{
-	"redirect_uri":             ClientIDSchemeRedirectURI,
-	"decentralized_identifier": ClientIDSchemeDecentralizedIdentifier,
-	"openid_federation":        ClientIDSchemeOpenIDFederation,
-	"x509_san_dns":             ClientIDSchemeX509SANDNS,
-	"x509_hash":                ClientIDSchemeX509Hash,
-	"verifier_attestation":     ClientIDSchemeVerifierAttestation,
+var definedClientIDPrefixes = map[string]ClientIDPrefix{
+	"redirect_uri":             ClientIDPrefixRedirectURI,
+	"decentralized_identifier": ClientIDPrefixDecentralizedIdentifier,
+	"openid_federation":        ClientIDPrefixOpenIDFederation,
+	"x509_san_dns":             ClientIDPrefixX509SANDNS,
+	"x509_hash":                ClientIDPrefixX509Hash,
+	"verifier_attestation":     ClientIDPrefixVerifierAttestation,
 }
 
-// ParseClientIDSchemeName resolves a raw client_id_scheme name to a known profile.
-func ParseClientIDSchemeName(raw string) (ClientIDScheme, error) {
+// ParseClientIDPrefixName resolves the client_id_prefix value of a
+// request-creation request to a Client Identifier Prefix this verifier knows.
+func ParseClientIDPrefixName(raw string) (ClientIDPrefix, error) {
 	normalized := strings.TrimSpace(raw)
 	if normalized == "" {
-		return ClientIDSchemeUnknown, fmt.Errorf("client_id_scheme is required")
+		return ClientIDPrefixUnknown, fmt.Errorf("client_id_prefix is required")
 	}
-	if normalized == string(ClientIDSchemePreRegistered) {
-		return ClientIDSchemePreRegistered, nil
+	if normalized == string(ClientIDPrefixPreRegistered) {
+		return ClientIDPrefixPreRegistered, nil
 	}
-	scheme, ok := prefixedClientIDSchemes[normalized]
+	prefix, ok := definedClientIDPrefixes[normalized]
 	if !ok {
-		return ClientIDSchemeUnknown, fmt.Errorf("client_id_scheme %q is not supported", normalized)
+		return ClientIDPrefixUnknown, fmt.Errorf("client_id_prefix %q is not supported", normalized)
 	}
-	return scheme, nil
+	return prefix, nil
 }
 
-// DefaultClientIDSchemeSet returns the supported OID4VP client_id scheme allowlist.
-func DefaultClientIDSchemeSet() map[ClientIDScheme]struct{} {
-	return map[ClientIDScheme]struct{}{
-		ClientIDSchemeRedirectURI: {},
+// DefaultClientIDPrefixSet returns the Client Identifier Prefixes the verifier
+// supports with no signing material provisioned.
+func DefaultClientIDPrefixSet() map[ClientIDPrefix]struct{} {
+	return map[ClientIDPrefix]struct{}{
+		ClientIDPrefixRedirectURI: {},
 	}
 }
 
-// ParseClientIDScheme resolves the client_id scheme from a raw client_id value.
-func ParseClientIDScheme(clientID string) (ClientIDScheme, error) {
+// ParseClientIDPrefix resolves the Client Identifier Prefix of a client_id value.
+func ParseClientIDPrefix(clientID string) (ClientIDPrefix, error) {
 	trimmed := strings.TrimSpace(clientID)
 	if trimmed == "" {
-		return ClientIDSchemeUnknown, fmt.Errorf("client_id is required")
+		return ClientIDPrefixUnknown, fmt.Errorf("client_id is required")
 	}
 
 	idx := strings.Index(trimmed, ":")
 	if idx == -1 {
-		return ClientIDSchemePreRegistered, nil
+		return ClientIDPrefixPreRegistered, nil
 	}
 
-	prefix := trimmed[:idx]
-	scheme, ok := prefixedClientIDSchemes[prefix]
+	prefix, ok := definedClientIDPrefixes[trimmed[:idx]]
 	if !ok {
 		// OID4VP 1.0 Final §5.9.2 permits an unrecognized or unsupported
 		// Client Identifier Prefix to fall back to a pre-registered client.
-		// Classification as pre_registered keeps support policy explicit in
-		// ValidateSupportedClientIDScheme instead of returning Unknown+nil.
-		return ClientIDSchemePreRegistered, nil
+		// Classification as pre-registered keeps support policy explicit in
+		// ValidateSupportedClientIDPrefix instead of returning Unknown+nil.
+		return ClientIDPrefixPreRegistered, nil
 	}
-	return scheme, nil
+	return prefix, nil
 }
 
-// ValidateSupportedClientIDScheme enforces the configured MVP client_id scheme matrix.
-func ValidateSupportedClientIDScheme(clientID string, supported map[ClientIDScheme]struct{}) error {
-	scheme, err := ParseClientIDScheme(clientID)
+// ValidateSupportedClientIDPrefix refuses a client_id whose Client Identifier
+// Prefix is not in the supported set.
+func ValidateSupportedClientIDPrefix(clientID string, supported map[ClientIDPrefix]struct{}) error {
+	prefix, err := ParseClientIDPrefix(clientID)
 	if err != nil {
 		return err
 	}
 
-	if _, ok := supported[scheme]; !ok {
-		return fmt.Errorf("client_id scheme %q is not supported by this profile", scheme)
+	if _, ok := supported[prefix]; !ok {
+		return fmt.Errorf("this profile does not support Client Identifier Prefix %q", prefix)
 	}
 	return nil
 }

@@ -14,7 +14,7 @@ func TestLookingGlassOID4VPRequestCreatePermutations(t *testing.T) {
 	if err := env.vpPlugin.configureVerifierIdentities(); err != nil {
 		t.Fatalf("configure verifier identities: %v", err)
 	}
-	if _, ok := env.vpPlugin.supportedClientIDSchemes[ClientIDSchemeX509Hash]; !ok {
+	if _, ok := env.vpPlugin.supportedClientIDPrefixes[ClientIDPrefixX509Hash]; !ok {
 		t.Fatal("x509_hash must be available for Looking Glass HAIP permutations")
 	}
 
@@ -66,31 +66,31 @@ func TestLookingGlassOID4VPRequestCreatePermutations(t *testing.T) {
 		{name: "dcql-jwt-vc-json-paste", dcql: jwtVCDCQL},
 		{name: "scope-mdl", scope: "com.protocolsoup.mobile_driving_licence_presentation"},
 	}
-	schemes := []string{"redirect_uri", "verifier_attestation", "x509_san_dns", "x509_hash"}
+	prefixes := []string{"redirect_uri", "verifier_attestation", "x509_san_dns", "x509_hash"}
 	modes := []string{"direct_post", "direct_post.jwt"}
 	methods := []string{"get", "post"}
 
-	for _, scheme := range schemes {
+	for _, prefix := range prefixes {
 		for _, mode := range modes {
 			for _, method := range methods {
 				for _, query := range queries {
-					scheme, mode, method, query := scheme, mode, method, query
-					name := scheme + "/" + mode + "/" + method + "/" + query.name
+					prefix, mode, method, query := prefix, mode, method, query
+					name := prefix + "/" + mode + "/" + method + "/" + query.name
 					t.Run(name, func(t *testing.T) {
 						effectiveMode := mode
-						if scheme == "x509_hash" {
+						if prefix == "x509_hash" {
 							effectiveMode = "direct_post.jwt"
 						}
 						payload := map[string]interface{}{
 							"response_mode":    effectiveMode,
-							"client_id_scheme": scheme,
+							"client_id_prefix": prefix,
 						}
-						if scheme == "x509_san_dns" {
+						if prefix == "x509_san_dns" {
 							payload["response_uri"] = "http://localhost/oid4vp/response"
 						} else {
 							payload["response_uri"] = env.Server.URL + "/oid4vp/response"
 						}
-						if scheme == "x509_hash" {
+						if prefix == "x509_hash" {
 							payload["profile"] = "haip"
 							if query.scope != "" {
 								payload["dcql_query"] = mdlDCQL
@@ -111,7 +111,7 @@ func TestLookingGlassOID4VPRequestCreatePermutations(t *testing.T) {
 						if asVPString(created["request_id"]) == "" {
 							t.Fatal("expected request_id")
 						}
-						if scheme == "x509_hash" && asVPString(created["response_mode"]) != "direct_post.jwt" {
+						if prefix == "x509_hash" && asVPString(created["response_mode"]) != "direct_post.jwt" {
 							t.Fatalf("x509_hash response_mode = %q, want direct_post.jwt", created["response_mode"])
 						}
 						if effectiveMode == "direct_post.jwt" {
@@ -138,7 +138,7 @@ func TestLookingGlassX509HashWithoutCoerceIsRejected(t *testing.T) {
 	createResp := postVPJSON(t, env.Server.URL+"/oid4vp/request/create", map[string]interface{}{
 		"profile":          "haip",
 		"response_mode":    "direct_post",
-		"client_id_scheme": "x509_hash",
+		"client_id_prefix": "x509_hash",
 		"response_uri":     env.Server.URL + "/oid4vp/response",
 		"dcql_query": map[string]interface{}{
 			"credentials": []map[string]interface{}{

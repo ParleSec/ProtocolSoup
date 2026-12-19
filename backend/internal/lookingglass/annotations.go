@@ -344,11 +344,11 @@ func (l *AnnotationLibrary) OID4VPAnnotations() map[string][]Annotation {
 				Severity:    "warning",
 			},
 		},
-		"client_id_scheme": {
+		"client_id_prefix": {
 			{
 				Type:        AnnotationTypeBestPractice,
-				Title:       "Client ID Scheme Matrix",
-				Description: "Supports redirect_uri, decentralized_identifier, verifier_attestation, and x509_san_dns client_id schemes. x509_san_dns binds verifier identity to a DNS name via X.509 certificate SAN, with the leaf certificate and chain transmitted in the request object x5c JOSE header.",
+				Title:       "Client Identifier Prefixes",
+				Description: "The verifier creates requests under the redirect_uri, verifier_attestation, x509_san_dns and x509_hash Client Identifier Prefixes. x509_san_dns binds verifier identity to a DNS name via X.509 certificate SAN, with the leaf certificate and chain transmitted in the request object x5c JOSE header.",
 				Reference:   "OpenID4VP 1.0 Section 5.9",
 				Severity:    "info",
 			},

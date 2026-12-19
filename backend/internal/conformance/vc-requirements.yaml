@@ -90,10 +90,10 @@ requirements:
     tests:
       - package: ./internal/protocols/oid4vp
         file: backend/internal/protocols/oid4vp/plugin_test.go
-        name: TestParseClientIDSchemeUsesFinalPrefixFallback
+        name: TestParseClientIDPrefixUsesFinalPrefixFallback
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/main_test.go
-        name: TestInferClientIDSchemeUsesClientIDPrefixOnly
+        name: TestInferClientIDPrefixReadsClientIDOnly
 
   - id: VP-002
     specification: oid4vp
@@ -113,7 +113,7 @@ requirements:
     tests:
       - package: ./internal/protocols/oid4vp
         file: backend/internal/protocols/oid4vp/plugin_test.go
-        name: TestParseClientIDSchemeUsesFinalPrefixFallback
+        name: TestParseClientIDPrefixUsesFinalPrefixFallback
 
   - id: VP-003
     specification: oid4vp
@@ -131,7 +131,7 @@ requirements:
     tests:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/main_test.go
-        name: TestInferClientIDSchemeUsesClientIDPrefixOnly
+        name: TestInferClientIDPrefixReadsClientIDOnly
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/main_test.go
         name: TestResolveRequestContextIgnoresUnrecognizedParameters

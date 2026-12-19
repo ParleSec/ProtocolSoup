@@ -13,7 +13,7 @@ interface OID4VPWalletModalProps {
   requestID: string
   responseMode: string
   trustMode: string
-  clientIDScheme?: string
+  clientIDPrefix?: string
   requestURI: string
   didWebAllowedHosts: string[]
   walletHandoffPayload: string
@@ -41,7 +41,7 @@ export function OID4VPWalletModal({
   requestID,
   responseMode,
   trustMode,
-  clientIDScheme,
+  clientIDPrefix,
   requestURI,
   didWebAllowedHosts,
   walletHandoffPayload,
@@ -108,9 +108,9 @@ export function OID4VPWalletModal({
                   <span className="text-surface-400">trust_mode:</span> <code>{humanizeOID4VPTrustMode(trustMode)}</code>
                 </div>
               )}
-              {clientIDScheme && (
+              {clientIDPrefix && (
                 <div>
-                  <span className="text-surface-400">client_id_scheme:</span> <code>{clientIDScheme}</code>
+                  <span className="text-surface-400">Client Identifier Prefix:</span> <code>{clientIDPrefix}</code>
                 </div>
               )}
               {requestURI && (
@@ -162,7 +162,7 @@ export function OID4VPWalletModal({
               {walletCompatibilityError}
             </ProtocolNotice>
           )}
-          {clientIDScheme === 'x509_hash' && (
+          {clientIDPrefix === 'x509_hash' && (
             <ProtocolNotice
               tone="info"
               title="HAIP x509_hash presentation"

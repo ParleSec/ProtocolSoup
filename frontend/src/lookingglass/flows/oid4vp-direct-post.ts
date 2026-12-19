@@ -15,7 +15,7 @@ export interface OID4VPDirectPostConfig extends FlowExecutorConfig {
   dcqlQueryJSON?: string
   scopeAlias?: string
   clientID?: string
-  clientIDScheme?: string
+  clientIDPrefix?: string
   requestURIMethod?: string
 }
 
@@ -140,8 +140,8 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
     const configuredClientID = String(
       this.flowConfig.clientID || extraParams.oid4vp_client_id || '',
     ).trim()
-    const configuredClientIDScheme = String(
-      this.flowConfig.clientIDScheme || extraParams.oid4vp_client_id_scheme || '',
+    const configuredClientIDPrefix = String(
+      this.flowConfig.clientIDPrefix || extraParams.oid4vp_client_id_prefix || '',
     ).trim()
     // Default: the canonical presentation request targets the ISO/IEC
     // 18013-5 mobile driving licence (mso_mdoc), matching the verifier's default
@@ -180,7 +180,7 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
         throw new Error('Configured dcql_query is not valid JSON')
       }
     }
-    if (configuredClientIDScheme === 'x509_hash') {
+    if (configuredClientIDPrefix === 'x509_hash') {
       // HAIP 1.0 Section 5: signed requests use x509_hash, an encrypted
       // response, and DCQL. Coerce even if the operator started the
       // unencrypted oid4vp-direct-post flow or selected a scope alias.
@@ -199,10 +199,10 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
     if (configuredClientID) {
       requestPayload.client_id = configuredClientID
     }
-    if (configuredClientIDScheme) {
-      requestPayload.client_id_scheme = configuredClientIDScheme
+    if (configuredClientIDPrefix) {
+      requestPayload.client_id_prefix = configuredClientIDPrefix
     }
-    if (configuredClientIDScheme === 'x509_hash') {
+    if (configuredClientIDPrefix === 'x509_hash') {
       requestPayload.profile = 'haip'
       requestPayload.response_mode = 'direct_post.jwt'
       responseMode = 'direct_post.jwt'
@@ -269,7 +269,7 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
           : {},
         metadata: {
           clientID: requestClientID,
-          clientIDScheme: String(requestData.client_id_scheme || configuredClientIDScheme || ''),
+          clientIDPrefix: configuredClientIDPrefix,
           responseMode,
           requestURI,
           requestURIMethod: requestURIMethod || 'get',
@@ -292,7 +292,7 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
           qrPayload: deepLink || requestURI,
           requestURI,
           clientID: requestClientID,
-          clientIDScheme: String(requestData.client_id_scheme || configuredClientIDScheme || ''),
+          clientIDPrefix: configuredClientIDPrefix,
           responseMode,
           trustMode,
           didWebAllowedHosts,

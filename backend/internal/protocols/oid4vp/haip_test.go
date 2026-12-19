@@ -28,20 +28,20 @@ func TestValidateHAIPProfileRejectsOutOfProfile(t *testing.T) {
 		responseMode string
 		dcql         string
 		scope        string
-		scheme       ClientIDScheme
+		prefix       ClientIDPrefix
 	}{
-		{"scope alias instead of dcql", responseModeDCAPIJWT, "", "university_degree", ClientIDSchemeX509Hash},
-		{"missing dcql", responseModeDCAPIJWT, "", "", ClientIDSchemeX509Hash},
-		{"unencrypted direct_post", responseModeDirectPost, mdocDCQLQuery, "", ClientIDSchemeX509Hash},
-		{"unencrypted dc_api", responseModeDCAPI, mdocDCQLQuery, "", ClientIDSchemeX509Hash},
-		{"x509_san_dns out of profile", responseModeDCAPIJWT, mdocDCQLQuery, "", ClientIDSchemeX509SANDNS},
-		{"verifier_attestation out of profile", responseModeDCAPIJWT, mdocDCQLQuery, "", ClientIDSchemeVerifierAttestation},
-		{"redirect_uri out of profile", responseModeDirectPostJWT, mdocDCQLQuery, "", ClientIDSchemeRedirectURI},
-		{"pre_registered out of profile", responseModeDirectPostJWT, mdocDCQLQuery, "", ClientIDSchemePreRegistered},
+		{"scope alias instead of dcql", responseModeDCAPIJWT, "", "university_degree", ClientIDPrefixX509Hash},
+		{"missing dcql", responseModeDCAPIJWT, "", "", ClientIDPrefixX509Hash},
+		{"unencrypted direct_post", responseModeDirectPost, mdocDCQLQuery, "", ClientIDPrefixX509Hash},
+		{"unencrypted dc_api", responseModeDCAPI, mdocDCQLQuery, "", ClientIDPrefixX509Hash},
+		{"x509_san_dns out of profile", responseModeDCAPIJWT, mdocDCQLQuery, "", ClientIDPrefixX509SANDNS},
+		{"verifier_attestation out of profile", responseModeDCAPIJWT, mdocDCQLQuery, "", ClientIDPrefixVerifierAttestation},
+		{"redirect_uri out of profile", responseModeDirectPostJWT, mdocDCQLQuery, "", ClientIDPrefixRedirectURI},
+		{"pre-registered out of profile", responseModeDirectPostJWT, mdocDCQLQuery, "", ClientIDPrefixPreRegistered},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := validateHAIPProfile(tc.responseMode, tc.dcql, tc.scope, tc.scheme); err == nil {
+			if err := validateHAIPProfile(tc.responseMode, tc.dcql, tc.scope, tc.prefix); err == nil {
 				t.Fatalf("expected HAIP profile to reject %s", tc.name)
 			}
 		})
@@ -49,19 +49,19 @@ func TestValidateHAIPProfileRejectsOutOfProfile(t *testing.T) {
 }
 
 // TestValidateHAIPProfileAcceptsConformant confirms the in-profile combinations
-// pass: DCQL + encrypted response mode + the x509_hash signed scheme.
+// pass: DCQL + encrypted response mode + the x509_hash signed prefix.
 func TestValidateHAIPProfileAcceptsConformant(t *testing.T) {
 	cases := []struct {
 		name         string
 		responseMode string
-		scheme       ClientIDScheme
+		prefix       ClientIDPrefix
 	}{
-		{"dc_api.jwt + x509_hash", responseModeDCAPIJWT, ClientIDSchemeX509Hash},
-		{"direct_post.jwt + x509_hash", responseModeDirectPostJWT, ClientIDSchemeX509Hash},
+		{"dc_api.jwt + x509_hash", responseModeDCAPIJWT, ClientIDPrefixX509Hash},
+		{"direct_post.jwt + x509_hash", responseModeDirectPostJWT, ClientIDPrefixX509Hash},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := validateHAIPProfile(tc.responseMode, mdocDCQLQuery, "", tc.scheme); err != nil {
+			if err := validateHAIPProfile(tc.responseMode, mdocDCQLQuery, "", tc.prefix); err != nil {
 				t.Fatalf("expected HAIP profile to accept %s: %v", tc.name, err)
 			}
 		})
@@ -127,8 +127,8 @@ func newHAIPMdocVerifierServer(t *testing.T, trust *mdoc.IssuerPKI) (*Plugin, st
 	if err := p.configureVerifierIdentities(); err != nil {
 		t.Fatalf("configure verifier identities for HAIP: %v", err)
 	}
-	if _, ok := p.supportedClientIDSchemes[ClientIDSchemeX509Hash]; !ok {
-		t.Fatal("x509_hash scheme is not available after HAIP reconfiguration")
+	if _, ok := p.supportedClientIDPrefixes[ClientIDPrefixX509Hash]; !ok {
+		t.Fatal("x509_hash prefix is not available after HAIP reconfiguration")
 	}
 	return p, server.URL
 }
@@ -180,7 +180,7 @@ func TestHAIPDCAPIRequestShape(t *testing.T) {
 	_, serverURL := newHAIPMdocVerifierServer(t, pki)
 
 	created := createDCAPIMdocRequest(t, serverURL, "https://verifier.example")
-	if !strings.HasPrefix(created.ClientID, string(ClientIDSchemeX509Hash)+":") {
+	if !strings.HasPrefix(created.ClientID, string(ClientIDPrefixX509Hash)+":") {
 		t.Fatalf("HAIP request must use x509_hash client_id, got %q", created.ClientID)
 	}
 	if created.Origin != "https://verifier.example" {
@@ -570,7 +570,7 @@ func TestDCAPISDJWTRoundTripHAIP(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
 		t.Fatalf("decode create response: %v", err)
 	}
-	if !strings.HasPrefix(created.ClientID, string(ClientIDSchemeX509Hash)+":") {
+	if !strings.HasPrefix(created.ClientID, string(ClientIDPrefixX509Hash)+":") {
 		t.Fatalf("expected x509_hash client_id, got %q", created.ClientID)
 	}
 	if created.ResponseAudience != "origin:https://verifier.example" {

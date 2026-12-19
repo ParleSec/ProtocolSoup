@@ -64,7 +64,7 @@ type TrustPayload = {
   trusted_target?: boolean
   requires_external_approval?: boolean
   allow_external_verifiers?: boolean
-  client_id_scheme?: string
+  client_id_prefix?: string
   did_web?: Record<string, unknown>
   request_object_verification?: {
     verified?: boolean
@@ -2160,7 +2160,7 @@ export default function WalletApp() {
                       {resolved.trust?.trusted_target ? 'trusted target' : 'external verifier'}
                     </span>
                   </ReviewField>
-                  <ReviewField label="client_id_scheme">{String(resolved.trust?.client_id_scheme || 'n/a')}</ReviewField>
+                  <ReviewField label="Client Identifier Prefix">{String(resolved.trust?.client_id_prefix || 'n/a')}</ReviewField>
                   <ReviewField label="credential_matches"><pre className="text-[11px] sm:text-xs leading-relaxed whitespace-pre-wrap font-mono">{formatJSON(resolved.credential_matches || {})}</pre></ReviewField>
                   <ReviewField label="dcql_query"><pre className="text-[11px] sm:text-xs leading-relaxed whitespace-pre-wrap font-mono">{formatJSON(resolved.dcql_query || {})}</pre></ReviewField>
                   <ReviewField label="did:web"><pre className="text-[11px] sm:text-xs leading-relaxed whitespace-pre-wrap font-mono">{formatJSON(resolved.trust?.did_web || {})}</pre></ReviewField>

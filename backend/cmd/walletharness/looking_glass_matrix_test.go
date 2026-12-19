@@ -122,21 +122,21 @@ func TestLookingGlassOID4VCIAndOID4VPPermutations(t *testing.T) {
 		{name: "mdl", format: "mso_mdoc", configID: "MobileDrivingLicenceMsoMdoc", dcql: mdlDCQL, scope: "com.protocolsoup.mobile_driving_licence_presentation"},
 		{name: "sdjwt", format: "dc+sd-jwt", configID: "UniversityDegreeCredential", dcql: sdjwtDCQL, scope: "com.protocolsoup.university_degree_sd_jwt_presentation"},
 	}
-	schemes := []string{"redirect_uri", "verifier_attestation", "x509_san_dns", "x509_hash"}
+	prefixes := []string{"redirect_uri", "verifier_attestation", "x509_san_dns", "x509_hash"}
 	modes := []string{"direct_post", "direct_post.jwt"}
 	methods := []string{"get", "post"}
 	walletModes := []string{"one-click", "stepwise"}
 
 	for _, cred := range credentials {
-		for _, scheme := range schemes {
+		for _, prefix := range prefixes {
 			for _, mode := range modes {
 				for _, method := range methods {
 					for _, walletMode := range walletModes {
-						cred, scheme, mode, method, walletMode := cred, scheme, mode, method, walletMode
-						name := cred.name + "/" + scheme + "/" + mode + "/" + method + "/" + walletMode
+						cred, prefix, mode, method, walletMode := cred, prefix, mode, method, walletMode
+						name := cred.name + "/" + prefix + "/" + mode + "/" + method + "/" + walletMode
 						t.Run("vp-submit/dcql/"+name, func(t *testing.T) {
 							env.submitLookingGlassVP(t, lookingGlassVPSubmit{
-								scheme:   scheme,
+								prefix:   prefix,
 								mode:     mode,
 								method:   method,
 								dcql:     cred.dcql,
@@ -151,15 +151,15 @@ func TestLookingGlassOID4VCIAndOID4VPPermutations(t *testing.T) {
 		}
 	}
 
-	scopeSchemes := []string{"redirect_uri", "verifier_attestation", "x509_san_dns"}
+	scopePrefixes := []string{"redirect_uri", "verifier_attestation", "x509_san_dns"}
 	for _, cred := range credentials {
-		for _, scheme := range scopeSchemes {
+		for _, prefix := range scopePrefixes {
 			for _, mode := range modes {
-				cred, scheme, mode := cred, scheme, mode
-				name := cred.name + "/" + scheme + "/" + mode + "/get/one-click"
+				cred, prefix, mode := cred, prefix, mode
+				name := cred.name + "/" + prefix + "/" + mode + "/get/one-click"
 				t.Run("vp-submit/scope/"+name, func(t *testing.T) {
 					env.submitLookingGlassVP(t, lookingGlassVPSubmit{
-						scheme:   scheme,
+						prefix:   prefix,
 						mode:     mode,
 						method:   "get",
 						scope:    cred.scope,
@@ -205,7 +205,7 @@ func TestSubmitDoesNotTakeACredentialFromTheRequest(t *testing.T) {
 	status, created := env.postJSON(t, env.baseURL+"/oid4vp/request/create", map[string]interface{}{
 		"response_mode":    "direct_post.jwt",
 		"response_uri":     env.baseURL + "/oid4vp/response",
-		"client_id_scheme": "x509_hash",
+		"client_id_prefix": "x509_hash",
 		"profile":          "haip",
 		"dcql_query": map[string]interface{}{
 			"credentials": []map[string]interface{}{
@@ -303,7 +303,7 @@ func (env *lookingGlassMatrixEnv) importLookingGlassOffer(t *testing.T, profile 
 }
 
 type lookingGlassVPSubmit struct {
-	scheme   string
+	prefix   string
 	mode     string
 	method   string
 	dcql     map[string]interface{}
@@ -316,15 +316,15 @@ type lookingGlassVPSubmit struct {
 func (env *lookingGlassMatrixEnv) submitLookingGlassVP(t *testing.T, tc lookingGlassVPSubmit) {
 	t.Helper()
 	effectiveMode := tc.mode
-	if tc.scheme == "x509_hash" {
+	if tc.prefix == "x509_hash" {
 		effectiveMode = "direct_post.jwt"
 	}
 	createBody := map[string]interface{}{
 		"response_mode":    effectiveMode,
 		"response_uri":     env.baseURL + "/oid4vp/response",
-		"client_id_scheme": tc.scheme,
+		"client_id_prefix": tc.prefix,
 	}
-	if tc.scheme == "x509_hash" {
+	if tc.prefix == "x509_hash" {
 		createBody["profile"] = "haip"
 		createBody["dcql_query"] = tc.dcql
 		if createBody["dcql_query"] == nil {

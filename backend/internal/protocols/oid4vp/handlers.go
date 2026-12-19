@@ -40,7 +40,7 @@ func kbJWTIatWithinFreshnessWindow(issuedAt, now time.Time) bool {
 
 type createAuthorizationRequest struct {
 	ClientID         string                 `json:"client_id"`
-	ClientIDScheme   string                 `json:"client_id_scheme,omitempty"`
+	ClientIDPrefix   string                 `json:"client_id_prefix,omitempty"`
 	ResponseMode     string                 `json:"response_mode"`
 	ResponseURI      string                 `json:"response_uri"`
 	RedirectURI      string                 `json:"redirect_uri,omitempty"`
@@ -130,37 +130,37 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 	}
 
 	req.ClientID = strings.TrimSpace(req.ClientID)
-	req.ClientIDScheme = strings.TrimSpace(req.ClientIDScheme)
+	req.ClientIDPrefix = strings.TrimSpace(req.ClientIDPrefix)
 	// HAIP and the DC API path are signed-request profiles. When neither a
-	// client_id nor a scheme is supplied, default to the HAIP-mandated x509_hash
+	// client_id nor a prefix is supplied, default to the HAIP-mandated x509_hash
 	// Client Identifier Prefix (HAIP 1.0 Section 5) rather than the
-	// response_uri-bound redirect_uri scheme, which cannot sign requests.
-	if req.ClientID == "" && req.ClientIDScheme == "" && (req.Profile == profileHAIP || isDCAPI) {
-		req.ClientIDScheme = string(ClientIDSchemeX509Hash)
+	// response_uri-bound redirect_uri prefix, which cannot sign requests.
+	if req.ClientID == "" && req.ClientIDPrefix == "" && (req.Profile == profileHAIP || isDCAPI) {
+		req.ClientIDPrefix = string(ClientIDPrefixX509Hash)
 	}
-	requestedClientIDScheme := ClientIDSchemeUnknown
-	if req.ClientIDScheme != "" {
-		scheme, err := ParseClientIDSchemeName(req.ClientIDScheme)
+	requestedClientIDPrefix := ClientIDPrefixUnknown
+	if req.ClientIDPrefix != "" {
+		prefix, err := ParseClientIDPrefixName(req.ClientIDPrefix)
 		if err != nil {
 			writeOID4VPError(w, http.StatusBadRequest, "invalid_client", err.Error())
 			return
 		}
-		requestedClientIDScheme = scheme
+		requestedClientIDPrefix = prefix
 		if req.ClientID == "" {
-			req.ClientID = p.defaultClientIDForScheme(scheme, req.ResponseURI)
+			req.ClientID = p.defaultClientIDForPrefix(prefix, req.ResponseURI)
 			if req.ClientID == "" {
 				writeOID4VPError(
 					w,
 					http.StatusBadRequest,
 					"invalid_client",
-					fmt.Sprintf("client_id scheme %q is not configured for this verifier", req.ClientIDScheme),
+					fmt.Sprintf("Client Identifier Prefix %q is not configured for this verifier", req.ClientIDPrefix),
 				)
 				return
 			}
 		}
 	}
 	if req.ClientID == "" {
-		req.ClientID = p.defaultClientIDForScheme(ClientIDSchemeRedirectURI, req.ResponseURI)
+		req.ClientID = p.defaultClientIDForPrefix(ClientIDPrefixRedirectURI, req.ResponseURI)
 	}
 
 	dcqlQuery := strings.TrimSpace(string(req.DCQLQuery))
@@ -208,29 +208,29 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 		writeOID4VPError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	clientIDScheme, err := ParseClientIDScheme(req.ClientID)
+	clientIDPrefix, err := ParseClientIDPrefix(req.ClientID)
 	if err != nil {
 		writeOID4VPError(w, http.StatusBadRequest, "invalid_client", err.Error())
 		return
 	}
-	if requestedClientIDScheme != ClientIDSchemeUnknown && clientIDScheme != requestedClientIDScheme {
+	if requestedClientIDPrefix != ClientIDPrefixUnknown && clientIDPrefix != requestedClientIDPrefix {
 		writeOID4VPError(
 			w,
 			http.StatusBadRequest,
 			"invalid_client",
-			fmt.Sprintf("client_id %q does not match client_id_scheme %q", req.ClientID, req.ClientIDScheme),
+			fmt.Sprintf("client_id %q does not match client_id_prefix %q", req.ClientID, req.ClientIDPrefix),
 		)
 		return
 	}
-	if err := ValidateSupportedClientIDScheme(req.ClientID, p.supportedClientIDSchemes); err != nil {
+	if err := ValidateSupportedClientIDPrefix(req.ClientID, p.supportedClientIDPrefixes); err != nil {
 		writeOID4VPError(w, http.StatusBadRequest, "invalid_client", err.Error())
 		return
 	}
-	if err := p.validateVerifierIdentityRequest(clientIDScheme, req.ClientID, req.ResponseURI); err != nil {
+	if err := p.validateVerifierIdentityRequest(clientIDPrefix, req.ClientID, req.ResponseURI); err != nil {
 		writeOID4VPError(w, http.StatusBadRequest, "invalid_client", err.Error())
 		return
 	}
-	if clientIDScheme == ClientIDSchemeDecentralizedIdentifier && p.trustResolver != nil {
+	if clientIDPrefix == ClientIDPrefixDecentralizedIdentifier && p.trustResolver != nil {
 		if _, err := p.trustResolver.ResolveVerifier(r.Context(), req.ClientID); err != nil {
 			writeOID4VPError(w, http.StatusBadRequest, "invalid_client", err.Error())
 			return
@@ -241,7 +241,7 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 	// (DCQL, encrypted response mode, x509_hash for signed requests) and rejects
 	// out-of-profile choices. The general profile is unaffected.
 	if req.Profile == profileHAIP {
-		if err := validateHAIPProfile(req.ResponseMode, dcqlQuery, req.Scope, clientIDScheme); err != nil {
+		if err := validateHAIPProfile(req.ResponseMode, dcqlQuery, req.Scope, clientIDPrefix); err != nil {
 			writeOID4VPError(w, http.StatusBadRequest, "invalid_request", err.Error())
 			return
 		}
@@ -331,7 +331,7 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 	}
 	requestClaims["client_metadata"] = clientMetadata
 
-	requestJWT, err := p.signAuthorizationRequestObject(clientIDScheme, req.ClientID, requestClaims, req.ResponseURI)
+	requestJWT, err := p.signAuthorizationRequestObject(clientIDPrefix, req.ClientID, requestClaims, req.ResponseURI)
 	if err != nil {
 		writeServerError(w, "sign request object", err)
 		return
@@ -344,7 +344,7 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 	session := &requestSession{
 		ID:                    requestID,
 		ClientID:              req.ClientID,
-		ClientIDScheme:        clientIDScheme,
+		ClientIDPrefix:        clientIDPrefix,
 		Nonce:                 nonce,
 		State:                 state,
 		ResponseMode:          req.ResponseMode,
@@ -377,7 +377,7 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 	eventData := map[string]interface{}{
 		"request_id":            requestID,
 		"client_id":             req.ClientID,
-		"client_id_scheme":      string(clientIDScheme),
+		"client_id_prefix":      string(clientIDPrefix),
 		"response_mode":         req.ResponseMode,
 		"response_uri":          req.ResponseURI,
 		"has_dcql_query":        dcqlQuery != "",
@@ -399,7 +399,7 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 	if responseEncKey != nil {
 		eventData["response_enc_values_supported"] = encValues
 	}
-	if (clientIDScheme == ClientIDSchemeX509SANDNS || clientIDScheme == ClientIDSchemeX509Hash) && p.x509SANDNSSigner != nil {
+	if (clientIDPrefix == ClientIDPrefixX509SANDNS || clientIDPrefix == ClientIDPrefixX509Hash) && p.x509SANDNSSigner != nil {
 		eventData["x509_chain"] = p.describeX509Chain()
 	}
 	queryAnnotations := p.vpAnnotation("dcql_contract")
@@ -424,7 +424,7 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 				),
 				p.vpAnnotation("request_object_typ")...,
 			),
-			p.vpAnnotation("client_id_scheme")...,
+			p.vpAnnotation("client_id_prefix")...,
 		)...,
 	)
 
@@ -569,7 +569,7 @@ func (p *Plugin) handlePostAuthorizationRequest(w http.ResponseWriter, r *http.R
 		claims := jwt.MapClaims(decoded.Payload)
 		claims["wallet_nonce"] = walletNonce
 		requestJWT, err := p.signAuthorizationRequestObject(
-			session.ClientIDScheme,
+			session.ClientIDPrefix,
 			session.ClientID,
 			claims,
 			session.ResponseURI,

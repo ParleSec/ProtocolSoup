@@ -63,32 +63,32 @@ type walletFixture struct {
 const testIssuerAudience = "http://localhost:8080/oid4vci"
 const testCredentialVCT = "https://protocolsoup.com/credentials/university_degree"
 
-func TestParseClientIDSchemeUsesFinalPrefixFallback(t *testing.T) {
+func TestParseClientIDPrefixUsesFinalPrefixFallback(t *testing.T) {
 	testCases := []struct {
 		name     string
 		clientID string
-		want     ClientIDScheme
+		want     ClientIDPrefix
 		wantErr  bool
 	}{
-		{name: "bare identifier", clientID: "example-client", want: ClientIDSchemePreRegistered},
-		{name: "URL-shaped identifier", clientID: "https://verifier.example/callback", want: ClientIDSchemePreRegistered},
-		{name: "supported prefix", clientID: "redirect_uri:https://verifier.example/callback", want: ClientIDSchemeRedirectURI},
-		{name: "known but disabled prefix", clientID: "x509_hash:thumbprint", want: ClientIDSchemeX509Hash},
-		{name: "unsupported prefix", clientID: "origin:https://verifier.example", want: ClientIDSchemePreRegistered},
-		{name: "malformed empty prefix", clientID: ":example-client", want: ClientIDSchemePreRegistered},
-		{name: "malformed spaced prefix", clientID: "redirect_uri :https://verifier.example", want: ClientIDSchemePreRegistered},
-		{name: "known prefix with empty value", clientID: "redirect_uri:", want: ClientIDSchemeRedirectURI},
-		{name: "empty identifier", clientID: " ", want: ClientIDSchemeUnknown, wantErr: true},
+		{name: "bare identifier", clientID: "example-client", want: ClientIDPrefixPreRegistered},
+		{name: "URL-shaped identifier", clientID: "https://verifier.example/callback", want: ClientIDPrefixPreRegistered},
+		{name: "supported prefix", clientID: "redirect_uri:https://verifier.example/callback", want: ClientIDPrefixRedirectURI},
+		{name: "known but disabled prefix", clientID: "x509_hash:thumbprint", want: ClientIDPrefixX509Hash},
+		{name: "unsupported prefix", clientID: "origin:https://verifier.example", want: ClientIDPrefixPreRegistered},
+		{name: "malformed empty prefix", clientID: ":example-client", want: ClientIDPrefixPreRegistered},
+		{name: "malformed spaced prefix", clientID: "redirect_uri :https://verifier.example", want: ClientIDPrefixPreRegistered},
+		{name: "known prefix with empty value", clientID: "redirect_uri:", want: ClientIDPrefixRedirectURI},
+		{name: "empty identifier", clientID: " ", want: ClientIDPrefixUnknown, wantErr: true},
 	}
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			got, err := ParseClientIDScheme(testCase.clientID)
+			got, err := ParseClientIDPrefix(testCase.clientID)
 			if (err != nil) != testCase.wantErr {
-				t.Fatalf("ParseClientIDScheme(%q) error = %v, wantErr %v", testCase.clientID, err, testCase.wantErr)
+				t.Fatalf("ParseClientIDPrefix(%q) error = %v, wantErr %v", testCase.clientID, err, testCase.wantErr)
 			}
 			if got != testCase.want {
-				t.Fatalf("ParseClientIDScheme(%q) = %q, want %q", testCase.clientID, got, testCase.want)
+				t.Fatalf("ParseClientIDPrefix(%q) = %q, want %q", testCase.clientID, got, testCase.want)
 			}
 		})
 	}
@@ -108,47 +108,47 @@ func TestAuthorizationNonceContainsFull256Bits(t *testing.T) {
 	}
 }
 
-func TestValidateSupportedClientIDSchemeUsesConfiguredAllowlist(t *testing.T) {
-	supported := DefaultClientIDSchemeSet()
-	if err := ValidateSupportedClientIDScheme("redirect_uri:https://verifier.example/callback", supported); err != nil {
+func TestValidateSupportedClientIDPrefixUsesConfiguredAllowlist(t *testing.T) {
+	supported := DefaultClientIDPrefixSet()
+	if err := ValidateSupportedClientIDPrefix("redirect_uri:https://verifier.example/callback", supported); err != nil {
 		t.Fatalf("expected redirect_uri prefix to be allowed: %v", err)
 	}
-	if err := ValidateSupportedClientIDScheme("x509_hash:thumbprint", supported); err == nil {
+	if err := ValidateSupportedClientIDPrefix("x509_hash:thumbprint", supported); err == nil {
 		t.Fatal("expected known but disabled x509_hash prefix to be rejected")
 	}
-	if err := ValidateSupportedClientIDScheme("https://verifier.example/callback", supported); err == nil {
+	if err := ValidateSupportedClientIDPrefix("https://verifier.example/callback", supported); err == nil {
 		t.Fatal("expected URL-shaped pre-registered identifier to be rejected")
 	}
 
-	supported[ClientIDSchemePreRegistered] = struct{}{}
-	if err := ValidateSupportedClientIDScheme("custom:https://verifier.example", supported); err != nil {
-		t.Fatalf("expected unknown prefix fallback to follow pre_registered allowlist: %v", err)
+	supported[ClientIDPrefixPreRegistered] = struct{}{}
+	if err := ValidateSupportedClientIDPrefix("custom:https://verifier.example", supported); err != nil {
+		t.Fatalf("expected unknown prefix fallback to follow pre-registered allowlist: %v", err)
 	}
 }
 
-func TestDefaultClientIDSchemeSetContainsOnlyOperationalUnprovisionedSchemes(t *testing.T) {
-	supported := DefaultClientIDSchemeSet()
+func TestDefaultClientIDPrefixSetContainsOnlyOperationalUnprovisionedPrefixes(t *testing.T) {
+	supported := DefaultClientIDPrefixSet()
 	if len(supported) != 1 {
 		t.Fatalf("default client_id prefix count = %d, want 1: %#v", len(supported), supported)
 	}
-	if _, ok := supported[ClientIDSchemeRedirectURI]; !ok {
+	if _, ok := supported[ClientIDPrefixRedirectURI]; !ok {
 		t.Fatal("redirect_uri must be enabled by default")
 	}
-	for _, scheme := range []ClientIDScheme{
-		ClientIDSchemePreRegistered,
-		ClientIDSchemeDecentralizedIdentifier,
-		ClientIDSchemeOpenIDFederation,
-		ClientIDSchemeX509SANDNS,
-		ClientIDSchemeX509Hash,
-		ClientIDSchemeVerifierAttestation,
+	for _, prefix := range []ClientIDPrefix{
+		ClientIDPrefixPreRegistered,
+		ClientIDPrefixDecentralizedIdentifier,
+		ClientIDPrefixOpenIDFederation,
+		ClientIDPrefixX509SANDNS,
+		ClientIDPrefixX509Hash,
+		ClientIDPrefixVerifierAttestation,
 	} {
-		if _, ok := supported[scheme]; ok {
-			t.Fatalf("%s must not be enabled by default", scheme)
+		if _, ok := supported[prefix]; ok {
+			t.Fatalf("%s must not be enabled by default", prefix)
 		}
 	}
 }
 
-func TestConfigureVerifierIdentitiesConditionallyEnablesProvisionedSchemes(t *testing.T) {
+func TestConfigureVerifierIdentitiesConditionallyEnablesProvisionedPrefixes(t *testing.T) {
 	for _, envName := range []string{
 		verifierAttestationClientIDEnv,
 		verifierAttestationIssuerEnv,
@@ -164,8 +164,8 @@ func TestConfigureVerifierIdentitiesConditionallyEnablesProvisionedSchemes(t *te
 	if err := withoutProvisioning.configureVerifierIdentities(); err != nil {
 		t.Fatalf("configure verifier identities without keyset: %v", err)
 	}
-	if len(withoutProvisioning.supportedClientIDSchemes) != 1 {
-		t.Fatalf("unprovisioned schemes = %#v, want redirect_uri only", withoutProvisioning.supportedClientIDSchemes)
+	if len(withoutProvisioning.supportedClientIDPrefixes) != 1 {
+		t.Fatalf("unprovisioned prefixes = %#v, want redirect_uri only", withoutProvisioning.supportedClientIDPrefixes)
 	}
 
 	keySet, err := crypto.NewKeySet()
@@ -179,23 +179,23 @@ func TestConfigureVerifierIdentitiesConditionallyEnablesProvisionedSchemes(t *te
 	if err := withProvisioning.configureVerifierIdentities(); err != nil {
 		t.Fatalf("configure provisioned verifier identities: %v", err)
 	}
-	for _, scheme := range []ClientIDScheme{
-		ClientIDSchemeRedirectURI,
-		ClientIDSchemeVerifierAttestation,
-		ClientIDSchemeX509SANDNS,
-		ClientIDSchemeX509Hash,
+	for _, prefix := range []ClientIDPrefix{
+		ClientIDPrefixRedirectURI,
+		ClientIDPrefixVerifierAttestation,
+		ClientIDPrefixX509SANDNS,
+		ClientIDPrefixX509Hash,
 	} {
-		if _, ok := withProvisioning.supportedClientIDSchemes[scheme]; !ok {
-			t.Fatalf("%s must be enabled when its signing material is provisioned", scheme)
+		if _, ok := withProvisioning.supportedClientIDPrefixes[prefix]; !ok {
+			t.Fatalf("%s must be enabled when its signing material is provisioned", prefix)
 		}
 	}
-	for _, scheme := range []ClientIDScheme{
-		ClientIDSchemePreRegistered,
-		ClientIDSchemeDecentralizedIdentifier,
-		ClientIDSchemeOpenIDFederation,
+	for _, prefix := range []ClientIDPrefix{
+		ClientIDPrefixPreRegistered,
+		ClientIDPrefixDecentralizedIdentifier,
+		ClientIDPrefixOpenIDFederation,
 	} {
-		if _, ok := withProvisioning.supportedClientIDSchemes[scheme]; ok {
-			t.Fatalf("%s must remain disabled without registration or trust support", scheme)
+		if _, ok := withProvisioning.supportedClientIDPrefixes[prefix]; ok {
+			t.Fatalf("%s must remain disabled without registration or trust support", prefix)
 		}
 	}
 }
@@ -600,12 +600,54 @@ func TestCreateAuthorizationRequestRejectsUnsupportedResponseMode(t *testing.T) 
 	}
 }
 
+// TestCreateAuthorizationRequestRefusesDecentralizedIdentifier covers the
+// decentralized_identifier Client Identifier Prefix of OpenID4VP 1.0 Section
+// 5.9.3: "The request MUST be signed with a private key associated with the
+// DID." This verifier holds no DID key, so it creates no request under that
+// prefix, whether the prefix is selected or carried in client_id.
+func TestCreateAuthorizationRequestRefusesDecentralizedIdentifier(t *testing.T) {
+	env := newCombinedVCServer(t)
+	defer env.Server.Close()
+
+	testCases := []struct {
+		name string
+		body map[string]interface{}
+		want string
+	}{
+		{
+			name: "selected by client_id_prefix",
+			body: map[string]interface{}{"client_id_prefix": "decentralized_identifier"},
+			want: "is not configured for this verifier",
+		},
+		{
+			name: "carried in client_id",
+			body: map[string]interface{}{"client_id": "decentralized_identifier:did:web:verifier.example"},
+			want: "this profile does not support Client Identifier Prefix",
+		},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			testCase.body["response_mode"] = "direct_post"
+			testCase.body["response_uri"] = env.Server.URL + "/oid4vp/response"
+			createResp := postVPJSON(t, env.Server.URL+"/oid4vp/request/create", testCase.body)
+			assertVPStatus(t, createResp, http.StatusBadRequest)
+			errorPayload := decodeVPJSONMap(t, createResp)
+			if got := asVPString(errorPayload["error"]); got != "invalid_client" {
+				t.Fatalf("error = %q, want invalid_client", got)
+			}
+			if got := asVPString(errorPayload["error_description"]); !strings.Contains(got, testCase.want) {
+				t.Fatalf("error_description = %q, want it to contain %q", got, testCase.want)
+			}
+		})
+	}
+}
+
 func TestCreateAuthorizationRequestBuildsVerifierAttestationRequestObject(t *testing.T) {
 	env := newCombinedVCServer(t)
 	defer env.Server.Close()
 
 	createPayload := createVPRequestPayload(t, env.Server.URL, map[string]interface{}{
-		"client_id_scheme": "verifier_attestation",
+		"client_id_prefix": "verifier_attestation",
 		"response_mode":    "direct_post",
 		"response_uri":     env.Server.URL + "/oid4vp/response",
 	})
@@ -637,7 +679,7 @@ func TestCreateAuthorizationRequestBuildsVerifierAttestationRequestObject(t *tes
 	if asVPString(decodedAttestation.Payload["iss"]) != expectedIssuer {
 		t.Fatalf("unexpected verifier attestation issuer %q", asVPString(decodedAttestation.Payload["iss"]))
 	}
-	expectedClientSubject := stripClientIDSchemePrefixValue(asVPString(createPayload["client_id"]), ClientIDSchemeVerifierAttestation)
+	expectedClientSubject := stripClientIDPrefixValue(asVPString(createPayload["client_id"]), ClientIDPrefixVerifierAttestation)
 	if asVPString(decodedAttestation.Payload["sub"]) != expectedClientSubject {
 		t.Fatalf("unexpected verifier attestation sub %q", asVPString(decodedAttestation.Payload["sub"]))
 	}
@@ -704,7 +746,7 @@ func TestCreateAuthorizationRequestBuildsVerifierAttestationRequestObjectWithCon
 	defer env.Server.Close()
 
 	createPayload := createVPRequestPayload(t, env.Server.URL, map[string]interface{}{
-		"client_id_scheme": "verifier_attestation",
+		"client_id_prefix": "verifier_attestation",
 		"response_mode":    "direct_post",
 		"response_uri":     env.Server.URL + "/oid4vp/response",
 	})
@@ -770,7 +812,7 @@ func TestCreateAuthorizationRequestBuildsX509SANDNSRequestObject(t *testing.T) {
 	defer env.Server.Close()
 
 	createPayload := createVPRequestPayload(t, env.Server.URL, map[string]interface{}{
-		"client_id_scheme": "x509_san_dns",
+		"client_id_prefix": "x509_san_dns",
 		"response_mode":    "direct_post",
 		"response_uri":     "https://verifier.example/oid4vp/response",
 	})
@@ -917,7 +959,7 @@ func TestCreateAuthorizationRequestBuildsX509SANDNSEphemeralChain(t *testing.T) 
 	defer env.Server.Close()
 
 	createPayload := createVPRequestPayload(t, env.Server.URL, map[string]interface{}{
-		"client_id_scheme": "x509_san_dns",
+		"client_id_prefix": "x509_san_dns",
 		"response_mode":    "direct_post",
 		"response_uri":     "https://verifier.example/oid4vp/response",
 	})
@@ -2999,7 +3041,7 @@ func TestRequestObjectTypHeaderValidatedByVerifier(t *testing.T) {
 	}
 }
 
-func TestRedirectURISchemeResponseURIMustMatchClientID(t *testing.T) {
+func TestRedirectURIPrefixResponseURIMustMatchClientID(t *testing.T) {
 	env := newCombinedVCServer(t)
 	defer env.Server.Close()
 

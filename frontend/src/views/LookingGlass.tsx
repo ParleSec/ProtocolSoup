@@ -76,7 +76,7 @@ const OID4VCI_CREDENTIAL_PROFILES = [
   { id: 'UniversityDegreeCredentialSDJWTHAIP', format: 'dc+sd-jwt', label: 'dc+sd-jwt (HAIP key-attested)', haip: true },
 ] as const
 type OID4VCICredentialFormat = (typeof OID4VCI_CREDENTIAL_PROFILES)[number]['format']
-type OID4VPClientIDScheme = 'redirect_uri' | 'verifier_attestation' | 'x509_san_dns' | 'x509_hash'
+type OID4VPClientIDPrefix = 'redirect_uri' | 'verifier_attestation' | 'x509_san_dns' | 'x509_hash'
 type RevocationClientId = 'public-app' | 'machine-client' | 'private_key_jwt'
 
 function oid4vciProfileFor(format: OID4VCICredentialFormat, haip: boolean) {
@@ -234,7 +234,7 @@ export function LookingGlass() {
     OID4VP_DCQL_PRESETS.find((preset) => preset.id === DEFAULT_OID4VP_DCQL_PRESET_ID)?.query || '{}',
   )
   const [oid4vpScopeAliasInput, setOID4VPScopeAliasInput] = useState(DEFAULT_OID4VP_PRESENTATION_SCOPE)
-  const [oid4vpClientIDScheme, setOID4VPClientIDScheme] = useState<OID4VPClientIDScheme>('redirect_uri')
+  const [oid4vpClientIDPrefix, setOID4VPClientIDPrefix] = useState<OID4VPClientIDPrefix>('redirect_uri')
   const [oid4vpClientIDInput, setOID4VPClientIDInput] = useState('')
   const [oid4vpRequestURIMethod, setOID4VPRequestURIMethod] = useState<'get' | 'post'>('get')
   const [oid4vpWalletMode, setOID4VPWalletMode] = useState<'one_click' | 'stepwise'>('one_click')
@@ -487,28 +487,28 @@ export function LookingGlass() {
   const oid4vpClientIDForExecutor = isOID4VPFlow
     ? oid4vpClientIDInput.trim() || undefined
     : undefined
-  const oid4vpClientIDSchemeForExecutor = isOID4VPFlow
-    ? oid4vpClientIDScheme
+  const oid4vpClientIDPrefixForExecutor = isOID4VPFlow
+    ? oid4vpClientIDPrefix
     : undefined
   const oid4vpRequestURIMethodForExecutor = isOID4VPFlow
     ? oid4vpRequestURIMethod
     : undefined
   const oid4vpClientIDOverride = useMemo(() => {
-    if (oid4vciHaip || oid4vpClientIDScheme === 'x509_hash') {
+    if (oid4vciHaip || oid4vpClientIDPrefix === 'x509_hash') {
       return {
         label: 'client_id',
         placeholder: 'Optional x509_hash client_id override. Leave blank for the leaf-hash default.',
         helper: 'HAIP binds client_id to the SHA-256 of the request-signer leaf (OpenID4VP 1.0 Section 5.9.3).',
       }
     }
-    if (oid4vpClientIDScheme === 'redirect_uri') {
+    if (oid4vpClientIDPrefix === 'redirect_uri') {
       return {
         label: 'redirect_uri',
         placeholder: 'Optional redirect_uri override. Leave blank to use Looking Glass /oid4vp/response.',
         helper: 'For redirect_uri, client_id MUST equal response_uri (OpenID4VP 1.0 Section 5.9.3). The wallet posts vp_token to that URI.',
       }
     }
-    if (oid4vpClientIDScheme === 'x509_san_dns') {
+    if (oid4vpClientIDPrefix === 'x509_san_dns') {
       return {
         label: 'client_id',
         placeholder: 'Optional x509_san_dns client_id override. Must match a DNS SAN on the leaf.',
@@ -520,7 +520,7 @@ export function LookingGlass() {
       placeholder: 'Optional verifier_attestation client_id override. Leave blank for the provisioned profile.',
       helper: 'Leave blank to use the provisioned verifier_attestation identifier.',
     }
-  }, [oid4vciHaip, oid4vpClientIDScheme])
+  }, [oid4vciHaip, oid4vpClientIDPrefix])
 
   const realExecutor = useRealFlowExecutor({
     protocolId: selectedProtocol?.id || null,
@@ -541,7 +541,7 @@ export function LookingGlass() {
     oid4vpDCQLQueryJSON: oid4vpDCQLQueryForExecutor,
     oid4vpScopeAlias: oid4vpScopeAliasForExecutor,
     oid4vpClientID: oid4vpClientIDForExecutor,
-    oid4vpClientIDScheme: oid4vpClientIDSchemeForExecutor,
+    oid4vpClientIDPrefix: oid4vpClientIDPrefixForExecutor,
     oid4vpRequestURIMethod: oid4vpRequestURIMethodForExecutor,
     lookingGlassSessionId: wireSessionId || undefined,
     lookingGlassSessionToken: wireSessionToken || undefined,
@@ -624,10 +624,10 @@ export function LookingGlass() {
     const handoffMetadata = (walletHandoffArtifact?.metadata || {}) as Record<string, unknown>
     return String(requestMetadata.clientID || handoffMetadata.clientID || '').trim()
   }, [oid4vpRequestObjectArtifact, walletHandoffArtifact])
-  const oid4vpRequestClientIDScheme = useMemo(() => {
+  const oid4vpRequestClientIDPrefix = useMemo(() => {
     const requestMetadata = (oid4vpRequestObjectArtifact?.metadata || {}) as Record<string, unknown>
     const handoffMetadata = (walletHandoffArtifact?.metadata || {}) as Record<string, unknown>
-    return String(requestMetadata.clientIDScheme || handoffMetadata.clientIDScheme || '').trim()
+    return String(requestMetadata.clientIDPrefix || handoffMetadata.clientIDPrefix || '').trim()
   }, [oid4vpRequestObjectArtifact, walletHandoffArtifact])
 
   const selectedOID4VPCredentialProfileLabel = `${selectedOID4VCICredentialProfile.label} (${selectedOID4VCICredentialProfile.id})`
@@ -677,11 +677,11 @@ export function LookingGlass() {
       return
     }
     if (oid4vciHaip) {
-      setOID4VPClientIDScheme('x509_hash')
+      setOID4VPClientIDPrefix('x509_hash')
       setOID4VPQueryMode('dcql')
       return
     }
-    setOID4VPClientIDScheme((current) => (current === 'x509_hash' ? 'redirect_uri' : current))
+    setOID4VPClientIDPrefix((current) => (current === 'x509_hash' ? 'redirect_uri' : current))
   }, [isOID4VPFlow, oid4vciHaip])
   const oid4vpTrustMode = useMemo(() => {
     const metadata = (oid4vpRequestObjectArtifact?.metadata || walletHandoffArtifact?.metadata || {}) as Record<string, unknown>
@@ -1138,7 +1138,7 @@ export function LookingGlass() {
     )
     setOID4VPScopeAliasInput(DEFAULT_OID4VP_PRESENTATION_SCOPE)
     setOID4VPClientIDInput('')
-    setOID4VPClientIDScheme('redirect_uri')
+    setOID4VPClientIDPrefix('redirect_uri')
     setOID4VPRequestURIMethod('get')
     setOID4VCICredentialFormat('mso_mdoc')
     setOID4VCIHaip(false)
@@ -2003,7 +2003,7 @@ export function LookingGlass() {
                 oid4vciCredentialFormat,
                 oid4vciHaip ? 'HAIP' : 'general',
                 oid4vpQueryMode === 'dcql' ? 'DCQL' : 'scope',
-                oid4vpClientIDScheme,
+                oid4vpClientIDPrefix,
                 oid4vpRequestURIMethod === 'post' ? 'request_uri POST' : null,
               ].filter(Boolean).join(' · ')}
             </p>
@@ -2083,8 +2083,8 @@ export function LookingGlass() {
                     <SegmentedChoice
                       aria-label="Verifier trust"
                       columns={3}
-                      value={oid4vpClientIDScheme === 'x509_hash' ? 'redirect_uri' : oid4vpClientIDScheme}
-                      onChange={(scheme) => setOID4VPClientIDScheme(scheme)}
+                      value={oid4vpClientIDPrefix === 'x509_hash' ? 'redirect_uri' : oid4vpClientIDPrefix}
+                      onChange={(prefix) => setOID4VPClientIDPrefix(prefix)}
                       options={[
                         { id: 'redirect_uri', label: 'redirect_uri', accent: 'violet' },
                         { id: 'verifier_attestation', label: 'verifier_attestation', accent: 'violet' },
@@ -2366,9 +2366,9 @@ export function LookingGlass() {
                 <summary className="cursor-pointer font-medium">
                   Verifier trust mode: {humanizeOID4VPTrustMode(oid4vpTrustMode)}
                 </summary>
-                {!!oid4vpRequestClientIDScheme && (
+                {!!oid4vpRequestClientIDPrefix && (
                   <div className="text-surface-300 mt-2">
-                    client_id_scheme: <code>{oid4vpRequestClientIDScheme}</code>
+                    Client Identifier Prefix: <code>{oid4vpRequestClientIDPrefix}</code>
                   </div>
                 )}
                 {!!oid4vpRequestClientID && (
@@ -2430,7 +2430,7 @@ export function LookingGlass() {
             requestID={oid4vpRequestID}
             responseMode={oid4vpResponseMode}
             trustMode={oid4vpTrustMode}
-            clientIDScheme={oid4vpClientIDScheme}
+            clientIDPrefix={oid4vpClientIDPrefix}
             requestURI={oid4vpRequestURI}
             didWebAllowedHosts={oid4vpDidWebAllowedHosts}
             walletHandoffPayload={oid4vpWalletHandoffPayload}

@@ -126,7 +126,7 @@ export const protocolMeta: Record<string, {
       'direct_post Transport',
       'direct_post.jwt Transport',
       'Nonce + State Binding',
-      'Client ID Scheme Matrix',
+      'Client Identifier Prefixes',
       'Verifier Policy Decisions',
       'Wallet Emulator Flow',
     ],

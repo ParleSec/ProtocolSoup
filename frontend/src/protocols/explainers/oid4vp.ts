@@ -2,12 +2,13 @@
  * OpenID for Verifiable Presentations (OID4VP) — Parameter Explainers
  *
  * Presentation-side entries: VP token replay, DCQL query manipulation,
- * verifier impersonation via client_id_scheme, response_mode confidentiality,
+ * verifier impersonation and the Client Identifier Prefix, response_mode
+ * confidentiality,
  * KB-JWT binding.
  *
  * Per-protocol overrides:
  *   `oid4vp:nonce`     — VP-binding semantics (different from OIDC ID Token nonce)
- *   `oid4vp:client_id` — verifier identity with cryptographic scheme prefix
+ *   `oid4vp:client_id` — verifier identity with its Client Identifier Prefix
  */
 
 import type { ParameterExplainer } from './index'
@@ -160,20 +161,22 @@ export const OID4VP_EXPLAINERS: Record<string, ParameterExplainer> = {
     ],
   },
 
-  client_id_scheme: {
+  client_id_prefix: {
     purpose:
-      'The cryptographic scheme by which the verifier (Client) authenticates ' +
-      'itself to the wallet. Encoded as a prefix on `client_id` in current ' +
-      'OID4VP drafts (e.g. `x509_san_dns:verifier.example.com`, ' +
-      '`did:web:verifier.example.com`, `verifier_attestation:...`). The ' +
-      'scheme tells the wallet how to verify that the request actually came ' +
-      'from the named verifier.',
+      'The Client Identifier Prefix this verifier is asked to use. ' +
+      '`client_id_prefix` is a field of the request-creation API, not an ' +
+      'OpenID4VP parameter: on the wire the prefix is the part of ' +
+      '`client_id` before the first colon (e.g. ' +
+      '`x509_san_dns:verifier.example.com`, ' +
+      '`decentralized_identifier:did:web:verifier.example.com`, ' +
+      '`verifier_attestation:...`). The prefix tells the wallet how to ' +
+      'verify that the request came from the named verifier.',
     attacks: [
       {
         id: 'verifier-impersonation',
         name: 'Verifier impersonation',
         scenario:
-          'With `client_id_scheme=redirect_uri` (the legacy default), the ' +
+          'A request with the `redirect_uri` prefix cannot be signed, so the ' +
           'wallet has only the URL to identify the verifier — same trust ' +
           'model as OAuth2 redirect. Mallory hosts a fake verifier UI at ' +
           '`accounts.googel.com` (typo) and sends Alice\'s wallet a ' +
@@ -192,16 +195,16 @@ export const OID4VP_EXPLAINERS: Record<string, ParameterExplainer> = {
     mitigations: [
       {
         action:
-          'Use schemes that ground the verifier identity in a key the ' +
+          'Use prefixes that ground the verifier identity in a key the ' +
           'wallet can cryptographically verify: `x509_san_dns` (X.509 cert ' +
           'whose SAN MUST contain the claimed domain), ' +
           '`verifier_attestation` (signed assertion from a trusted issuer), ' +
-          '`did:web` with proper resolution.',
+          '`decentralized_identifier` with a DID the wallet resolves.',
         mitigates: ['verifier-impersonation'],
       },
       {
         action:
-          'Do not use the legacy `redirect_uri` scheme outside development ' +
+          'Do not use the `redirect_uri` prefix outside development ' +
           'environments.',
         mitigates: ['verifier-impersonation'],
       },
@@ -323,7 +326,8 @@ export const OID4VP_EXPLAINERS: Record<string, ParameterExplainer> = {
           'Mallory crafts a presentation request with `client_id` claiming ' +
           'to be a legit verifier but `response_uri` pointing at her own ' +
           'server. If the wallet does not bind `response_uri` to the ' +
-          'verifier\'s authenticated identity (via `client_id_scheme`), ' +
+          'verifier\'s authenticated identity (via the Client Identifier ' +
+          'Prefix), ' +
           'the wallet POSTs the credential to Mallory.',
         impact:
           'Credential exfiltration directly to attacker.',
@@ -333,7 +337,7 @@ export const OID4VP_EXPLAINERS: Record<string, ParameterExplainer> = {
       {
         action:
           'Wallet MUST verify `response_uri` matches an allowlist tied to ' +
-          'the authenticated verifier — for `x509_san_dns` scheme, verify ' +
+          'the authenticated verifier — for the `x509_san_dns` prefix, verify ' +
           '`response_uri` host appears in the certificate\'s SAN.',
         mitigates: ['response-collection-hijack'],
       },
@@ -391,7 +395,8 @@ export const OID4VP_EXPLAINERS: Record<string, ParameterExplainer> = {
       },
       {
         action:
-          'Combine with cryptographic `client_id_scheme` so the wallet can ' +
+          'Combine with a Client Identifier Prefix that requires a signed ' +
+          'request, so the wallet can ' +
           'verify the signature against a key it actually trusts for the ' +
           'claimed verifier identity. HAIP 1.0 mandates this combination.',
         mitigates: ['request-object-tampering'],
@@ -543,12 +548,12 @@ export const OID4VP_EXPLAINERS: Record<string, ParameterExplainer> = {
   },
 
   // Per-protocol override: OID4VP client_id is the *verifier identity*,
-  // typically prefixed with a client_id_scheme, and is cryptographically
+  // typically carrying a Client Identifier Prefix, and is cryptographically
   // bound by the request signature — substantively different from OAuth2.
   'oid4vp:client_id': {
     purpose:
-      'The verifier\'s identifier, typically prefixed by a `client_id_' +
-      'scheme` (e.g. `x509_san_dns:verifier.example.com`). Unlike OAuth2 ' +
+      'The verifier\'s identifier, typically carrying a Client Identifier ' +
+      'Prefix (e.g. `x509_san_dns:verifier.example.com`). Unlike OAuth2 ' +
       'where `client_id` is a public lookup key, in OID4VP the client_id IS ' +
       'the cryptographic identity that the request signature binds to — ' +
       'wallets verify the request signature against keys derived from this ' +
@@ -558,25 +563,25 @@ export const OID4VP_EXPLAINERS: Record<string, ParameterExplainer> = {
         id: 'oid4vp-verifier-impersonation',
         name: 'Verifier impersonation via non-cryptographic client_id',
         scenario:
-          'A client_id without a verifiable scheme (the legacy ' +
-          '`redirect_uri` scheme just uses the URL) gives the wallet no ' +
+          'A client_id whose prefix carries no key (the ' +
+          '`redirect_uri` prefix just uses the URL) gives the wallet no ' +
           'cryptographic basis to authenticate the verifier. Same trust ' +
           'model as web SSO — and the same phishing surface. The ' +
           'verifier-impersonation attack hinges on the wallet\'s inability ' +
           'to distinguish "the verifier this request claims to be" from ' +
           '"the verifier whose key signed this request". See ' +
-          '`client_id_scheme` for the full attack walk-through.',
+          '`client_id_prefix` for the full attack walk-through.',
         impact:
           'Credential phishing at scale, equivalent in effect to the ' +
-          '`client_id_scheme` verifier-impersonation attack.',
+          '`client_id_prefix` verifier-impersonation attack.',
       },
     ],
     mitigations: [
       {
         action:
-          'Use only schemes that ground the verifier identity in a key the ' +
+          'Use only prefixes that ground the verifier identity in a key the ' +
           'wallet can independently verify (`x509_san_dns`, ' +
-          '`verifier_attestation`, `did:web`).',
+          '`verifier_attestation`, `decentralized_identifier`).',
         mitigates: ['oid4vp-verifier-impersonation'],
       },
       {

@@ -53,7 +53,7 @@ var defaultDCQLQuery = map[string]interface{}{
 type requestSession struct {
 	ID             string
 	ClientID       string
-	ClientIDScheme ClientIDScheme
+	ClientIDPrefix ClientIDPrefix
 	Nonce          string
 	State          string
 	ResponseMode   string
@@ -135,11 +135,11 @@ type Plugin struct {
 	lookingGlass *lookingglass.Engine
 	baseURL      string
 
-	trustResolver            TrustResolver
-	supportedClientIDSchemes map[ClientIDScheme]struct{}
-	didWebAllowedHosts       []string
-	verifierAttestation      *verifierAttestationIssuer
-	x509SANDNSSigner         *x509RequestSigner
+	trustResolver             TrustResolver
+	supportedClientIDPrefixes map[ClientIDPrefix]struct{}
+	didWebAllowedHosts        []string
+	verifierAttestation       *verifierAttestationIssuer
+	x509SANDNSSigner          *x509RequestSigner
 
 	// mdocTrustAnchors is the ISO/IEC 18013-5 IACA root pool the verifier chains
 	// presented mso_mdoc document-signer certificates to (issuer PKI).
@@ -185,9 +185,9 @@ func NewPlugin() *Plugin {
 			Tags:        []string{"vc", "oid4vp", "presentation", "dcql"},
 			RFCs:        []string{"OpenID4VP 1.0", "OAuth 2.0", "JOSE"},
 		}),
-		supportedClientIDSchemes: DefaultClientIDSchemeSet(),
-		requests:                 make(map[string]*requestSession),
-		requestsByState:          make(map[string]string),
+		supportedClientIDPrefixes: DefaultClientIDPrefixSet(),
+		requests:                  make(map[string]*requestSession),
+		requestsByState:           make(map[string]string),
 	}
 }
 
@@ -310,7 +310,7 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 					To:          "Wallet",
 					Type:        "request",
 					Parameters: map[string]string{
-						"client_id":     "Verifier identifier with supported client_id scheme prefix (REQUIRED)",
+						"client_id":     "Verifier identifier with supported Client Identifier Prefix (REQUIRED)",
 						"response_type": "vp_token (REQUIRED)",
 						"response_mode": "direct_post (REQUIRED)",
 						"response_uri":  "Verifier endpoint for wallet callback (REQUIRED for direct_post)",
@@ -323,7 +323,7 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 						"Request object is signed as JWT with typ=oauth-authz-req+jwt",
 						"Exactly one of dcql_query or scope alias must be present (XOR contract)",
 						"response_uri is required and redirect_uri must be absent for direct_post mode",
-						"client_id scheme must follow OpenID4VP client identification rules and be verifiable by wallet and verifier",
+						"Client Identifier Prefix must follow OpenID4VP client identification rules and be verifiable by wallet and verifier",
 						"Nonce must be cryptographically random and unique per request",
 					},
 				},
@@ -400,7 +400,7 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 					To:          "Wallet",
 					Type:        "request",
 					Parameters: map[string]string{
-						"client_id":     "Verifier identifier with supported client_id scheme prefix (REQUIRED)",
+						"client_id":     "Verifier identifier with supported Client Identifier Prefix (REQUIRED)",
 						"response_type": "vp_token (REQUIRED)",
 						"response_mode": "direct_post.jwt (REQUIRED)",
 						"response_uri":  "Verifier endpoint for encrypted wallet callback (REQUIRED)",

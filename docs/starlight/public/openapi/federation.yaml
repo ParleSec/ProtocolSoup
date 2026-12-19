@@ -22,7 +22,7 @@ tags:
   - name: OID4VCI
     description: Credential issuance endpoints.
   - name: OID4VP
-    description: Verifiable presentation endpoints supporting redirect_uri, decentralized_identifier (did:web), verifier_attestation, and x509_san_dns client ID schemes.
+    description: Verifiable presentation endpoints. The verifier creates requests under the redirect_uri, verifier_attestation, and x509_san_dns Client Identifier Prefixes.
 paths:
   /health:
     get:
@@ -1803,7 +1803,10 @@ paths:
       operationId: oid4vpCreateRequest
       description: |
         Creates a signed authorization request object (`typ=oauth-authz-req+jwt`).
-        The verifier signs the request using the key material associated with the chosen `client_id_scheme`.
+        The verifier signs the request using the key material associated with the Client Identifier Prefix
+        that `client_id_prefix` selects. The resulting OpenID4VP request carries the prefix only inside
+        `client_id` (OpenID4VP 1.0 Section 5.9); it does not emit the removed draft `client_id_scheme`
+        parameter.
         For `x509_san_dns`, the `x5c` JOSE header carries the certificate chain.
         For `verifier_attestation`, the verifier attestation JWT is included.
       requestBody:
@@ -1814,14 +1817,14 @@ paths:
               $ref: "#/components/schemas/CreateAuthorizationRequest"
             examples:
               directPost:
-                summary: DCQL direct_post with redirect_uri scheme
+                summary: DCQL direct_post with the redirect_uri prefix
                 value:
                   response_mode: direct_post
                   response_uri: https://protocolsoup.com/oid4vp/response
               directPostJwt:
-                summary: DCQL direct_post.jwt with x509_san_dns scheme
+                summary: DCQL direct_post.jwt with the x509_san_dns prefix
                 value:
-                  client_id_scheme: x509_san_dns
+                  client_id_prefix: x509_san_dns
                   response_mode: direct_post.jwt
                   response_uri: https://protocolsoup.com/oid4vp/response
       responses:
@@ -1832,7 +1835,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/CreateAuthorizationResponse"
         "400":
-          description: Invalid request contract (missing fields, unsupported scheme, DCQL+scope conflict, a scope value that is not an alias for a DCQL query (invalid_scope), or a Credential Query without the id, format and meta members of OpenID4VP 1.0 Section 6.1).
+          description: Invalid request contract (missing fields, unsupported Client Identifier Prefix, DCQL+scope conflict, a scope value that is not an alias for a DCQL query (invalid_scope), or a Credential Query without the id, format and meta members of OpenID4VP 1.0 Section 6.1).
           content:
             application/json:
               schema:
@@ -2032,11 +2035,11 @@ components:
       properties:
         client_id:
           type: string
-          description: Verifier client identifier. When omitted, derived from the chosen scheme and server configuration.
-        client_id_scheme:
+          description: Verifier client identifier. When omitted, derived from the chosen Client Identifier Prefix and server configuration.
+        client_id_prefix:
           type: string
-          enum: [redirect_uri, decentralized_identifier, verifier_attestation, x509_san_dns]
-          description: Client identification scheme per OpenID4VP Section 5. Determines how the request object is signed and how the wallet validates verifier identity.
+          enum: [redirect_uri, verifier_attestation, x509_san_dns]
+          description: Server-side selector for the OpenID4VP Client Identifier Prefix (OpenID4VP 1.0 Section 5.9). Determines how the request object is signed and how the wallet validates verifier identity; it is not serialized as a request-object claim. The verifier holds no DID key, so decentralized_identifier is refused with invalid_client, whether selected here or carried in client_id.
         response_mode:
           type: string
           enum: [direct_post, direct_post.jwt]
@@ -2088,8 +2091,6 @@ components:
         nonce:
           type: string
         client_id:
-          type: string
-        client_id_scheme:
           type: string
         expires_in_seconds:
           type: integer

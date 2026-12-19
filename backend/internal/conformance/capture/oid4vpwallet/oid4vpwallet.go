@@ -46,8 +46,8 @@ func init() {
 					return "", fmt.Errorf("the request object client_id is %q, want an x509_hash: prefix", clientID)
 				}
 				trust := trustOf(result)
-				if trust.scheme != "x509_hash" || !trust.verified {
-					return "", fmt.Errorf("the wallet classified client_id %q as %q (verified %t), want x509_hash verified", clientID, trust.scheme, trust.verified)
+				if trust.prefix != "x509_hash" || !trust.verified {
+					return "", fmt.Errorf("the wallet classified client_id %q as %q (verified %t), want x509_hash verified", clientID, trust.prefix, trust.verified)
 				}
 				return conformance.OutcomeAccepted, nil
 			},
@@ -62,7 +62,7 @@ func init() {
 				if err != nil {
 					return "", err
 				}
-				return refusal(result, "invalid_request", `unsupported client_id scheme prefix in "entity_id:`, stepFetchRequestObject)
+				return refusal(result, "invalid_request", `unsupported Client Identifier Prefix in "entity_id:`, stepFetchRequestObject)
 			},
 		}},
 	})
@@ -81,7 +81,7 @@ func init() {
 				if err != nil {
 					return "", err
 				}
-				return refusal(result, "invalid_request", `unsupported client_id scheme prefix in "unregistered_prefix:`, stepFetchRequestObject)
+				return refusal(result, "invalid_request", `unsupported Client Identifier Prefix in "unregistered_prefix:`, stepFetchRequestObject)
 			},
 		}},
 	})
@@ -397,8 +397,8 @@ func presentWithUnrecognisedParameters(ctx context.Context, env *capture.Env) (c
 			return "", fmt.Errorf("the counterparty request object carries no %s parameter", parameter)
 		}
 	}
-	if trust := trustOf(result); trust.scheme != "decentralized_identifier" || !trust.verified {
-		return "", fmt.Errorf("the wallet classified the request as %q (verified %t), want decentralized_identifier verified", trust.scheme, trust.verified)
+	if trust := trustOf(result); trust.prefix != "decentralized_identifier" || !trust.verified {
+		return "", fmt.Errorf("the wallet classified the request as %q (verified %t), want decentralized_identifier verified", trust.prefix, trust.verified)
 	}
 	response, err := requireHop(result, stepAuthorizationResponse)
 	if err != nil {
@@ -545,7 +545,7 @@ func mediaType(contentType string) string {
 
 // trustEvidence is what the wallet reported under "trust".
 type trustEvidence struct {
-	scheme   string
+	prefix   string
 	verified bool
 	keyType  string
 }
@@ -553,8 +553,8 @@ type trustEvidence struct {
 func trustOf(result *capture.WalletResult) trustEvidence {
 	trust, _ := result.Body["trust"].(map[string]any)
 	verification, _ := trust["request_object_verification"].(map[string]any)
-	scheme, _ := trust["client_id_scheme"].(string)
+	prefix, _ := trust["client_id_prefix"].(string)
 	verified, _ := verification["verified"].(bool)
 	keyType, _ := verification["key_type"].(string)
-	return trustEvidence{scheme: scheme, verified: verified, keyType: keyType}
+	return trustEvidence{prefix: prefix, verified: verified, keyType: keyType}
 }

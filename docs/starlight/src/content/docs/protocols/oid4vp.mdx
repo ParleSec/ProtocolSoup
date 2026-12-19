@@ -14,7 +14,7 @@ ProtocolSoup's OID4VP Verifier and Wallet implementations are [OpenID Certified�
 - W3C Digital Credentials API request/response processing (backend API and tests; no browser executor)
 - OAuth 2.0 Authorization Framework (request/response parameter model)
 - JOSE (JWT/JWS/JWE processing for request objects, `direct_post.jwt`, and `dc_api.jwt`)
-- DID Core / did:web (for `decentralized_identifier` client_id scheme handling)
+- DID Core, with `did:web`, `did:jwk` and `did:key` (verification methods of W3C credentials and presentations)
 - RFC 5280 / PKIX (X.509 certificate chain validation for `x509_san_dns` and `x509_hash`)
 
 ### Normative requirements
@@ -239,8 +239,8 @@ out-of-profile choices at request creation:
 - The response mode must be encrypted (`direct_post.jwt` or `dc_api.jwt`); plain
   `direct_post` / `dc_api` is rejected.
 - The signed-request Client Identifier Prefix must be `x509_hash` (the
-  HAIP-mandated scheme). `verifier_attestation`, `x509_san_dns`, `redirect_uri`,
-  and `pre_registered` are rejected in HAIP mode.
+  HAIP-mandated prefix). `verifier_attestation`, `x509_san_dns`, `redirect_uri`,
+  and `pre-registered` are rejected in HAIP mode.
 - ES256 / SHA-256 baseline; HAIP sessions advertise **both** `A128GCM` and
   `A256GCM` in `encrypted_response_enc_values_supported`, and ECDH-ES response
   encryption is provisioned for both `mso_mdoc` and `dc+sd-jwt`.
@@ -285,20 +285,22 @@ from its own inputs; it never trusts a transmitted handover.
 HAIP 1.0 makes wallet/key attestation **support** mandatory but leaves the wire
 format an Ecosystem extension point (HAIP §9.3); no single attestation format is
 pinned by HAIP itself, so the presentation profile requires none. The
-`verifier_attestation` signed-request scheme remains available in the general
+`verifier_attestation` signed-request prefix remains available in the general
 profile, but is rejected when `profile: "haip"` is selected.
 
-## Client ID Schemes
+## Client Identifier Prefixes
 
-OpenID4VP defines multiple client identification schemes. ProtocolSoup implements the following:
+OpenID4VP 1.0 Section 5.9 defines the Client Identifier Prefixes: the part of `client_id` before the first colon tells the wallet how to identify and authenticate the verifier. The verifier creates requests under `redirect_uri`, `verifier_attestation`, `x509_san_dns` and `x509_hash`.
 
 ### `redirect_uri`
 
 Verifier identity is established by the redirect URI trust context. The `client_id` equals the `response_uri`.
 
-### `decentralized_identifier` (did:web)
+### `decentralized_identifier`
 
-Verifier identity is resolved via DID document. The DID document is fetched and validated at runtime -- `id` must match the presented DID, and verification material must be present in `authentication`, `assertionMethod`, or `verificationMethod`.
+The verifier creates no request under this prefix. OpenID4VP 1.0 Section 5.9.3 requires such a request to be signed with a private key associated with the DID, and the verifier holds no DID key. `POST /oid4vp/request/create` answers `400 invalid_client` when the prefix is selected with `client_id_prefix` or carried in `client_id`.
+
+The hosted wallet accepts the prefix from other verifiers when the DID is a `did:web`: it fetches the DID document and verifies the request object signature with a verification key from that document.
 
 ### `verifier_attestation`
 
@@ -323,7 +325,7 @@ The HAIP-mandated Client Identifier Prefix for signed requests. The `client_id`
 is `x509_hash:<base64url(SHA-256(leaf-cert-DER))>` — verifier identity is bound to
 the hash of the leaf certificate's DER encoding rather than a DNS SAN. The request
 object carries the `x5c` chain without the root trust anchor. This is the
-default scheme for HAIP
+default prefix for HAIP
 requests and reuses the same X.509 signer as `x509_san_dns`. When a persistence
 root (data dir) is configured the auto-provisioned signing certificate is
 persisted and reloaded across restarts, so the `x509_hash` `client_id` stays
@@ -388,7 +390,7 @@ appoint its own trust root.
 
 - Authorization request: signed request object with `typ=oauth-authz-req+jwt`, `client_id`, `response_mode`, `response_uri`, `nonce`, `state`, `exp`
 - DCQL contract: exactly one of `dcql_query` or `scope`; required claim paths derived from DCQL are enforced, including `claim_sets` alternatives and top-level `credential_sets` combinations when present
-- Client identification: chosen client_id scheme follows OpenID4VP scheme-specific trust validation
+- Client identification: the Client Identifier Prefix in `client_id` follows the trust validation OpenID4VP 1.0 Section 5.9.3 defines for that prefix
 - `direct_post` response: `state` maps to active request and `vp_token` is present
 - `direct_post.jwt` response: JWE decrypts with the request's ephemeral ECDH-ES key and the payload `state` matches the authorization request
 - VP token checks: nonce match, audience match, expiry valid, holder binding verified, each Presentation satisfies the Credential Query it is keyed under

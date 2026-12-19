@@ -61,7 +61,7 @@ type x509RequestSigner struct {
 }
 
 func (p *Plugin) configureVerifierIdentities() error {
-	p.supportedClientIDSchemes = DefaultClientIDSchemeSet()
+	p.supportedClientIDPrefixes = DefaultClientIDPrefixSet()
 	if p.keySet == nil {
 		p.verifierAttestation = nil
 		p.x509SANDNSSigner = nil
@@ -73,7 +73,7 @@ func (p *Plugin) configureVerifierIdentities() error {
 		return err
 	}
 	p.verifierAttestation = attestationIssuer
-	p.supportedClientIDSchemes[ClientIDSchemeVerifierAttestation] = struct{}{}
+	p.supportedClientIDPrefixes[ClientIDPrefixVerifierAttestation] = struct{}{}
 
 	x509Signer, err := newX509RequestSigner(p.baseURL, p.dataDir)
 	if err != nil {
@@ -81,13 +81,13 @@ func (p *Plugin) configureVerifierIdentities() error {
 	}
 	p.x509SANDNSSigner = x509Signer
 	if x509Signer != nil {
-		p.supportedClientIDSchemes[ClientIDSchemeX509SANDNS] = struct{}{}
+		p.supportedClientIDPrefixes[ClientIDPrefixX509SANDNS] = struct{}{}
 		// The same provisioned leaf certificate + chain serves the HAIP-mandated
 		// x509_hash Client Identifier Prefix (HAIP 1.0 Section 5; OID4VP 1.0
 		// Section 5.9.3). x509_hash differs from x509_san_dns only in the
 		// client_id value (the base64url SHA-256 of the DER leaf, not a DNS name)
 		// and in how the wallet matches it; the signing (x5c chain) is identical.
-		p.supportedClientIDSchemes[ClientIDSchemeX509Hash] = struct{}{}
+		p.supportedClientIDPrefixes[ClientIDPrefixX509Hash] = struct{}{}
 	}
 	return nil
 }
@@ -100,7 +100,7 @@ func (s *x509RequestSigner) x509HashClientID() (string, error) {
 		return "", fmt.Errorf("x509_hash signer has no leaf certificate")
 	}
 	digest := sha256.Sum256(s.certificates[0].Raw)
-	return string(ClientIDSchemeX509Hash) + ":" + base64.RawURLEncoding.EncodeToString(digest[:]), nil
+	return string(ClientIDPrefixX509Hash) + ":" + base64.RawURLEncoding.EncodeToString(digest[:]), nil
 }
 
 func newVerifierAttestationIssuer(baseURL string) (*verifierAttestationIssuer, error) {
@@ -119,7 +119,7 @@ func newVerifierAttestationIssuer(baseURL string) (*verifierAttestationIssuer, e
 		return nil, err
 	}
 	clientID, err := normalizeConfiguredClientID(
-		ClientIDSchemeVerifierAttestation,
+		ClientIDPrefixVerifierAttestation,
 		os.Getenv(verifierAttestationClientIDEnv),
 		baseURL,
 	)
@@ -182,7 +182,7 @@ func newX509RequestSigner(baseURL, dataDir string) (*x509RequestSigner, error) {
 		return nil, fmt.Errorf("x509_san_dns signing requires both %s and %s", x509SANDNSCertificateChainPEMEnv, x509SANDNSPrivateKeyPEMEnv)
 	}
 
-	clientID, err := normalizeConfiguredClientID(ClientIDSchemeX509SANDNS, os.Getenv(x509SANDNSClientIDEnv), baseURL)
+	clientID, err := normalizeConfiguredClientID(ClientIDPrefixX509SANDNS, os.Getenv(x509SANDNSClientIDEnv), baseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -198,7 +198,7 @@ func newX509RequestSigner(baseURL, dataDir string) (*x509RequestSigner, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse x509_san_dns private key: %w", err)
 	}
-	clientDNSName := stripClientIDSchemePrefixValue(clientID, ClientIDSchemeX509SANDNS)
+	clientDNSName := stripClientIDPrefixValue(clientID, ClientIDPrefixX509SANDNS)
 	if !isDNSNameHost(clientDNSName) {
 		return nil, fmt.Errorf("x509_san_dns client_id %q must be a DNS name", clientID)
 	}
@@ -221,7 +221,7 @@ func newEphemeralX509RequestSigner(baseURL, dataDir string) (*x509RequestSigner,
 	if !isDNSNameHost(hostname) {
 		return nil, nil
 	}
-	clientID := string(ClientIDSchemeX509SANDNS) + ":" + hostname
+	clientID := string(ClientIDPrefixX509SANDNS) + ":" + hostname
 
 	// With no persistence root the signer is a fresh per-process ephemeral chain
 	// (24h), exactly as before. With a data dir, the chain is persisted so the
@@ -369,21 +369,21 @@ func generateX509RequestSignerChain(hostname string, validity time.Duration) ([]
 	return []*x509.Certificate{leafCert, caCert}, leafKey, nil
 }
 
-func (p *Plugin) defaultClientIDForScheme(scheme ClientIDScheme, responseURI string) string {
-	switch scheme {
-	case ClientIDSchemeRedirectURI:
+func (p *Plugin) defaultClientIDForPrefix(prefix ClientIDPrefix, responseURI string) string {
+	switch prefix {
+	case ClientIDPrefixRedirectURI:
 		if uri := strings.TrimSpace(responseURI); uri != "" {
-			return string(ClientIDSchemeRedirectURI) + ":" + uri
+			return string(ClientIDPrefixRedirectURI) + ":" + uri
 		}
-	case ClientIDSchemeVerifierAttestation:
+	case ClientIDPrefixVerifierAttestation:
 		if p.verifierAttestation != nil {
 			return p.verifierAttestation.clientID
 		}
-	case ClientIDSchemeX509SANDNS:
+	case ClientIDPrefixX509SANDNS:
 		if p.x509SANDNSSigner != nil {
 			return p.x509SANDNSSigner.clientID
 		}
-	case ClientIDSchemeX509Hash:
+	case ClientIDPrefixX509Hash:
 		if p.x509SANDNSSigner != nil {
 			if clientID, err := p.x509SANDNSSigner.x509HashClientID(); err == nil {
 				return clientID
@@ -393,30 +393,30 @@ func (p *Plugin) defaultClientIDForScheme(scheme ClientIDScheme, responseURI str
 	return ""
 }
 
-func (p *Plugin) validateVerifierIdentityRequest(scheme ClientIDScheme, clientID string, responseURI string) error {
-	switch scheme {
-	case ClientIDSchemeRedirectURI:
-		// OID4VP Section 5.9.3: for redirect_uri scheme the client_id value
-		// after the scheme prefix MUST equal the response_uri.
-		clientValue := stripClientIDSchemePrefixValue(clientID, ClientIDSchemeRedirectURI)
+func (p *Plugin) validateVerifierIdentityRequest(prefix ClientIDPrefix, clientID string, responseURI string) error {
+	switch prefix {
+	case ClientIDPrefixRedirectURI:
+		// OID4VP Section 5.9.3: for redirect_uri prefix the client_id value
+		// after the prefix MUST equal the response_uri.
+		clientValue := stripClientIDPrefixValue(clientID, ClientIDPrefixRedirectURI)
 		normalizedResponseURI := strings.TrimSpace(responseURI)
 		if clientValue == "" {
-			return fmt.Errorf("redirect_uri client_id %q is missing the URI value after scheme prefix", clientID)
+			return fmt.Errorf("redirect_uri client_id %q is missing the URI value after the prefix", clientID)
 		}
 		if normalizedResponseURI == "" {
-			return fmt.Errorf("response_uri is required for redirect_uri client_id scheme")
+			return fmt.Errorf("response_uri is required for redirect_uri Client Identifier Prefix")
 		}
 		if clientValue != normalizedResponseURI {
 			return fmt.Errorf("response_uri %q must match redirect_uri client_id value %q", normalizedResponseURI, clientValue)
 		}
-	case ClientIDSchemeVerifierAttestation:
+	case ClientIDPrefixVerifierAttestation:
 		if p.verifierAttestation == nil {
 			return fmt.Errorf("verifier_attestation is not configured")
 		}
 		if !strings.EqualFold(strings.TrimSpace(clientID), strings.TrimSpace(p.verifierAttestation.clientID)) {
 			return fmt.Errorf("client_id %q does not match configured verifier_attestation profile %q", clientID, p.verifierAttestation.clientID)
 		}
-	case ClientIDSchemeX509SANDNS:
+	case ClientIDPrefixX509SANDNS:
 		if p.x509SANDNSSigner == nil {
 			return fmt.Errorf("x509_san_dns is not configured")
 		}
@@ -427,11 +427,11 @@ func (p *Plugin) validateVerifierIdentityRequest(scheme ClientIDScheme, clientID
 		if err != nil || !parsedResponseURI.IsAbs() {
 			return fmt.Errorf("response_uri must be an absolute URL for x509_san_dns")
 		}
-		clientDNSName := stripClientIDSchemePrefixValue(clientID, ClientIDSchemeX509SANDNS)
+		clientDNSName := stripClientIDPrefixValue(clientID, ClientIDPrefixX509SANDNS)
 		if !strings.EqualFold(strings.TrimSpace(parsedResponseURI.Hostname()), clientDNSName) {
 			return fmt.Errorf("response_uri host %q must match x509_san_dns client_id %q", parsedResponseURI.Hostname(), clientDNSName)
 		}
-	case ClientIDSchemeX509Hash:
+	case ClientIDPrefixX509Hash:
 		if p.x509SANDNSSigner == nil {
 			return fmt.Errorf("x509_hash is not configured")
 		}
@@ -451,13 +451,13 @@ func (p *Plugin) validateVerifierIdentityRequest(scheme ClientIDScheme, clientID
 }
 
 func (p *Plugin) signAuthorizationRequestObject(
-	clientIDScheme ClientIDScheme,
+	clientIDPrefix ClientIDPrefix,
 	clientID string,
 	requestClaims jwt.MapClaims,
 	responseURI string,
 ) (string, error) {
-	switch clientIDScheme {
-	case ClientIDSchemeVerifierAttestation:
+	switch clientIDPrefix {
+	case ClientIDPrefixVerifierAttestation:
 		if p.verifierAttestation == nil {
 			return "", fmt.Errorf("verifier_attestation is not configured")
 		}
@@ -473,9 +473,9 @@ func (p *Plugin) signAuthorizationRequestObject(
 			return "", err
 		}
 		return requestObject.SignedString(p.keySet.ECPrivateKey())
-	case ClientIDSchemeX509SANDNS, ClientIDSchemeX509Hash:
+	case ClientIDPrefixX509SANDNS, ClientIDPrefixX509Hash:
 		if p.x509SANDNSSigner == nil {
-			return "", fmt.Errorf("%s is not configured", clientIDScheme)
+			return "", fmt.Errorf("%s is not configured", clientIDPrefix)
 		}
 		method, err := signingMethodForPrivateKey(p.x509SANDNSSigner.privateKey)
 		if err != nil {
@@ -510,7 +510,7 @@ func (p *Plugin) createVerifierAttestationJWT(clientID string, responseURI strin
 	now := time.Now().UTC()
 	claims := jwt.MapClaims{
 		"iss":           p.verifierAttestation.issuer,
-		"sub":           stripClientIDSchemePrefixValue(clientID, ClientIDSchemeVerifierAttestation),
+		"sub":           stripClientIDPrefixValue(clientID, ClientIDPrefixVerifierAttestation),
 		"cnf":           map[string]interface{}{"jwk": cnfJWK},
 		"redirect_uris": []string{strings.TrimSpace(responseURI)},
 		"iat":           now.Unix(),
@@ -556,36 +556,36 @@ func (p *Plugin) handleVerifierAttestationJWKS(w http.ResponseWriter, r *http.Re
 	writeJSON(w, http.StatusOK, intcrypto.JWKS{Keys: []intcrypto.JWK{p.verifierAttestation.publicJWK}})
 }
 
-func normalizeConfiguredClientID(scheme ClientIDScheme, raw string, baseURL string) (string, error) {
+func normalizeConfiguredClientID(prefix ClientIDPrefix, raw string, baseURL string) (string, error) {
 	normalized := strings.TrimSpace(raw)
 	if normalized == "" {
-		normalized = defaultOriginalClientID(scheme, baseURL)
+		normalized = defaultOriginalClientID(prefix, baseURL)
 	}
 	if normalized == "" {
 		return "", nil
 	}
 	if !strings.Contains(normalized, ":") {
-		return string(scheme) + ":" + normalized, nil
+		return string(prefix) + ":" + normalized, nil
 	}
-	parsedScheme, err := ParseClientIDScheme(normalized)
+	parsedPrefix, err := ParseClientIDPrefix(normalized)
 	if err != nil {
 		return "", err
 	}
-	if parsedScheme != scheme {
-		return "", fmt.Errorf("client_id %q does not match required scheme %q", normalized, scheme)
+	if parsedPrefix != prefix {
+		return "", fmt.Errorf("client_id %q does not match required prefix %q", normalized, prefix)
 	}
 	return normalized, nil
 }
 
-func defaultOriginalClientID(scheme ClientIDScheme, baseURL string) string {
+func defaultOriginalClientID(prefix ClientIDPrefix, baseURL string) string {
 	host := verifierIdentityHostname(baseURL)
-	switch scheme {
-	case ClientIDSchemeVerifierAttestation:
+	switch prefix {
+	case ClientIDPrefixVerifierAttestation:
 		if host != "" {
 			return host
 		}
 		return "protocolsoup-verifier"
-	case ClientIDSchemeX509SANDNS:
+	case ClientIDPrefixX509SANDNS:
 		if isDNSNameHost(host) {
 			return host
 		}
@@ -787,11 +787,11 @@ func normalizePEMValue(raw string) string {
 	return strings.ReplaceAll(strings.TrimSpace(raw), `\n`, "\n")
 }
 
-func stripClientIDSchemePrefixValue(clientID string, scheme ClientIDScheme) string {
-	prefix := string(scheme) + ":"
+func stripClientIDPrefixValue(clientID string, prefix ClientIDPrefix) string {
+	lead := string(prefix) + ":"
 	trimmed := strings.TrimSpace(clientID)
-	if strings.HasPrefix(trimmed, prefix) {
-		return strings.TrimSpace(strings.TrimPrefix(trimmed, prefix))
+	if strings.HasPrefix(trimmed, lead) {
+		return strings.TrimSpace(strings.TrimPrefix(trimmed, lead))
 	}
 	return trimmed
 }
