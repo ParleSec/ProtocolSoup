@@ -841,10 +841,10 @@ func TestCreateAuthorizationRequestBuildsX509SANDNSRequestObject(t *testing.T) {
 	}
 }
 
-func TestGenerateEphemeralX509Chain(t *testing.T) {
-	certificates, leafKey, err := generateEphemeralX509Chain("verifier.example")
+func TestGenerateX509RequestSignerChain(t *testing.T) {
+	certificates, leafKey, err := generateX509RequestSignerChain("verifier.example", x509SignerValidity)
 	if err != nil {
-		t.Fatalf("generateEphemeralX509Chain: %v", err)
+		t.Fatalf("generateX509RequestSignerChain: %v", err)
 	}
 	if len(certificates) != 2 {
 		t.Fatalf("expected 2-cert chain (leaf + CA), got %d", len(certificates))
@@ -928,16 +928,12 @@ func TestPersistedX509SignerStableAcrossRestart(t *testing.T) {
 	if id3, _ := other.x509HashClientID(); id3 == id1 {
 		t.Fatal("a different data dir must produce a different leaf and client_id")
 	}
-
-	if time.Until(first.certificates[0].NotAfter) < 48*time.Hour {
-		t.Fatalf("persisted leaf must outlive the 24h ephemeral default, expires %s", first.certificates[0].NotAfter)
-	}
 }
 
 func TestCreateAuthorizationRequestBuildsX509SANDNSEphemeralChain(t *testing.T) {
-	certificates, leafKey, err := generateEphemeralX509Chain("verifier.example")
+	certificates, leafKey, err := generateX509RequestSignerChain("verifier.example", x509SignerValidity)
 	if err != nil {
-		t.Fatalf("generateEphemeralX509Chain: %v", err)
+		t.Fatalf("generateX509RequestSignerChain: %v", err)
 	}
 	t.Setenv(x509SANDNSClientIDEnv, "x509_san_dns:verifier.example")
 	t.Setenv(x509SANDNSCertificateChainPEMEnv, encodeCertificateChainPEM(marshalCertificateChainDER(certificates)))
@@ -1657,15 +1653,14 @@ func authorizationRequestURI(t *testing.T, createPayload map[string]interface{})
 	return (&url.URL{Scheme: "openid4vp", Host: "authorize", RawQuery: query.Encode()}).String()
 }
 
-// createSignedVPRequest creates a request under the verifier_attestation
-// Client Identifier Prefix: a signed Request Object served at a request_uri.
-// The default redirect_uri prefix is not signed and has neither.
+// createSignedVPRequest creates a request under the verifier's default Client
+// Identifier Prefix, x509_hash: a signed Request Object served at a
+// request_uri.
 func createSignedVPRequest(t *testing.T, serverURL string, requestURIMethod string) map[string]interface{} {
 	t.Helper()
 	payload := map[string]interface{}{
-		"client_id_prefix": "verifier_attestation",
-		"response_mode":    "direct_post",
-		"response_uri":     serverURL + "/oid4vp/response",
+		"response_mode": "direct_post",
+		"response_uri":  serverURL + "/oid4vp/response",
 		"dcql_query": map[string]interface{}{
 			"credentials": []map[string]interface{}{{
 				"id":     "degree",
@@ -3083,6 +3078,85 @@ func TestRedirectURIPrefixResponseURIMustMatchClientID(t *testing.T) {
 	}
 }
 
+// TestDefaultClientIdentifierPrefixIsX509Hash covers the request the verifier
+// creates when it is asked for no Client Identifier Prefix. HAIP 1.0 Section 5:
+// "For signed requests, the Verifier MUST use, and the Wallet MUST accept the
+// Client Identifier Prefix x509_hash as defined in Section 5.9.3 of
+// [OIDF.OID4VP]." The default holds in every response mode, with and without
+// the HAIP profile.
+func TestDefaultClientIdentifierPrefixIsX509Hash(t *testing.T) {
+	env := newCombinedVCServer(t)
+	defer env.Server.Close()
+
+	for _, responseMode := range []string{"direct_post", "direct_post.jwt", "dc_api.jwt"} {
+		t.Run(responseMode, func(t *testing.T) {
+			created := createVPRequestPayload(t, env.Server.URL, map[string]interface{}{"response_mode": responseMode})
+			if _, present := created["authorization_request_parameters"]; present {
+				t.Fatal("the default request is signed, so the creation response must not carry authorization_request_parameters")
+			}
+			requestJWT := asVPString(created["request"])
+			decoded, err := crypto.DecodeTokenWithoutValidation(requestJWT)
+			if err != nil {
+				t.Fatalf("decode request object: %v", err)
+			}
+			certificates, err := crypto.ParseX5CCertificateChain(decoded.Header["x5c"])
+			if err != nil {
+				t.Fatalf("parse x5c: %v", err)
+			}
+			digest := sha256.Sum256(certificates[0].Raw)
+			want := "x509_hash:" + base64.RawURLEncoding.EncodeToString(digest[:])
+			if got := asVPString(created["client_id"]); got != want || asVPString(decoded.Payload["client_id"]) != want {
+				t.Fatalf("client_id = %q (request object %v), want the leaf certificate hash %q", got, decoded.Payload["client_id"], want)
+			}
+			for _, certificate := range certificates {
+				if certificate.IsCA {
+					t.Fatal("x5c carries the trust anchor certificate")
+				}
+			}
+			if verified, err := crypto.VerifySignatureWithKey(requestJWT, certificates[0].PublicKey); err != nil || !verified {
+				t.Fatalf("request object signature with the leaf key: verified=%t err=%v", verified, err)
+			}
+		})
+	}
+}
+
+// TestRequestSignerForAnIPAddressHost covers a verifier whose base URL holds
+// an IP address. OID4VP 1.0 Section 5.9.3 says the x509_san_dns Client
+// Identifier "MUST be a DNS name", so that prefix is not offered; x509_hash
+// names the certificate by its hash and stays available.
+func TestRequestSignerForAnIPAddressHost(t *testing.T) {
+	for _, envName := range []string{x509SANDNSClientIDEnv, x509SANDNSCertificateChainPEMEnv, x509SANDNSPrivateKeyPEMEnv} {
+		t.Setenv(envName, "")
+	}
+	keySet, err := crypto.NewKeySet()
+	if err != nil {
+		t.Fatalf("new key set: %v", err)
+	}
+	p := NewPlugin()
+	p.baseURL = "http://192.0.2.10:8080"
+	p.keySet = keySet
+	p.dataDir = t.TempDir()
+	if err := p.configureVerifierIdentities(); err != nil {
+		t.Fatalf("configureVerifierIdentities: %v", err)
+	}
+	if _, ok := p.supportedClientIDPrefixes[ClientIDPrefixX509SANDNS]; ok {
+		t.Fatal("x509_san_dns must not be offered for an IP address host")
+	}
+	if _, ok := p.supportedClientIDPrefixes[ClientIDPrefixX509Hash]; !ok {
+		t.Fatal("x509_hash must be available for an IP address host")
+	}
+	clientID := p.defaultClientIDForPrefix(ClientIDPrefixX509Hash, "")
+	if !strings.HasPrefix(clientID, "x509_hash:") {
+		t.Fatalf("client_id = %q, want an x509_hash Client Identifier", clientID)
+	}
+	if err := p.configureVerifierIdentities(); err != nil {
+		t.Fatalf("configureVerifierIdentities after a restart: %v", err)
+	}
+	if again := p.defaultClientIDForPrefix(ClientIDPrefixX509Hash, ""); again != clientID {
+		t.Fatalf("client_id after a restart = %q, want %q", again, clientID)
+	}
+}
+
 // TestRedirectURIPrefixRequestIsNotSigned covers OID4VP 1.0 Section 5.9.3:
 // "Requests using the redirect_uri Client Identifier Prefix cannot be signed
 // because there is no method for the Wallet to obtain a trusted key for
@@ -3102,8 +3176,9 @@ func TestRedirectURIPrefixRequestIsNotSigned(t *testing.T) {
 				t.Fatalf("create Looking Glass session: %v", err)
 			}
 			resp := postVPJSONWithHeaders(t, env.Server.URL+"/oid4vp/request/create", map[string]interface{}{
-				"response_mode": responseMode,
-				"response_uri":  env.Server.URL + "/oid4vp/response",
+				"client_id_prefix": "redirect_uri",
+				"response_mode":    responseMode,
+				"response_uri":     env.Server.URL + "/oid4vp/response",
 			}, map[string]string{"X-Looking-Glass-Session": session.ID})
 			assertVPStatus(t, resp, http.StatusCreated)
 			created := decodeVPJSONMap(t, resp)

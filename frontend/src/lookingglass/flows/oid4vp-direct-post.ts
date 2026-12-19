@@ -19,6 +19,8 @@ export interface OID4VPDirectPostConfig extends FlowExecutorConfig {
   clientID?: string
   clientIDPrefix?: string
   requestURIMethod?: string
+  /** Create the request under the HAIP profile */
+  haip?: boolean
 }
 
 export class OID4VPDirectPostExecutor extends FlowExecutorBase {
@@ -182,7 +184,8 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
         throw new Error('Configured dcql_query is not valid JSON')
       }
     }
-    if (configuredClientIDPrefix === 'x509_hash') {
+    const haip = Boolean(this.flowConfig.haip)
+    if (haip) {
       // HAIP 1.0 Section 5: signed requests use x509_hash, an encrypted
       // response, and DCQL. Coerce even if the operator started the
       // unencrypted oid4vp-direct-post flow or selected a scope alias.
@@ -204,7 +207,7 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
     if (configuredClientIDPrefix) {
       requestPayload.client_id_prefix = configuredClientIDPrefix
     }
-    if (configuredClientIDPrefix === 'x509_hash') {
+    if (haip) {
       requestPayload.profile = 'haip'
       requestPayload.response_mode = 'direct_post.jwt'
       responseMode = 'direct_post.jwt'

@@ -292,7 +292,11 @@ profile, but is rejected when `profile: "haip"` is selected.
 
 ## Client Identifier Prefixes
 
-OpenID4VP 1.0 Section 5.9 defines the Client Identifier Prefixes: the part of `client_id` before the first colon tells the wallet how to identify and authenticate the verifier. The verifier creates requests under `redirect_uri`, `verifier_attestation`, `x509_san_dns` and `x509_hash`.
+OpenID4VP 1.0 Section 5.9 defines the Client Identifier Prefixes: the part of `client_id` before the first colon tells the wallet how to identify and authenticate the verifier. The verifier creates requests under `x509_hash`, `x509_san_dns`, `verifier_attestation` and `redirect_uri`.
+
+The default is `x509_hash`, in the API and in Looking Glass. HAIP 1.0 Section 5 makes it the one prefix a wallet is obliged to accept for signed requests: "For signed requests, the Verifier MUST use, and the Wallet MUST accept the Client Identifier Prefix x509_hash as defined in Section 5.9.3 of [OIDF.OID4VP]." A signed request is also published at a `request_uri`, which OpenID4VP 1.0 Section 5.7 recommends for a request passed across devices, so Looking Glass can draw it as a QR code.
+
+Earlier releases used `redirect_uri` when `client_id` and `client_id_prefix` were omitted. The new default is a breaking change to `POST /oid4vp/request/create`: the wallet has to trust the CA of the verifier's request-signing certificate. The default compose file copies that CA to its wallet; see [Using your own wallet deployment](/deploy/services/wallet/#using-your-own-wallet-deployment) for any other.
 
 ### `redirect_uri`
 
@@ -303,9 +307,9 @@ The `client_id` is `redirect_uri:` followed by the verifier's Response URI. A re
 - All verifier metadata travels in `client_metadata`, including the response encryption key for `direct_post.jwt` (Section 5.9.3).
 - The hosted wallet reads the request from its parameters, at `GET /authorize` or as `openid4vp_uri` on its JSON API. It sends the response to the URI the `client_id` names and refuses a `response_uri` that names another.
 - The hosted wallet refuses a Request Object under this prefix with `invalid_request_object`: no key is associated with the client, so RFC 9101 Section 6.2 cannot be met.
-- In Looking Glass this is the prefix of the general profile, because it is the one a self-hosted wallet accepts with no trust configuration. The hand-off is same-device: the deep link carries the whole request, and no QR code is drawn. Section 5.7 recommends `request_uri` across devices, "since Authorization Request size might be large and might not fit in a QR code". Choose `verifier_attestation`, `x509_san_dns` or `x509_hash` for a signed request and a QR code.
+- In Looking Glass, choose it under **Advanced**. It needs no trust configuration in the wallet, and it tells the wallet nothing about who is asking beyond where the response goes. The hand-off is same-device: the deep link carries the whole request, and no QR code is drawn. Section 5.7 recommends `request_uri` across devices, "since Authorization Request size might be large and might not fit in a QR code".
 
-Earlier releases signed `redirect_uri` requests and returned `request` and `request_uri` for them. That response shape is gone, which is a breaking change to `POST /oid4vp/request/create` for callers that used the default prefix.
+Earlier releases signed `redirect_uri` requests and returned `request` and `request_uri` for them. That response shape is gone, which is a breaking change to `POST /oid4vp/request/create` for callers that select this prefix.
 
 ### `decentralized_identifier`
 
@@ -332,12 +336,12 @@ When no certificate material is configured via environment variables, the verifi
 
 ### `x509_hash` (HAIP 1.0 §5; OpenID4VP §5.9.3)
 
-The HAIP-mandated Client Identifier Prefix for signed requests. The `client_id`
+The default Client Identifier Prefix, and the one HAIP mandates for signed requests. The `client_id`
 is `x509_hash:<base64url(SHA-256(leaf-cert-DER))>` — verifier identity is bound to
 the hash of the leaf certificate's DER encoding rather than a DNS SAN. The request
-object carries the `x5c` chain without the root trust anchor. This is the
-default prefix for HAIP
-requests and reuses the same X.509 signer as `x509_san_dns`. When a persistence
+object carries the `x5c` chain without the root trust anchor. It uses the same
+X.509 signer as `x509_san_dns`, and needs no DNS name: a verifier whose base URL
+holds an IP address offers `x509_hash` and not `x509_san_dns`. When a persistence
 root (data dir) is configured the auto-provisioned signing certificate is
 persisted and reloaded across restarts, so the `x509_hash` `client_id` stays
 stable across process restarts instead of changing every boot; wallets that
@@ -346,6 +350,9 @@ pin trust by leaf hash can keep a stable verifier identity.
 The wallet harness performs PKIX validation against its independently configured
 trust store (`WALLET_VERIFIER_X509_TRUST_ANCHOR_PEM`); an `x5c` chain cannot
 appoint its own trust root.
+
+The prefix does not imply HAIP. Outside `profile: "haip"` an `x509_hash` request
+may use `scope` and an unencrypted `direct_post` response.
 
 ### Not implemented
 

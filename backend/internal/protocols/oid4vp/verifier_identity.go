@@ -40,10 +40,11 @@ const (
 	// x509_hash Client Identifier stays stable across restarts.
 	x509SignerChainFile = "x509_request_signer_chain.pem"
 	x509SignerKeyFile   = "x509_request_signer_key.pem"
-	// persistedX509SignerValidity keeps the persisted leaf long-lived so its
-	// SHA-256 (the x509_hash client_id) does not churn across a certification
-	// window; the wallet trusts the request signature by that leaf hash.
-	persistedX509SignerValidity = 365 * 24 * time.Hour
+	// x509SignerValidity is the lifetime of an auto-generated request-signing
+	// chain. It is long because x509_hash is the default Client Identifier
+	// Prefix: a chain that expired under a running verifier would stop every
+	// default request, and a new leaf is a new Client Identifier.
+	x509SignerValidity = 365 * 24 * time.Hour
 )
 
 type verifierAttestationIssuer struct {
@@ -81,7 +82,9 @@ func (p *Plugin) configureVerifierIdentities() error {
 	}
 	p.x509SANDNSSigner = x509Signer
 	if x509Signer != nil {
-		p.supportedClientIDPrefixes[ClientIDPrefixX509SANDNS] = struct{}{}
+		if x509Signer.clientID != "" {
+			p.supportedClientIDPrefixes[ClientIDPrefixX509SANDNS] = struct{}{}
+		}
 		// The same provisioned leaf certificate + chain serves the HAIP-mandated
 		// x509_hash Client Identifier Prefix (HAIP 1.0 Section 5; OID4VP 1.0
 		// Section 5.9.3). x509_hash differs from x509_san_dns only in the
@@ -218,18 +221,22 @@ func newX509RequestSigner(baseURL, dataDir string) (*x509RequestSigner, error) {
 
 func newEphemeralX509RequestSigner(baseURL, dataDir string) (*x509RequestSigner, error) {
 	hostname := verifierIdentityHostname(baseURL)
-	if !isDNSNameHost(hostname) {
+	if hostname == "" {
 		return nil, nil
 	}
-	clientID := string(ClientIDPrefixX509SANDNS) + ":" + hostname
+	// The x509_san_dns Client Identifier "MUST be a DNS name" (OID4VP 1.0
+	// Section 5.9.3). A verifier whose base URL holds an IP address has none,
+	// so its certificate serves x509_hash only.
+	clientID := ""
+	if isDNSNameHost(hostname) {
+		clientID = string(ClientIDPrefixX509SANDNS) + ":" + hostname
+	}
 
-	// With no persistence root the signer is a fresh per-process ephemeral chain
-	// (24h), exactly as before. With a data dir, the chain is persisted so the
-	// x509_hash Client Identifier (the SHA-256 of the leaf, HAIP 1.0 Section 5)
-	// stays stable across restarts; the wallet pins by that hash, so a changing
-	// leaf would invalidate trust mid-certification.
+	// With no persistence root the chain is new in every process. With a data
+	// dir it is persisted, so the x509_hash Client Identifier (the SHA-256 of
+	// the leaf) and the CA a wallet trusts stay the same across restarts.
 	if strings.TrimSpace(dataDir) == "" {
-		certificates, leafKey, err := generateEphemeralX509Chain(hostname)
+		certificates, leafKey, err := generateX509RequestSignerChain(hostname, x509SignerValidity)
 		if err != nil {
 			return nil, fmt.Errorf("generate ephemeral x509_san_dns chain: %w", err)
 		}
@@ -245,7 +252,7 @@ func newEphemeralX509RequestSigner(baseURL, dataDir string) (*x509RequestSigner,
 		return signer, nil
 	}
 
-	certificates, leafKey, err := generateX509RequestSignerChain(hostname, persistedX509SignerValidity)
+	certificates, leafKey, err := generateX509RequestSignerChain(hostname, x509SignerValidity)
 	if err != nil {
 		return nil, fmt.Errorf("generate persisted x509_san_dns chain: %w", err)
 	}
@@ -314,10 +321,6 @@ func persistX509Signer(dir string, certificates []*x509.Certificate, leafKey *ec
 	return os.WriteFile(filepath.Join(dir, x509SignerKeyFile), keyPEM, 0o600)
 }
 
-func generateEphemeralX509Chain(hostname string) ([]*x509.Certificate, *ecdsa.PrivateKey, error) {
-	return generateX509RequestSignerChain(hostname, 24*time.Hour)
-}
-
 func generateX509RequestSignerChain(hostname string, validity time.Duration) ([]*x509.Certificate, *ecdsa.PrivateKey, error) {
 	now := time.Now().UTC()
 
@@ -350,12 +353,16 @@ func generateX509RequestSignerChain(hostname string, validity time.Duration) ([]
 	leafTemplate := &x509.Certificate{
 		SerialNumber:          big.NewInt(2),
 		Subject:               pkix.Name{CommonName: hostname, Organization: []string{"ProtocolSoup"}},
-		DNSNames:              []string{hostname},
 		NotBefore:             now.Add(-5 * time.Minute),
 		NotAfter:              now.Add(validity),
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
+	}
+	if ip := net.ParseIP(hostname); ip != nil {
+		leafTemplate.IPAddresses = []net.IP{ip}
+	} else {
+		leafTemplate.DNSNames = []string{hostname}
 	}
 	leafDER, err := x509.CreateCertificate(rand.Reader, leafTemplate, caCert, &leafKey.PublicKey, caKey)
 	if err != nil {

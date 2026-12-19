@@ -55,7 +55,7 @@ import {
 } from '../protocols/presentation/protocol-catalog-data'
 import { toDataURL as toQRCodeDataURL } from 'qrcode'
 
-import { describeWalletAPIError, walletAPIURL, LOOKING_GLASS_X509_HASH_COERCION_GUIDANCE } from '../lookingglass/wallet-client'
+import { describeWalletAPIError, walletAPIURL, LOOKING_GLASS_HAIP_COERCION_GUIDANCE } from '../lookingglass/wallet-client'
 
 const OID4VP_WALLET_SUBMIT_URL = walletAPIURL('/submit')
 const SAFE_QR_DATA_URL_PREFIX = 'data:image/png;base64,'
@@ -75,7 +75,7 @@ const OID4VCI_CREDENTIAL_PROFILES = [
   { id: 'UniversityDegreeCredentialSDJWTHAIP', format: 'dc+sd-jwt', label: 'dc+sd-jwt (HAIP key-attested)', haip: true },
 ] as const
 type OID4VCICredentialFormat = (typeof OID4VCI_CREDENTIAL_PROFILES)[number]['format']
-type OID4VPClientIDPrefix = 'redirect_uri' | 'verifier_attestation' | 'x509_san_dns' | 'x509_hash'
+type OID4VPClientIDPrefix = 'x509_hash' | 'x509_san_dns' | 'verifier_attestation' | 'redirect_uri'
 type RevocationClientId = 'public-app' | 'machine-client' | 'private_key_jwt'
 
 function oid4vciProfileFor(format: OID4VCICredentialFormat, haip: boolean) {
@@ -233,7 +233,7 @@ export function LookingGlass() {
     OID4VP_DCQL_PRESETS.find((preset) => preset.id === DEFAULT_OID4VP_DCQL_PRESET_ID)?.query || '{}',
   )
   const [oid4vpScopeAliasInput, setOID4VPScopeAliasInput] = useState(DEFAULT_OID4VP_PRESENTATION_SCOPE)
-  const [oid4vpClientIDPrefix, setOID4VPClientIDPrefix] = useState<OID4VPClientIDPrefix>('redirect_uri')
+  const [oid4vpClientIDPrefix, setOID4VPClientIDPrefix] = useState<OID4VPClientIDPrefix>('x509_hash')
   const [oid4vpClientIDInput, setOID4VPClientIDInput] = useState('')
   const [oid4vpRequestURIMethod, setOID4VPRequestURIMethod] = useState<'get' | 'post'>('get')
   const [oid4vpWalletMode, setOID4VPWalletMode] = useState<'one_click' | 'stepwise'>('one_click')
@@ -496,11 +496,11 @@ export function LookingGlass() {
     ? oid4vpRequestURIMethod
     : undefined
   const oid4vpClientIDOverride = useMemo(() => {
-    if (oid4vciHaip || oid4vpClientIDPrefix === 'x509_hash') {
+    if (oid4vpClientIDPrefix === 'x509_hash') {
       return {
         label: 'client_id',
         placeholder: 'Optional x509_hash client_id override. Leave blank for the leaf-hash default.',
-        helper: 'HAIP binds client_id to the SHA-256 of the request-signer leaf (OpenID4VP 1.0 Section 5.9.3).',
+        helper: 'The client_id without its prefix is the SHA-256 hash of the request-signing certificate (OpenID4VP 1.0 Section 5.9.3).',
       }
     }
     if (oid4vpClientIDPrefix === 'redirect_uri') {
@@ -522,7 +522,7 @@ export function LookingGlass() {
       placeholder: 'Optional verifier_attestation client_id override. Leave blank for the provisioned profile.',
       helper: 'Leave blank to use the provisioned verifier_attestation identifier.',
     }
-  }, [oid4vciHaip, oid4vpClientIDPrefix])
+  }, [oid4vpClientIDPrefix])
 
   const realExecutor = useRealFlowExecutor({
     protocolId: selectedProtocol?.id || null,
@@ -544,6 +544,7 @@ export function LookingGlass() {
     oid4vpScopeAlias: oid4vpScopeAliasForExecutor,
     oid4vpClientID: oid4vpClientIDForExecutor,
     oid4vpClientIDPrefix: oid4vpClientIDPrefixForExecutor,
+    oid4vpHaip: isOID4VPFlow && oid4vciHaip,
     oid4vpRequestURIMethod: oid4vpRequestURIMethodForExecutor,
     lookingGlassSessionId: wireSessionId || undefined,
     lookingGlassSessionToken: wireSessionToken || undefined,
@@ -683,9 +684,7 @@ export function LookingGlass() {
     if (oid4vciHaip) {
       setOID4VPClientIDPrefix('x509_hash')
       setOID4VPQueryMode('dcql')
-      return
     }
-    setOID4VPClientIDPrefix((current) => (current === 'x509_hash' ? 'redirect_uri' : current))
   }, [isOID4VPFlow, oid4vciHaip])
   const canSubmitOID4VPWalletInteraction =
     !!oid4vpRequestID &&
@@ -1139,7 +1138,7 @@ export function LookingGlass() {
     )
     setOID4VPScopeAliasInput(DEFAULT_OID4VP_PRESENTATION_SCOPE)
     setOID4VPClientIDInput('')
-    setOID4VPClientIDPrefix('redirect_uri')
+    setOID4VPClientIDPrefix('x509_hash')
     setOID4VPRequestURIMethod('get')
     setOID4VCICredentialFormat('mso_mdoc')
     setOID4VCIHaip(false)
@@ -1880,7 +1879,7 @@ export function LookingGlass() {
               </div>
               <p className="text-[10px] sm:text-xs text-surface-400 mb-2 sm:mb-3 leading-relaxed">
                 {isOID4VPFlow
-                  ? 'General uses the selected verifier trust profile. HAIP uses x509_hash, DCQL, and encrypted direct_post.jwt.'
+                  ? 'General uses the verifier trust chosen under Advanced, x509_hash unless changed. HAIP fixes x509_hash, DCQL, and encrypted direct_post.jwt.'
                   : 'General issues without wallet attestation. HAIP issues with client and key attestation.'}
               </p>
               <SegmentedChoice
@@ -1909,7 +1908,7 @@ export function LookingGlass() {
                   title="HAIP will coerce this unencrypted flow to direct_post.jwt"
                   specReference="HAIP 1.0 Section 5.1"
                 >
-                  {LOOKING_GLASS_X509_HASH_COERCION_GUIDANCE}
+                  {LOOKING_GLASS_HAIP_COERCION_GUIDANCE}
                 </ProtocolNotice>
               </div>
             )}
@@ -2084,20 +2083,21 @@ export function LookingGlass() {
                     <span className="text-[11px] sm:text-xs text-surface-400">Verifier trust</span>
                     <SegmentedChoice
                       aria-label="Verifier trust"
-                      columns={3}
-                      value={oid4vpClientIDPrefix === 'x509_hash' ? 'redirect_uri' : oid4vpClientIDPrefix}
+                      columns={2}
+                      value={oid4vpClientIDPrefix}
                       onChange={(prefix) => setOID4VPClientIDPrefix(prefix)}
                       options={[
-                        { id: 'redirect_uri', label: 'redirect_uri', accent: 'violet' },
-                        { id: 'verifier_attestation', label: 'verifier_attestation', accent: 'violet' },
+                        { id: 'x509_hash', label: 'x509_hash', accent: 'violet' },
                         { id: 'x509_san_dns', label: 'x509_san_dns', accent: 'violet' },
+                        { id: 'verifier_attestation', label: 'verifier_attestation', accent: 'violet' },
+                        { id: 'redirect_uri', label: 'redirect_uri', accent: 'violet' },
                       ]}
                     />
                     <p className="text-[10px] sm:text-xs text-surface-500 leading-relaxed">
-                      <code className="text-violet-300">redirect_uri</code> sends the request unsigned, as Authorization Request parameters (OpenID4VP 1.0 Section 5.9.3).
-                      {' '}<code className="text-violet-300">verifier_attestation</code> uses a live attestation issuer and JWKS.
+                      <code className="text-violet-300">x509_hash</code> names the verifier by the hash of its certificate. It is the prefix a HAIP wallet has to accept for signed requests (HAIP 1.0 Section 5).
                       {' '}<code className="text-violet-300">x509_san_dns</code> binds verifier identity to a DNS SAN.
-                      HAIP presentation is the HAIP selector above, not a separate trust dropdown.
+                      {' '}<code className="text-violet-300">verifier_attestation</code> uses a live attestation issuer and JWKS.
+                      {' '}<code className="text-violet-300">redirect_uri</code> sends the request unsigned, as Authorization Request parameters (OpenID4VP 1.0 Section 5.9.3).
                     </p>
                   </div>
                 )}

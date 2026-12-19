@@ -49,9 +49,9 @@ type RequestOptions struct {
 	RequestURIMethod string
 }
 
-// requestBody is the verifier's request-creation body for opts under
-// clientIDPrefix; the HAIP profile chooses its own prefix, x509_hash.
-func requestBody(opts RequestOptions, clientIDPrefix string) map[string]any {
+// requestBody is the verifier's request-creation body for opts. It names no
+// Client Identifier Prefix, so the verifier uses its default, x509_hash.
+func requestBody(opts RequestOptions) map[string]any {
 	body := map[string]any{"response_mode": opts.ResponseMode}
 	if opts.Scope != "" {
 		body["scope"] = opts.Scope
@@ -60,8 +60,6 @@ func requestBody(opts RequestOptions, clientIDPrefix string) map[string]any {
 	}
 	if opts.HAIP {
 		body["profile"] = "haip"
-	} else {
-		body["client_id_prefix"] = clientIDPrefix
 	}
 	if opts.RequestURIMethod != "" {
 		body["request_uri_method"] = opts.RequestURIMethod
@@ -70,14 +68,10 @@ func requestBody(opts RequestOptions, clientIDPrefix string) map[string]any {
 }
 
 // CreateRequest has the verifier create a signed Authorization Request and
-// returns its request_id and request_uri. Outside the HAIP profile it asks
-// for the verifier_attestation Client Identifier Prefix: a request_uri
-// references a Request Object, and the verifier's default prefix,
-// redirect_uri, sends a request that is not signed and has none (OID4VP 1.0
-// Section 5.9.3). It is preparation; the wallet-facing exchange is the
-// request_uri retrieval.
+// returns its request_id and request_uri. It is preparation; the
+// wallet-facing exchange is the request_uri retrieval.
 func CreateRequest(ctx context.Context, env *Env, opts RequestOptions) (requestID, requestURI string, err error) {
-	req, err := NewJSON(env.BaseURL+"/oid4vp/request/create", requestBody(opts, "verifier_attestation"))
+	req, err := NewJSON(env.BaseURL+"/oid4vp/request/create", requestBody(opts))
 	if err != nil {
 		return "", "", err
 	}
@@ -132,7 +126,9 @@ func (r *UnsignedRequest) Object(name string) (map[string]any, error) {
 // request to nobody over HTTP, so its answer here is the one place the
 // request appears before a wallet is handed it.
 func RequestUnsignedRequest(ctx context.Context, env *Env, opts RequestOptions, record bool) (*Response, error) {
-	req, err := NewJSON(env.BaseURL+"/oid4vp/request/create", requestBody(opts, "redirect_uri"))
+	body := requestBody(opts)
+	body["client_id_prefix"] = "redirect_uri"
+	req, err := NewJSON(env.BaseURL+"/oid4vp/request/create", body)
 	if err != nil {
 		return nil, err
 	}

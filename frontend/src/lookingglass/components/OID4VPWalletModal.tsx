@@ -1,6 +1,6 @@
 import { motion } from 'framer-motion'
 import { Loader2, X } from 'lucide-react'
-import { lookingGlassX509HashGuidance } from '../wallet-client'
+import { LOOKING_GLASS_X509_HASH_GUIDANCE } from '../wallet-client'
 import { ProtocolNotice } from './shared'
 
 export type OID4VPWalletMode = 'one_click' | 'stepwise'
@@ -157,10 +157,10 @@ export function OID4VPWalletModal({
           {clientIDPrefix === 'x509_hash' && (
             <ProtocolNotice
               tone="info"
-              title="HAIP x509_hash presentation"
-              specReference="HAIP 1.0 Section 5; RFC 5280"
+              title="x509_hash verifier trust"
+              specReference="OpenID4VP 1.0 Section 5.9.3; RFC 5280"
             >
-              {lookingGlassX509HashGuidance()}
+              {LOOKING_GLASS_X509_HASH_GUIDANCE}
             </ProtocolNotice>
           )}
 

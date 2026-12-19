@@ -233,7 +233,7 @@ func init() {
 	capture.Register("VP-020", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "request-object-verified",
-			Description: "The conformance client has the production verifier create a request under the verifier_attestation Client Identifier Prefix and hands the hosted wallet its request_uri with no request_uri_method. The wallet retrieves the Request Object with GET and validates its signature with the key the Verifier Attestation JWT binds to the client.",
+			Description: "The conformance client has the production verifier create a request and hands the hosted wallet its request_uri with no request_uri_method. The request is under the verifier's default Client Identifier Prefix, x509_hash. The wallet retrieves the Request Object with GET, validates the x5c certificate chain, checks that the leaf certificate's hash is the one in client_id, and validates the signature with that certificate's key.",
 			Actor:       conformance.ActorHostedWallet,
 			Expected:    conformance.OutcomeAccepted,
 			Run:         resolveSignedRequest,
@@ -579,11 +579,11 @@ func resolveSignedRequest(ctx context.Context, env *capture.Env) (conformance.Ar
 	if err != nil {
 		return "", err
 	}
-	if clientID := object.Claim("client_id"); !strings.HasPrefix(clientID, "verifier_attestation:") {
-		return "", fmt.Errorf("the request object client_id is %q, want a verifier_attestation: prefix", clientID)
+	if clientID := object.Claim("client_id"); !strings.HasPrefix(clientID, "x509_hash:") {
+		return "", fmt.Errorf("the request object client_id is %q, want an x509_hash: prefix", clientID)
 	}
-	if trust := trustOf(result); trust.prefix != "verifier_attestation" || !trust.verified {
-		return "", fmt.Errorf("the wallet classified the request as %q (verified %t), want verifier_attestation verified", trust.prefix, trust.verified)
+	if trust := trustOf(result); trust.prefix != "x509_hash" || !trust.verified {
+		return "", fmt.Errorf("the wallet classified the request as %q (verified %t), want x509_hash verified", trust.prefix, trust.verified)
 	}
 	return conformance.OutcomeAccepted, nil
 }

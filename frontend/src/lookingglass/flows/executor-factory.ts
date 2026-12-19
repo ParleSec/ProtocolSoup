@@ -426,6 +426,8 @@ export interface ExecutorFactoryConfig {
   oid4vpClientID?: string
   /** Client Identifier Prefix the OID4VP verifier is asked to use */
   oid4vpClientIDPrefix?: string
+  /** Create the OID4VP request under the HAIP profile */
+  oid4vpHaip?: boolean
   /** OID4VP request_uri_method override ('get' or 'post') */
   oid4vpRequestURIMethod?: string
 }
@@ -585,6 +587,7 @@ export function createFlowExecutor(
       clientIDPrefix?: string
       requestURIMethod?: string
     }).requestURIMethod = requestURIMethod
+    ;(fullConfig as { haip?: boolean }).haip = config.oid4vpHaip
   }
 
   // Handle Token Introspection flow

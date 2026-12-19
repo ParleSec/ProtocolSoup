@@ -117,7 +117,7 @@ Failures are emitted with deterministic machine-readable reason codes (for examp
 - `redirect_uri` (unsigned requests; `client_id` = `redirect_uri:<response_uri>`)
 - `verifier_attestation`
 - `x509_san_dns`
-- `x509_hash` (HAIP-mandated; `client_id` = `x509_hash:<base64url(SHA-256(leaf-cert-DER))>`)
+- `x509_hash` (the default, and HAIP-mandated; `client_id` = `x509_hash:<base64url(SHA-256(leaf-cert-DER))>`)
 
 #### `decentralized_identifier`
 
@@ -143,7 +143,7 @@ Failures are emitted with deterministic machine-readable reason codes (for examp
 - Request object carries an `x5c` JOSE header without the root trust anchor
 - Wallet validates PKIX chain, verifies leaf SAN matches `client_id` DNS name, confirms `response_uri` host matches, and verifies JWT signature against leaf public key
 - The Client Identifier Prefix is inferred from `client_id`; the removed draft `client_id_scheme` parameter is not emitted
-- When `OID4VP_X509_SANDNS_CERT_CHAIN_PEM` and `OID4VP_X509_SANDNS_PRIVATE_KEY_PEM` are unset, an ephemeral ECDSA P-256 self-signed CA + leaf chain is auto-generated at startup with the leaf SAN bound to the deployment hostname
+- When `OID4VP_X509_SANDNS_CERT_CHAIN_PEM` and `OID4VP_X509_SANDNS_PRIVATE_KEY_PEM` are unset, an ephemeral ECDSA P-256 self-signed CA + leaf chain is auto-generated at startup with the leaf SAN bound to the host of `SHOWCASE_BASE_URL`. The chain is valid for one year and serves `x509_hash` too; a host that is an IP address gets an `x509_hash` signer only
 - Set the PEM env vars in production for certificate continuity across restarts
 
 ## State Persistence
@@ -176,7 +176,7 @@ Verifier policy denials are returned as successful transport responses with poli
 | `OID4VP_VERIFIER_ATTESTATION_CLIENT_ID` | Verifier `client_id` for the `verifier_attestation` prefix | `verifier_attestation:<host>` |
 | `OID4VP_VERIFIER_ATTESTATION_PRIVATE_KEY_PEM` | PEM-encoded signing key for verifier attestation JWTs | Ephemeral in-memory key |
 | `OID4VP_X509_SANDNS_CLIENT_ID` | Verifier `client_id` for the `x509_san_dns` prefix | `x509_san_dns:<host>` |
-| `OID4VP_X509_SANDNS_CERT_CHAIN_PEM` | PEM-encoded certificate chain for `x5c` JOSE header | Ephemeral self-signed chain |
+| `OID4VP_X509_SANDNS_CERT_CHAIN_PEM` | PEM-encoded certificate chain for `x5c` JOSE header | Generated chain, persisted under `{SHOWCASE_DATA_DIR}/oid4vp` when that is set |
 | `OID4VP_X509_SANDNS_PRIVATE_KEY_PEM` | PEM-encoded private key matching the leaf certificate | Ephemeral key |
 
 ## Development Notes

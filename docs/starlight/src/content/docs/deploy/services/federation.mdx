@@ -114,6 +114,6 @@ docker run -p 8080:8080 \
 - Mock IdP is enabled by default. It provides demo users and clients for flow execution.
 - Mount persistent storage if you need VC credential and session continuity across restarts.
 - Pair with gateway for unified routing in multi-service deployments.
-- The OID4VP verifier creates requests under the `redirect_uri`, `verifier_attestation`, `x509_san_dns`, and `x509_hash` Client Identifier Prefixes. Both `verifier_attestation` and `x509_san_dns` auto-provision ephemeral keys/certificates when their PEM env vars are unset.
+- The OID4VP verifier creates requests under the `x509_hash` (default), `x509_san_dns`, `verifier_attestation`, and `redirect_uri` Client Identifier Prefixes. Both `verifier_attestation` and `x509_san_dns` auto-provision ephemeral keys/certificates when their PEM env vars are unset.
 - Set `OID4VP_VERIFIER_ATTESTATION_PRIVATE_KEY_PEM` in production so verifier attestation JWKS and signed request objects remain verifiable across restarts and deploys.
 - Set `OID4VP_X509_SANDNS_CERT_CHAIN_PEM` and `OID4VP_X509_SANDNS_PRIVATE_KEY_PEM` in production for stable x509_san_dns certificate continuity.

@@ -54,7 +54,7 @@ docker run -p 8081:8080 \
   ghcr.io/parlesec/protocolsoup-wallet:latest
 ```
 
-The default `docker/docker-compose.yml` runs this wallet alongside the stack, sharing the gateway's network so it reaches the issuer at the same `http://localhost:8080` origin the issuer advertises. It loads the issuer's public IACA root from a volume that holds only that certificate.
+The default `docker/docker-compose.yml` runs this wallet alongside the stack, sharing the gateway's network so it reaches the issuer at the same `http://localhost:8080` origin the issuer advertises. It loads the issuer's public IACA root and the CA certificate of the verifier's request signer from volumes that hold only those certificates. The one-shot services `mdoc-trust-anchor` and `verifier-trust-anchor` copy them there.
 
 ## Using your own wallet deployment
 
@@ -64,7 +64,7 @@ Looking Glass reaches the wallet through the frontend's same-origin `/wallet-har
 
    ```bash
    echo 'WALLET_BACKEND_ORIGIN=https://wallet.example.com' >> docker/.env
-   docker compose up -d --build --scale wallet=0 --scale mdoc-trust-anchor=0
+   docker compose up -d --build --scale wallet=0 --scale mdoc-trust-anchor=0 --scale verifier-trust-anchor=0
    ```
 
 2. Make the stack's issuer and verifier reachable from the wallet at the exact origin they advertise. Set `WALLET_TARGET_BASE_URL` on the wallet to the stack's `SHOWCASE_BASE_URL`. Outside that origin, the wallet only fetches public HTTPS hosts, so a wallet that is not on the stack's network needs `SHOWCASE_BASE_URL` to be a public HTTPS origin.
@@ -73,6 +73,12 @@ Looking Glass reaches the wallet through the frontend's same-origin `/wallet-har
 
    ```bash
    cd docker && docker compose cp federation-service:/app/mdoc-pki/iaca_root.pem ./iaca_root.pem
+   ```
+
+4. Give the wallet the CA of the verifier's request signer the same way. The verifier signs its requests under `x509_hash` by default, and the wallet trusts no root that arrives in a request. The CA is the last certificate in the chain file; set it as `WALLET_VERIFIER_X509_TRUST_ANCHOR_PEM`:
+
+   ```bash
+   cd docker && docker compose cp federation-service:/app/data/oid4vp/x509_request_signer_chain.pem ./x509_request_signer_chain.pem
    ```
 
 The hosted `https://wallet.protocolsoup.com` trusts only the ProtocolSoup issuer's IACA root, so it rejects `mso_mdoc` credentials from a self-hosted issuer. Use your own wallet deployment for that.

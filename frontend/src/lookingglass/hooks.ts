@@ -342,6 +342,8 @@ export interface UseRealFlowExecutorOptions {
   oid4vpClientID?: string
   /** Client Identifier Prefix the OID4VP verifier is asked to use */
   oid4vpClientIDPrefix?: string
+  /** Create the OID4VP request under the HAIP profile */
+  oid4vpHaip?: boolean
   /** OID4VP request_uri_method override ('get' or 'post') */
   oid4vpRequestURIMethod?: string
   /** Looking Glass session ID for wire capture */
@@ -628,6 +630,7 @@ export function useRealFlowExecutor(options: UseRealFlowExecutorOptions): RealFl
       oid4vpScopeAlias: options.oid4vpScopeAlias,
       oid4vpClientID: options.oid4vpClientID,
       oid4vpClientIDPrefix: options.oid4vpClientIDPrefix,
+      oid4vpHaip: options.oid4vpHaip,
       oid4vpRequestURIMethod: options.oid4vpRequestURIMethod,
       lookingGlassSessionId: options.lookingGlassSessionId,
       lookingGlassSessionToken: options.lookingGlassSessionToken,
@@ -681,6 +684,7 @@ export function useRealFlowExecutor(options: UseRealFlowExecutorOptions): RealFl
     options.oid4vpScopeAlias,
     options.oid4vpClientID,
     options.oid4vpClientIDPrefix,
+    options.oid4vpHaip,
     options.oid4vpRequestURIMethod,
     options.lookingGlassSessionId,
     options.lookingGlassSessionToken,

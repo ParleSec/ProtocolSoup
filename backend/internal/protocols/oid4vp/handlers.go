@@ -122,11 +122,13 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 
 	req.ClientID = strings.TrimSpace(req.ClientID)
 	req.ClientIDPrefix = strings.TrimSpace(req.ClientIDPrefix)
-	// HAIP and the DC API path are signed-request profiles. When neither a
-	// client_id nor a prefix is supplied, default to the HAIP-mandated x509_hash
-	// Client Identifier Prefix (HAIP 1.0 Section 5) rather than the
-	// response_uri-bound redirect_uri prefix, which cannot sign requests.
-	if req.ClientID == "" && req.ClientIDPrefix == "" && (req.Profile == profileHAIP || isDCAPI) {
+	// The default Client Identifier Prefix is x509_hash. HAIP 1.0 Section 5:
+	// "For signed requests, the Verifier MUST use, and the Wallet MUST accept
+	// the Client Identifier Prefix x509_hash as defined in Section 5.9.3 of
+	// [OIDF.OID4VP]." It is the one prefix a profile obliges a Wallet to
+	// accept, and a signed request has the request_uri that OID4VP 1.0 Section
+	// 5.7 recommends for a request passed across devices.
+	if req.ClientID == "" && req.ClientIDPrefix == "" {
 		req.ClientIDPrefix = string(ClientIDPrefixX509Hash)
 	}
 	requestedClientIDPrefix := ClientIDPrefixUnknown
@@ -149,9 +151,6 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 				return
 			}
 		}
-	}
-	if req.ClientID == "" {
-		req.ClientID = p.defaultClientIDForPrefix(ClientIDPrefixRedirectURI, req.ResponseURI)
 	}
 
 	dcqlQuery := strings.TrimSpace(string(req.DCQLQuery))

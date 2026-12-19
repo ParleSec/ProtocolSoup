@@ -1803,7 +1803,9 @@ paths:
       operationId: oid4vpCreateRequest
       description: |
         Creates an OpenID4VP Authorization Request. Its form follows the
-        Client Identifier Prefix that `client_id_prefix` selects.
+        Client Identifier Prefix that `client_id_prefix` selects. When neither
+        `client_id` nor `client_id_prefix` is sent the prefix is `x509_hash`,
+        the one HAIP 1.0 Section 5 requires for signed requests.
         Under `verifier_attestation`, `x509_san_dns` and `x509_hash` the
         request is a signed Request Object (`typ=oauth-authz-req+jwt`),
         signed with the key material of that prefix and served at
@@ -1813,9 +1815,7 @@ paths:
         Under `redirect_uri` the request is not signed (OpenID4VP 1.0
         Section 5.9.3). The response carries its parameters in
         `authorization_request_parameters` and has no `request`,
-        `request_uri` or `request_uri_method`. This is the prefix used when
-        neither `client_id` nor `client_id_prefix` is sent, outside HAIP and
-        the DC API.
+        `request_uri` or `request_uri_method`.
         The request carries the prefix only inside `client_id` (OpenID4VP 1.0
         Section 5.9); it does not emit the removed draft `client_id_scheme`
         parameter.
@@ -1827,7 +1827,7 @@ paths:
               $ref: "#/components/schemas/CreateAuthorizationRequest"
             examples:
               directPost:
-                summary: DCQL direct_post with the redirect_uri prefix
+                summary: DCQL direct_post with the default x509_hash prefix
                 value:
                   response_mode: direct_post
                   response_uri: https://protocolsoup.com/oid4vp/response
@@ -2089,11 +2089,12 @@ components:
       properties:
         client_id:
           type: string
-          description: Verifier client identifier. When omitted, derived from the chosen Client Identifier Prefix and server configuration. HAIP and DC API requests default to the x509_hash prefix.
+          description: Verifier client identifier. When omitted, derived from the chosen Client Identifier Prefix and server configuration. When client_id_prefix is omitted as well, the prefix is x509_hash.
         client_id_prefix:
           type: string
           enum: [redirect_uri, verifier_attestation, x509_san_dns, x509_hash]
-          description: Server-side selector for the OpenID4VP Client Identifier Prefix. Determines whether the request is signed, with which key, and how the wallet validates verifier identity; it is not serialized as a request parameter. A redirect_uri request is not signed (OpenID4VP 1.0 Section 5.9.3). HAIP 1.0 mandates x509_hash for signed requests. The verifier holds no DID key, so decentralized_identifier is refused with invalid_client, whether selected here or carried in client_id.
+          default: x509_hash
+          description: Server-side selector for the OpenID4VP Client Identifier Prefix. Determines whether the request is signed, with which key, and how the wallet validates verifier identity; it is not serialized as a request parameter. When client_id is sent, the prefix it carries is used. A redirect_uri request is not signed (OpenID4VP 1.0 Section 5.9.3). HAIP 1.0 mandates x509_hash for signed requests. The verifier holds no DID key, so decentralized_identifier is refused with invalid_client, whether selected here or carried in client_id.
         response_mode:
           type: string
           enum: [direct_post, direct_post.jwt, dc_api, dc_api.jwt]

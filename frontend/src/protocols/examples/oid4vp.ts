@@ -31,19 +31,19 @@ const createRequest = await fetch('/oid4vp/request/create', {
   }),
 }).then(r => r.json());
 
-// With no client_id_prefix the verifier uses the redirect_uri Client
-// Identifier Prefix: client_id is "redirect_uri:" followed by response_uri.
-// Such a request is not signed (OpenID4VP 1.0 Section 5.9.3), so there is
-// no Request Object and no request_uri. createRequest includes request_id,
-// state, nonce, client_id and authorization_request_parameters.
+// With no client_id_prefix the verifier uses the x509_hash Client Identifier
+// Prefix: client_id is "x509_hash:" followed by the hash of the certificate
+// that signs the request (OpenID4VP 1.0 Section 5.9.3). createRequest includes
+// request_id, state, nonce, client_id, request (the signed Request Object) and
+// request_uri, where the wallet fetches it.
 
-// 2) Hand the request to the wallet: its parameters go in the query of the
-//    wallet's Authorization Endpoint URI. dcql_query and client_metadata are
-//    already JSON-serialized strings (Section 5.1).
+// 2) Hand the request to the wallet by reference (RFC 9101 Section 5.2). The
+//    URI is short enough for a QR code (OpenID4VP 1.0 Section 5.7).
 const authorizationRequest = new URL('openid4vp://authorize');
-authorizationRequest.search = new URLSearchParams(
-  createRequest.authorization_request_parameters,
-).toString();
+authorizationRequest.search = new URLSearchParams({
+  client_id: createRequest.client_id,
+  request_uri: createRequest.request_uri,
+}).toString();
 
 // 3) Wallet submits vp_token + state to response_uri
 await fetch(createRequest.response_uri, {
@@ -75,9 +75,6 @@ const createRequest = await fetch('/oid4vp/request/create', {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({
-    // A signed request: the Request Object is returned in "request" and
-    // served at request_uri.
-    client_id_prefix: 'x509_san_dns',
     response_mode: 'direct_post.jwt',
     response_uri: window.location.origin + '/oid4vp/response',
     dcql_query: {

@@ -190,8 +190,9 @@ func TestRedirectURIRequestThroughTheWalletAPI(t *testing.T) {
 	env := startLookingGlassMatrixEnv(t)
 
 	status, created := env.postJSON(t, env.baseURL+"/oid4vp/request/create", map[string]interface{}{
-		"response_mode": "direct_post",
-		"response_uri":  env.baseURL + "/oid4vp/response",
+		"client_id_prefix": "redirect_uri",
+		"response_mode":    "direct_post",
+		"response_uri":     env.baseURL + "/oid4vp/response",
 		"dcql_query": map[string]interface{}{
 			"credentials": []map[string]interface{}{{
 				"id":     "university_degree",
