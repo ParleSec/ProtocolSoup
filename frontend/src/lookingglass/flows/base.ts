@@ -140,6 +140,7 @@ export type VCArtifactType =
   | 'proof_jwt'
   | 'credential'
   | 'request_object'
+  | 'authorization_request'
   | 'wallet_handoff'
   | 'wallet_lifecycle'
   | 'vp_token'

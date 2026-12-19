@@ -97,8 +97,8 @@ func normalizeOrigin(raw string) (string, error) {
 // HAIP is a constraining profile (HAIP 1.0 Section 5; risk note "HAIP is a
 // constraining profile, not an additive feature"): a HAIP-mode request that
 // still allowed direct_post (unencrypted), a scope alias, or an out-of-profile
-// client_id scheme would not be HAIP.
-func validateHAIPProfile(responseMode, dcqlQuery, scopeAlias string, scheme ClientIDScheme) error {
+// Client Identifier Prefix would not be HAIP.
+func validateHAIPProfile(responseMode, dcqlQuery, scopeAlias string, prefix ClientIDPrefix) error {
 	// HAIP 1.0 Section 5: the DCQL query and response MUST be used.
 	if strings.TrimSpace(dcqlQuery) == "" {
 		return fmt.Errorf("haip: dcql_query is required (HAIP 1.0 Section 5); scope alias is out of profile")
@@ -113,10 +113,10 @@ func validateHAIPProfile(responseMode, dcqlQuery, scopeAlias string, scheme Clie
 		return fmt.Errorf("haip: response_mode %q is out of profile; HAIP requires an encrypted response (direct_post.jwt or dc_api.jwt)", responseMode)
 	}
 	// HAIP 1.0 Section 5: for signed requests the Client Identifier Prefix MUST
-	// be x509_hash. We reject the other X.509 scheme (x509_san_dns) and the
-	// unsigned-only redirect_uri scheme in HAIP mode.
-	if scheme != ClientIDSchemeX509Hash {
-		return fmt.Errorf("haip: client_id scheme %q is out of profile; HAIP signed requests require x509_hash", scheme)
+	// be x509_hash. We reject the other X.509 prefix (x509_san_dns) and the
+	// unsigned-only redirect_uri prefix in HAIP mode.
+	if prefix != ClientIDPrefixX509Hash {
+		return fmt.Errorf("haip: Client Identifier Prefix %q is out of profile; HAIP signed requests require x509_hash", prefix)
 	}
 	return nil
 }

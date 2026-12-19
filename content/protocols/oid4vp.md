@@ -35,5 +35,5 @@ aliases:
 OpenID for Verifiable Presentations (OID4VP) defines how a verifier requests
 a presentation from a holder's wallet using DCQL (Digital Credentials Query
 Language) and receives the presentation via direct_post or direct_post.jwt.
-Trust between verifier and wallet is established via client_id_scheme values
-including redirect_uri, verifier_attestation, and x509_san_dns.
+The verifier identifies itself with a Client Identifier Prefix inside client_id,
+such as x509_hash, x509_san_dns, or redirect_uri.

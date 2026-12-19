@@ -13,7 +13,6 @@ const createRequest = await fetch('/oid4vp/request/create', {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({
-    client_id: 'redirect_uri:https://verifier.example.com/callback',
     response_mode: 'direct_post',
     response_uri: window.location.origin + '/oid4vp/response',
     dcql_query: {
@@ -32,10 +31,19 @@ const createRequest = await fetch('/oid4vp/request/create', {
   }),
 }).then(r => r.json());
 
-// createRequest includes request_id, request_uri, request JWT, state, nonce
+// With no client_id_prefix the verifier uses the x509_hash Client Identifier
+// Prefix: client_id is "x509_hash:" followed by the hash of the certificate
+// that signs the request (OpenID4VP 1.0 Section 5.9.3). createRequest includes
+// request_id, state, nonce, client_id, request (the signed Request Object) and
+// request_uri, where the wallet fetches it.
 
-// 2) Wallet resolves request_uri
-const requestObject = await fetch(createRequest.request_uri).then(r => r.json());
+// 2) Hand the request to the wallet by reference (RFC 9101 Section 5.2). The
+//    URI is short enough for a QR code (OpenID4VP 1.0 Section 5.7).
+const authorizationRequest = new URL('openid4vp://authorize');
+authorizationRequest.search = new URLSearchParams({
+  client_id: createRequest.client_id,
+  request_uri: createRequest.request_uri,
+}).toString();
 
 // 3) Wallet submits vp_token + state to response_uri
 await fetch(createRequest.response_uri, {

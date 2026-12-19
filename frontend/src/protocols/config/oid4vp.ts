@@ -241,14 +241,3 @@ export function getOID4VPDCQLCredentialFormats(rawQuery: string): string[] {
 
   return Array.from(new Set(formats)).sort()
 }
-
-export function humanizeOID4VPTrustMode(mode: string): string {
-  const normalized = mode.trim().toLowerCase()
-  if (normalized === 'controlled_trust_mode') {
-    return 'controlled trust mode'
-  }
-  if (normalized === 'interop_mode') {
-    return 'interop mode'
-  }
-  return mode
-}

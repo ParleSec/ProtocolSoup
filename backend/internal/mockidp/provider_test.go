@@ -250,11 +250,11 @@ func TestRevokeRefreshTokenInvalidatesTheGrantsAccessTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 	idp := NewMockIdP(keySet)
-	mint := func(lifetime time.Duration) (token, jti string) {
+	mint := func() (token, jti string) {
 		t.Helper()
 		token, err := idp.JWTService().CreateAccessToken(crypto.AccessToken{
 			Issuer: "https://as.example", Subject: "alice", Audience: "https://rs.example",
-			ClientID: "public-app", Scope: "profile", Lifetime: lifetime,
+			ClientID: "public-app", Scope: "profile", Lifetime: time.Hour,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -275,21 +275,29 @@ func TestRevokeRefreshTokenInvalidatesTheGrantsAccessTokens(t *testing.T) {
 
 	// One grant: a first access token, then a rotation with a second one.
 	store("refresh-1")
-	first, firstJTI := mint(time.Hour)
+	first, firstJTI := mint()
 	idp.RecordGrantTokens(first, "refresh-1", nil)
 	rotatedOut, err := idp.ValidateRefreshToken("refresh-1", "public-app")
 	if err != nil {
 		t.Fatal(err)
 	}
 	store("refresh-2")
-	second, secondJTI := mint(time.Hour)
+	second, secondJTI := mint()
 	idp.RecordGrantTokens(second, "refresh-2", rotatedOut)
-	// An access token of the grant that expires before the revocation.
-	shortLived, _ := mint(time.Second)
+	// An access token of the grant that expires before the revocation. It is
+	// not validated here: exp is in whole seconds, so a one-second token
+	// issued late in a second has already expired.
+	shortLived, err := idp.JWTService().CreateAccessToken(crypto.AccessToken{
+		Issuer: "https://as.example", Subject: "alice", Audience: "https://rs.example",
+		ClientID: "public-app", Scope: "profile", Lifetime: time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	idp.RecordGrantTokens(shortLived, "refresh-2", nil)
 	// Another grant of the same client and user.
 	store("refresh-other")
-	other, _ := mint(time.Hour)
+	other, _ := mint()
 	idp.RecordGrantTokens(other, "refresh-other", nil)
 
 	time.Sleep(1100 * time.Millisecond)

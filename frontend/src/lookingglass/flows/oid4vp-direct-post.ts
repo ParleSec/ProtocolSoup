@@ -2,7 +2,9 @@
  * OID4VP Direct Post Flow Executor
  *
  * Executes verifier-side OID4VP flow:
- * - Create DCQL request object
+ * - Create the Authorization Request: a signed Request Object, or unsigned
+ *   Authorization Request parameters under the redirect_uri Client
+ *   Identifier Prefix (OpenID4VP 1.0 Section 5.9.3)
  * - Hand off request to an external wallet
  * - Fetch verifier result and policy decision
  */
@@ -15,8 +17,10 @@ export interface OID4VPDirectPostConfig extends FlowExecutorConfig {
   dcqlQueryJSON?: string
   scopeAlias?: string
   clientID?: string
-  clientIDScheme?: string
+  clientIDPrefix?: string
   requestURIMethod?: string
+  /** Create the request under the HAIP profile */
+  haip?: boolean
 }
 
 export class OID4VPDirectPostExecutor extends FlowExecutorBase {
@@ -140,8 +144,8 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
     const configuredClientID = String(
       this.flowConfig.clientID || extraParams.oid4vp_client_id || '',
     ).trim()
-    const configuredClientIDScheme = String(
-      this.flowConfig.clientIDScheme || extraParams.oid4vp_client_id_scheme || '',
+    const configuredClientIDPrefix = String(
+      this.flowConfig.clientIDPrefix || extraParams.oid4vp_client_id_prefix || '',
     ).trim()
     // Default: the canonical presentation request targets the ISO/IEC
     // 18013-5 mobile driving licence (mso_mdoc), matching the verifier's default
@@ -180,7 +184,8 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
         throw new Error('Configured dcql_query is not valid JSON')
       }
     }
-    if (configuredClientIDScheme === 'x509_hash') {
+    const haip = Boolean(this.flowConfig.haip)
+    if (haip) {
       // HAIP 1.0 Section 5: signed requests use x509_hash, an encrypted
       // response, and DCQL. Coerce even if the operator started the
       // unencrypted oid4vp-direct-post flow or selected a scope alias.
@@ -199,10 +204,10 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
     if (configuredClientID) {
       requestPayload.client_id = configuredClientID
     }
-    if (configuredClientIDScheme) {
-      requestPayload.client_id_scheme = configuredClientIDScheme
+    if (configuredClientIDPrefix) {
+      requestPayload.client_id_prefix = configuredClientIDPrefix
     }
-    if (configuredClientIDScheme === 'x509_hash') {
+    if (haip) {
       requestPayload.profile = 'haip'
       requestPayload.response_mode = 'direct_post.jwt'
       responseMode = 'direct_post.jwt'
@@ -213,9 +218,11 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
     if (dcqlQuery) {
       requestPayload.dcql_query = dcqlQuery
     }
-    if (configuredRequestURIMethod === 'post') {
+    if (configuredRequestURIMethod === 'post' && configuredClientIDPrefix !== 'redirect_uri') {
       // OID4VP 1.0 Section 5.10: the Wallet fetches the Request Object with
-      // an HTTP POST instead of GET, binding a wallet_nonce it supplies.
+      // an HTTP POST instead of GET, binding a wallet_nonce it supplies. A
+      // redirect_uri request is not signed and has no request_uri, so it has
+      // no request_uri_method either (Section 5.1).
       requestPayload.request_uri_method = 'post'
     }
 
@@ -225,7 +232,7 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(requestPayload),
-      step: 'Create OID4VP request object',
+      step: 'Create OID4VP authorization request',
       rfcReference: 'OpenID4VP 1.0 Section 5',
     })
 
@@ -246,17 +253,44 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
     const requestURI = String(requestData.request_uri || '')
     const requestJWT = String(requestData.request || '')
     const decodedRequestJWT = requestJWT ? decodeJWTWithoutValidation(requestJWT) : null
-    const trustMode = String(requestData.trust_mode || '').trim()
-    const didWebAllowedHosts = Array.isArray(requestData.did_web_allowed_hosts)
-      ? requestData.did_web_allowed_hosts.map(host => String(host).trim()).filter(Boolean)
-      : []
     const requestClientID = String(requestData.client_id || configuredClientID || '')
     const requestURIMethod = String(requestData.request_uri_method || '').trim().toLowerCase()
-    const deepLink = requestURI && requestClientID
-      ? `openid4vp://authorize?client_id=${encodeURIComponent(requestClientID)}&request_uri=${encodeURIComponent(requestURI)}`
-        + (requestURIMethod === 'post' ? '&request_uri_method=post' : '')
-      : ''
+    // OpenID4VP 1.0 Section 5.9.3: a request under the redirect_uri Client
+    // Identifier Prefix is not signed. The verifier returns its Authorization
+    // Request parameters and they are the request the wallet is handed.
+    const unsignedParameters = authorizationRequestParameters(requestData.authorization_request_parameters)
+    let deepLink = ''
+    if (unsignedParameters) {
+      deepLink = authorizationRequestURI(unsignedParameters)
+    } else if (requestURI && requestClientID) {
+      const referenced: Record<string, string> = { client_id: requestClientID, request_uri: requestURI }
+      if (requestURIMethod === 'post') {
+        referenced.request_uri_method = 'post'
+      }
+      deepLink = authorizationRequestURI(referenced)
+    }
+    if (!unsignedParameters && !requestJWT) {
+      throw new Error('OID4VP request response carries neither a request object nor authorization request parameters')
+    }
 
+    if (unsignedParameters) {
+      this.addVCArtifact({
+        type: 'authorization_request',
+        title: 'OID4VP Authorization Request (unsigned)',
+        format: 'application/x-www-form-urlencoded',
+        rfcReference: 'OpenID4VP 1.0 Section 5.9.3',
+        raw: deepLink,
+        json: { authorization_request_parameters: unsignedParameters },
+        metadata: {
+          authorizationRequestURI: deepLink,
+          clientID: requestClientID,
+          clientIDPrefix: configuredClientIDPrefix,
+          responseMode,
+          scopeAlias: configuredScopeAlias || undefined,
+          dcqlQueryConfigured: Boolean(dcqlQuery),
+        },
+      })
+    }
     if (requestJWT) {
       this.addVCArtifact({
         type: 'request_object',
@@ -269,12 +303,10 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
           : {},
         metadata: {
           clientID: requestClientID,
-          clientIDScheme: String(requestData.client_id_scheme || configuredClientIDScheme || ''),
+          clientIDPrefix: configuredClientIDPrefix,
           responseMode,
           requestURI,
           requestURIMethod: requestURIMethod || 'get',
-          trustMode,
-          didWebAllowedHosts,
           scopeAlias: configuredScopeAlias || undefined,
           dcqlQueryConfigured: Boolean(dcqlQuery),
         },
@@ -289,29 +321,39 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
         raw: deepLink || requestURI,
         metadata: {
           deepLink,
+          // An unsigned request has no request_uri, so its QR code carries
+          // every Authorization Request parameter (OpenID4VP 1.0 Section
+          // 5.9.3). Section 5.7 recommends request_uri because such a request
+          // "might not fit in a QR code"; Looking Glass says so when it does
+          // not.
           qrPayload: deepLink || requestURI,
+          carriesWholeRequest: Boolean(unsignedParameters),
           requestURI,
           clientID: requestClientID,
-          clientIDScheme: String(requestData.client_id_scheme || configuredClientIDScheme || ''),
+          clientIDPrefix: configuredClientIDPrefix,
           responseMode,
-          trustMode,
-          didWebAllowedHosts,
         },
       })
     }
     this.addEvent({
       type: 'user_action',
       title: 'Wallet Handoff Ready',
-      description: 'Share deep link or QR payload with a real wallet and wait for direct_post callback',
-      rfcReference: 'OpenID4VP 1.0 Section 5',
-      data: {
-        request_id: requestID,
-        request_uri: requestURI,
-        deep_link: deepLink,
-        qr_payload: deepLink || requestURI,
-        trust_mode: trustMode || undefined,
-        did_web_allowed_hosts: didWebAllowedHosts,
-      },
+      description: unsignedParameters
+        ? 'Share the deep link or QR code with a wallet and wait for the direct_post callback. The request is unsigned and has no request_uri, so both carry the Authorization Request parameters themselves'
+        : 'Share the deep link or QR payload with a wallet and wait for the direct_post callback',
+      rfcReference: unsignedParameters ? 'OpenID4VP 1.0 Section 5.9.3' : 'OpenID4VP 1.0 Section 5',
+      data: unsignedParameters
+        ? {
+            request_id: requestID,
+            deep_link: deepLink,
+            qr_payload: deepLink,
+          }
+        : {
+            request_id: requestID,
+            request_uri: requestURI,
+            deep_link: deepLink,
+            qr_payload: deepLink || requestURI,
+          },
     })
     this.updateState({
       status: 'awaiting_user',
@@ -326,16 +368,20 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
 
     this.addEvent({
       type: 'info',
-      title: 'Request Object Created',
+      title: unsignedParameters ? 'Unsigned Authorization Request Created' : 'Request Object Created',
       description: `request_id=${requestID} mode=${responseMode}`,
-      data: {
-        requestUri: requestURI,
-        responseMode,
-        state: requestData.state,
-        nonce: requestData.nonce,
-        trustMode: trustMode || undefined,
-        didWebAllowedHosts,
-      },
+      data: unsignedParameters
+        ? {
+            responseMode,
+            state: requestData.state,
+            nonce: requestData.nonce,
+          }
+        : {
+            requestUri: requestURI,
+            responseMode,
+            state: requestData.state,
+            nonce: requestData.nonce,
+          },
     })
 
     return requestData
@@ -413,4 +459,31 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
     }
   }
 
+}
+
+/**
+ * Reads the authorization_request_parameters member of the verifier's create
+ * response: the parameters of an unsigned request, each a string, with object
+ * parameters JSON-serialized (OpenID4VP 1.0 Section 5.1). Returns null when
+ * the verifier answered with a signed Request Object instead.
+ */
+function authorizationRequestParameters(value: unknown): Record<string, string> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null
+  }
+  const parameters: Record<string, string> = {}
+  for (const [name, parameter] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof parameter !== 'string') {
+      throw new Error(`OID4VP authorization request parameter ${name} is not a string`)
+    }
+    parameters[name] = parameter
+  }
+  return Object.keys(parameters).length > 0 ? parameters : null
+}
+
+/** Builds the openid4vp: URI that hands an Authorization Request to a wallet. */
+function authorizationRequestURI(parameters: Record<string, string>): string {
+  const uri = new URL('openid4vp://authorize')
+  uri.search = new URLSearchParams(parameters).toString()
+  return uri.toString()
 }

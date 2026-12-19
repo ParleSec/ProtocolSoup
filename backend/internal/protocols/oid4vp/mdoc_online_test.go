@@ -167,8 +167,6 @@ func newMdocVerifierServer(t *testing.T, trust *mdoc.IssuerPKI) (*Plugin, *httpt
 	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)
 	p.baseURL = server.URL
-	p.didWebAllowedHosts = p.allowedDIDWebHosts()
-	p.trustResolver = NewDIDWebResolver(p.didWebAllowedHosts)
 	if err := p.configureVerifierIdentities(); err != nil {
 		t.Fatalf("configure verifier identities: %v", err)
 	}

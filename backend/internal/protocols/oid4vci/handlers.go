@@ -182,11 +182,9 @@ func (p *Plugin) signCredentialIssuerMetadata(metadata map[string]interface{}) (
 }
 
 func (p *Plugin) handleUniversityDegreeTypeMetadata(w http.ResponseWriter, r *http.Request) {
-	configuration, ok := p.credentialConfigurations["UniversityDegreeCredentialSDJWTHAIP"]
-	if !ok || strings.TrimSpace(configuration.VCT) == "" {
-		writeOID4VCIError(w, http.StatusNotFound, "invalid_request", "credential type metadata is unavailable")
-		return
-	}
+	// The registry always holds this configuration, and Initialize sets its
+	// vct to the URL of this route.
+	configuration := p.credentialConfigurations["UniversityDegreeCredentialSDJWTHAIP"]
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"vct":         configuration.VCT,
 		"name":        "ProtocolSoup University Degree Credential",

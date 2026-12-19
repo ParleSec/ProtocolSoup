@@ -1,7 +1,6 @@
 import { motion } from 'framer-motion'
 import { Loader2, X } from 'lucide-react'
-import { humanizeOID4VPTrustMode } from '../../protocols/config/oid4vp'
-import { lookingGlassX509HashGuidance } from '../wallet-client'
+import { LOOKING_GLASS_X509_TRUST_GUIDANCE, OID4VP_REQUEST_SIGNER_CA_PATH } from '../wallet-client'
 import { ProtocolNotice } from './shared'
 
 export type OID4VPWalletMode = 'one_click' | 'stepwise'
@@ -12,11 +11,10 @@ interface OID4VPWalletModalProps {
   submitPending: boolean
   requestID: string
   responseMode: string
-  trustMode: string
-  clientIDScheme?: string
+  clientIDPrefix?: string
   requestURI: string
-  didWebAllowedHosts: string[]
   walletHandoffPayload: string
+  walletHandoffCarriesWholeRequest: boolean
   walletHandoffQRCodeDataURL: string
   walletHandoffQRCodeError: string | null
   credentialProfileLabel: string
@@ -40,11 +38,10 @@ export function OID4VPWalletModal({
   submitPending,
   requestID,
   responseMode,
-  trustMode,
-  clientIDScheme,
+  clientIDPrefix,
   requestURI,
-  didWebAllowedHosts,
   walletHandoffPayload,
+  walletHandoffCarriesWholeRequest,
   walletHandoffQRCodeDataURL,
   walletHandoffQRCodeError,
   credentialProfileLabel,
@@ -103,24 +100,14 @@ export function OID4VPWalletModal({
             <div className="grid gap-1 text-[11px] sm:text-xs font-mono text-surface-300">
               <div><span className="text-surface-400">request_id:</span> <code>{requestID || 'missing'}</code></div>
               <div><span className="text-surface-400">response_mode:</span> <code>{responseMode || 'direct_post'}</code></div>
-              {trustMode && (
+              {clientIDPrefix && (
                 <div>
-                  <span className="text-surface-400">trust_mode:</span> <code>{humanizeOID4VPTrustMode(trustMode)}</code>
-                </div>
-              )}
-              {clientIDScheme && (
-                <div>
-                  <span className="text-surface-400">client_id_scheme:</span> <code>{clientIDScheme}</code>
+                  <span className="text-surface-400">Client Identifier Prefix:</span> <code>{clientIDPrefix}</code>
                 </div>
               )}
               {requestURI && (
                 <div className="break-all">
                   <span className="text-surface-400">request_uri:</span> <code>{requestURI}</code>
-                </div>
-              )}
-              {didWebAllowedHosts.length > 0 && (
-                <div className="break-all">
-                  <span className="text-surface-400">did:web allowlist:</span> <code>{didWebAllowedHosts.join(', ')}</code>
                 </div>
               )}
               {credentialProfileLabel && (
@@ -137,12 +124,19 @@ export function OID4VPWalletModal({
               <pre className="p-2 rounded bg-surface-950 text-[11px] text-surface-300 overflow-x-auto">
                 {walletHandoffPayload}
               </pre>
+              {walletHandoffCarriesWholeRequest && (
+                <p className="pt-1 text-[11px] sm:text-xs text-surface-400">
+                  Unsigned request: there is no request_uri, so the deep link and the QR code carry the Authorization Request parameters themselves (OpenID4VP 1.0 Section 5.9.3).
+                </p>
+              )}
               {walletHandoffQRCodeDataURL && (
                 <div className="pt-2 flex flex-col items-center gap-2">
                   <img
                     src={walletHandoffQRCodeDataURL}
                     alt="OID4VP wallet handoff QR"
-                    className="w-48 h-48 rounded-lg border border-white/10 bg-white p-2"
+                    className={walletHandoffCarriesWholeRequest
+                      ? 'w-full max-w-lg h-auto rounded-lg border border-white/10 bg-white p-2'
+                      : 'w-48 h-48 rounded-lg border border-white/10 bg-white p-2'}
                   />
                   <p className="text-[11px] sm:text-xs text-surface-400 text-center max-w-[280px]">
                     Open wallet.protocolsoup.com on your wallet device and scan to complete the presentation
@@ -152,6 +146,7 @@ export function OID4VPWalletModal({
               {!walletHandoffQRCodeDataURL && walletHandoffQRCodeError && (
                 <p className="pt-1 text-[11px] sm:text-xs text-amber-300">
                   QR generation failed: {walletHandoffQRCodeError}
+                  {walletHandoffCarriesWholeRequest && ' An unsigned request puts every parameter in the code. Hand the deep link to a wallet on this device, or choose a signed Client Identifier Prefix (OpenID4VP 1.0 Section 5.7).'}
                 </p>
               )}
             </div>
@@ -162,13 +157,18 @@ export function OID4VPWalletModal({
               {walletCompatibilityError}
             </ProtocolNotice>
           )}
-          {clientIDScheme === 'x509_hash' && (
+          {(clientIDPrefix === 'x509_hash' || clientIDPrefix === 'x509_san_dns') && (
             <ProtocolNotice
               tone="info"
-              title="HAIP x509_hash presentation"
-              specReference="HAIP 1.0 Section 5; RFC 5280"
+              title="Verifier certificate trust"
+              specReference="OpenID4VP 1.0 Section 5.9.3; RFC 5280"
             >
-              {lookingGlassX509HashGuidance()}
+              {LOOKING_GLASS_X509_TRUST_GUIDANCE}
+              {' '}
+              <a href={OID4VP_REQUEST_SIGNER_CA_PATH} download className="text-cyan-300 underline underline-offset-2 hover:text-cyan-200">
+                Download request-signer-ca.cer
+              </a>
+              {' '}(DER).
             </ProtocolNotice>
           )}
 

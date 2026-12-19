@@ -18,7 +18,7 @@ The skills index at {{ORIGIN}}/.well-known/agent-skills/index.json publishes a `
 
 QR scanning and `openid4vp://` / `openid-credential-offer://` deeplinks are human handoffs. Agents use the HTTP surface below.
 
-`GET {{ORIGIN}}/authorize` is an OID4VP protocol hop for a live `request_uri`. It is not a documentation page.
+`GET {{ORIGIN}}/authorize` is an OID4VP protocol hop for a live Authorization Request: a `client_id` with a `request_uri`, or the parameters of an unsigned `redirect_uri` request. It is not a documentation page.
 
 ## Protocol artifacts
 
@@ -86,6 +86,8 @@ One-click submit (Looking Glass / automation):
 
 `mode=one_click` bootstraps a matching credential if the store has no DCQL match, builds the presentation, and POSTs to the verifier `response_uri`. For `direct_post.jwt` the wallet encrypts the Authorization Response.
 
+A request under the `redirect_uri` Client Identifier Prefix is not signed (OpenID4VP 1.0 Section 5.9.3) and has no request object. Send it as `"openid4vp_uri": "openid4vp://authorize?..."` in place of `request`, with the Authorization Request parameters in the query.
+
 Stepwise alternative: `mode=stepwise` with `step` of `bootstrap`, `issue_credential`, `build_presentation`, or `submit_response`.
 
 Resolve then present (wallet UI path):
@@ -100,7 +102,7 @@ Resolve then present (wallet UI path):
 
 ## Errors
 
-API errors are JSON objects with a stable `error` token and a prose `error_description`. They are not RFC 9457 Problem Details. Common tokens: `invalid_request`, `method_not_allowed`, `server_error`, `wallet_submission_failed`. This origin does not currently send `Retry-After` or advertise a published rate-limit.
+API errors are JSON objects with a stable `error` token and a prose `error_description`. They are not RFC 9457 Problem Details. Common tokens: `invalid_request`, `invalid_request_object` (a request object the wallet cannot verify, RFC 9101 Section 6.2), `method_not_allowed`, `server_error`, `wallet_submission_failed`. This origin does not currently send `Retry-After` or advertise a published rate-limit.
 
 ## Related hosts
 

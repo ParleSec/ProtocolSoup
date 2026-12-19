@@ -9,11 +9,9 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -53,7 +51,7 @@ var defaultDCQLQuery = map[string]interface{}{
 type requestSession struct {
 	ID             string
 	ClientID       string
-	ClientIDScheme ClientIDScheme
+	ClientIDPrefix ClientIDPrefix
 	Nonce          string
 	State          string
 	ResponseMode   string
@@ -135,11 +133,9 @@ type Plugin struct {
 	lookingGlass *lookingglass.Engine
 	baseURL      string
 
-	trustResolver            TrustResolver
-	supportedClientIDSchemes map[ClientIDScheme]struct{}
-	didWebAllowedHosts       []string
-	verifierAttestation      *verifierAttestationIssuer
-	x509SANDNSSigner         *x509RequestSigner
+	supportedClientIDPrefixes map[ClientIDPrefix]struct{}
+	verifierAttestation       *verifierAttestationIssuer
+	x509SANDNSSigner          *x509RequestSigner
 
 	// mdocTrustAnchors is the ISO/IEC 18013-5 IACA root pool the verifier chains
 	// presented mso_mdoc document-signer certificates to (issuer PKI).
@@ -185,9 +181,9 @@ func NewPlugin() *Plugin {
 			Tags:        []string{"vc", "oid4vp", "presentation", "dcql"},
 			RFCs:        []string{"OpenID4VP 1.0", "OAuth 2.0", "JOSE"},
 		}),
-		supportedClientIDSchemes: DefaultClientIDSchemeSet(),
-		requests:                 make(map[string]*requestSession),
-		requestsByState:          make(map[string]string),
+		supportedClientIDPrefixes: DefaultClientIDPrefixSet(),
+		requests:                  make(map[string]*requestSession),
+		requestsByState:           make(map[string]string),
 	}
 }
 
@@ -208,8 +204,6 @@ func (p *Plugin) Initialize(ctx context.Context, config plugin.PluginConfig) err
 		p.lookingGlass = lg
 	}
 	p.trustedW3CIssuerID = p.baseURL + "/oid4vci"
-	p.didWebAllowedHosts = p.allowedDIDWebHosts()
-	p.trustResolver = NewDIDWebResolver(p.didWebAllowedHosts)
 	if err := p.configureVerifierIdentities(); err != nil {
 		return fmt.Errorf("configure verifier identities: %w", err)
 	}
@@ -276,6 +270,7 @@ func (p *Plugin) RegisterRoutes(router chi.Router) {
 	router.Get("/verifier-attestation/.well-known/openid-configuration", p.handleVerifierAttestationOpenIDConfiguration)
 	router.Get("/verifier-attestation/.well-known/oauth-authorization-server", p.handleVerifierAttestationAuthorizationServerMetadata)
 	router.Get("/verifier-attestation/jwks", p.handleVerifierAttestationJWKS)
+	router.Get(requestSignerCAPath, p.handleRequestSignerCA)
 	router.Post("/response", p.handleWalletResponse)
 	router.Get("/result/{requestID}", p.handleGetVerificationResult)
 }
@@ -286,7 +281,7 @@ func (p *Plugin) GetInspectors() []plugin.Inspector {
 		{
 			ID:          "oid4vp-request-inspector",
 			Name:        "OID4VP Request Inspector",
-			Description: "Inspect request objects, direct_post transport payloads, and policy decisions",
+			Description: "Inspect authorization requests, direct_post transport payloads, and policy decisions",
 			Type:        "request",
 		},
 	}
@@ -298,47 +293,49 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 		{
 			ID:          "oid4vp-direct-post",
 			Name:        "OID4VP DCQL + direct_post",
-			Description: "Verifier creates a signed authorization request object with DCQL query and publishes a request_uri. Wallet fetches the request, evaluates the query, and posts vp_token to response_uri using direct_post (OID4VP §5, §8.2).",
+			Description: "Verifier creates an Authorization Request with a DCQL query: a signed Request Object published at a request_uri, or unsigned Authorization Request parameters under the redirect_uri Client Identifier Prefix (OID4VP §5.9.3). Wallet reads the request, evaluates the query, and posts vp_token to response_uri using direct_post (OID4VP §5, §8.2).",
 			Executable:  true,
 			Category:    "verification",
 			Steps: []plugin.FlowStep{
 				{
 					Order:       1,
 					Name:        "Create Authorization Request",
-					Description: "Verifier builds a signed request object (typ=oauth-authz-req+jwt) containing DCQL query or scope alias, binds a fresh nonce and state, and publishes it at a request_uri (OID4VP §5.1).",
+					Description: "Verifier builds the request with a DCQL query or scope alias and binds a fresh nonce and state. Under x509_san_dns, x509_hash and verifier_attestation it is a signed Request Object (typ=oauth-authz-req+jwt) published at a request_uri. Under redirect_uri it is not signed and is sent as Authorization Request parameters (OID4VP §5.1, §5.9.3).",
 					From:        "Verifier",
 					To:          "Wallet",
 					Type:        "request",
 					Parameters: map[string]string{
-						"client_id":     "Verifier identifier with supported client_id scheme prefix (REQUIRED)",
+						"client_id":     "Verifier identifier with supported Client Identifier Prefix (REQUIRED)",
 						"response_type": "vp_token (REQUIRED)",
 						"response_mode": "direct_post (REQUIRED)",
 						"response_uri":  "Verifier endpoint for wallet callback (REQUIRED for direct_post)",
 						"dcql_query":    "Credential query object (XOR with scope — exactly one REQUIRED)",
 						"nonce":         "Cryptographically random replay protection nonce (REQUIRED)",
 						"state":         "Session correlation value for request-response binding (REQUIRED)",
-						"exp":           "Request object expiration timestamp",
+						"exp":           "Request Object expiration timestamp (signed requests only)",
 					},
 					Security: []string{
-						"Request object is signed as JWT with typ=oauth-authz-req+jwt",
+						"A Request Object is signed as JWT with typ=oauth-authz-req+jwt",
+						"A redirect_uri request cannot be signed: the wallet has no trusted key to verify it with, so it learns only where the response goes (OID4VP §5.9.3)",
 						"Exactly one of dcql_query or scope alias must be present (XOR contract)",
 						"response_uri is required and redirect_uri must be absent for direct_post mode",
-						"client_id scheme must follow OpenID4VP client identification rules and be verifiable by wallet and verifier",
+						"Client Identifier Prefix must follow OpenID4VP client identification rules and be verifiable by wallet and verifier",
 						"Nonce must be cryptographically random and unique per request",
 					},
 				},
 				{
 					Order:       2,
 					Name:        "Fetch Request Object",
-					Description: "Wallet fetches the signed authorization request object from the Verifier's request_uri endpoint via GET or POST (OID4VP §5.2).",
+					Description: "For a signed request, Wallet fetches the Request Object from the Verifier's request_uri endpoint via GET or POST (OID4VP §5.10). An unsigned redirect_uri request has no request_uri and skips this step: its parameters arrived with the request.",
 					From:        "Wallet",
 					To:          "Verifier",
 					Type:        "request",
 					Parameters: map[string]string{
-						"request_uri": "URI referencing the authorization request object (REQUIRED)",
+						"request_uri": "URI referencing the Request Object (signed requests only)",
 					},
 					Security: []string{
 						"Wallet must validate request object JWT signature before processing",
+						"Wallet refuses a Request Object under redirect_uri with invalid_request_object: no key is associated with the client (RFC 9101 §6.2)",
 						"Wallet must verify typ header is oauth-authz-req+jwt",
 						"Request object must not be expired (exp claim check)",
 					},
@@ -388,19 +385,19 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 		{
 			ID:          "oid4vp-direct-post-jwt",
 			Name:        "OID4VP DCQL + direct_post.jwt",
-			Description: "Verifier creates a signed authorization request and publishes request_uri. Wallet fetches it, encrypts the Authorization Response (vp_token and state) as an unsigned JWE to the Verifier's ephemeral ECDH-ES key, and posts it to response_uri. Verifier decrypts and validates (OID4VP §5, §8.3, §8.3.1).",
+			Description: "Verifier creates an Authorization Request: a signed Request Object published at a request_uri, or unsigned Authorization Request parameters under the redirect_uri Client Identifier Prefix (OID4VP §5.9.3). Wallet reads it, encrypts the Authorization Response (vp_token and state) as an unsigned JWE to the Verifier's ephemeral ECDH-ES key, and posts it to response_uri. Verifier decrypts and validates (OID4VP §5, §8.3, §8.3.1).",
 			Executable:  true,
 			Category:    "verification",
 			Steps: []plugin.FlowStep{
 				{
 					Order:       1,
-					Name:        "Create Signed Request Object",
-					Description: "Verifier creates a signed authorization request object (typ=oauth-authz-req+jwt) with DCQL query, response_mode=direct_post.jwt, and publishes it at a request_uri (OID4VP §5.1).",
+					Name:        "Create Authorization Request",
+					Description: "Verifier builds the request with a DCQL query and response_mode=direct_post.jwt. Under x509_san_dns, x509_hash and verifier_attestation it is a signed Request Object (typ=oauth-authz-req+jwt) published at a request_uri. Under redirect_uri it is not signed and is sent as Authorization Request parameters (OID4VP §5.1, §5.9.3).",
 					From:        "Verifier",
 					To:          "Wallet",
 					Type:        "request",
 					Parameters: map[string]string{
-						"client_id":     "Verifier identifier with supported client_id scheme prefix (REQUIRED)",
+						"client_id":     "Verifier identifier with supported Client Identifier Prefix (REQUIRED)",
 						"response_type": "vp_token (REQUIRED)",
 						"response_mode": "direct_post.jwt (REQUIRED)",
 						"response_uri":  "Verifier endpoint for encrypted wallet callback (REQUIRED)",
@@ -409,7 +406,8 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 						"state":         "Session correlation value (REQUIRED)",
 					},
 					Security: []string{
-						"Request object is signed as JWT with typ=oauth-authz-req+jwt",
+						"A Request Object is signed as JWT with typ=oauth-authz-req+jwt",
+						"A redirect_uri request cannot be signed: the wallet has no trusted key to verify it with (OID4VP §5.9.3)",
 						"response_uri is required and redirect_uri must be absent for direct_post.jwt",
 						"Wallet encrypts response using verifier-published key material and supported JWE parameters",
 					},
@@ -417,15 +415,16 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 				{
 					Order:       2,
 					Name:        "Fetch Request Object",
-					Description: "Wallet fetches the signed authorization request object from the Verifier's request_uri via GET or POST (OID4VP §5.2).",
+					Description: "For a signed request, Wallet fetches the Request Object from the Verifier's request_uri via GET or POST (OID4VP §5.10). An unsigned redirect_uri request has no request_uri and skips this step.",
 					From:        "Wallet",
 					To:          "Verifier",
 					Type:        "request",
 					Parameters: map[string]string{
-						"request_uri": "URI referencing the authorization request object (REQUIRED)",
+						"request_uri": "URI referencing the Request Object (signed requests only)",
 					},
 					Security: []string{
 						"Wallet must validate request object JWT signature",
+						"Wallet refuses a Request Object under redirect_uri with invalid_request_object (RFC 9101 §6.2)",
 						"Wallet must verify typ header is oauth-authz-req+jwt",
 						"Request must not be expired",
 					},
@@ -479,7 +478,7 @@ func (p *Plugin) GetDemoScenarios() []plugin.DemoScenario {
 			Name:        "DCQL direct_post",
 			Description: "Create a verifier request, then submit wallet presentation through direct_post",
 			Steps: []plugin.DemoStep{
-				{Order: 1, Name: "Create Request", Description: "Build request object with DCQL + nonce", Auto: true},
+				{Order: 1, Name: "Create Request", Description: "Build the authorization request with DCQL + nonce", Auto: true},
 				{Order: 2, Name: "Wallet Submit", Description: "External wallet posts vp_token + state to response_uri", Auto: false},
 				{Order: 3, Name: "Inspect Result", Description: "Review verification result and policy decision", Auto: true},
 			},
@@ -521,44 +520,6 @@ func (p *Plugin) vpAnnotation(key string) []lookingglass.Annotation {
 
 func (p *Plugin) verifierBaseURL() string {
 	return p.baseURL + "/oid4vp"
-}
-
-func (p *Plugin) allowedDIDWebHosts() []string {
-	hosts := []string{
-		"localhost",
-		"127.0.0.1",
-		"protocolsoup.com",
-		"www.protocolsoup.com",
-	}
-	parsed, err := url.Parse(p.baseURL)
-	if err == nil {
-		host := strings.TrimSpace(parsed.Hostname())
-		if host != "" {
-			hosts = append(hosts, host)
-		}
-	}
-	unique := make(map[string]struct{}, len(hosts))
-	normalizedHosts := make([]string, 0, len(hosts))
-	for _, host := range hosts {
-		normalized := strings.ToLower(strings.TrimSpace(host))
-		if normalized == "" {
-			continue
-		}
-		if _, exists := unique[normalized]; exists {
-			continue
-		}
-		unique[normalized] = struct{}{}
-		normalizedHosts = append(normalizedHosts, normalized)
-	}
-	sort.Strings(normalizedHosts)
-	return normalizedHosts
-}
-
-func (p *Plugin) trustMode() string {
-	if len(p.didWebAllowedHosts) == 0 {
-		return "interop_mode"
-	}
-	return "controlled_trust_mode"
 }
 
 // requestSessionGrace is how long a request session is kept after it expires,

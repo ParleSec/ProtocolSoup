@@ -1319,7 +1319,7 @@ components:
           example: ./internal/protocols/oid4vp
         name:
           type: string
-          example: TestParseClientIDSchemeUsesFinalPrefixFallback
+          example: TestParseClientIDPrefixUsesFinalPrefixFallback
         file:
           type: string
           description: Repository-relative test file.

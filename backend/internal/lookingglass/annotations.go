@@ -344,11 +344,25 @@ func (l *AnnotationLibrary) OID4VPAnnotations() map[string][]Annotation {
 				Severity:    "warning",
 			},
 		},
-		"client_id_scheme": {
+		"unsigned_request": {
+			{
+				Type:        AnnotationTypeRFCReference,
+				Title:       "Unsigned Authorization Request",
+				Description: "\"Requests using the redirect_uri Client Identifier Prefix cannot be signed because there is no method for the Wallet to obtain a trusted key for verification.\" The request travels as Authorization Request parameters, with dcql_query and client_metadata as JSON-serialized strings, and has no Request Object or request_uri.",
+				Reference:   "OpenID4VP 1.0 Section 5.9.3",
+			},
+			{
+				Type:        AnnotationTypeRFCReference,
+				Title:       "No request_uri_method",
+				Description: "\"request_uri_method parameter MUST NOT be present if a request_uri parameter is not present.\" An unsigned request has no request_uri, so the verifier sends no request_uri_method with it and refuses to create one that asks for it.",
+				Reference:   "OpenID4VP 1.0 Section 5.1",
+			},
+		},
+		"client_id_prefix": {
 			{
 				Type:        AnnotationTypeBestPractice,
-				Title:       "Client ID Scheme Matrix",
-				Description: "Supports redirect_uri, decentralized_identifier, verifier_attestation, and x509_san_dns client_id schemes. x509_san_dns binds verifier identity to a DNS name via X.509 certificate SAN, with the leaf certificate and chain transmitted in the request object x5c JOSE header.",
+				Title:       "Client Identifier Prefixes",
+				Description: "The verifier creates requests under the redirect_uri, verifier_attestation, x509_san_dns and x509_hash Client Identifier Prefixes. x509_san_dns binds verifier identity to a DNS name via X.509 certificate SAN, with the leaf certificate and chain transmitted in the request object x5c JOSE header.",
 				Reference:   "OpenID4VP 1.0 Section 5.9",
 				Severity:    "info",
 			},

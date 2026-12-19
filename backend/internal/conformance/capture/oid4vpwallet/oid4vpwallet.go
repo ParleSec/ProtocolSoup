@@ -1,9 +1,10 @@
 // Package oid4vpwallet captures the OpenID4VP requirements the hosted wallet
 // meets as the receiver of an Authorization Request: Client Identifier
 // Prefix handling, unrecognised parameters, request_uri retrieval,
-// transaction_data, the wallet_nonce check after POST retrieval, and the
-// HAIP floor of validating ES256-signed requests. The conformance client
-// calls the wallet's API; the wallet's own hops join each artefact.
+// transaction_data, the wallet_nonce check after POST retrieval, the unsigned
+// request of the redirect_uri Client Identifier Prefix, and the HAIP floor of
+// validating ES256-signed requests. The conformance client calls the wallet's
+// API; the wallet's own hops join each artefact.
 package oid4vpwallet
 
 import (
@@ -46,8 +47,8 @@ func init() {
 					return "", fmt.Errorf("the request object client_id is %q, want an x509_hash: prefix", clientID)
 				}
 				trust := trustOf(result)
-				if trust.scheme != "x509_hash" || !trust.verified {
-					return "", fmt.Errorf("the wallet classified client_id %q as %q (verified %t), want x509_hash verified", clientID, trust.scheme, trust.verified)
+				if trust.prefix != "x509_hash" || !trust.verified {
+					return "", fmt.Errorf("the wallet classified client_id %q as %q (verified %t), want x509_hash verified", clientID, trust.prefix, trust.verified)
 				}
 				return conformance.OutcomeAccepted, nil
 			},
@@ -62,7 +63,7 @@ func init() {
 				if err != nil {
 					return "", err
 				}
-				return refusal(result, "invalid_request", `unsupported client_id scheme prefix in "entity_id:`, stepFetchRequestObject)
+				return refusal(result, "invalid_request", `unsupported Client Identifier Prefix in "entity_id:`, stepFetchRequestObject)
 			},
 		}},
 	})
@@ -81,7 +82,7 @@ func init() {
 				if err != nil {
 					return "", err
 				}
-				return refusal(result, "invalid_request", `unsupported client_id scheme prefix in "unregistered_prefix:`, stepFetchRequestObject)
+				return refusal(result, "invalid_request", `unsupported Client Identifier Prefix in "unregistered_prefix:`, stepFetchRequestObject)
 			},
 		}},
 	})
@@ -165,6 +166,110 @@ func init() {
 		}},
 	})
 
+	capture.Register("VP-018", capture.Entry{
+		Passing: &capture.Scenario{
+			Name:        "unsigned-request-presented",
+			Description: "The hosted wallet first obtains a University Degree Credential from the production issuer, which is not shown. The conformance client then has the production verifier create a direct_post.jwt request under the redirect_uri Client Identifier Prefix. The verifier answers with the request's Authorization Request parameters, not signed, and its metadata is in client_metadata: the formats it accepts, its response encryption key and the content encryption algorithms it supports. The conformance client hands the wallet those parameters as an openid4vp: URI, and the wallet encrypts its Authorization Response to that key and posts it to the Response URI the Client Identifier names.",
+			Actor:       conformance.ActorHostedWallet,
+			Expected:    conformance.OutcomeAccepted,
+			Run:         presentToUnsignedRequest,
+		},
+		Unavailable: map[conformance.ArtefactKind]string{
+			conformance.KindFailing: "The sentence binds the Verifier, and an unsigned request gives this verifier nowhere else to put metadata: it carries no certificate, attestation or DID Document. A redirect_uri request sent without client_metadata would come from another party, and the wallet refuses it for what it lacks, such as the response encryption key of Section 8.3, not under this sentence.",
+		},
+	})
+
+	capture.Register("VP-019", capture.Entry{
+		Passing: &capture.Scenario{
+			Name:        "no-request-uri-method",
+			Description: "The conformance client has the production verifier create a request under the redirect_uri Client Identifier Prefix. The request is not signed, so the verifier's answer holds its Authorization Request parameters and no request_uri, and no request_uri_method either. The conformance client hands the hosted wallet those parameters as an openid4vp: URI and the wallet resolves the request from them.",
+			Actor:       conformance.ActorHostedWallet,
+			Expected:    conformance.OutcomeAccepted,
+			Run:         resolveUnsignedRequest,
+		},
+		Failing: []*capture.Scenario{{
+			Name:        "verifier-asked-for-request-uri-method",
+			Description: "The conformance client asks the production verifier for a request under the redirect_uri Client Identifier Prefix with request_uri_method=post. The request would carry request_uri_method with no request_uri, so the verifier refuses to create it.",
+			Actor:       conformance.ActorConformanceClient,
+			Expected:    conformance.OutcomeRejected,
+			Run: func(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
+				resp, err := capture.RequestUnsignedRequest(ctx, env, capture.RequestOptions{
+					ResponseMode:     "direct_post",
+					Credential:       capture.SDJWTQuery(capture.UniversityDegreeVCT),
+					RequestURIMethod: "post",
+				}, true)
+				if err != nil {
+					return "", err
+				}
+				switch {
+				case resp.Status == http.StatusCreated:
+					return conformance.OutcomeAccepted, nil
+				case resp.Status == http.StatusBadRequest && resp.Error() == "invalid_request":
+					return conformance.OutcomeRejected, nil
+				}
+				return "", fmt.Errorf("request creation answered %d %s", resp.Status, capture.Truncate(resp.Body))
+			},
+		}, {
+			Name:        "wallet-handed-request-uri-method",
+			Description: "The conformance client takes an unsigned request the production verifier created, adds request_uri_method=post to its parameters, and hands the result to the hosted wallet as an openid4vp: URI. The request carries request_uri_method and no request_uri, and the wallet refuses it.",
+			Actor:       conformance.ActorConformanceClient,
+			Expected:    conformance.OutcomeRejected,
+			Run: func(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
+				request, err := unsignedRequest(ctx, env, "direct_post", false)
+				if err != nil {
+					return "", err
+				}
+				result, err := callWallet(ctx, env, "/api/resolve", map[string]any{
+					"openid4vp_uri": request.URI(map[string]string{"request_uri_method": "post"}),
+				})
+				if err != nil {
+					return "", err
+				}
+				return refusalWithoutHop(result, "invalid_request", "request_uri_method is present in an authorization request that has no request_uri")
+			},
+		}},
+	})
+
+	capture.Register("VP-020", capture.Entry{
+		Passing: &capture.Scenario{
+			Name:        "request-object-verified",
+			Description: "The conformance client has the production verifier create a request and hands the hosted wallet its request_uri with no request_uri_method. The request is under the verifier's default Client Identifier Prefix, x509_hash. The wallet retrieves the Request Object with GET, validates the x5c certificate chain, checks that the leaf certificate's hash is the one in client_id, and validates the signature with that certificate's key.",
+			Actor:       conformance.ActorHostedWallet,
+			Expected:    conformance.OutcomeAccepted,
+			Run:         resolveSignedRequest,
+		},
+		Failing: []*capture.Scenario{{
+			Name:        "request-object-under-redirect-uri",
+			Description: "The conformance client asks the hosted wallet to preview a presentation for a counterparty request_uri whose Request Object is signed ES256 and carries a client_id under the redirect_uri Client Identifier Prefix. The signature is valid and the counterparty publishes its key, but that prefix gives the wallet no key associated with the client, so the wallet refuses the Request Object with invalid_request_object.",
+			Actor:       conformance.ActorCounterparty,
+			Expected:    conformance.OutcomeRejected,
+			Run: func(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
+				requestURI, err := counterpartyRequestURI(env, "vp-020")
+				if err != nil {
+					return "", err
+				}
+				result, err := callWallet(ctx, env, "/api/preview", map[string]any{"request_uri": requestURI})
+				if err != nil {
+					return "", err
+				}
+				if result.Status == http.StatusBadRequest {
+					hop, err := requireHop(result, stepFetchRequestObject)
+					if err != nil {
+						return "", err
+					}
+					object, err := hopRequestObject(hop)
+					if err != nil {
+						return "", err
+					}
+					if clientID := object.Claim("client_id"); !strings.HasPrefix(clientID, "redirect_uri:") {
+						return "", fmt.Errorf("the counterparty request object client_id is %q, want a redirect_uri: prefix", clientID)
+					}
+				}
+				return refusal(result, "invalid_request_object", "a request using the redirect_uri Client Identifier Prefix cannot be signed", stepFetchRequestObject)
+			},
+		}},
+	})
+
 	capture.Register("CW-H017", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "es256-request-verified",
@@ -211,7 +316,7 @@ func init() {
 						return "", fmt.Errorf("the counterparty request object alg is %v, want ES256", header["alg"])
 					}
 				}
-				return refusal(result, "invalid_request", "request object signature verification failed", stepResolveDIDDocument)
+				return refusal(result, "invalid_request_object", "request object signature verification failed", stepResolveDIDDocument)
 			},
 		}},
 	})
@@ -290,7 +395,11 @@ func resolveByGET(ctx context.Context, env *capture.Env) (conformance.ArtefactOu
 // to a production request_uri_method=post request_uri and accepts the request
 // object because its wallet_nonce claim is the value it sent.
 func resolveByPOST(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
-	requestURI, err := createPOSTRequestURI(ctx, env)
+	_, requestURI, err := capture.CreateRequest(ctx, env, capture.RequestOptions{
+		ResponseMode:     "direct_post",
+		Credential:       capture.SDJWTQuery(capture.UniversityDegreeVCT),
+		RequestURIMethod: "post",
+	})
 	if err != nil {
 		return "", err
 	}
@@ -323,29 +432,179 @@ func resolveByPOST(ctx context.Context, env *capture.Env) (conformance.ArtefactO
 	return conformance.OutcomeAccepted, nil
 }
 
-// createPOSTRequestURI has the production verifier create a
-// request_uri_method=post Authorization Request and returns its request_uri.
-// capture.CreateRequest has no request_uri_method option, so this is
-// package-local preparation.
-func createPOSTRequestURI(ctx context.Context, env *capture.Env) (string, error) {
-	req, err := capture.NewJSON(env.BaseURL+"/oid4vp/request/create", map[string]any{
-		"response_mode":      "direct_post",
-		"request_uri_method": "post",
-		"dcql_query":         map[string]any{"credentials": []map[string]any{capture.SDJWTQuery(capture.UniversityDegreeVCT)}},
+// unsignedRequest has the production verifier create a request for the
+// University Degree Credential under the redirect_uri Client Identifier
+// Prefix, which it sends unsigned, and reads the verifier's answer.
+func unsignedRequest(ctx context.Context, env *capture.Env, responseMode string, record bool) (*capture.UnsignedRequest, error) {
+	resp, err := capture.RequestUnsignedRequest(ctx, env, capture.RequestOptions{
+		ResponseMode: responseMode,
+		Credential:   capture.SDJWTQuery(capture.UniversityDegreeVCT),
+	}, record)
+	if err != nil {
+		return nil, err
+	}
+	request, err := capture.ReadUnsignedRequest(resp)
+	if err != nil {
+		return nil, err
+	}
+	// OID4VP 1.0 Section 5.9.3: the Client Identifier without its prefix is
+	// the Response URI.
+	if clientID, responseURI := request.Parameters["client_id"], request.Parameters["response_uri"]; clientID != "redirect_uri:"+responseURI || responseURI == "" {
+		return nil, fmt.Errorf("the unsigned request client_id %q does not name its response_uri %q", clientID, responseURI)
+	}
+	return request, nil
+}
+
+// resolveUnsignedRequest is VP-019's passing scenario: the verifier's unsigned
+// request has no request_uri and no request_uri_method, and the wallet
+// resolves it from its Authorization Request parameters.
+func resolveUnsignedRequest(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
+	request, err := unsignedRequest(ctx, env, "direct_post", true)
+	if err != nil {
+		return "", err
+	}
+	result, err := callWallet(ctx, env, "/api/resolve", map[string]any{"openid4vp_uri": request.URI(nil)})
+	if err != nil || result.Status != http.StatusOK {
+		return outcomeOf(result, err)
+	}
+	if source, _ := result.Body["request_uri_source"].(string); source != "authorization_request_parameters" {
+		return "", fmt.Errorf("the wallet read the request from %q, want its authorization request parameters", source)
+	}
+	if hop := result.Hop(stepFetchRequestObject); hop != nil {
+		return "", fmt.Errorf("the wallet fetched a request object for a request that has no request_uri")
+	}
+	for _, name := range []string{"client_id", "nonce", "state", "response_uri", "response_mode"} {
+		if resolved, _ := result.Body[name].(string); resolved != request.Parameters[name] || resolved == "" {
+			return "", fmt.Errorf("the wallet resolved %s %q, the verifier sent %q", name, resolved, request.Parameters[name])
+		}
+	}
+	if trust := trustOf(result); trust.prefix != "redirect_uri" || trust.verified {
+		return "", fmt.Errorf("the wallet classified the request as %q (verified %t), want redirect_uri with no request object to verify", trust.prefix, trust.verified)
+	}
+	return conformance.OutcomeAccepted, nil
+}
+
+// presentToUnsignedRequest is VP-018's passing scenario: everything the
+// wallet needs to answer an unsigned direct_post.jwt request is in its
+// client_metadata parameter, and the verifier accepts the answer.
+func presentToUnsignedRequest(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
+	session := capture.NewWalletSession()
+	offer, err := capture.CreatePreAuthorizedOffer(ctx, env, capture.OfferOptions{})
+	if err != nil {
+		return "", err
+	}
+	if offer.URI == "" {
+		return "", fmt.Errorf("offer response has no credential_offer_uri")
+	}
+	imported, err := capture.CallWallet(ctx, env, capture.WalletCall{
+		Path: "/api/import", Body: map[string]any{"offer": offer.Link()}, Session: session, Setup: true,
 	})
 	if err != nil {
 		return "", err
 	}
-	created, err := capture.SetupJSON(ctx, env, req, http.StatusCreated, "request creation")
+	if imported.Status != http.StatusOK {
+		return "", fmt.Errorf("the wallet could not obtain the Credential to present: %s %s", capture.WalletStatusText(imported.Status), describe(imported))
+	}
+
+	request, err := unsignedRequest(ctx, env, "direct_post.jwt", true)
 	if err != nil {
 		return "", err
 	}
-	requestURI, _ := created["request_uri"].(string)
-	if requestURI == "" {
-		return "", fmt.Errorf("request creation returned no request_uri")
+	metadata, err := request.Object("client_metadata")
+	if err != nil {
+		return "", err
 	}
-	env.NoteExpiry(capture.RequestObjectLifetime)
-	return requestURI, nil
+	for _, member := range []string{"vp_formats_supported", "jwks", "encrypted_response_enc_values_supported"} {
+		if _, present := metadata[member]; !present {
+			return "", fmt.Errorf("the unsigned request's client_metadata carries no %s", member)
+		}
+	}
+
+	result, err := capture.CallWallet(ctx, env, capture.WalletCall{
+		Path: "/api/present", Body: map[string]any{"openid4vp_uri": request.URI(nil)}, Session: session,
+	})
+	if err != nil || result.Status != http.StatusOK {
+		return outcomeOf(result, err)
+	}
+	response, err := requireHop(result, stepAuthorizationResponse)
+	if err != nil {
+		return "", err
+	}
+	if response.URL != request.Parameters["response_uri"] {
+		return "", fmt.Errorf("the wallet posted its response to %q, the Client Identifier names %q", response.URL, request.Parameters["response_uri"])
+	}
+	if response.ResponseStatus != http.StatusOK {
+		return "", fmt.Errorf("the verifier answered the Authorization Response %d %s", response.ResponseStatus, capture.Truncate([]byte(response.ResponseBody)))
+	}
+	form, err := url.ParseQuery(hopBody(response.RequestBody, response.RequestBodyEncoding))
+	if err != nil {
+		return "", fmt.Errorf("the Authorization Response body is not a form: %w", err)
+	}
+	if form.Get("response") == "" || form.Has("vp_token") {
+		return "", fmt.Errorf("the Authorization Response is not the encrypted response a direct_post.jwt request asks for")
+	}
+	policy, err := capture.FetchResult(ctx, env, request.RequestID)
+	if err != nil {
+		return "", err
+	}
+	if !policy.Allowed {
+		return "", fmt.Errorf("the verifier denied the presentation: %s (%s)", strings.Join(policy.ReasonCodes, ", "), strings.Join(policy.Reasons, "; "))
+	}
+	return conformance.OutcomeAccepted, nil
+}
+
+// resolveSignedRequest is VP-020's passing scenario: the wallet is handed a
+// request_uri with no request_uri_method, retrieves the Request Object with
+// GET, and validates its signature with a key associated with the client.
+func resolveSignedRequest(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
+	_, requestURI, err := capture.CreateRequest(ctx, env, capture.RequestOptions{
+		ResponseMode: "direct_post",
+		Credential:   capture.SDJWTQuery(capture.UniversityDegreeVCT),
+	})
+	if err != nil {
+		return "", err
+	}
+	result, err := callWallet(ctx, env, "/api/resolve", map[string]any{"request_uri": requestURI})
+	if err != nil || result.Status != http.StatusOK {
+		return outcomeOf(result, err)
+	}
+	hop, err := requireHop(result, stepFetchRequestObject)
+	if err != nil {
+		return "", err
+	}
+	if hop.Method != http.MethodGet {
+		return "", fmt.Errorf("the wallet retrieved the request_uri with %s, want GET", hop.Method)
+	}
+	object, err := hopRequestObject(hop)
+	if err != nil {
+		return "", err
+	}
+	if clientID := object.Claim("client_id"); !strings.HasPrefix(clientID, "x509_hash:") {
+		return "", fmt.Errorf("the request object client_id is %q, want an x509_hash: prefix", clientID)
+	}
+	if trust := trustOf(result); trust.prefix != "x509_hash" || !trust.verified {
+		return "", fmt.Errorf("the wallet classified the request as %q (verified %t), want x509_hash verified", trust.prefix, trust.verified)
+	}
+	return conformance.OutcomeAccepted, nil
+}
+
+// refusalWithoutHop decides a scenario in which the conformance client hands
+// the wallet a request that carries no request_uri, so the wallet refuses it
+// before making any request of its own. It is rejected only when the wallet
+// answered 400 with errorCode and an error_description naming this row's
+// check.
+func refusalWithoutHop(result *capture.WalletResult, errorCode, check string) (conformance.ArtefactOutcome, error) {
+	switch {
+	case result.Status == http.StatusOK:
+		return conformance.OutcomeAccepted, nil
+	case result.Status != http.StatusBadRequest:
+		return "", fmt.Errorf("the wallet answered %s %s", capture.WalletStatusText(result.Status), describe(result))
+	case result.Error() != errorCode:
+		return "", fmt.Errorf("the wallet refused with error %q, want %q: %s", result.Error(), errorCode, describe(result))
+	case !strings.Contains(result.ErrorDescription(), check):
+		return "", fmt.Errorf("the wallet refused for another reason than %q: %s", check, describe(result))
+	}
+	return conformance.OutcomeRejected, nil
 }
 
 // presentWithUnrecognisedParameters is VP-003's passing scenario. The
@@ -397,8 +656,8 @@ func presentWithUnrecognisedParameters(ctx context.Context, env *capture.Env) (c
 			return "", fmt.Errorf("the counterparty request object carries no %s parameter", parameter)
 		}
 	}
-	if trust := trustOf(result); trust.scheme != "decentralized_identifier" || !trust.verified {
-		return "", fmt.Errorf("the wallet classified the request as %q (verified %t), want decentralized_identifier verified", trust.scheme, trust.verified)
+	if trust := trustOf(result); trust.prefix != "decentralized_identifier" || !trust.verified {
+		return "", fmt.Errorf("the wallet classified the request as %q (verified %t), want decentralized_identifier verified", trust.prefix, trust.verified)
 	}
 	response, err := requireHop(result, stepAuthorizationResponse)
 	if err != nil {
@@ -545,7 +804,7 @@ func mediaType(contentType string) string {
 
 // trustEvidence is what the wallet reported under "trust".
 type trustEvidence struct {
-	scheme   string
+	prefix   string
 	verified bool
 	keyType  string
 }
@@ -553,8 +812,8 @@ type trustEvidence struct {
 func trustOf(result *capture.WalletResult) trustEvidence {
 	trust, _ := result.Body["trust"].(map[string]any)
 	verification, _ := trust["request_object_verification"].(map[string]any)
-	scheme, _ := trust["client_id_scheme"].(string)
+	prefix, _ := trust["client_id_prefix"].(string)
 	verified, _ := verification["verified"].(bool)
 	keyType, _ := verification["key_type"].(string)
-	return trustEvidence{scheme: scheme, verified: verified, keyType: keyType}
+	return trustEvidence{prefix: prefix, verified: verified, keyType: keyType}
 }

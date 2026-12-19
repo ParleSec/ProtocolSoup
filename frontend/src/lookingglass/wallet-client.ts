@@ -66,18 +66,17 @@ export const LOOKING_GLASS_HAIP_ATTESTATION_FAILURE_GUIDANCE =
 export const LOOKING_GLASS_KEY_STORAGE_FAILURE_GUIDANCE =
   'The issuer rejected the Key Attestation JWT because key_storage or user_authentication does not meet key_attestations_required (OID4VCI 1.0 Appendix D.2). The levels an issuer demands are in that configuration\'s proof_types_supported.jwt.key_attestations_required. This wallet\'s key attestations assert no level: its software keys have had no ISO/IEC 18045 vulnerability analysis, so it can back none. Choose a configuration whose key_attestations_required names no level. ProtocolSoup\'s own HAIP configurations require a key attestation at no particular level. This is the issuer\'s invalid_proof, not missing attestation JWKs.'
 
-export const LOOKING_GLASS_X509_HASH_GUIDANCE =
-  'x509_hash is HAIP\'s signed-request Client Identifier Prefix (OpenID4VP 1.0 Section 5.9.3; HAIP 1.0 Section 5). The request object is a signed JWT; the wallet validates the x5c chain against its verifier trust store. Roots carried in x5c are never self-trusted. HAIP presentation also requires DCQL and an encrypted response (direct_post.jwt). Client and key attestation are OID4VCI issuance requirements and are not part of this presentation profile. The hosted Looking Glass wallet already trusts the showcase verifier CA via WALLET_VERIFIER_X509_TRUST_ANCHOR_PEM.'
+/** Where the verifier serves the trust anchor of its request-signing chain. */
+export const OID4VP_REQUEST_SIGNER_CA_PATH = '/oid4vp/request-signer-ca.cer'
 
-export const LOOKING_GLASS_X509_HASH_COERCION_GUIDANCE =
-  'This unencrypted direct_post flow is coerced to encrypted direct_post.jwt when x509_hash is selected, because HAIP 1.0 Section 5.1 requires response encryption.'
+export const LOOKING_GLASS_X509_TRUST_GUIDANCE =
+  'A request under x509_hash or x509_san_dns is a signed JWT, and the wallet validates its x5c chain against its own trust store (OpenID4VP 1.0 Section 5.9.3). The request does not carry the root, and a root that did arrive in x5c would not be trusted. The hosted wallet and the wallet of the default compose file already trust the CA of the verifier they run beside (WALLET_VERIFIER_X509_TRUST_ANCHOR_PEM). Any other wallet has to be given that CA certificate, which the verifier serves at /oid4vp/request-signer-ca.cer.'
 
-export function lookingGlassX509HashGuidance(coerceUnencryptedDirectPost = false): string {
-  if (!coerceUnencryptedDirectPost) {
-    return LOOKING_GLASS_X509_HASH_GUIDANCE
-  }
-  return `${LOOKING_GLASS_X509_HASH_GUIDANCE} ${LOOKING_GLASS_X509_HASH_COERCION_GUIDANCE}`
-}
+const LOOKING_GLASS_HAIP_PRESENTATION_GUIDANCE =
+  'A HAIP presentation request uses x509_hash, DCQL, and an encrypted response, direct_post.jwt (HAIP 1.0 Sections 5 and 5.1). Client and key attestation are OID4VCI issuance requirements and are not part of this presentation profile.'
+
+export const LOOKING_GLASS_HAIP_COERCION_GUIDANCE =
+  'This unencrypted direct_post flow is coerced to encrypted direct_post.jwt when HAIP is selected, because HAIP 1.0 Section 5.1 requires response encryption.'
 
 type LookingGlassFailureMatcher = {
   test: (normalized: string) => boolean
@@ -115,8 +114,8 @@ const LOOKING_GLASS_FAILURE_MATCHERS: LookingGlassFailureMatcher[] = [
       normalized.includes('wallet_verifier_x509_trust_anchor_pem') ||
       normalized.includes('x5c chain'),
     title: 'Wallet does not trust this verifier certificate',
-    guidance: LOOKING_GLASS_X509_HASH_GUIDANCE,
-    specReference: 'HAIP 1.0 Section 5; RFC 5280',
+    guidance: LOOKING_GLASS_X509_TRUST_GUIDANCE,
+    specReference: 'OpenID4VP 1.0 Section 5.9.3; RFC 5280',
   },
   {
     test: (normalized) =>
@@ -134,7 +133,7 @@ const LOOKING_GLASS_FAILURE_MATCHERS: LookingGlassFailureMatcher[] = [
         normalized.includes('direct_post') ||
         normalized.includes('profile')),
     title: 'HAIP rejects this request shape',
-    guidance: LOOKING_GLASS_X509_HASH_GUIDANCE,
+    guidance: LOOKING_GLASS_HAIP_PRESENTATION_GUIDANCE,
     specReference: 'HAIP 1.0 Section 5; OpenID4VP 1.0',
   },
   {

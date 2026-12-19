@@ -246,13 +246,13 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 				{
 					Order:       5,
 					Name:        "User Consent",
-					Description: "User reviews and approves requested scopes. The OP shows what information will be shared (profile, email, etc.). User can deny access.",
+					Description: "The OP obtains the End-User's authorization decision (OIDC Core §3.1.2.4). This OP shows no separate consent screen: the sign-in page of the previous step names the client and lists the requested scopes, signing in approves them, and Cancel returns error=access_denied to the redirect_uri (OIDC Core §3.1.2.6).",
 					From:        "User",
 					To:          "OpenID Provider",
 					Type:        "internal",
 					Parameters: map[string]string{
-						"scopes":  "Requested claims based on scopes",
-						"consent": "Grant or deny access to claims",
+						"scopes":  "Requested scope values, listed on the sign-in page",
+						"consent": "Sign in to approve, Cancel to refuse",
 					},
 				},
 				{

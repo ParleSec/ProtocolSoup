@@ -25,7 +25,7 @@ const requestObjectLifetime = 5 * time.Minute
 // verifierScenarios lists the scenarios that publish a DID Document.
 var verifierScenarios = map[string]bool{
 	"vp-001": true, "vp-002": true, "vp-003": true, "vp-004": true,
-	"vp-011": true, "vp-012": true, "cw-h017": true,
+	"vp-011": true, "vp-012": true, "vp-020": true, "cw-h017": true,
 }
 
 func (c *counterparty) registerVerifierRoutes(mux *http.ServeMux) {
@@ -64,6 +64,17 @@ func (c *counterparty) registerVerifierRoutes(mux *http.ServeMux) {
 	// the wallet sent.
 	mux.HandleFunc("POST /scenarios/vp-012/request", c.serveRequestObject("vp-012", func(claims jwt.MapClaims) {
 		claims["wallet_nonce"] = "conformance-counterparty-mismatched-nonce"
+	}))
+	// VP-020: a signed Request Object under the redirect_uri Client Identifier
+	// Prefix. OpenID4VP 1.0 Section 5.9.3: "Requests using the redirect_uri
+	// Client Identifier Prefix cannot be signed because there is no method
+	// for the Wallet to obtain a trusted key for verification." The
+	// signature is valid and its key is published, yet nothing associates
+	// that key with the client the prefix names.
+	mux.HandleFunc("GET /scenarios/vp-020/request", c.serveRequestObject("vp-020", func(claims jwt.MapClaims) {
+		clientID := "redirect_uri:" + c.scenarioURL("vp-020") + "/response"
+		claims["client_id"] = clientID
+		claims["iss"] = clientID
 	}))
 	// CW-H017: an ES256 request object whose signature does not verify.
 	mux.HandleFunc("GET /scenarios/cw-h017/request", c.handleCWH017Request)

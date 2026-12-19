@@ -63,32 +63,32 @@ type walletFixture struct {
 const testIssuerAudience = "http://localhost:8080/oid4vci"
 const testCredentialVCT = "https://protocolsoup.com/credentials/university_degree"
 
-func TestParseClientIDSchemeUsesFinalPrefixFallback(t *testing.T) {
+func TestParseClientIDPrefixUsesFinalPrefixFallback(t *testing.T) {
 	testCases := []struct {
 		name     string
 		clientID string
-		want     ClientIDScheme
+		want     ClientIDPrefix
 		wantErr  bool
 	}{
-		{name: "bare identifier", clientID: "example-client", want: ClientIDSchemePreRegistered},
-		{name: "URL-shaped identifier", clientID: "https://verifier.example/callback", want: ClientIDSchemePreRegistered},
-		{name: "supported prefix", clientID: "redirect_uri:https://verifier.example/callback", want: ClientIDSchemeRedirectURI},
-		{name: "known but disabled prefix", clientID: "x509_hash:thumbprint", want: ClientIDSchemeX509Hash},
-		{name: "unsupported prefix", clientID: "origin:https://verifier.example", want: ClientIDSchemePreRegistered},
-		{name: "malformed empty prefix", clientID: ":example-client", want: ClientIDSchemePreRegistered},
-		{name: "malformed spaced prefix", clientID: "redirect_uri :https://verifier.example", want: ClientIDSchemePreRegistered},
-		{name: "known prefix with empty value", clientID: "redirect_uri:", want: ClientIDSchemeRedirectURI},
-		{name: "empty identifier", clientID: " ", want: ClientIDSchemeUnknown, wantErr: true},
+		{name: "bare identifier", clientID: "example-client", want: ClientIDPrefixPreRegistered},
+		{name: "URL-shaped identifier", clientID: "https://verifier.example/callback", want: ClientIDPrefixPreRegistered},
+		{name: "supported prefix", clientID: "redirect_uri:https://verifier.example/callback", want: ClientIDPrefixRedirectURI},
+		{name: "known but disabled prefix", clientID: "x509_hash:thumbprint", want: ClientIDPrefixX509Hash},
+		{name: "unsupported prefix", clientID: "origin:https://verifier.example", want: ClientIDPrefixPreRegistered},
+		{name: "malformed empty prefix", clientID: ":example-client", want: ClientIDPrefixPreRegistered},
+		{name: "malformed spaced prefix", clientID: "redirect_uri :https://verifier.example", want: ClientIDPrefixPreRegistered},
+		{name: "known prefix with empty value", clientID: "redirect_uri:", want: ClientIDPrefixRedirectURI},
+		{name: "empty identifier", clientID: " ", want: ClientIDPrefixUnknown, wantErr: true},
 	}
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			got, err := ParseClientIDScheme(testCase.clientID)
+			got, err := ParseClientIDPrefix(testCase.clientID)
 			if (err != nil) != testCase.wantErr {
-				t.Fatalf("ParseClientIDScheme(%q) error = %v, wantErr %v", testCase.clientID, err, testCase.wantErr)
+				t.Fatalf("ParseClientIDPrefix(%q) error = %v, wantErr %v", testCase.clientID, err, testCase.wantErr)
 			}
 			if got != testCase.want {
-				t.Fatalf("ParseClientIDScheme(%q) = %q, want %q", testCase.clientID, got, testCase.want)
+				t.Fatalf("ParseClientIDPrefix(%q) = %q, want %q", testCase.clientID, got, testCase.want)
 			}
 		})
 	}
@@ -108,47 +108,47 @@ func TestAuthorizationNonceContainsFull256Bits(t *testing.T) {
 	}
 }
 
-func TestValidateSupportedClientIDSchemeUsesConfiguredAllowlist(t *testing.T) {
-	supported := DefaultClientIDSchemeSet()
-	if err := ValidateSupportedClientIDScheme("redirect_uri:https://verifier.example/callback", supported); err != nil {
+func TestValidateSupportedClientIDPrefixUsesConfiguredAllowlist(t *testing.T) {
+	supported := DefaultClientIDPrefixSet()
+	if err := ValidateSupportedClientIDPrefix("redirect_uri:https://verifier.example/callback", supported); err != nil {
 		t.Fatalf("expected redirect_uri prefix to be allowed: %v", err)
 	}
-	if err := ValidateSupportedClientIDScheme("x509_hash:thumbprint", supported); err == nil {
+	if err := ValidateSupportedClientIDPrefix("x509_hash:thumbprint", supported); err == nil {
 		t.Fatal("expected known but disabled x509_hash prefix to be rejected")
 	}
-	if err := ValidateSupportedClientIDScheme("https://verifier.example/callback", supported); err == nil {
+	if err := ValidateSupportedClientIDPrefix("https://verifier.example/callback", supported); err == nil {
 		t.Fatal("expected URL-shaped pre-registered identifier to be rejected")
 	}
 
-	supported[ClientIDSchemePreRegistered] = struct{}{}
-	if err := ValidateSupportedClientIDScheme("custom:https://verifier.example", supported); err != nil {
-		t.Fatalf("expected unknown prefix fallback to follow pre_registered allowlist: %v", err)
+	supported[ClientIDPrefixPreRegistered] = struct{}{}
+	if err := ValidateSupportedClientIDPrefix("custom:https://verifier.example", supported); err != nil {
+		t.Fatalf("expected unknown prefix fallback to follow pre-registered allowlist: %v", err)
 	}
 }
 
-func TestDefaultClientIDSchemeSetContainsOnlyOperationalUnprovisionedSchemes(t *testing.T) {
-	supported := DefaultClientIDSchemeSet()
+func TestDefaultClientIDPrefixSetContainsOnlyOperationalUnprovisionedPrefixes(t *testing.T) {
+	supported := DefaultClientIDPrefixSet()
 	if len(supported) != 1 {
 		t.Fatalf("default client_id prefix count = %d, want 1: %#v", len(supported), supported)
 	}
-	if _, ok := supported[ClientIDSchemeRedirectURI]; !ok {
+	if _, ok := supported[ClientIDPrefixRedirectURI]; !ok {
 		t.Fatal("redirect_uri must be enabled by default")
 	}
-	for _, scheme := range []ClientIDScheme{
-		ClientIDSchemePreRegistered,
-		ClientIDSchemeDecentralizedIdentifier,
-		ClientIDSchemeOpenIDFederation,
-		ClientIDSchemeX509SANDNS,
-		ClientIDSchemeX509Hash,
-		ClientIDSchemeVerifierAttestation,
+	for _, prefix := range []ClientIDPrefix{
+		ClientIDPrefixPreRegistered,
+		ClientIDPrefixDecentralizedIdentifier,
+		ClientIDPrefixOpenIDFederation,
+		ClientIDPrefixX509SANDNS,
+		ClientIDPrefixX509Hash,
+		ClientIDPrefixVerifierAttestation,
 	} {
-		if _, ok := supported[scheme]; ok {
-			t.Fatalf("%s must not be enabled by default", scheme)
+		if _, ok := supported[prefix]; ok {
+			t.Fatalf("%s must not be enabled by default", prefix)
 		}
 	}
 }
 
-func TestConfigureVerifierIdentitiesConditionallyEnablesProvisionedSchemes(t *testing.T) {
+func TestConfigureVerifierIdentitiesConditionallyEnablesProvisionedPrefixes(t *testing.T) {
 	for _, envName := range []string{
 		verifierAttestationClientIDEnv,
 		verifierAttestationIssuerEnv,
@@ -164,8 +164,8 @@ func TestConfigureVerifierIdentitiesConditionallyEnablesProvisionedSchemes(t *te
 	if err := withoutProvisioning.configureVerifierIdentities(); err != nil {
 		t.Fatalf("configure verifier identities without keyset: %v", err)
 	}
-	if len(withoutProvisioning.supportedClientIDSchemes) != 1 {
-		t.Fatalf("unprovisioned schemes = %#v, want redirect_uri only", withoutProvisioning.supportedClientIDSchemes)
+	if len(withoutProvisioning.supportedClientIDPrefixes) != 1 {
+		t.Fatalf("unprovisioned prefixes = %#v, want redirect_uri only", withoutProvisioning.supportedClientIDPrefixes)
 	}
 
 	keySet, err := crypto.NewKeySet()
@@ -179,23 +179,23 @@ func TestConfigureVerifierIdentitiesConditionallyEnablesProvisionedSchemes(t *te
 	if err := withProvisioning.configureVerifierIdentities(); err != nil {
 		t.Fatalf("configure provisioned verifier identities: %v", err)
 	}
-	for _, scheme := range []ClientIDScheme{
-		ClientIDSchemeRedirectURI,
-		ClientIDSchemeVerifierAttestation,
-		ClientIDSchemeX509SANDNS,
-		ClientIDSchemeX509Hash,
+	for _, prefix := range []ClientIDPrefix{
+		ClientIDPrefixRedirectURI,
+		ClientIDPrefixVerifierAttestation,
+		ClientIDPrefixX509SANDNS,
+		ClientIDPrefixX509Hash,
 	} {
-		if _, ok := withProvisioning.supportedClientIDSchemes[scheme]; !ok {
-			t.Fatalf("%s must be enabled when its signing material is provisioned", scheme)
+		if _, ok := withProvisioning.supportedClientIDPrefixes[prefix]; !ok {
+			t.Fatalf("%s must be enabled when its signing material is provisioned", prefix)
 		}
 	}
-	for _, scheme := range []ClientIDScheme{
-		ClientIDSchemePreRegistered,
-		ClientIDSchemeDecentralizedIdentifier,
-		ClientIDSchemeOpenIDFederation,
+	for _, prefix := range []ClientIDPrefix{
+		ClientIDPrefixPreRegistered,
+		ClientIDPrefixDecentralizedIdentifier,
+		ClientIDPrefixOpenIDFederation,
 	} {
-		if _, ok := withProvisioning.supportedClientIDSchemes[scheme]; ok {
-			t.Fatalf("%s must remain disabled without registration or trust support", scheme)
+		if _, ok := withProvisioning.supportedClientIDPrefixes[prefix]; ok {
+			t.Fatalf("%s must remain disabled without registration or trust support", prefix)
 		}
 	}
 }
@@ -504,24 +504,12 @@ func TestScopeValueIsAnAliasForADCQLQuery(t *testing.T) {
 		}
 	})
 
-	t.Run("request object carries the scope and no dcql_query", func(t *testing.T) {
+	t.Run("request carries the scope and no dcql_query", func(t *testing.T) {
 		resp := createWithScope(t, scope)
 		assertVPStatus(t, resp, http.StatusCreated)
-		created := decodeVPJSONMap(t, resp)
-		parts := strings.Split(asVPString(created["request"]), ".")
-		if len(parts) != 3 {
-			t.Fatalf("request is not a compact JWS")
-		}
-		payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-		if err != nil {
-			t.Fatalf("decode request object: %v", err)
-		}
-		var claims map[string]interface{}
-		if err := json.Unmarshal(payload, &claims); err != nil {
-			t.Fatalf("decode request object claims: %v", err)
-		}
+		claims := requestParameters(t, decodeVPJSONMap(t, resp))
 		if got := asVPString(claims["scope"]); got != scope {
-			t.Fatalf("request object scope = %q, want %q", got, scope)
+			t.Fatalf("request scope = %q, want %q", got, scope)
 		}
 		if _, present := claims["dcql_query"]; present {
 			t.Fatalf("a scope request must not also carry dcql_query (OID4VP 1.0 Section 5.1)")
@@ -600,12 +588,54 @@ func TestCreateAuthorizationRequestRejectsUnsupportedResponseMode(t *testing.T) 
 	}
 }
 
+// TestCreateAuthorizationRequestRefusesDecentralizedIdentifier covers the
+// decentralized_identifier Client Identifier Prefix of OpenID4VP 1.0 Section
+// 5.9.3: "The request MUST be signed with a private key associated with the
+// DID." This verifier holds no DID key, so it creates no request under that
+// prefix, whether the prefix is selected or carried in client_id.
+func TestCreateAuthorizationRequestRefusesDecentralizedIdentifier(t *testing.T) {
+	env := newCombinedVCServer(t)
+	defer env.Server.Close()
+
+	testCases := []struct {
+		name string
+		body map[string]interface{}
+		want string
+	}{
+		{
+			name: "selected by client_id_prefix",
+			body: map[string]interface{}{"client_id_prefix": "decentralized_identifier"},
+			want: "is not configured for this verifier",
+		},
+		{
+			name: "carried in client_id",
+			body: map[string]interface{}{"client_id": "decentralized_identifier:did:web:verifier.example"},
+			want: "this profile does not support Client Identifier Prefix",
+		},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			testCase.body["response_mode"] = "direct_post"
+			testCase.body["response_uri"] = env.Server.URL + "/oid4vp/response"
+			createResp := postVPJSON(t, env.Server.URL+"/oid4vp/request/create", testCase.body)
+			assertVPStatus(t, createResp, http.StatusBadRequest)
+			errorPayload := decodeVPJSONMap(t, createResp)
+			if got := asVPString(errorPayload["error"]); got != "invalid_client" {
+				t.Fatalf("error = %q, want invalid_client", got)
+			}
+			if got := asVPString(errorPayload["error_description"]); !strings.Contains(got, testCase.want) {
+				t.Fatalf("error_description = %q, want it to contain %q", got, testCase.want)
+			}
+		})
+	}
+}
+
 func TestCreateAuthorizationRequestBuildsVerifierAttestationRequestObject(t *testing.T) {
 	env := newCombinedVCServer(t)
 	defer env.Server.Close()
 
 	createPayload := createVPRequestPayload(t, env.Server.URL, map[string]interface{}{
-		"client_id_scheme": "verifier_attestation",
+		"client_id_prefix": "verifier_attestation",
 		"response_mode":    "direct_post",
 		"response_uri":     env.Server.URL + "/oid4vp/response",
 	})
@@ -637,7 +667,7 @@ func TestCreateAuthorizationRequestBuildsVerifierAttestationRequestObject(t *tes
 	if asVPString(decodedAttestation.Payload["iss"]) != expectedIssuer {
 		t.Fatalf("unexpected verifier attestation issuer %q", asVPString(decodedAttestation.Payload["iss"]))
 	}
-	expectedClientSubject := stripClientIDSchemePrefixValue(asVPString(createPayload["client_id"]), ClientIDSchemeVerifierAttestation)
+	expectedClientSubject := stripClientIDPrefixValue(asVPString(createPayload["client_id"]), ClientIDPrefixVerifierAttestation)
 	if asVPString(decodedAttestation.Payload["sub"]) != expectedClientSubject {
 		t.Fatalf("unexpected verifier attestation sub %q", asVPString(decodedAttestation.Payload["sub"]))
 	}
@@ -704,7 +734,7 @@ func TestCreateAuthorizationRequestBuildsVerifierAttestationRequestObjectWithCon
 	defer env.Server.Close()
 
 	createPayload := createVPRequestPayload(t, env.Server.URL, map[string]interface{}{
-		"client_id_scheme": "verifier_attestation",
+		"client_id_prefix": "verifier_attestation",
 		"response_mode":    "direct_post",
 		"response_uri":     env.Server.URL + "/oid4vp/response",
 	})
@@ -770,7 +800,7 @@ func TestCreateAuthorizationRequestBuildsX509SANDNSRequestObject(t *testing.T) {
 	defer env.Server.Close()
 
 	createPayload := createVPRequestPayload(t, env.Server.URL, map[string]interface{}{
-		"client_id_scheme": "x509_san_dns",
+		"client_id_prefix": "x509_san_dns",
 		"response_mode":    "direct_post",
 		"response_uri":     "https://verifier.example/oid4vp/response",
 	})
@@ -811,10 +841,10 @@ func TestCreateAuthorizationRequestBuildsX509SANDNSRequestObject(t *testing.T) {
 	}
 }
 
-func TestGenerateEphemeralX509Chain(t *testing.T) {
-	certificates, leafKey, err := generateEphemeralX509Chain("verifier.example")
+func TestGenerateX509RequestSignerChain(t *testing.T) {
+	certificates, leafKey, err := generateX509RequestSignerChain("verifier.example", x509SignerValidity)
 	if err != nil {
-		t.Fatalf("generateEphemeralX509Chain: %v", err)
+		t.Fatalf("generateX509RequestSignerChain: %v", err)
 	}
 	if len(certificates) != 2 {
 		t.Fatalf("expected 2-cert chain (leaf + CA), got %d", len(certificates))
@@ -898,16 +928,12 @@ func TestPersistedX509SignerStableAcrossRestart(t *testing.T) {
 	if id3, _ := other.x509HashClientID(); id3 == id1 {
 		t.Fatal("a different data dir must produce a different leaf and client_id")
 	}
-
-	if time.Until(first.certificates[0].NotAfter) < 48*time.Hour {
-		t.Fatalf("persisted leaf must outlive the 24h ephemeral default, expires %s", first.certificates[0].NotAfter)
-	}
 }
 
 func TestCreateAuthorizationRequestBuildsX509SANDNSEphemeralChain(t *testing.T) {
-	certificates, leafKey, err := generateEphemeralX509Chain("verifier.example")
+	certificates, leafKey, err := generateX509RequestSignerChain("verifier.example", x509SignerValidity)
 	if err != nil {
-		t.Fatalf("generateEphemeralX509Chain: %v", err)
+		t.Fatalf("generateX509RequestSignerChain: %v", err)
 	}
 	t.Setenv(x509SANDNSClientIDEnv, "x509_san_dns:verifier.example")
 	t.Setenv(x509SANDNSCertificateChainPEMEnv, encodeCertificateChainPEM(marshalCertificateChainDER(certificates)))
@@ -917,7 +943,7 @@ func TestCreateAuthorizationRequestBuildsX509SANDNSEphemeralChain(t *testing.T) 
 	defer env.Server.Close()
 
 	createPayload := createVPRequestPayload(t, env.Server.URL, map[string]interface{}{
-		"client_id_scheme": "x509_san_dns",
+		"client_id_prefix": "x509_san_dns",
 		"response_mode":    "direct_post",
 		"response_uri":     "https://verifier.example/oid4vp/response",
 	})
@@ -1574,6 +1600,83 @@ func createVPRequestWithDCQL(
 	})
 }
 
+// requestParameters returns the parameters of the Authorization Request a
+// creation response describes: the claims of its Request Object when the
+// request is signed, or its authorization_request_parameters when it is not,
+// with the object parameters decoded from their JSON-serialized strings
+// (OID4VP 1.0 Section 5.1).
+func requestParameters(t *testing.T, createPayload map[string]interface{}) map[string]interface{} {
+	t.Helper()
+	if requestJWT, signed := createPayload["request"].(string); signed {
+		decoded, err := crypto.DecodeTokenWithoutValidation(requestJWT)
+		if err != nil {
+			t.Fatalf("decode request object: %v", err)
+		}
+		return decoded.Payload
+	}
+	raw, ok := createPayload["authorization_request_parameters"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("creation response carries neither a request object nor authorization_request_parameters: %v", createPayload)
+	}
+	parameters := make(map[string]interface{}, len(raw))
+	for name, value := range raw {
+		text, ok := value.(string)
+		if !ok {
+			t.Fatalf("authorization request parameter %s is %T, want a string", name, value)
+		}
+		if name != "dcql_query" && name != "client_metadata" {
+			parameters[name] = text
+			continue
+		}
+		var object map[string]interface{}
+		if err := json.Unmarshal([]byte(text), &object); err != nil {
+			t.Fatalf("authorization request parameter %s is not a JSON-serialized object: %v", name, err)
+		}
+		parameters[name] = object
+	}
+	return parameters
+}
+
+// authorizationRequestURI returns the request a creation response describes as
+// the URI a wallet is handed: the unsigned parameters in the query of the
+// openid4vp: scheme.
+func authorizationRequestURI(t *testing.T, createPayload map[string]interface{}) string {
+	t.Helper()
+	raw, ok := createPayload["authorization_request_parameters"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("creation response carries no authorization_request_parameters: %v", createPayload)
+	}
+	query := url.Values{}
+	for name, value := range raw {
+		query.Set(name, asVPString(value))
+	}
+	return (&url.URL{Scheme: "openid4vp", Host: "authorize", RawQuery: query.Encode()}).String()
+}
+
+// createSignedVPRequest creates a request under the verifier's default Client
+// Identifier Prefix, x509_hash: a signed Request Object served at a
+// request_uri.
+func createSignedVPRequest(t *testing.T, serverURL string, requestURIMethod string) map[string]interface{} {
+	t.Helper()
+	payload := map[string]interface{}{
+		"response_mode": "direct_post",
+		"response_uri":  serverURL + "/oid4vp/response",
+		"dcql_query": map[string]interface{}{
+			"credentials": []map[string]interface{}{{
+				"id":     "degree",
+				"format": "dc+sd-jwt",
+				"meta": map[string]interface{}{
+					"vct_values": []string{"https://protocolsoup.com/credentials/university_degree"},
+				},
+			}},
+		},
+	}
+	if requestURIMethod != "" {
+		payload["request_uri_method"] = requestURIMethod
+	}
+	return createVPRequestPayload(t, serverURL, payload)
+}
+
 func createVPRequestPayload(t *testing.T, serverURL string, payload map[string]interface{}) map[string]interface{} {
 	t.Helper()
 	createResp := postVPJSON(t, serverURL+"/oid4vp/request/create", payload)
@@ -1699,13 +1802,7 @@ func runExternalWalletFlow(
 
 	submitResp := postVPJSON(t, externalWalletSubmitURL, map[string]interface{}{
 		"request_id":    requestID,
-		"request_uri":   asVPString(createPayload["request_uri"]),
-		"request":       asVPString(createPayload["request"]),
-		"response_mode": responseMode,
-		"response_uri":  asVPString(createPayload["response_uri"]),
-		"state":         asVPString(createPayload["state"]),
-		"nonce":         asVPString(createPayload["nonce"]),
-		"client_id":     asVPString(createPayload["client_id"]),
+		"openid4vp_uri": authorizationRequestURI(t, createPayload),
 	})
 	if submitResp.StatusCode < http.StatusOK || submitResp.StatusCode >= http.StatusMultipleChoices {
 		payload := decodeVPJSONMap(t, submitResp)
@@ -1862,11 +1959,7 @@ func withRequestValue(createPayload map[string]interface{}, name string, value i
 // format, else the first query that names no format, else the first query.
 func credentialQueryID(t *testing.T, createPayload map[string]interface{}, format string) string {
 	t.Helper()
-	decoded, err := crypto.DecodeTokenWithoutValidation(asVPString(createPayload["request"]))
-	if err != nil {
-		t.Fatalf("decode request object: %v", err)
-	}
-	query, _ := decoded.Payload["dcql_query"].(map[string]interface{})
+	query, _ := requestParameters(t, createPayload)["dcql_query"].(map[string]interface{})
 	credentials, _ := query["credentials"].([]interface{})
 	firstID, formatlessID := "", ""
 	for _, rawCredential := range credentials {
@@ -2327,13 +2420,9 @@ func TestDirectPostJWTProvisionsECDHESForSDJWT(t *testing.T) {
 
 func encryptDirectPostJWTResponse(t *testing.T, createPayload map[string]interface{}, vpToken string) string {
 	t.Helper()
-	decoded, err := crypto.DecodeTokenWithoutValidation(asVPString(createPayload["request"]))
-	if err != nil {
-		t.Fatalf("decode request object: %v", err)
-	}
-	clientMetadata, ok := decoded.Payload["client_metadata"].(map[string]interface{})
+	clientMetadata, ok := requestParameters(t, createPayload)["client_metadata"].(map[string]interface{})
 	if !ok {
-		t.Fatal("request object missing client_metadata")
+		t.Fatal("request is missing client_metadata")
 	}
 	jwks, ok := clientMetadata["jwks"].(map[string]interface{})
 	if !ok {
@@ -2637,8 +2726,6 @@ func newCombinedVCServerWithOptions(t *testing.T, options combinedServerOptions)
 	})
 	server := httptest.NewServer(router)
 	vpPlugin.baseURL = server.URL
-	vpPlugin.didWebAllowedHosts = vpPlugin.allowedDIDWebHosts()
-	vpPlugin.trustResolver = NewDIDWebResolver(vpPlugin.didWebAllowedHosts)
 	if err := vpPlugin.configureVerifierIdentities(); err != nil {
 		t.Fatalf("reconfigure oid4vp verifier identities: %v", err)
 	}
@@ -2779,7 +2866,7 @@ func TestExpiredRequestObjectServedReturnsError(t *testing.T) {
 	env := newCombinedVCServer(t)
 	defer env.Server.Close()
 
-	createPayload := createVPRequest(t, env.Server.URL, "direct_post")
+	createPayload := createSignedVPRequest(t, env.Server.URL, "")
 	requestID := asVPString(createPayload["request_id"])
 
 	// Manually expire the session
@@ -2812,7 +2899,7 @@ func TestAuthorizationRequestGETReturnsCompactJWTBody(t *testing.T) {
 	env := newCombinedVCServer(t)
 	defer env.Server.Close()
 
-	createPayload := createVPRequest(t, env.Server.URL, "direct_post")
+	createPayload := createSignedVPRequest(t, env.Server.URL, "")
 	requestID := asVPString(createPayload["request_id"])
 	resp, err := http.Get(env.Server.URL + "/oid4vp/request/" + requestID)
 	if err != nil {
@@ -2838,20 +2925,7 @@ func TestAuthorizationRequestPOSTBindsWalletNonceAndIsSafelyRepeatable(t *testin
 	env := newCombinedVCServer(t)
 	defer env.Server.Close()
 
-	createPayload := createVPRequestPayload(t, env.Server.URL, map[string]interface{}{
-		"response_mode":      "direct_post",
-		"response_uri":       env.Server.URL + "/oid4vp/response",
-		"request_uri_method": "post",
-		"dcql_query": map[string]interface{}{
-			"credentials": []map[string]interface{}{{
-				"id":     "degree",
-				"format": "dc+sd-jwt",
-				"meta": map[string]interface{}{
-					"vct_values": []string{"https://protocolsoup.com/credentials/university_degree"},
-				},
-			}},
-		},
-	})
+	createPayload := createSignedVPRequest(t, env.Server.URL, "post")
 	requestID := asVPString(createPayload["request_id"])
 	endpoint := env.Server.URL + "/oid4vp/request/" + requestID
 
@@ -2906,20 +2980,7 @@ func TestAuthorizationRequestPOSTWithoutWalletNonce(t *testing.T) {
 	env := newCombinedVCServer(t)
 	defer env.Server.Close()
 
-	createPayload := createVPRequestPayload(t, env.Server.URL, map[string]interface{}{
-		"response_mode":      "direct_post",
-		"response_uri":       env.Server.URL + "/oid4vp/response",
-		"request_uri_method": "post",
-		"dcql_query": map[string]interface{}{
-			"credentials": []map[string]interface{}{{
-				"id":     "degree",
-				"format": "dc+sd-jwt",
-				"meta": map[string]interface{}{
-					"vct_values": []string{"https://protocolsoup.com/credentials/university_degree"},
-				},
-			}},
-		},
-	})
+	createPayload := createSignedVPRequest(t, env.Server.URL, "post")
 	endpoint := env.Server.URL + "/oid4vp/request/" + asVPString(createPayload["request_id"])
 
 	fetch := func(form url.Values) (int, string) {
@@ -2999,7 +3060,7 @@ func TestRequestObjectTypHeaderValidatedByVerifier(t *testing.T) {
 	}
 }
 
-func TestRedirectURISchemeResponseURIMustMatchClientID(t *testing.T) {
+func TestRedirectURIPrefixResponseURIMustMatchClientID(t *testing.T) {
 	env := newCombinedVCServer(t)
 	defer env.Server.Close()
 
@@ -3017,19 +3078,397 @@ func TestRedirectURISchemeResponseURIMustMatchClientID(t *testing.T) {
 	}
 }
 
-func TestRequestObjectContainsClientMetadataWithVPFormats(t *testing.T) {
+// TestDefaultClientIdentifierPrefixIsX509Hash covers the request the verifier
+// creates when it is asked for no Client Identifier Prefix. HAIP 1.0 Section 5:
+// "For signed requests, the Verifier MUST use, and the Wallet MUST accept the
+// Client Identifier Prefix x509_hash as defined in Section 5.9.3 of
+// [OIDF.OID4VP]." The default holds in every response mode, with and without
+// the HAIP profile.
+func TestDefaultClientIdentifierPrefixIsX509Hash(t *testing.T) {
 	env := newCombinedVCServer(t)
 	defer env.Server.Close()
 
-	createPayload := createVPRequest(t, env.Server.URL, "direct_post")
-	requestJWT := asVPString(createPayload["request"])
-	decodedRequest, err := crypto.DecodeTokenWithoutValidation(requestJWT)
-	if err != nil {
-		t.Fatalf("decode request: %v", err)
+	for _, responseMode := range []string{"direct_post", "direct_post.jwt", "dc_api.jwt"} {
+		t.Run(responseMode, func(t *testing.T) {
+			created := createVPRequestPayload(t, env.Server.URL, map[string]interface{}{"response_mode": responseMode})
+			if _, present := created["authorization_request_parameters"]; present {
+				t.Fatal("the default request is signed, so the creation response must not carry authorization_request_parameters")
+			}
+			requestJWT := asVPString(created["request"])
+			decoded, err := crypto.DecodeTokenWithoutValidation(requestJWT)
+			if err != nil {
+				t.Fatalf("decode request object: %v", err)
+			}
+			certificates, err := crypto.ParseX5CCertificateChain(decoded.Header["x5c"])
+			if err != nil {
+				t.Fatalf("parse x5c: %v", err)
+			}
+			digest := sha256.Sum256(certificates[0].Raw)
+			want := "x509_hash:" + base64.RawURLEncoding.EncodeToString(digest[:])
+			if got := asVPString(created["client_id"]); got != want || asVPString(decoded.Payload["client_id"]) != want {
+				t.Fatalf("client_id = %q (request object %v), want the leaf certificate hash %q", got, decoded.Payload["client_id"], want)
+			}
+			for _, certificate := range certificates {
+				if certificate.IsCA {
+					t.Fatal("x5c carries the trust anchor certificate")
+				}
+			}
+			if verified, err := crypto.VerifySignatureWithKey(requestJWT, certificates[0].PublicKey); err != nil || !verified {
+				t.Fatalf("request object signature with the leaf key: verified=%t err=%v", verified, err)
+			}
+		})
 	}
-	clientMetadata, ok := decodedRequest.Payload["client_metadata"].(map[string]interface{})
+}
+
+// TestRequestSignerForAnIPAddressHost covers a verifier whose base URL holds
+// an IP address. OID4VP 1.0 Section 5.9.3 says the x509_san_dns Client
+// Identifier "MUST be a DNS name", so that prefix is not offered; x509_hash
+// names the certificate by its hash and stays available.
+// TestRequestSignerCAIsPublished covers the verifier's own trust anchor
+// distribution: the certificate it serves is the one that anchors the x5c
+// chain of a default request, and the request does not carry it.
+func TestRequestSignerCAIsPublished(t *testing.T) {
+	for _, envName := range []string{x509SANDNSClientIDEnv, x509SANDNSCertificateChainPEMEnv, x509SANDNSPrivateKeyPEMEnv} {
+		t.Setenv(envName, "")
+	}
+	env := newCombinedVCServer(t)
+	defer env.Server.Close()
+
+	response, err := http.Get(env.Server.URL + "/oid4vp/request-signer-ca.cer")
+	if err != nil {
+		t.Fatalf("GET request-signer-ca.cer: %v", err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read request-signer-ca.cer: %v", err)
+	}
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", response.StatusCode, body)
+	}
+	if contentType := response.Header.Get("Content-Type"); contentType != "application/pkix-cert" {
+		t.Fatalf("Content-Type = %q, want application/pkix-cert", contentType)
+	}
+	// x509.ParseCertificate refuses trailing data, so this also asserts that
+	// the body is exactly one DER certificate (RFC 2585 Section 3).
+	anchor, err := x509.ParseCertificate(body)
+	if err != nil {
+		t.Fatalf("the body is not one DER certificate: %v", err)
+	}
+	if !anchor.IsCA || anchor.CheckSignatureFrom(anchor) != nil {
+		t.Fatal("the published certificate must be a self-signed CA certificate")
+	}
+
+	createPayload := createVPRequestPayload(t, env.Server.URL, map[string]interface{}{
+		"response_mode": "direct_post",
+	})
+	if clientID := asVPString(createPayload["client_id"]); !strings.HasPrefix(clientID, "x509_hash:") {
+		t.Fatalf("client_id = %q, want the default x509_hash Client Identifier", clientID)
+	}
+	decodedRequest, err := crypto.DecodeTokenWithoutValidation(asVPString(createPayload["request"]))
+	if err != nil {
+		t.Fatalf("DecodeTokenWithoutValidation(request): %v", err)
+	}
+	chain, err := crypto.ParseX5CCertificateChain(decodedRequest.Header["x5c"])
+	if err != nil {
+		t.Fatalf("ParseX5CCertificateChain: %v", err)
+	}
+	for _, certificate := range chain {
+		if certificate.Equal(anchor) {
+			t.Fatal("x5c must not carry the trust anchor")
+		}
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(anchor)
+	if _, err := crypto.ValidateCertificateChainAgainstRoots(chain, roots, time.Now().UTC()); err != nil {
+		t.Fatalf("the x5c chain does not validate to the published certificate: %v", err)
+	}
+}
+
+// TestRequestSignerCAIsAbsentWithoutATrustAnchor covers a configured chain
+// that ends below its root: the verifier has no trust anchor to publish, and
+// says so instead of serving a certificate that anchors nothing.
+func TestRequestSignerCAIsAbsentWithoutATrustAnchor(t *testing.T) {
+	verifierKey, certificateChain := createECDSACertificateChain(t, []string{"verifier.example"}, "Verifier Certificate")
+	t.Setenv(x509SANDNSClientIDEnv, "x509_san_dns:verifier.example")
+	t.Setenv(x509SANDNSCertificateChainPEMEnv, encodeCertificateChainPEM(certificateChain[:1]))
+	t.Setenv(x509SANDNSPrivateKeyPEMEnv, encodeECDSAPrivateKeyPEM(t, verifierKey))
+
+	env := newCombinedVCServer(t)
+	defer env.Server.Close()
+
+	response, err := http.Get(env.Server.URL + "/oid4vp/request-signer-ca.cer")
+	if err != nil {
+		t.Fatalf("GET request-signer-ca.cer: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", response.StatusCode)
+	}
+	var errorBody map[string]string
+	if err := json.NewDecoder(response.Body).Decode(&errorBody); err != nil {
+		t.Fatalf("decode error body: %v", err)
+	}
+	if errorBody["error"] != "not_found" {
+		t.Fatalf("error = %q, want not_found", errorBody["error"])
+	}
+
+	createPayload := createVPRequestPayload(t, env.Server.URL, map[string]interface{}{
+		"client_id_prefix": "x509_san_dns",
+		"response_mode":    "direct_post",
+		"response_uri":     "https://verifier.example/oid4vp/response",
+	})
+	decodedRequest, err := crypto.DecodeTokenWithoutValidation(asVPString(createPayload["request"]))
+	if err != nil {
+		t.Fatalf("DecodeTokenWithoutValidation(request): %v", err)
+	}
+	chain, err := crypto.ParseX5CCertificateChain(decodedRequest.Header["x5c"])
+	if err != nil {
+		t.Fatalf("ParseX5CCertificateChain: %v", err)
+	}
+	if len(chain) != 1 {
+		t.Fatalf("x5c holds %d certificates, want the leaf", len(chain))
+	}
+}
+
+// TestX509ChainEventDataNamesTheTrustAnchor covers what the request-created
+// Looking Glass event says about the signer's chain: where the trust anchor
+// that x5c leaves out is published.
+func TestX509ChainEventDataNamesTheTrustAnchor(t *testing.T) {
+	for _, envName := range []string{x509SANDNSClientIDEnv, x509SANDNSCertificateChainPEMEnv, x509SANDNSPrivateKeyPEMEnv} {
+		t.Setenv(envName, "")
+	}
+	keySet, err := crypto.NewKeySet()
+	if err != nil {
+		t.Fatalf("new key set: %v", err)
+	}
+	p := NewPlugin()
+	p.baseURL = "https://verifier.example"
+	p.keySet = keySet
+	p.dataDir = t.TempDir()
+	if err := p.configureVerifierIdentities(); err != nil {
+		t.Fatalf("configureVerifierIdentities: %v", err)
+	}
+	want := "https://verifier.example/oid4vp/request-signer-ca.cer"
+	if got := p.describeX509Chain()["trust_anchor_uri"]; got != want {
+		t.Fatalf("trust_anchor_uri = %v, want %q", got, want)
+	}
+}
+
+func TestRequestSignerForAnIPAddressHost(t *testing.T) {
+	for _, envName := range []string{x509SANDNSClientIDEnv, x509SANDNSCertificateChainPEMEnv, x509SANDNSPrivateKeyPEMEnv} {
+		t.Setenv(envName, "")
+	}
+	keySet, err := crypto.NewKeySet()
+	if err != nil {
+		t.Fatalf("new key set: %v", err)
+	}
+	p := NewPlugin()
+	p.baseURL = "http://192.0.2.10:8080"
+	p.keySet = keySet
+	p.dataDir = t.TempDir()
+	if err := p.configureVerifierIdentities(); err != nil {
+		t.Fatalf("configureVerifierIdentities: %v", err)
+	}
+	if _, ok := p.supportedClientIDPrefixes[ClientIDPrefixX509SANDNS]; ok {
+		t.Fatal("x509_san_dns must not be offered for an IP address host")
+	}
+	if _, ok := p.supportedClientIDPrefixes[ClientIDPrefixX509Hash]; !ok {
+		t.Fatal("x509_hash must be available for an IP address host")
+	}
+	clientID := p.defaultClientIDForPrefix(ClientIDPrefixX509Hash, "")
+	if !strings.HasPrefix(clientID, "x509_hash:") {
+		t.Fatalf("client_id = %q, want an x509_hash Client Identifier", clientID)
+	}
+	if err := p.configureVerifierIdentities(); err != nil {
+		t.Fatalf("configureVerifierIdentities after a restart: %v", err)
+	}
+	if again := p.defaultClientIDForPrefix(ClientIDPrefixX509Hash, ""); again != clientID {
+		t.Fatalf("client_id after a restart = %q, want %q", again, clientID)
+	}
+}
+
+// TestRedirectURIPrefixRequestIsNotSigned covers OID4VP 1.0 Section 5.9.3:
+// "Requests using the redirect_uri Client Identifier Prefix cannot be signed
+// because there is no method for the Wallet to obtain a trusted key for
+// verification." The verifier answers request creation with the Authorization
+// Request parameters and creates no Request Object and no request_uri.
+func TestRedirectURIPrefixRequestIsNotSigned(t *testing.T) {
+	env := newCombinedVCServer(t)
+	defer env.Server.Close()
+
+	for _, responseMode := range []string{"direct_post", "direct_post.jwt"} {
+		t.Run(responseMode, func(t *testing.T) {
+			engine := lookingglass.NewEngine()
+			env.vpPlugin.lookingGlass = engine
+			defer func() { env.vpPlugin.lookingGlass = nil }()
+			session, _, err := engine.CreateSession("oid4vp", "oid4vp-direct-post")
+			if err != nil {
+				t.Fatalf("create Looking Glass session: %v", err)
+			}
+			resp := postVPJSONWithHeaders(t, env.Server.URL+"/oid4vp/request/create", map[string]interface{}{
+				"client_id_prefix": "redirect_uri",
+				"response_mode":    responseMode,
+				"response_uri":     env.Server.URL + "/oid4vp/response",
+			}, map[string]string{"X-Looking-Glass-Session": session.ID})
+			assertVPStatus(t, resp, http.StatusCreated)
+			created := decodeVPJSONMap(t, resp)
+
+			for _, member := range []string{"request", "request_uri", "request_uri_method"} {
+				if _, present := created[member]; present {
+					t.Fatalf("a redirect_uri request is not signed, so the creation response must not carry %s", member)
+				}
+			}
+			clientID := asVPString(created["client_id"])
+			if want := "redirect_uri:" + env.Server.URL + "/oid4vp/response"; clientID != want {
+				t.Fatalf("client_id = %q, want %q", clientID, want)
+			}
+			raw, ok := created["authorization_request_parameters"].(map[string]interface{})
+			if !ok {
+				t.Fatalf("creation response carries no authorization_request_parameters: %v", created)
+			}
+			// Section 5.1: "parameters containing objects are transferred as
+			// JSON-serialized strings", so every parameter value is a string.
+			for name, value := range raw {
+				if _, isString := value.(string); !isString {
+					t.Fatalf("parameter %s is %T, want a string", name, value)
+				}
+			}
+			want := map[string]string{
+				"response_type": "vp_token",
+				"client_id":     clientID,
+				"response_mode": responseMode,
+				"response_uri":  env.Server.URL + "/oid4vp/response",
+				"nonce":         asVPString(created["nonce"]),
+				"state":         asVPString(created["state"]),
+			}
+			for name, value := range want {
+				if value == "" || asVPString(raw[name]) != value {
+					t.Fatalf("parameter %s = %q, want %q", name, asVPString(raw[name]), value)
+				}
+			}
+			// Request Object claims and request_uri_method have no place in an
+			// unsigned request. Section 5.1: "request_uri_method parameter
+			// MUST NOT be present if a request_uri parameter is not present."
+			for _, name := range []string{"iss", "aud", "iat", "exp", "jti", "request", "request_uri", "request_uri_method", "redirect_uri"} {
+				if _, present := raw[name]; present {
+					t.Fatalf("an unsigned redirect_uri request must not carry %s", name)
+				}
+			}
+			parameters := requestParameters(t, created)
+			query, _ := parameters["dcql_query"].(map[string]interface{})
+			if credentials, _ := query["credentials"].([]interface{}); len(credentials) == 0 {
+				t.Fatalf("dcql_query carries no Credential Query: %v", parameters["dcql_query"])
+			}
+			// Section 5.9.3: "All Verifier metadata parameters MUST be passed
+			// using the client_metadata parameter defined in Section 5.1."
+			clientMetadata, _ := parameters["client_metadata"].(map[string]interface{})
+			if _, present := clientMetadata["vp_formats_supported"]; !present {
+				t.Fatalf("client_metadata carries no vp_formats_supported: %v", clientMetadata)
+			}
+			_, hasEncryptionKey := clientMetadata["jwks"]
+			if wantKey := responseMode == "direct_post.jwt"; hasEncryptionKey != wantKey {
+				t.Fatalf("client_metadata jwks present = %t, want %t for %s", hasEncryptionKey, wantKey, responseMode)
+			}
+
+			// No Request Object exists, so nothing is served for the request.
+			endpoint := env.Server.URL + "/oid4vp/request/" + asVPString(created["request_id"])
+			getResp, err := http.Get(endpoint)
+			if err != nil {
+				t.Fatalf("GET %s: %v", endpoint, err)
+			}
+			_ = getResp.Body.Close()
+			postResp, err := http.PostForm(endpoint, url.Values{})
+			if err != nil {
+				t.Fatalf("POST %s: %v", endpoint, err)
+			}
+			_ = postResp.Body.Close()
+			if getResp.StatusCode != http.StatusNotFound || postResp.StatusCode != http.StatusNotFound {
+				t.Fatalf("request object retrieval answered GET %d and POST %d, want 404 for both", getResp.StatusCode, postResp.StatusCode)
+			}
+
+			recorded, _ := engine.GetSession(session.ID)
+			var event *lookingglass.Event
+			for index := range recorded.Events {
+				if recorded.Events[index].Title == "OID4VP Authorization Request Created" {
+					event = &recorded.Events[index]
+				}
+			}
+			if event == nil {
+				t.Fatalf("no request-created event among %d events", len(recorded.Events))
+			}
+			if signed, _ := event.Data["request_signed"].(bool); signed {
+				t.Fatal("request-created event reports a redirect_uri request as signed")
+			}
+			if _, shown := event.Data["authorization_request_parameters"]; !shown {
+				t.Fatal("request-created event does not show the Authorization Request parameters")
+			}
+			for _, reference := range []string{"OpenID4VP 1.0 Section 5.9.3", "OpenID4VP 1.0 Section 5.1"} {
+				referenced := false
+				for _, annotation := range event.Annotations {
+					if annotation.Reference == reference {
+						referenced = true
+					}
+				}
+				if !referenced {
+					t.Fatalf("request-created event carries no %s annotation: %+v", reference, event.Annotations)
+				}
+			}
+		})
+	}
+}
+
+// TestRedirectURIPrefixRefusesRequestURIMethod covers OID4VP 1.0 Section 5.1:
+// "request_uri_method parameter MUST NOT be present if a request_uri parameter
+// is not present." A redirect_uri request has no request_uri, so the verifier
+// refuses to create one with a request_uri_method.
+func TestRedirectURIPrefixRefusesRequestURIMethod(t *testing.T) {
+	env := newCombinedVCServer(t)
+	defer env.Server.Close()
+
+	for _, method := range []string{"get", "post"} {
+		resp := postVPJSON(t, env.Server.URL+"/oid4vp/request/create", map[string]interface{}{
+			"client_id_prefix":   "redirect_uri",
+			"response_mode":      "direct_post",
+			"response_uri":       env.Server.URL + "/oid4vp/response",
+			"request_uri_method": method,
+		})
+		assertVPStatus(t, resp, http.StatusBadRequest)
+		refusal := decodeVPJSONMap(t, resp)
+		if got := asVPString(refusal["error"]); got != "invalid_request" {
+			t.Fatalf("request_uri_method=%s: error = %q, want invalid_request", method, got)
+		}
+		if got := asVPString(refusal["error_description"]); !strings.Contains(got, "request_uri_method must not be present") {
+			t.Fatalf("request_uri_method=%s: error_description = %q", method, got)
+		}
+	}
+
+	signed := createSignedVPRequest(t, env.Server.URL, "post")
+	requestURI, _ := signed["request_uri"].(string)
+	if got, _ := signed["request_uri_method"].(string); got != "post" || requestURI == "" {
+		t.Fatalf("a signed request keeps request_uri and request_uri_method, got %q and %q", requestURI, got)
+	}
+}
+
+func TestAuthorizationRequestCarriesClientMetadataWithVPFormats(t *testing.T) {
+	env := newCombinedVCServer(t)
+	defer env.Server.Close()
+
+	for name, createPayload := range map[string]map[string]interface{}{
+		"unsigned redirect_uri request": createVPRequest(t, env.Server.URL, "direct_post"),
+		"signed request object":         createSignedVPRequest(t, env.Server.URL, ""),
+	} {
+		t.Run(name, func(t *testing.T) {
+			assertClientMetadataVPFormats(t, requestParameters(t, createPayload))
+		})
+	}
+}
+
+func assertClientMetadataVPFormats(t *testing.T, parameters map[string]interface{}) {
+	t.Helper()
+	clientMetadata, ok := parameters["client_metadata"].(map[string]interface{})
 	if !ok {
-		t.Fatalf("expected client_metadata in request claims")
+		t.Fatalf("expected client_metadata in the request")
 	}
 	vpFormats, ok := clientMetadata["vp_formats_supported"].(map[string]interface{})
 	if !ok {

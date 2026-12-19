@@ -99,8 +99,12 @@ services:
       # SCIM service presents the same value at /oauth2/introspect (RFC 7662).
       - SCIM_SERVICE_PROVIDER_CLIENT_SECRET=${SCIM_SERVICE_PROVIDER_CLIENT_SECRET:-scim-service-provider-introspection-lab}
       - SHOWCASE_MDOC_PKI_PATH=/app/mdoc-pki
+      # Keeps the OID4VP request-signing certificate, and so the verifier's
+      # x509_hash Client Identifier, across restarts.
+      - SHOWCASE_DATA_DIR=/app/data
     volumes:
       - mdoc-issuer-pki:/app/mdoc-pki
+      - federation-data:/app/data
     depends_on:
       redis:
         condition: service_healthy
@@ -228,6 +232,33 @@ services:
     restart: "no"
 
   # ============================================
+  # OID4VP verifier trust anchor (one-shot)
+  # ============================================
+  # The verifier signs its requests with a certificate under its own CA, and
+  # the wallet trusts no CA that arrives in a request. Copies only the CA
+  # certificate, the last one in the chain file, out of the verifier's data
+  # volume, which also holds private keys and must not be mounted into the
+  # wallet.
+  verifier-trust-anchor:
+    image: alpine:3.24
+    container_name: protocolsoup-verifier-trust-anchor
+    command:
+      - /bin/sh
+      - -c
+      - >-
+        awk '/BEGIN CERTIFICATE/ { pem = "" } { pem = pem $$0 "\n" } END { printf "%s", pem }'
+        /verifier-data/oid4vp/x509_request_signer_chain.pem > /trust/request_signer_ca.pem
+        && test -s /trust/request_signer_ca.pem
+    volumes:
+      - federation-data:/verifier-data:ro
+      - verifier-trust:/trust
+    network_mode: none
+    depends_on:
+      federation-service:
+        condition: service_healthy
+    restart: "no"
+
+  # ============================================
   # Wallet Harness (OID4VCI / OID4VP holder)
   # ============================================
   wallet:
@@ -246,16 +277,19 @@ services:
     entrypoint:
       - /bin/sh
       - -c
-      - set -e; WALLET_MDOC_IACA_ROOT_PEM="$$(cat /run/mdoc-trust/iaca_root.pem)"; export WALLET_MDOC_IACA_ROOT_PEM; exec /app/wallet-harness
+      - set -e; WALLET_MDOC_IACA_ROOT_PEM="$$(cat /run/mdoc-trust/iaca_root.pem)"; WALLET_VERIFIER_X509_TRUST_ANCHOR_PEM="$$(cat /run/verifier-trust/request_signer_ca.pem)"; export WALLET_MDOC_IACA_ROOT_PEM WALLET_VERIFIER_X509_TRUST_ANCHOR_PEM; exec /app/wallet-harness
     environment:
       - WALLET_LISTEN_ADDR=:8090
       - WALLET_TARGET_BASE_URL=http://localhost:8080
     volumes:
       - mdoc-trust:/run/mdoc-trust:ro
+      - verifier-trust:/run/verifier-trust:ro
     depends_on:
       gateway:
         condition: service_healthy
       mdoc-trust-anchor:
+        condition: service_completed_successfully
+      verifier-trust-anchor:
         condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:8090/health"]
@@ -285,7 +319,7 @@ services:
       - "3000:3000"
     environment:
       - BACKEND_ORIGIN=http://gateway:8080
-      - WALLET_BACKEND_ORIGIN=${WALLET_BACKEND_ORIGIN:-http://gateway:8090} # read at runtime; set it in .env to your own wallet harness origin and skip the local one with --scale wallet=0 --scale mdoc-trust-anchor=0
+      - WALLET_BACKEND_ORIGIN=${WALLET_BACKEND_ORIGIN:-http://gateway:8090} # read at runtime; set it in .env to your own wallet harness origin and skip the local one with --scale wallet=0 --scale mdoc-trust-anchor=0 --scale verifier-trust-anchor=0
       - NEXT_PUBLIC_SITE_URL=http://localhost:3000
       - NEXT_PUBLIC_WS_BASE_URL=ws://localhost:8080
     depends_on:
@@ -313,4 +347,8 @@ volumes:
   mdoc-issuer-pki:
     driver: local
   mdoc-trust:
+    driver: local
+  federation-data:
+    driver: local
+  verifier-trust:
     driver: local

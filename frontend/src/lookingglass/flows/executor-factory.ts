@@ -424,8 +424,10 @@ export interface ExecutorFactoryConfig {
   oid4vpScopeAlias?: string
   /** OID4VP verifier client_id override */
   oid4vpClientID?: string
-  /** OID4VP verifier client_id_scheme override */
-  oid4vpClientIDScheme?: string
+  /** Client Identifier Prefix the OID4VP verifier is asked to use */
+  oid4vpClientIDPrefix?: string
+  /** Create the OID4VP request under the HAIP profile */
+  oid4vpHaip?: boolean
   /** OID4VP request_uri_method override ('get' or 'post') */
   oid4vpRequestURIMethod?: string
 }
@@ -468,8 +470,8 @@ export function createFlowExecutor(
   if (typeof config.oid4vpClientID === 'string' && config.oid4vpClientID.trim().length > 0) {
     extraParams.oid4vp_client_id = config.oid4vpClientID.trim()
   }
-  if (typeof config.oid4vpClientIDScheme === 'string' && config.oid4vpClientIDScheme.trim().length > 0) {
-    extraParams.oid4vp_client_id_scheme = config.oid4vpClientIDScheme.trim()
+  if (typeof config.oid4vpClientIDPrefix === 'string' && config.oid4vpClientIDPrefix.trim().length > 0) {
+    extraParams.oid4vp_client_id_prefix = config.oid4vpClientIDPrefix.trim()
   }
   if (typeof config.oid4vpRequestURIMethod === 'string' && config.oid4vpRequestURIMethod.trim().length > 0) {
     extraParams.oid4vp_request_uri_method = config.oid4vpRequestURIMethod.trim()
@@ -548,43 +550,44 @@ export function createFlowExecutor(
     const dcqlQueryJSON = baseConfig.extraParams?.oid4vp_dcql_query
     const scopeAlias = baseConfig.extraParams?.oid4vp_scope_alias
     const clientID = baseConfig.extraParams?.oid4vp_client_id
-    const clientIDScheme = baseConfig.extraParams?.oid4vp_client_id_scheme
+    const clientIDPrefix = baseConfig.extraParams?.oid4vp_client_id_prefix
     const requestURIMethod = baseConfig.extraParams?.oid4vp_request_uri_method
     ;(fullConfig as {
       dcqlQueryJSON?: string
       scopeAlias?: string
       clientID?: string
-      clientIDScheme?: string
+      clientIDPrefix?: string
       requestURIMethod?: string
     }).dcqlQueryJSON = dcqlQueryJSON
     ;(fullConfig as {
       dcqlQueryJSON?: string
       scopeAlias?: string
       clientID?: string
-      clientIDScheme?: string
+      clientIDPrefix?: string
       requestURIMethod?: string
     }).scopeAlias = scopeAlias
     ;(fullConfig as {
       dcqlQueryJSON?: string
       scopeAlias?: string
       clientID?: string
-      clientIDScheme?: string
+      clientIDPrefix?: string
       requestURIMethod?: string
     }).clientID = clientID
     ;(fullConfig as {
       dcqlQueryJSON?: string
       scopeAlias?: string
       clientID?: string
-      clientIDScheme?: string
+      clientIDPrefix?: string
       requestURIMethod?: string
-    }).clientIDScheme = clientIDScheme
+    }).clientIDPrefix = clientIDPrefix
     ;(fullConfig as {
       dcqlQueryJSON?: string
       scopeAlias?: string
       clientID?: string
-      clientIDScheme?: string
+      clientIDPrefix?: string
       requestURIMethod?: string
     }).requestURIMethod = requestURIMethod
+    ;(fullConfig as { haip?: boolean }).haip = config.oid4vpHaip
   }
 
   // Handle Token Introspection flow

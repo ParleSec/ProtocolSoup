@@ -1079,9 +1079,13 @@ func TestExtractPublicKeyFromMethodSupportsOKP(t *testing.T) {
 }
 
 func TestParseOpenID4VPURIExtractsRequestURI(t *testing.T) {
-	requestURI, requestJWT, _, method, err := parseOpenID4VPURI("openid4vp://authorize?request_uri=https%3A%2F%2Fprotocolsoup.com%2Foid4vp%2Frequest%2Fabc123")
+	parsed, err := parseOpenID4VPURI("openid4vp://authorize?request_uri=https%3A%2F%2Fprotocolsoup.com%2Foid4vp%2Frequest%2Fabc123")
 	if err != nil {
 		t.Fatalf("parseOpenID4VPURI: %v", err)
+	}
+	requestURI, requestJWT, method := parsed.RequestURI, parsed.RequestJWT, parsed.RequestURIMethod
+	if parsed.Parameters != nil {
+		t.Fatalf("a request that references a request object must not be read as unsigned parameters")
 	}
 	if requestJWT != "" {
 		t.Fatalf("expected empty request JWT, got %q", requestJWT)
@@ -1095,11 +1099,11 @@ func TestParseOpenID4VPURIExtractsRequestURI(t *testing.T) {
 }
 
 func TestParseOpenID4VPURIAcceptsRequestURIMethodPost(t *testing.T) {
-	_, _, _, method, err := parseOpenID4VPURI("openid4vp://authorize?request_uri=https%3A%2F%2Fprotocolsoup.com%2Foid4vp%2Frequest%2Fabc123&request_uri_method=post")
+	parsed, err := parseOpenID4VPURI("openid4vp://authorize?request_uri=https%3A%2F%2Fprotocolsoup.com%2Foid4vp%2Frequest%2Fabc123&request_uri_method=post")
 	if err != nil {
 		t.Fatalf("parseOpenID4VPURI(post): %v", err)
 	}
-	if method != "post" {
+	if method := parsed.RequestURIMethod; method != "post" {
 		t.Fatalf("unexpected request_uri_method %q", method)
 	}
 }
@@ -1129,19 +1133,19 @@ func TestFetchRequestObjectConsumesFinalCompactJWTBody(t *testing.T) {
 	}
 }
 
-func TestResolveRequestContextWithOptionsRejectsExternalByDefault(t *testing.T) {
+func TestResolveRequestContextRejectsExternalByDefault(t *testing.T) {
 	server := &walletHarnessServer{
 		targetHost:        "protocolsoup.com",
 		targetResponseURI: "https://protocolsoup.com/oid4vp/response",
 		allowExternal:     false,
 	}
 	requestJWT := buildTestRequestJWT(t, "https://wallet.example.org/oid4vp/response")
-	if _, err := server.resolveRequestContextWithOptions("req-123", requestJWT, false); err == nil {
+	if _, err := resolveRequestObjectContext(server, "req-123", requestJWT, false); err == nil {
 		t.Fatalf("expected external response_uri to be rejected when allowExternal=false")
 	}
 }
 
-func TestResolveRequestContextWithOptionsAllowsExternalWhenEnabled(t *testing.T) {
+func TestResolveRequestContextAllowsExternalWhenEnabled(t *testing.T) {
 	server := &walletHarnessServer{
 		targetHost:        "protocolsoup.com",
 		targetResponseURI: "https://protocolsoup.com/oid4vp/response",
@@ -1149,9 +1153,9 @@ func TestResolveRequestContextWithOptionsAllowsExternalWhenEnabled(t *testing.T)
 		lookupIPs:         lookupPublicUnicastIPs,
 	}
 	requestJWT := buildTestRequestJWT(t, "https://wallet.example.org/oid4vp/response")
-	context, err := server.resolveRequestContextWithOptions("req-123", requestJWT, true)
+	context, err := resolveRequestObjectContext(server, "req-123", requestJWT, true)
 	if err != nil {
-		t.Fatalf("resolveRequestContextWithOptions external: %v", err)
+		t.Fatalf("resolveRequestContext external: %v", err)
 	}
 	if context.Trusted {
 		t.Fatalf("expected external context to be untrusted")
@@ -1221,7 +1225,7 @@ func TestResolveRequestContextRequiresFinalRequestContract(t *testing.T) {
 		if err != nil {
 			t.Fatalf("sign request jwt: %v", err)
 		}
-		_, err = server.resolveRequestContextWithOptions("req-123", requestJWT, false)
+		_, err = resolveRequestObjectContext(server, "req-123", requestJWT, false)
 		return err
 	}
 	// The unaltered request resolves, so each case below is refused for the
@@ -1323,13 +1327,28 @@ func TestWalletCredentialSelectionMismatch(t *testing.T) {
 	}
 }
 
+// resolveRequestObjectContext resolves the request context of a Request
+// Object handed to the wallet by value, as resolveRequestEnvelope prepares it.
+func resolveRequestObjectContext(server *walletHarnessServer, requestID string, requestJWT string, allowExternal bool) (*resolvedRequestContext, error) {
+	decoded, err := intcrypto.DecodeTokenWithoutValidation(requestJWT)
+	if err != nil {
+		return nil, fmt.Errorf("decode request object jwt: %w", err)
+	}
+	return server.resolveRequestContext(&resolvedRequestEnvelope{
+		RequestJWT:     requestJWT,
+		RequestID:      requestID,
+		DecodedHeader:  decoded.Header,
+		DecodedPayload: decoded.Payload,
+	}, allowExternal)
+}
+
 func buildTestRequestJWT(t *testing.T, responseURI string) string {
 	t.Helper()
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
 		"jti":           "req-123",
 		"state":         "state-123",
 		"nonce":         "nonce-123",
-		"client_id":     "did:example:verifier",
+		"client_id":     "x509_san_dns:verifier.example",
 		"response_type": "vp_token",
 		"response_mode": "direct_post",
 		"response_uri":  responseURI,
@@ -1501,7 +1520,7 @@ func buildTestRequestJWTWithTransactionData(t *testing.T, transactionData interf
 	return signed
 }
 
-func TestInferClientIDSchemeUsesClientIDPrefixOnly(t *testing.T) {
+func TestInferClientIDPrefixReadsClientIDOnly(t *testing.T) {
 	testCases := []struct {
 		clientID string
 		payload  map[string]interface{}
@@ -1517,20 +1536,20 @@ func TestInferClientIDSchemeUsesClientIDPrefixOnly(t *testing.T) {
 		{
 			clientID: "https://verifier.example/callback",
 			payload:  map[string]interface{}{"client_id_scheme": "verifier_attestation"},
-			want:     "pre_registered",
+			want:     "pre-registered",
 		},
 		{
 			clientID: "did:web:verifier.example",
 			payload:  map[string]interface{}{"client_id_scheme": "decentralized_identifier"},
-			want:     "pre_registered",
+			want:     "pre-registered",
 		},
-		{clientID: "example-client", want: "pre_registered"},
+		{clientID: "example-client", want: "pre-registered"},
 		{clientID: "invalid_scheme:attacker", want: "unknown"},
 	}
 
 	for _, testCase := range testCases {
-		if got := inferClientIDScheme(testCase.clientID, testCase.payload); got != testCase.want {
-			t.Fatalf("inferClientIDScheme(%q) = %q, want %q", testCase.clientID, got, testCase.want)
+		if got := inferClientIDPrefix(testCase.clientID, testCase.payload); got != testCase.want {
+			t.Fatalf("inferClientIDPrefix(%q) = %q, want %q", testCase.clientID, got, testCase.want)
 		}
 	}
 }
@@ -1539,7 +1558,7 @@ func TestEnsurePresentationRequestTrustRequiresVerifiedRequestObject(t *testing.
 	server := &walletHarnessServer{allowExternal: true}
 
 	err := server.ensurePresentationRequestTrust(trustEvaluation{
-		ClientIDScheme:         "verifier_attestation",
+		ClientIDPrefix:         "verifier_attestation",
 		TrustedTarget:          false,
 		RequiresExternalAccept: true,
 		RequestObjectVerification: &requestObjectVerificationResult{
@@ -1556,7 +1575,7 @@ func TestEnsurePresentationRequestTrustRequiresExternalApproval(t *testing.T) {
 	server := &walletHarnessServer{allowExternal: true}
 
 	err := server.ensurePresentationRequestTrust(trustEvaluation{
-		ClientIDScheme:         "redirect_uri",
+		ClientIDPrefix:         "redirect_uri",
 		TrustedTarget:          false,
 		RequiresExternalAccept: true,
 	}, true, false)
@@ -1565,17 +1584,17 @@ func TestEnsurePresentationRequestTrustRequiresExternalApproval(t *testing.T) {
 	}
 }
 
-func TestVerifyRequestObjectSignatureRejectsUnsupportedScheme(t *testing.T) {
+func TestVerifyRequestObjectSignatureRejectsUnsupportedPrefix(t *testing.T) {
 	server := &walletHarnessServer{}
 
 	_, err := server.verifyRequestObjectSignature(
 		context.Background(),
 		&resolvedRequestEnvelope{},
 		&resolvedRequestContext{},
-		trustEvaluation{ClientIDScheme: "openid_federation"},
+		trustEvaluation{ClientIDPrefix: "openid_federation"},
 	)
-	if err == nil || !strings.Contains(err.Error(), "not yet supported") {
-		t.Fatalf("expected unsupported scheme error, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "does not yet support Client Identifier Prefix") {
+		t.Fatalf("expected unsupported prefix error, got %v", err)
 	}
 }
 
@@ -1609,7 +1628,7 @@ func TestVerifyRequestObjectSignatureX509SANDNS(t *testing.T) {
 			ClientID:    "x509_san_dns:verifier.example",
 			ResponseURI: "https://verifier.example/callback",
 		},
-		trustEvaluation{ClientIDScheme: "x509_san_dns"},
+		trustEvaluation{ClientIDPrefix: "x509_san_dns"},
 	)
 	if err != nil {
 		t.Fatalf("verifyRequestObjectSignature(x509_san_dns): %v", err)
@@ -1668,7 +1687,7 @@ func TestVerifyRequestObjectSignatureVerifierAttestation(t *testing.T) {
 			ClientID:    "verifier_attestation:verifier.example",
 			ResponseURI: "https://verifier.example/callback",
 		},
-		trustEvaluation{ClientIDScheme: "verifier_attestation"},
+		trustEvaluation{ClientIDPrefix: "verifier_attestation"},
 	)
 	if err != nil {
 		t.Fatalf("verifyRequestObjectSignature(verifier_attestation): %v", err)
@@ -2138,6 +2157,341 @@ func TestHandleAuthorizeRedirectsToConsentFlow(t *testing.T) {
 // 5.10.1: the Wallet sends a wallet_nonce on POST request_uri retrieval and
 // "MUST terminate request processing" unless the request object carries the
 // same value in its wallet_nonce claim.
+// unsignedAuthorizationRequestURI returns an Authorization Request that is not
+// signed, as the openid4vp: URI a wallet is handed: its parameters are the
+// request (OID4VP 1.0 Section 5.9.3).
+func unsignedAuthorizationRequestURI(parameters map[string]string) string {
+	query := url.Values{}
+	for name, value := range parameters {
+		query.Set(name, value)
+	}
+	return (&url.URL{Scheme: "openid4vp", Host: "authorize", RawQuery: query.Encode()}).String()
+}
+
+// redirectURIRequestParameters returns the parameters of a redirect_uri
+// request for the verifier the test wallet treats as its own.
+func redirectURIRequestParameters() map[string]string {
+	return map[string]string{
+		"response_type":   "vp_token",
+		"client_id":       "redirect_uri:https://verifier.example/oid4vp/response",
+		"response_mode":   "direct_post",
+		"response_uri":    "https://verifier.example/oid4vp/response",
+		"nonce":           "nonce-123",
+		"state":           "state-123",
+		"dcql_query":      `{"credentials":[{"id":"degree","format":"dc+sd-jwt","meta":{"vct_values":["https://protocolsoup.com/credentials/university_degree"]}}]}`,
+		"client_metadata": `{"vp_formats_supported":{"dc+sd-jwt":{"sd-jwt_alg_values":["ES256"],"kb-jwt_alg_values":["ES256"]}}}`,
+	}
+}
+
+func redirectURIRequestWallet() *walletHarnessServer {
+	return &walletHarnessServer{
+		targetHost:        "verifier.example",
+		targetResponseURI: "https://verifier.example/oid4vp/response",
+	}
+}
+
+// TestUnsignedRedirectURIRequestIsReadFromItsParameters covers the request
+// OID4VP 1.0 Section 5.9.3 defines for the redirect_uri Client Identifier
+// Prefix: it is not signed, so the wallet reads it from the Authorization
+// Request parameters, with the object parameters JSON-serialized (Section 5.1).
+func TestUnsignedRedirectURIRequestIsReadFromItsParameters(t *testing.T) {
+	server := redirectURIRequestWallet()
+	parameters := redirectURIRequestParameters()
+	// Section 5: "The Wallet MUST ignore any unrecognized parameters, other
+	// than the transaction_data parameter".
+	parameters["x_protocolsoup_extension"] = "ignored"
+	requestURI := unsignedAuthorizationRequestURI(parameters)
+
+	envelope, requestContext, trust, err := server.resolveWalletPresentationContext(context.Background(), apiWalletRequest{OpenID4VP: requestURI})
+	if err != nil {
+		t.Fatalf("resolve unsigned request: %v", err)
+	}
+	if envelope.RequestJWT != "" || envelope.RequestURI != "" || envelope.DecodedHeader != nil {
+		t.Fatalf("an unsigned request has no request object, got request %q request_uri %q header %v", envelope.RequestJWT, envelope.RequestURI, envelope.DecodedHeader)
+	}
+	if envelope.AuthorizationRequestURI != requestURI || envelope.RequestURISource != "authorization_request_parameters" {
+		t.Fatalf("envelope does not keep the request as it arrived: %q from %q", envelope.AuthorizationRequestURI, envelope.RequestURISource)
+	}
+	query, _ := envelope.DecodedPayload["dcql_query"].(map[string]interface{})
+	if credentials, _ := query["credentials"].([]interface{}); len(credentials) != 1 {
+		t.Fatalf("dcql_query was not decoded from its JSON-serialized string: %v", envelope.DecodedPayload["dcql_query"])
+	}
+	if requestContext.ClientID != parameters["client_id"] || requestContext.Nonce != "nonce-123" || requestContext.State != "state-123" ||
+		requestContext.ResponseURI != parameters["response_uri"] || requestContext.ResponseMode != "direct_post" || !requestContext.Trusted {
+		t.Fatalf("request context = %+v", requestContext)
+	}
+	if _, listed := requestContext.VPFormatsSupported["dc+sd-jwt"]; !listed {
+		t.Fatalf("client_metadata vp_formats_supported was not read: %v", requestContext.VPFormatsSupported)
+	}
+	if len(vc.ParseDCQLCredentialRequirements(requestContext.DCQLQuery)) != 1 {
+		t.Fatalf("request context DCQL query = %q", requestContext.DCQLQuery)
+	}
+	if trust.ClientIDPrefix != "redirect_uri" || trust.RequestObjectVerification != nil {
+		t.Fatalf("trust = %+v, want the redirect_uri prefix with no request object to verify", trust)
+	}
+	if err := server.ensurePresentationRequestTrust(trust, true, false); err != nil {
+		t.Fatalf("an unsigned redirect_uri request from the wallet's verifier must be answerable: %v", err)
+	}
+	repeated, _, _, err := server.resolveWalletPresentationContext(context.Background(), apiWalletRequest{OpenID4VP: requestURI})
+	if err != nil || repeated.RequestID != envelope.RequestID || !strings.HasPrefix(envelope.RequestID, "ext-") {
+		t.Fatalf("request id of an unsigned request is not stable: %q then %q (%v)", envelope.RequestID, repeated.RequestID, err)
+	}
+
+	t.Run("response_uri omitted", func(t *testing.T) {
+		// Section 5.9.3: "The Verifier MAY omit the redirect_uri
+		// Authorization Request parameter (or response_uri when Response
+		// Mode direct_post is used)."
+		parameters := redirectURIRequestParameters()
+		delete(parameters, "response_uri")
+		_, requestContext, _, err := server.resolveWalletPresentationContext(context.Background(), apiWalletRequest{OpenID4VP: unsignedAuthorizationRequestURI(parameters)})
+		if err != nil {
+			t.Fatalf("resolve request without response_uri: %v", err)
+		}
+		if requestContext.ResponseURI != "https://verifier.example/oid4vp/response" {
+			t.Fatalf("Response URI = %q, want the URI the Client Identifier names", requestContext.ResponseURI)
+		}
+	})
+
+	refusals := []struct {
+		name   string
+		change func(parameters map[string]string) string
+		want   string
+	}{
+		{
+			name: "response_uri names another URI",
+			change: func(parameters map[string]string) string {
+				parameters["response_uri"] = "https://attacker.example/oid4vp/response"
+				return ""
+			},
+			want: `is not the Response URI that client_id "redirect_uri:https://verifier.example/oid4vp/response" names`,
+		},
+		{
+			name:   "parameter included twice",
+			change: func(map[string]string) string { return "&nonce=second" },
+			want:   "authorization request parameter nonce is included more than once",
+		},
+		{
+			name: "dcql_query not JSON-serialized",
+			change: func(parameters map[string]string) string {
+				parameters["dcql_query"] = "credentials"
+				return ""
+			},
+			want: "authorization request parameter dcql_query is not JSON-serialized",
+		},
+		{
+			name: "request_uri_method without request_uri",
+			change: func(parameters map[string]string) string {
+				parameters["request_uri_method"] = "post"
+				return ""
+			},
+			want: "request_uri_method is present in an authorization request that has no request_uri",
+		},
+		{
+			name: "prefix whose request must be signed",
+			change: func(parameters map[string]string) string {
+				parameters["client_id"] = "x509_hash:Uvo3HtuIxuhC92rShpgqcT3YXwrqRxWEviRiA0OZszk"
+				return ""
+			},
+			want: "a request using the x509_hash Client Identifier Prefix must be signed, and this one carries no request object",
+		},
+		{
+			name: "no Client Identifier Prefix",
+			change: func(parameters map[string]string) string {
+				parameters["client_id"] = "example-client"
+				return ""
+			},
+			want: "so it would name a pre-registered client, and this wallet has none",
+		},
+		{
+			name: "nonce sent without a value",
+			change: func(parameters map[string]string) string {
+				parameters["nonce"] = ""
+				return ""
+			},
+			want: "authorization request is missing nonce",
+		},
+	}
+	for _, refusal := range refusals {
+		t.Run(refusal.name, func(t *testing.T) {
+			parameters := redirectURIRequestParameters()
+			suffix := refusal.change(parameters)
+			_, _, _, err := server.resolveWalletPresentationContext(context.Background(), apiWalletRequest{OpenID4VP: unsignedAuthorizationRequestURI(parameters) + suffix})
+			if err == nil || !strings.Contains(err.Error(), refusal.want) {
+				t.Fatalf("error = %v, want it to contain %q", err, refusal.want)
+			}
+		})
+	}
+
+	t.Run("transaction_data", func(t *testing.T) {
+		parameters := redirectURIRequestParameters()
+		parameters["transaction_data"] = `["` + base64.RawURLEncoding.EncodeToString([]byte(`{"type":"https://example.com/transaction","credential_ids":["degree"]}`)) + `"]`
+		_, _, _, err := server.resolveWalletPresentationContext(context.Background(), apiWalletRequest{OpenID4VP: unsignedAuthorizationRequestURI(parameters)})
+		if !errors.Is(err, errInvalidTransactionData) {
+			t.Fatalf("error = %v, want invalid_transaction_data", err)
+		}
+	})
+}
+
+// TestRequestObjectUnderRedirectURIPrefixIsRefused covers OID4VP 1.0 Section
+// 5.9.3, "Requests using the redirect_uri Client Identifier Prefix cannot be
+// signed because there is no method for the Wallet to obtain a trusted key for
+// verification", together with RFC 9101 Section 6.2: the wallet has no key
+// associated with the client, so it answers invalid_request_object on every
+// path that would present.
+func TestRequestObjectUnderRedirectURIPrefixIsRefused(t *testing.T) {
+	signingKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate request signing key: %v", err)
+	}
+	requestJWT := signECDSAJWT(t, signingKey, jwt.MapClaims{
+		"jti":           "req-123",
+		"state":         "state-123",
+		"nonce":         "nonce-123",
+		"client_id":     "redirect_uri:https://verifier.example/oid4vp/response",
+		"response_type": "vp_token",
+		"response_mode": "direct_post",
+		"response_uri":  "https://verifier.example/oid4vp/response",
+		"dcql_query": map[string]interface{}{
+			"credentials": []interface{}{map[string]interface{}{"id": "credential-query"}},
+		},
+	}, map[string]interface{}{"typ": "oauth-authz-req+jwt", "kid": "verifier-key-1"})
+
+	server := redirectURIRequestWallet()
+	server.walletSessionTTL = 10 * time.Minute
+	server.wallets = make(map[string]*walletMaterial)
+
+	_, _, trust, err := server.resolveWalletPresentationContext(context.Background(), apiWalletRequest{RequestJWT: requestJWT})
+	if err != nil {
+		t.Fatalf("resolve request object: %v", err)
+	}
+	if trust.ClientIDPrefix != "redirect_uri" || trust.RequestObjectVerification == nil || trust.RequestObjectVerification.Verified {
+		t.Fatalf("trust = %+v, want a redirect_uri request object reported as not verified", trust)
+	}
+	trustErr := server.ensurePresentationRequestTrust(trust, true, true)
+	if !errors.Is(trustErr, errInvalidRequestObject) {
+		t.Fatalf("trust error = %v, want invalid_request_object", trustErr)
+	}
+
+	paths := []struct {
+		name    string
+		handler http.HandlerFunc
+		body    string
+	}{
+		{name: "preview", handler: server.handleAPIPreview, body: fmt.Sprintf(`{"request":%q}`, requestJWT)},
+		{name: "present", handler: server.handleAPIPresent, body: fmt.Sprintf(`{"request":%q,"approve_external_trust":true}`, requestJWT)},
+		{name: "submit", handler: server.handleSubmit, body: fmt.Sprintf(`{"mode":"one_click","request_id":"req-123","request":%q}`, requestJWT)},
+		{name: "build_presentation", handler: server.handleSubmit, body: fmt.Sprintf(`{"mode":"stepwise","step":"build_presentation","request_id":"req-123","request":%q}`, requestJWT)},
+		{name: "submit_response", handler: server.handleSubmit, body: fmt.Sprintf(`{"mode":"stepwise","step":"submit_response","request_id":"req-123","request":%q}`, requestJWT)},
+	}
+	for _, path := range paths {
+		t.Run(path.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			path.handler(recorder, httptest.NewRequest(http.MethodPost, "https://wallet.example/"+path.name, strings.NewReader(path.body)))
+			var refusal map[string]string
+			if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
+				t.Fatalf("decode refusal: %v (%s)", err, recorder.Body.String())
+			}
+			if recorder.Code != http.StatusBadRequest || refusal["error"] != "invalid_request_object" {
+				t.Fatalf("status %d error %q, want 400 invalid_request_object: %s", recorder.Code, refusal["error"], recorder.Body.String())
+			}
+			if !strings.Contains(refusal["error_description"], "a request using the redirect_uri Client Identifier Prefix cannot be signed") {
+				t.Fatalf("error_description = %q", refusal["error_description"])
+			}
+		})
+	}
+}
+
+// TestClientIdentifierWithoutSupportedPrefixIsRefused covers OID4VP 1.0
+// Section 5.9.2. A Client Identifier with no prefix references a
+// pre-registered client, which "needs to be known to the Wallet in advance of
+// the Authorization Request", and one with an unrecognised prefix may be
+// treated the same way or refused. This wallet registers no Verifiers, so it
+// refuses both rather than answer a client it cannot identify.
+func TestClientIdentifierWithoutSupportedPrefixIsRefused(t *testing.T) {
+	server := redirectURIRequestWallet()
+	for _, clientID := range []string{"example-client", "https://verifier.example", "did:example:verifier"} {
+		t.Run(clientID, func(t *testing.T) {
+			token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+				"jti":           "req-123",
+				"nonce":         "nonce-123",
+				"client_id":     clientID,
+				"response_type": "vp_token",
+				"response_mode": "direct_post",
+				"response_uri":  "https://verifier.example/oid4vp/response",
+				"dcql_query": map[string]interface{}{
+					"credentials": []interface{}{map[string]interface{}{"id": "credential-query"}},
+				},
+			})
+			token.Header["typ"] = "oauth-authz-req+jwt"
+			requestJWT, err := token.SignedString([]byte("wallet-harness-test-secret"))
+			if err != nil {
+				t.Fatalf("sign request jwt: %v", err)
+			}
+			_, err = resolveRequestObjectContext(server, "req-123", requestJWT, true)
+			if err == nil || !strings.Contains(err.Error(), "so it would name a pre-registered client, and this wallet has none") {
+				t.Fatalf("request object: error = %v, want the pre-registered client refusal", err)
+			}
+
+			parameters := redirectURIRequestParameters()
+			parameters["client_id"] = clientID
+			_, _, _, err = server.resolveWalletPresentationContext(context.Background(), apiWalletRequest{OpenID4VP: unsignedAuthorizationRequestURI(parameters)})
+			if err == nil || !strings.Contains(err.Error(), "so it would name a pre-registered client, and this wallet has none") {
+				t.Fatalf("unsigned request: error = %v, want the pre-registered client refusal", err)
+			}
+		})
+	}
+}
+
+func TestParseOpenID4VPURIReadsUnsignedRequestParameters(t *testing.T) {
+	parsed, err := parseOpenID4VPURI(unsignedAuthorizationRequestURI(redirectURIRequestParameters()))
+	if err != nil {
+		t.Fatalf("parseOpenID4VPURI: %v", err)
+	}
+	if parsed.RequestURI != "" || parsed.RequestJWT != "" || parsed.RequestURIMethod != "" {
+		t.Fatalf("an unsigned request has no request object, request_uri or request_uri_method: %+v", parsed)
+	}
+	if parsed.Parameters.Get("response_type") != "vp_token" || parsed.ClientID != "redirect_uri:https://verifier.example/oid4vp/response" {
+		t.Fatalf("parameters = %v", parsed.Parameters)
+	}
+	if _, err := parseOpenID4VPURI("openid4vp://authorize?state=state-123"); err == nil {
+		t.Fatal("a URI that carries no request must be refused")
+	}
+}
+
+func TestHandleAuthorizePassesUnsignedRequestToConsentFlow(t *testing.T) {
+	server := &walletHarnessServer{targetHost: "verifier.example"}
+	parameters := url.Values{}
+	for name, value := range redirectURIRequestParameters() {
+		parameters.Set(name, value)
+	}
+
+	recorder := httptest.NewRecorder()
+	server.handleAuthorize(recorder, httptest.NewRequest(http.MethodGet, "https://wallet.example/authorize?"+parameters.Encode(), nil))
+	if recorder.Code != http.StatusFound {
+		t.Fatalf("status = %d, want 302: %s", recorder.Code, recorder.Body.String())
+	}
+	location, err := url.Parse(recorder.Header().Get("Location"))
+	if err != nil || location.Path != "/" {
+		t.Fatalf("Location = %q (%v)", recorder.Header().Get("Location"), err)
+	}
+	parsed, err := parseOpenID4VPURI(location.Query().Get("uri"))
+	if err != nil {
+		t.Fatalf("the consent flow was not handed an openid4vp: request: %v", err)
+	}
+	for name := range parameters {
+		if parsed.Parameters.Get(name) != parameters.Get(name) {
+			t.Fatalf("parameter %s = %q, want %q", name, parsed.Parameters.Get(name), parameters.Get(name))
+		}
+	}
+
+	parameters.Del("client_id")
+	recorder = httptest.NewRecorder()
+	server.handleAuthorize(recorder, httptest.NewRequest(http.MethodGet, "https://wallet.example/authorize?"+parameters.Encode(), nil))
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("a request with neither request_uri nor client_id answered %d, want 400", recorder.Code)
+	}
+}
+
 func TestFetchRequestObjectPOSTChecksWalletNonce(t *testing.T) {
 	signWithWalletNonce := func(t *testing.T, walletNonce interface{}) string {
 		t.Helper()
@@ -2145,7 +2499,7 @@ func TestFetchRequestObjectPOSTChecksWalletNonce(t *testing.T) {
 			"jti":           "req-123",
 			"state":         "state-123",
 			"nonce":         "nonce-123",
-			"client_id":     "did:example:verifier",
+			"client_id":     "x509_san_dns:verifier.example",
 			"response_type": "vp_token",
 			"response_mode": "direct_post",
 			"response_uri":  "https://protocolsoup.com/oid4vp/response",
@@ -2234,7 +2588,7 @@ func TestResolveRequestContextRejectsRedirectURIWithResponseURI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sign request: %v", err)
 	}
-	_, err = server.resolveRequestContextWithOptions("req-123", requestJWT, true)
+	_, err = resolveRequestObjectContext(server, "req-123", requestJWT, true)
 	if err == nil || !strings.Contains(err.Error(), "must not include redirect_uri") {
 		t.Fatalf("expected redirect_uri rejection, got %v", err)
 	}
@@ -2274,7 +2628,7 @@ func TestResolveRequestContextIgnoresUnrecognizedParameters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sign request: %v", err)
 	}
-	requestContext, err := server.resolveRequestContextWithOptions("req-123", requestJWT, true)
+	requestContext, err := resolveRequestObjectContext(server, "req-123", requestJWT, true)
 	if err != nil {
 		t.Fatalf("unrecognized parameters must be ignored, got %v", err)
 	}
@@ -2286,7 +2640,7 @@ func TestResolveRequestContextIgnoresUnrecognizedParameters(t *testing.T) {
 	}
 }
 
-func TestResolveRequestContextRejectsUnknownClientIDScheme(t *testing.T) {
+func TestResolveRequestContextRejectsUnknownClientIDPrefix(t *testing.T) {
 	responseURI := "https://protocolsoup.com/oid4vp/response"
 	server := &walletHarnessServer{
 		targetHost:        "protocolsoup.com",
@@ -2309,8 +2663,8 @@ func TestResolveRequestContextRejectsUnknownClientIDScheme(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sign request: %v", err)
 	}
-	_, err = server.resolveRequestContextWithOptions("req-123", requestJWT, true)
-	if err == nil || !strings.Contains(err.Error(), "unsupported client_id scheme") {
+	_, err = resolveRequestObjectContext(server, "req-123", requestJWT, true)
+	if err == nil || !strings.Contains(err.Error(), "unsupported Client Identifier Prefix") {
 		t.Fatalf("expected unknown scheme rejection, got %v", err)
 	}
 }
@@ -3330,7 +3684,7 @@ func TestScopeRequestIsAnsweredAsTheDCQLQueryItStandsFor(t *testing.T) {
 		return requestJWT
 	}
 
-	requestContext, err := server.resolveRequestContextWithOptions("req-123", requestObject("com.protocolsoup.university_degree_sd_jwt_presentation"), false)
+	requestContext, err := resolveRequestObjectContext(server, "req-123", requestObject("com.protocolsoup.university_degree_sd_jwt_presentation"), false)
 	if err != nil {
 		t.Fatalf("a defined scope value must resolve: %v", err)
 	}
@@ -3355,7 +3709,7 @@ func TestScopeRequestIsAnsweredAsTheDCQLQueryItStandsFor(t *testing.T) {
 		t.Fatalf("vp_token = %v, want one Presentation under university_degree_sd_jwt", keyed)
 	}
 
-	both, err := server.resolveRequestContextWithOptions("req-123", requestObject(
+	both, err := resolveRequestObjectContext(server, "req-123", requestObject(
 		"com.protocolsoup.university_degree_sd_jwt_presentation com.protocolsoup.mobile_driving_licence_presentation"), false)
 	if err != nil {
 		t.Fatalf("two defined scope values must resolve: %v", err)
@@ -3365,7 +3719,7 @@ func TestScopeRequestIsAnsweredAsTheDCQLQueryItStandsFor(t *testing.T) {
 	}
 
 	for _, undefined := range []string{"openid", "com.protocolsoup.university_degree", "com.protocolsoup.university_degree_sd_jwt_presentation openid"} {
-		_, err := server.resolveRequestContextWithOptions("req-123", requestObject(undefined), false)
+		_, err := resolveRequestObjectContext(server, "req-123", requestObject(undefined), false)
 		if !errors.Is(err, errInvalidScope) {
 			t.Fatalf("scope %q: err = %v, want invalid_scope", undefined, err)
 		}
