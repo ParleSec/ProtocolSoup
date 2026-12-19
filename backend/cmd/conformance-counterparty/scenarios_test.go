@@ -95,6 +95,9 @@ func TestRequestObjectsBreakOneRuleEach(t *testing.T) {
 		"vp-003": func(c jwt.MapClaims) bool {
 			return c["x_protocolsoup_extension"] != nil && strings.HasPrefix(c["client_id"].(string), "decentralized_identifier:did:web:")
 		},
+		"vp-020": func(c jwt.MapClaims) bool {
+			return c["client_id"] == "redirect_uri:"+c["response_uri"].(string) && c["iss"] == c["client_id"]
+		},
 		"vp-011": func(c jwt.MapClaims) bool {
 			entries, _ := c["transaction_data"].([]interface{})
 			if len(entries) != 1 {

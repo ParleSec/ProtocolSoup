@@ -504,24 +504,12 @@ func TestScopeValueIsAnAliasForADCQLQuery(t *testing.T) {
 		}
 	})
 
-	t.Run("request object carries the scope and no dcql_query", func(t *testing.T) {
+	t.Run("request carries the scope and no dcql_query", func(t *testing.T) {
 		resp := createWithScope(t, scope)
 		assertVPStatus(t, resp, http.StatusCreated)
-		created := decodeVPJSONMap(t, resp)
-		parts := strings.Split(asVPString(created["request"]), ".")
-		if len(parts) != 3 {
-			t.Fatalf("request is not a compact JWS")
-		}
-		payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-		if err != nil {
-			t.Fatalf("decode request object: %v", err)
-		}
-		var claims map[string]interface{}
-		if err := json.Unmarshal(payload, &claims); err != nil {
-			t.Fatalf("decode request object claims: %v", err)
-		}
+		claims := requestParameters(t, decodeVPJSONMap(t, resp))
 		if got := asVPString(claims["scope"]); got != scope {
-			t.Fatalf("request object scope = %q, want %q", got, scope)
+			t.Fatalf("request scope = %q, want %q", got, scope)
 		}
 		if _, present := claims["dcql_query"]; present {
 			t.Fatalf("a scope request must not also carry dcql_query (OID4VP 1.0 Section 5.1)")
@@ -1616,6 +1604,84 @@ func createVPRequestWithDCQL(
 	})
 }
 
+// requestParameters returns the parameters of the Authorization Request a
+// creation response describes: the claims of its Request Object when the
+// request is signed, or its authorization_request_parameters when it is not,
+// with the object parameters decoded from their JSON-serialized strings
+// (OID4VP 1.0 Section 5.1).
+func requestParameters(t *testing.T, createPayload map[string]interface{}) map[string]interface{} {
+	t.Helper()
+	if requestJWT, signed := createPayload["request"].(string); signed {
+		decoded, err := crypto.DecodeTokenWithoutValidation(requestJWT)
+		if err != nil {
+			t.Fatalf("decode request object: %v", err)
+		}
+		return decoded.Payload
+	}
+	raw, ok := createPayload["authorization_request_parameters"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("creation response carries neither a request object nor authorization_request_parameters: %v", createPayload)
+	}
+	parameters := make(map[string]interface{}, len(raw))
+	for name, value := range raw {
+		text, ok := value.(string)
+		if !ok {
+			t.Fatalf("authorization request parameter %s is %T, want a string", name, value)
+		}
+		if name != "dcql_query" && name != "client_metadata" {
+			parameters[name] = text
+			continue
+		}
+		var object map[string]interface{}
+		if err := json.Unmarshal([]byte(text), &object); err != nil {
+			t.Fatalf("authorization request parameter %s is not a JSON-serialized object: %v", name, err)
+		}
+		parameters[name] = object
+	}
+	return parameters
+}
+
+// authorizationRequestURI returns the request a creation response describes as
+// the URI a wallet is handed: the unsigned parameters in the query of the
+// openid4vp: scheme.
+func authorizationRequestURI(t *testing.T, createPayload map[string]interface{}) string {
+	t.Helper()
+	raw, ok := createPayload["authorization_request_parameters"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("creation response carries no authorization_request_parameters: %v", createPayload)
+	}
+	query := url.Values{}
+	for name, value := range raw {
+		query.Set(name, asVPString(value))
+	}
+	return (&url.URL{Scheme: "openid4vp", Host: "authorize", RawQuery: query.Encode()}).String()
+}
+
+// createSignedVPRequest creates a request under the verifier_attestation
+// Client Identifier Prefix: a signed Request Object served at a request_uri.
+// The default redirect_uri prefix is not signed and has neither.
+func createSignedVPRequest(t *testing.T, serverURL string, requestURIMethod string) map[string]interface{} {
+	t.Helper()
+	payload := map[string]interface{}{
+		"client_id_prefix": "verifier_attestation",
+		"response_mode":    "direct_post",
+		"response_uri":     serverURL + "/oid4vp/response",
+		"dcql_query": map[string]interface{}{
+			"credentials": []map[string]interface{}{{
+				"id":     "degree",
+				"format": "dc+sd-jwt",
+				"meta": map[string]interface{}{
+					"vct_values": []string{"https://protocolsoup.com/credentials/university_degree"},
+				},
+			}},
+		},
+	}
+	if requestURIMethod != "" {
+		payload["request_uri_method"] = requestURIMethod
+	}
+	return createVPRequestPayload(t, serverURL, payload)
+}
+
 func createVPRequestPayload(t *testing.T, serverURL string, payload map[string]interface{}) map[string]interface{} {
 	t.Helper()
 	createResp := postVPJSON(t, serverURL+"/oid4vp/request/create", payload)
@@ -1741,13 +1807,7 @@ func runExternalWalletFlow(
 
 	submitResp := postVPJSON(t, externalWalletSubmitURL, map[string]interface{}{
 		"request_id":    requestID,
-		"request_uri":   asVPString(createPayload["request_uri"]),
-		"request":       asVPString(createPayload["request"]),
-		"response_mode": responseMode,
-		"response_uri":  asVPString(createPayload["response_uri"]),
-		"state":         asVPString(createPayload["state"]),
-		"nonce":         asVPString(createPayload["nonce"]),
-		"client_id":     asVPString(createPayload["client_id"]),
+		"openid4vp_uri": authorizationRequestURI(t, createPayload),
 	})
 	if submitResp.StatusCode < http.StatusOK || submitResp.StatusCode >= http.StatusMultipleChoices {
 		payload := decodeVPJSONMap(t, submitResp)
@@ -1904,11 +1964,7 @@ func withRequestValue(createPayload map[string]interface{}, name string, value i
 // format, else the first query that names no format, else the first query.
 func credentialQueryID(t *testing.T, createPayload map[string]interface{}, format string) string {
 	t.Helper()
-	decoded, err := crypto.DecodeTokenWithoutValidation(asVPString(createPayload["request"]))
-	if err != nil {
-		t.Fatalf("decode request object: %v", err)
-	}
-	query, _ := decoded.Payload["dcql_query"].(map[string]interface{})
+	query, _ := requestParameters(t, createPayload)["dcql_query"].(map[string]interface{})
 	credentials, _ := query["credentials"].([]interface{})
 	firstID, formatlessID := "", ""
 	for _, rawCredential := range credentials {
@@ -2369,13 +2425,9 @@ func TestDirectPostJWTProvisionsECDHESForSDJWT(t *testing.T) {
 
 func encryptDirectPostJWTResponse(t *testing.T, createPayload map[string]interface{}, vpToken string) string {
 	t.Helper()
-	decoded, err := crypto.DecodeTokenWithoutValidation(asVPString(createPayload["request"]))
-	if err != nil {
-		t.Fatalf("decode request object: %v", err)
-	}
-	clientMetadata, ok := decoded.Payload["client_metadata"].(map[string]interface{})
+	clientMetadata, ok := requestParameters(t, createPayload)["client_metadata"].(map[string]interface{})
 	if !ok {
-		t.Fatal("request object missing client_metadata")
+		t.Fatal("request is missing client_metadata")
 	}
 	jwks, ok := clientMetadata["jwks"].(map[string]interface{})
 	if !ok {
@@ -2819,7 +2871,7 @@ func TestExpiredRequestObjectServedReturnsError(t *testing.T) {
 	env := newCombinedVCServer(t)
 	defer env.Server.Close()
 
-	createPayload := createVPRequest(t, env.Server.URL, "direct_post")
+	createPayload := createSignedVPRequest(t, env.Server.URL, "")
 	requestID := asVPString(createPayload["request_id"])
 
 	// Manually expire the session
@@ -2852,7 +2904,7 @@ func TestAuthorizationRequestGETReturnsCompactJWTBody(t *testing.T) {
 	env := newCombinedVCServer(t)
 	defer env.Server.Close()
 
-	createPayload := createVPRequest(t, env.Server.URL, "direct_post")
+	createPayload := createSignedVPRequest(t, env.Server.URL, "")
 	requestID := asVPString(createPayload["request_id"])
 	resp, err := http.Get(env.Server.URL + "/oid4vp/request/" + requestID)
 	if err != nil {
@@ -2878,20 +2930,7 @@ func TestAuthorizationRequestPOSTBindsWalletNonceAndIsSafelyRepeatable(t *testin
 	env := newCombinedVCServer(t)
 	defer env.Server.Close()
 
-	createPayload := createVPRequestPayload(t, env.Server.URL, map[string]interface{}{
-		"response_mode":      "direct_post",
-		"response_uri":       env.Server.URL + "/oid4vp/response",
-		"request_uri_method": "post",
-		"dcql_query": map[string]interface{}{
-			"credentials": []map[string]interface{}{{
-				"id":     "degree",
-				"format": "dc+sd-jwt",
-				"meta": map[string]interface{}{
-					"vct_values": []string{"https://protocolsoup.com/credentials/university_degree"},
-				},
-			}},
-		},
-	})
+	createPayload := createSignedVPRequest(t, env.Server.URL, "post")
 	requestID := asVPString(createPayload["request_id"])
 	endpoint := env.Server.URL + "/oid4vp/request/" + requestID
 
@@ -2946,20 +2985,7 @@ func TestAuthorizationRequestPOSTWithoutWalletNonce(t *testing.T) {
 	env := newCombinedVCServer(t)
 	defer env.Server.Close()
 
-	createPayload := createVPRequestPayload(t, env.Server.URL, map[string]interface{}{
-		"response_mode":      "direct_post",
-		"response_uri":       env.Server.URL + "/oid4vp/response",
-		"request_uri_method": "post",
-		"dcql_query": map[string]interface{}{
-			"credentials": []map[string]interface{}{{
-				"id":     "degree",
-				"format": "dc+sd-jwt",
-				"meta": map[string]interface{}{
-					"vct_values": []string{"https://protocolsoup.com/credentials/university_degree"},
-				},
-			}},
-		},
-	})
+	createPayload := createSignedVPRequest(t, env.Server.URL, "post")
 	endpoint := env.Server.URL + "/oid4vp/request/" + asVPString(createPayload["request_id"])
 
 	fetch := func(form url.Values) (int, string) {
@@ -3057,19 +3083,186 @@ func TestRedirectURIPrefixResponseURIMustMatchClientID(t *testing.T) {
 	}
 }
 
-func TestRequestObjectContainsClientMetadataWithVPFormats(t *testing.T) {
+// TestRedirectURIPrefixRequestIsNotSigned covers OID4VP 1.0 Section 5.9.3:
+// "Requests using the redirect_uri Client Identifier Prefix cannot be signed
+// because there is no method for the Wallet to obtain a trusted key for
+// verification." The verifier answers request creation with the Authorization
+// Request parameters and creates no Request Object and no request_uri.
+func TestRedirectURIPrefixRequestIsNotSigned(t *testing.T) {
 	env := newCombinedVCServer(t)
 	defer env.Server.Close()
 
-	createPayload := createVPRequest(t, env.Server.URL, "direct_post")
-	requestJWT := asVPString(createPayload["request"])
-	decodedRequest, err := crypto.DecodeTokenWithoutValidation(requestJWT)
-	if err != nil {
-		t.Fatalf("decode request: %v", err)
+	for _, responseMode := range []string{"direct_post", "direct_post.jwt"} {
+		t.Run(responseMode, func(t *testing.T) {
+			engine := lookingglass.NewEngine()
+			env.vpPlugin.lookingGlass = engine
+			defer func() { env.vpPlugin.lookingGlass = nil }()
+			session, _, err := engine.CreateSession("oid4vp", "oid4vp-direct-post")
+			if err != nil {
+				t.Fatalf("create Looking Glass session: %v", err)
+			}
+			resp := postVPJSONWithHeaders(t, env.Server.URL+"/oid4vp/request/create", map[string]interface{}{
+				"response_mode": responseMode,
+				"response_uri":  env.Server.URL + "/oid4vp/response",
+			}, map[string]string{"X-Looking-Glass-Session": session.ID})
+			assertVPStatus(t, resp, http.StatusCreated)
+			created := decodeVPJSONMap(t, resp)
+
+			for _, member := range []string{"request", "request_uri", "request_uri_method"} {
+				if _, present := created[member]; present {
+					t.Fatalf("a redirect_uri request is not signed, so the creation response must not carry %s", member)
+				}
+			}
+			clientID := asVPString(created["client_id"])
+			if want := "redirect_uri:" + env.Server.URL + "/oid4vp/response"; clientID != want {
+				t.Fatalf("client_id = %q, want %q", clientID, want)
+			}
+			raw, ok := created["authorization_request_parameters"].(map[string]interface{})
+			if !ok {
+				t.Fatalf("creation response carries no authorization_request_parameters: %v", created)
+			}
+			// Section 5.1: "parameters containing objects are transferred as
+			// JSON-serialized strings", so every parameter value is a string.
+			for name, value := range raw {
+				if _, isString := value.(string); !isString {
+					t.Fatalf("parameter %s is %T, want a string", name, value)
+				}
+			}
+			want := map[string]string{
+				"response_type": "vp_token",
+				"client_id":     clientID,
+				"response_mode": responseMode,
+				"response_uri":  env.Server.URL + "/oid4vp/response",
+				"nonce":         asVPString(created["nonce"]),
+				"state":         asVPString(created["state"]),
+			}
+			for name, value := range want {
+				if value == "" || asVPString(raw[name]) != value {
+					t.Fatalf("parameter %s = %q, want %q", name, asVPString(raw[name]), value)
+				}
+			}
+			// Request Object claims and request_uri_method have no place in an
+			// unsigned request. Section 5.1: "request_uri_method parameter
+			// MUST NOT be present if a request_uri parameter is not present."
+			for _, name := range []string{"iss", "aud", "iat", "exp", "jti", "request", "request_uri", "request_uri_method", "redirect_uri"} {
+				if _, present := raw[name]; present {
+					t.Fatalf("an unsigned redirect_uri request must not carry %s", name)
+				}
+			}
+			parameters := requestParameters(t, created)
+			query, _ := parameters["dcql_query"].(map[string]interface{})
+			if credentials, _ := query["credentials"].([]interface{}); len(credentials) == 0 {
+				t.Fatalf("dcql_query carries no Credential Query: %v", parameters["dcql_query"])
+			}
+			// Section 5.9.3: "All Verifier metadata parameters MUST be passed
+			// using the client_metadata parameter defined in Section 5.1."
+			clientMetadata, _ := parameters["client_metadata"].(map[string]interface{})
+			if _, present := clientMetadata["vp_formats_supported"]; !present {
+				t.Fatalf("client_metadata carries no vp_formats_supported: %v", clientMetadata)
+			}
+			_, hasEncryptionKey := clientMetadata["jwks"]
+			if wantKey := responseMode == "direct_post.jwt"; hasEncryptionKey != wantKey {
+				t.Fatalf("client_metadata jwks present = %t, want %t for %s", hasEncryptionKey, wantKey, responseMode)
+			}
+
+			// No Request Object exists, so nothing is served for the request.
+			endpoint := env.Server.URL + "/oid4vp/request/" + asVPString(created["request_id"])
+			getResp, err := http.Get(endpoint)
+			if err != nil {
+				t.Fatalf("GET %s: %v", endpoint, err)
+			}
+			_ = getResp.Body.Close()
+			postResp, err := http.PostForm(endpoint, url.Values{})
+			if err != nil {
+				t.Fatalf("POST %s: %v", endpoint, err)
+			}
+			_ = postResp.Body.Close()
+			if getResp.StatusCode != http.StatusNotFound || postResp.StatusCode != http.StatusNotFound {
+				t.Fatalf("request object retrieval answered GET %d and POST %d, want 404 for both", getResp.StatusCode, postResp.StatusCode)
+			}
+
+			recorded, _ := engine.GetSession(session.ID)
+			var event *lookingglass.Event
+			for index := range recorded.Events {
+				if recorded.Events[index].Title == "OID4VP Authorization Request Created" {
+					event = &recorded.Events[index]
+				}
+			}
+			if event == nil {
+				t.Fatalf("no request-created event among %d events", len(recorded.Events))
+			}
+			if signed, _ := event.Data["request_signed"].(bool); signed {
+				t.Fatal("request-created event reports a redirect_uri request as signed")
+			}
+			if _, shown := event.Data["authorization_request_parameters"]; !shown {
+				t.Fatal("request-created event does not show the Authorization Request parameters")
+			}
+			for _, reference := range []string{"OpenID4VP 1.0 Section 5.9.3", "OpenID4VP 1.0 Section 5.1"} {
+				referenced := false
+				for _, annotation := range event.Annotations {
+					if annotation.Reference == reference {
+						referenced = true
+					}
+				}
+				if !referenced {
+					t.Fatalf("request-created event carries no %s annotation: %+v", reference, event.Annotations)
+				}
+			}
+		})
 	}
-	clientMetadata, ok := decodedRequest.Payload["client_metadata"].(map[string]interface{})
+}
+
+// TestRedirectURIPrefixRefusesRequestURIMethod covers OID4VP 1.0 Section 5.1:
+// "request_uri_method parameter MUST NOT be present if a request_uri parameter
+// is not present." A redirect_uri request has no request_uri, so the verifier
+// refuses to create one with a request_uri_method.
+func TestRedirectURIPrefixRefusesRequestURIMethod(t *testing.T) {
+	env := newCombinedVCServer(t)
+	defer env.Server.Close()
+
+	for _, method := range []string{"get", "post"} {
+		resp := postVPJSON(t, env.Server.URL+"/oid4vp/request/create", map[string]interface{}{
+			"client_id_prefix":   "redirect_uri",
+			"response_mode":      "direct_post",
+			"response_uri":       env.Server.URL + "/oid4vp/response",
+			"request_uri_method": method,
+		})
+		assertVPStatus(t, resp, http.StatusBadRequest)
+		refusal := decodeVPJSONMap(t, resp)
+		if got := asVPString(refusal["error"]); got != "invalid_request" {
+			t.Fatalf("request_uri_method=%s: error = %q, want invalid_request", method, got)
+		}
+		if got := asVPString(refusal["error_description"]); !strings.Contains(got, "request_uri_method must not be present") {
+			t.Fatalf("request_uri_method=%s: error_description = %q", method, got)
+		}
+	}
+
+	signed := createSignedVPRequest(t, env.Server.URL, "post")
+	requestURI, _ := signed["request_uri"].(string)
+	if got, _ := signed["request_uri_method"].(string); got != "post" || requestURI == "" {
+		t.Fatalf("a signed request keeps request_uri and request_uri_method, got %q and %q", requestURI, got)
+	}
+}
+
+func TestAuthorizationRequestCarriesClientMetadataWithVPFormats(t *testing.T) {
+	env := newCombinedVCServer(t)
+	defer env.Server.Close()
+
+	for name, createPayload := range map[string]map[string]interface{}{
+		"unsigned redirect_uri request": createVPRequest(t, env.Server.URL, "direct_post"),
+		"signed request object":         createSignedVPRequest(t, env.Server.URL, ""),
+	} {
+		t.Run(name, func(t *testing.T) {
+			assertClientMetadataVPFormats(t, requestParameters(t, createPayload))
+		})
+	}
+}
+
+func assertClientMetadataVPFormats(t *testing.T, parameters map[string]interface{}) {
+	t.Helper()
+	clientMetadata, ok := parameters["client_metadata"].(map[string]interface{})
 	if !ok {
-		t.Fatalf("expected client_metadata in request claims")
+		t.Fatalf("expected client_metadata in the request")
 	}
 	vpFormats, ok := clientMetadata["vp_formats_supported"].(map[string]interface{})
 	if !ok {

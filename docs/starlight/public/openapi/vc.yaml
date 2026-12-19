@@ -997,17 +997,26 @@ paths:
   /oid4vp/request/create:
     post:
       tags: [OID4VP]
-      summary: Create OID4VP authorization request object
+      summary: Create OID4VP authorization request
       operationId: vcCreateOid4vpRequest
       description: |
-        Creates a signed authorization request object (`typ=oauth-authz-req+jwt`).
-        The verifier signs the request using the key material associated with
-        the Client Identifier Prefix that `client_id_prefix` selects. The
-        resulting OpenID4VP request carries the prefix only inside `client_id`
-        (OpenID4VP 1.0 Section 5.9); it does not emit the removed draft
-        `client_id_scheme` parameter.
-        For `x509_san_dns` and `x509_hash`, the `x5c` JOSE header carries the certificate chain.
-        For `verifier_attestation`, the verifier attestation JWT is included.
+        Creates an OpenID4VP Authorization Request. Its form follows the
+        Client Identifier Prefix that `client_id_prefix` selects.
+        Under `verifier_attestation`, `x509_san_dns` and `x509_hash` the
+        request is a signed Request Object (`typ=oauth-authz-req+jwt`),
+        signed with the key material of that prefix and served at
+        `request_uri`. For `x509_san_dns` and `x509_hash`, the `x5c` JOSE
+        header carries the certificate chain. For `verifier_attestation`,
+        the verifier attestation JWT is included.
+        Under `redirect_uri` the request is not signed (OpenID4VP 1.0
+        Section 5.9.3). The response carries its parameters in
+        `authorization_request_parameters` and has no `request`,
+        `request_uri` or `request_uri_method`. This is the prefix used when
+        neither `client_id` nor `client_id_prefix` is sent, outside HAIP and
+        the DC API.
+        The request carries the prefix only inside `client_id` (OpenID4VP 1.0
+        Section 5.9); it does not emit the removed draft `client_id_scheme`
+        parameter.
       requestBody:
         required: true
         content:
@@ -1035,13 +1044,13 @@ paths:
                   expected_origins: [https://protocolsoup.com]
       responses:
         "201":
-          description: Request object creation response with request_uri and signed request JWT.
+          description: The created request. A signed request has request_uri and the Request Object in request; an unsigned redirect_uri request has authorization_request_parameters.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/CreateAuthorizationResponse"
         "400":
-          description: Invalid request contract (unsupported response_mode or request_uri_method, unsupported Client Identifier Prefix, DCQL+scope conflict, a scope value that is not an alias for a DCQL query (invalid_scope), or a Credential Query without the id, format and meta members of OpenID4VP 1.0 Section 6.1).
+          description: Invalid request contract (unsupported response_mode or request_uri_method, a request_uri_method sent with the redirect_uri Client Identifier Prefix, unsupported Client Identifier Prefix, DCQL+scope conflict, a scope value that is not an alias for a DCQL query (invalid_scope), or a Credential Query without the id, format and meta members of OpenID4VP 1.0 Section 6.1).
           content:
             application/json:
               schema:
@@ -1071,7 +1080,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/OAuthError"
         "404":
-          description: Request not found.
+          description: Request not found (invalid_request_uri). A request under the redirect_uri Client Identifier Prefix has no Request Object and is answered the same way.
           content:
             application/json:
               schema:
@@ -1120,7 +1129,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/OAuthError"
         "404":
-          description: Request not found.
+          description: Request not found (invalid_request_uri). A request under the redirect_uri Client Identifier Prefix has no Request Object and is answered the same way.
           content:
             application/json:
               schema:
@@ -1320,7 +1329,7 @@ components:
         client_id_prefix:
           type: string
           enum: [redirect_uri, verifier_attestation, x509_san_dns, x509_hash]
-          description: Server-side selector for the OpenID4VP Client Identifier Prefix. Determines how the request object is signed and how the wallet validates verifier identity; it is not serialized as a request-object claim. HAIP 1.0 mandates x509_hash for signed requests. The verifier holds no DID key, so decentralized_identifier is refused with invalid_client, whether selected here or carried in client_id.
+          description: Server-side selector for the OpenID4VP Client Identifier Prefix. Determines whether the request is signed, with which key, and how the wallet validates verifier identity; it is not serialized as a request parameter. A redirect_uri request is not signed (OpenID4VP 1.0 Section 5.9.3). HAIP 1.0 mandates x509_hash for signed requests. The verifier holds no DID key, so decentralized_identifier is refused with invalid_client, whether selected here or carried in client_id.
         response_mode:
           type: string
           enum: [direct_post, direct_post.jwt, dc_api, dc_api.jwt]
@@ -1333,8 +1342,7 @@ components:
         request_uri_method:
           type: string
           enum: [get, post]
-          default: get
-          description: POST enables wallet_nonce binding at the request URI endpoint; GET returns the pre-created request object directly.
+          description: For a signed request. POST enables wallet_nonce binding at the request URI endpoint; GET, used when the member is omitted, returns the pre-created request object directly. Must be omitted with the redirect_uri Client Identifier Prefix, whose request has no request_uri (OpenID4VP 1.0 Section 5.1); sending it is refused with 400 invalid_request.
         redirect_uri:
           type: string
           format: uri
@@ -1356,7 +1364,7 @@ components:
         client_metadata:
           type: object
           additionalProperties: true
-          description: Verifier metadata for the client_metadata claim of the request object. The verifier adds vp_formats_supported when it is absent and, for the encrypted response modes, the response encryption key (jwks) and encrypted_response_enc_values_supported.
+          description: Verifier metadata for the client_metadata parameter of the request. The verifier adds vp_formats_supported when it is absent and, for the encrypted response modes, the response encryption key (jwks) and encrypted_response_enc_values_supported.
         scope:
           type: string
           description: >
@@ -1368,7 +1376,7 @@ components:
             com.protocolsoup.university_degree_jwt_vc_json_presentation and
             com.protocolsoup.university_degree_ldp_vc_presentation; several
             can be sent space-delimited. Any other value is refused with 400
-            invalid_scope. The request object carries scope and no dcql_query,
+            invalid_scope. The request carries scope and no dcql_query,
             and the response is checked against the aliased query, so vp_token
             is keyed by its Credential Query id.
         dcql_query:
@@ -1405,13 +1413,19 @@ components:
         request_uri:
           type: string
           format: uri
-          description: URI the wallet fetches to retrieve the signed request object.
+          description: URI the wallet fetches to retrieve the signed request object. Absent for an unsigned redirect_uri request.
         request_uri_method:
           type: string
           enum: [get, post]
+          description: How the wallet retrieves the request object. Absent for an unsigned redirect_uri request.
         request:
           type: string
-          description: Compact JWS of the signed authorization request object (typ=oauth-authz-req+jwt).
+          description: Compact JWS of the signed authorization request object (typ=oauth-authz-req+jwt). Absent for an unsigned redirect_uri request.
+        authorization_request_parameters:
+          type: object
+          additionalProperties:
+            type: string
+          description: Present only for a request under the redirect_uri Client Identifier Prefix, which is not signed (OpenID4VP 1.0 Section 5.9.3). The Authorization Request parameters, each as the string that goes in the query component of the wallet's Authorization Endpoint URI. dcql_query and client_metadata are JSON-serialized strings (Section 5.1).
         response_mode:
           type: string
         response_uri:

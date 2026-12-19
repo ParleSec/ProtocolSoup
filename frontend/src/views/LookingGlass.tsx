@@ -489,7 +489,10 @@ export function LookingGlass() {
   const oid4vpClientIDPrefixForExecutor = isOID4VPFlow
     ? oid4vpClientIDPrefix
     : undefined
-  const oid4vpRequestURIMethodForExecutor = isOID4VPFlow
+  // A redirect_uri request is not signed and has no request_uri, so it has no
+  // request_uri_method either (OpenID4VP 1.0 Sections 5.1 and 5.9.3).
+  const oid4vpRequestIsUnsigned = oid4vpClientIDPrefix === 'redirect_uri'
+  const oid4vpRequestURIMethodForExecutor = isOID4VPFlow && !oid4vpRequestIsUnsigned
     ? oid4vpRequestURIMethod
     : undefined
   const oid4vpClientIDOverride = useMemo(() => {
@@ -504,7 +507,7 @@ export function LookingGlass() {
       return {
         label: 'redirect_uri',
         placeholder: 'Optional redirect_uri override. Leave blank to use Looking Glass /oid4vp/response.',
-        helper: 'For redirect_uri, client_id MUST equal response_uri (OpenID4VP 1.0 Section 5.9.3). The wallet posts vp_token to that URI.',
+        helper: 'For redirect_uri, the client_id without its prefix is the Response URI (OpenID4VP 1.0 Section 5.9.3). The wallet posts vp_token to that URI.',
       }
     }
     if (oid4vpClientIDPrefix === 'x509_san_dns') {
@@ -607,6 +610,18 @@ export function LookingGlass() {
     [oid4vpRequestObjectArtifact],
   )
 
+  // An unsigned request (redirect_uri Client Identifier Prefix) has no Request
+  // Object: the openid4vp: URI that carries its parameters is the request.
+  const oid4vpUnsignedRequestURI = useMemo(() => {
+    const artifacts = realExecutor.state?.vcArtifacts || []
+    for (let i = artifacts.length - 1; i >= 0; i -= 1) {
+      if (artifacts[i].type === 'authorization_request') {
+        return String(artifacts[i].raw || '').trim()
+      }
+    }
+    return ''
+  }, [realExecutor.state?.vcArtifacts])
+
   const oid4vpRequestURI = useMemo(() => {
     const requestMetadata = (oid4vpRequestObjectArtifact?.metadata || {}) as Record<string, unknown>
     const handoffMetadata = (walletHandoffArtifact?.metadata || {}) as Record<string, unknown>
@@ -674,13 +689,17 @@ export function LookingGlass() {
   }, [isOID4VPFlow, oid4vciHaip])
   const canSubmitOID4VPWalletInteraction =
     !!oid4vpRequestID &&
-    !!oid4vpRequestJWT &&
+    (!!oid4vpRequestJWT || !!oid4vpUnsignedRequestURI) &&
     !oid4vpWalletCredentialCompatibility.error
 
   const oid4vpWalletHandoffPayload = useMemo(
     () => String(walletHandoffArtifact?.metadata?.qrPayload || walletHandoffArtifact?.metadata?.deepLink || walletHandoffArtifact?.raw || '').trim(),
     [walletHandoffArtifact],
   )
+  // OpenID4VP 1.0 Section 5.7 recommends request_uri for a request passed
+  // across devices. An unsigned request has none, so it is not drawn as a QR
+  // code: it is handed to a wallet on this device.
+  const walletHandoffSameDeviceOnly = walletHandoffArtifact?.metadata?.sameDeviceOnly === true
   useEffect(() => {
     setOID4VPWalletHandoffQRCodeObjectURL((previous) => {
       if (previous) {
@@ -689,7 +708,7 @@ export function LookingGlass() {
       return ''
     })
 
-    if ((!isOID4VPFlow && !isOID4VCIIssuerInitiatedFlow) || !oid4vpWalletHandoffPayload) {
+    if ((!isOID4VPFlow && !isOID4VCIIssuerInitiatedFlow) || !oid4vpWalletHandoffPayload || walletHandoffSameDeviceOnly) {
       setOID4VPWalletHandoffQRCodeError(null)
       return
     }
@@ -741,7 +760,7 @@ export function LookingGlass() {
         URL.revokeObjectURL(generatedObjectURL)
       }
     }
-  }, [isOID4VPFlow, isOID4VCIIssuerInitiatedFlow, oid4vpWalletHandoffPayload])
+  }, [isOID4VPFlow, isOID4VCIIssuerInitiatedFlow, oid4vpWalletHandoffPayload, walletHandoffSameDeviceOnly])
 
   useEffect(() => {
     if (!isOID4VPFlow) {
@@ -844,7 +863,7 @@ export function LookingGlass() {
   }, [realExecutor])
 
   const submitOID4VPWalletInteraction = useCallback(async () => {
-    if (!oid4vpRequestID || !oid4vpRequestJWT) {
+    if (!oid4vpRequestID || (!oid4vpRequestJWT && !oid4vpUnsignedRequestURI)) {
       setOID4VPWalletSubmitError('Missing request context. Re-run OID4VP request creation.')
       return
     }
@@ -861,8 +880,9 @@ export function LookingGlass() {
       const payload = {
         mode: 'one_click',
         request_id: oid4vpRequestID,
-        request: oid4vpRequestJWT,
-        request_uri: oid4vpRequestURI || undefined,
+        request: oid4vpRequestJWT || undefined,
+        request_uri: oid4vpRequestJWT ? oid4vpRequestURI || undefined : undefined,
+        openid4vp_uri: oid4vpRequestJWT ? undefined : oid4vpUnsignedRequestURI,
         response_mode: oid4vpResponseMode || undefined,
         credential_format: selectedOID4VCICredentialProfile.format,
         credential_configuration_id: selectedOID4VCICredentialProfile.id,
@@ -921,6 +941,7 @@ export function LookingGlass() {
   }, [
     oid4vpRequestID,
     oid4vpRequestJWT,
+    oid4vpUnsignedRequestURI,
     oid4vpRequestURI,
     oid4vpResponseMode,
     oid4vpDisclosureClaims,
@@ -935,7 +956,7 @@ export function LookingGlass() {
   const executeOID4VPWalletStep = useCallback(async (
     step: 'bootstrap' | 'issue_credential' | 'build_presentation' | 'submit_response',
   ) => {
-    if ((step === 'build_presentation' || step === 'submit_response') && (!oid4vpRequestID || !oid4vpRequestJWT)) {
+    if ((step === 'build_presentation' || step === 'submit_response') && (!oid4vpRequestID || (!oid4vpRequestJWT && !oid4vpUnsignedRequestURI))) {
       setOID4VPWalletSubmitError('Missing request context. Re-run OID4VP request creation.')
       return
     }
@@ -961,9 +982,11 @@ export function LookingGlass() {
       }
       if (oid4vpRequestJWT) {
         payload.request = oid4vpRequestJWT
-      }
-      if (oid4vpRequestURI) {
-        payload.request_uri = oid4vpRequestURI
+        if (oid4vpRequestURI) {
+          payload.request_uri = oid4vpRequestURI
+        }
+      } else if (oid4vpUnsignedRequestURI) {
+        payload.openid4vp_uri = oid4vpUnsignedRequestURI
       }
       if (oid4vpResponseMode) {
         payload.response_mode = oid4vpResponseMode
@@ -1031,6 +1054,7 @@ export function LookingGlass() {
     wireSessionId,
     oid4vpRequestID,
     oid4vpRequestJWT,
+    oid4vpUnsignedRequestURI,
     oid4vpRequestURI,
     oid4vpResponseMode,
     oid4vpStepwiseVPToken,
@@ -1981,7 +2005,8 @@ export function LookingGlass() {
                 oid4vciHaip ? 'HAIP' : 'general',
                 oid4vpQueryMode === 'dcql' ? 'DCQL' : 'scope',
                 oid4vpClientIDPrefix,
-                oid4vpRequestURIMethod === 'post' ? 'request_uri POST' : null,
+                oid4vpRequestIsUnsigned ? 'unsigned request' : null,
+                !oid4vpRequestIsUnsigned && oid4vpRequestURIMethod === 'post' ? 'request_uri POST' : null,
               ].filter(Boolean).join(' · ')}
             </p>
             {(!!oid4vpDCQLValidationError || !!oid4vpScopeAliasValidationError) && (
@@ -2069,13 +2094,15 @@ export function LookingGlass() {
                       ]}
                     />
                     <p className="text-[10px] sm:text-xs text-surface-500 leading-relaxed">
-                      <code className="text-violet-300">verifier_attestation</code> uses a live attestation issuer and JWKS.
+                      <code className="text-violet-300">redirect_uri</code> sends the request unsigned, as Authorization Request parameters (OpenID4VP 1.0 Section 5.9.3).
+                      {' '}<code className="text-violet-300">verifier_attestation</code> uses a live attestation issuer and JWKS.
                       {' '}<code className="text-violet-300">x509_san_dns</code> binds verifier identity to a DNS SAN.
                       HAIP presentation is the HAIP selector above, not a separate trust dropdown.
                     </p>
                   </div>
                 )}
 
+                {!oid4vpRequestIsUnsigned && (
                 <div className="space-y-2">
                   <span className="text-[11px] sm:text-xs text-surface-400">Request URI method</span>
                   <SegmentedChoice
@@ -2091,6 +2118,7 @@ export function LookingGlass() {
                     POST <code className="text-violet-300">request_uri_method</code> (OpenID4VP 1.0 Section 5.10) has the wallet fetch the request object with an HTTP POST carrying <code className="text-violet-300">wallet_nonce</code>.
                   </p>
                 </div>
+                )}
 
                 <div className="space-y-2">
                   <span className="text-[11px] sm:text-xs text-surface-400">{oid4vpClientIDOverride.label}</span>
@@ -2298,7 +2326,9 @@ export function LookingGlass() {
                       <span className="text-sm font-medium">Wallet Handoff Ready</span>
                     </div>
                     <p className="text-xs text-surface-300">
-                      Deep-link/QR payload is generated from the live request object and can be used with an external wallet agent.
+                      {walletHandoffSameDeviceOnly
+                        ? 'The request is unsigned, so the deep link carries the Authorization Request parameters themselves. It has no request_uri, so it is handed to a wallet on this device and not drawn as a QR code (OpenID4VP 1.0 Section 5.7). Pick a signed Client Identifier Prefix to pass a request across devices.'
+                        : 'Deep-link/QR payload is generated from the live request object and can be used with an external wallet agent.'}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -2384,6 +2414,7 @@ export function LookingGlass() {
             clientIDPrefix={oid4vpClientIDPrefix}
             requestURI={oid4vpRequestURI}
             walletHandoffPayload={oid4vpWalletHandoffPayload}
+            walletHandoffSameDeviceOnly={walletHandoffSameDeviceOnly}
             walletHandoffQRCodeDataURL={oid4vpWalletHandoffQRCodeObjectURL}
             walletHandoffQRCodeError={oid4vpWalletHandoffQRCodeError}
             credentialProfileLabel={selectedOID4VPCredentialProfileLabel}

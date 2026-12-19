@@ -85,15 +85,6 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 		writeOID4VPError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	requestURIMethod := strings.ToLower(strings.TrimSpace(req.RequestURIMethod))
-	if requestURIMethod == "" {
-		requestURIMethod = "get"
-	}
-	if requestURIMethod != "get" && requestURIMethod != "post" {
-		writeOID4VPError(w, http.StatusBadRequest, "invalid_request", "request_uri_method must be get or post")
-		return
-	}
-
 	req.ResponseMode = strings.TrimSpace(req.ResponseMode)
 	if req.ResponseMode == "" {
 		req.ResponseMode = responseModeDirectPost
@@ -230,6 +221,33 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 		writeOID4VPError(w, http.StatusBadRequest, "invalid_client", err.Error())
 		return
 	}
+	// OID4VP 1.0 Section 5.9.3: "Requests using the redirect_uri Client
+	// Identifier Prefix cannot be signed because there is no method for the
+	// Wallet to obtain a trusted key for verification." Such a request is sent
+	// as Authorization Request parameters, with no Request Object and so no
+	// request_uri. Section 5.1: "request_uri_method parameter MUST NOT be
+	// present if a request_uri parameter is not present."
+	unsignedRequest := clientIDPrefix == ClientIDPrefixRedirectURI
+	requestURIMethod := strings.ToLower(strings.TrimSpace(req.RequestURIMethod))
+	if unsignedRequest {
+		if requestURIMethod != "" {
+			writeOID4VPError(
+				w,
+				http.StatusBadRequest,
+				"invalid_request",
+				"request_uri_method must not be present with the redirect_uri Client Identifier Prefix: the request is not signed and has no request_uri",
+			)
+			return
+		}
+	} else {
+		if requestURIMethod == "" {
+			requestURIMethod = "get"
+		}
+		if requestURIMethod != "get" && requestURIMethod != "post" {
+			writeOID4VPError(w, http.StatusBadRequest, "invalid_request", "request_uri_method must be get or post")
+			return
+		}
+	}
 
 	// HAIP 1.0 Section 5: in HAIP mode the verifier enforces the pinned profile
 	// (DCQL, encrypted response mode, x509_hash for signed requests) and rejects
@@ -254,16 +272,14 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 
 	now := time.Now().UTC()
 	requestID := p.randomValue(24)
+	// requestClaims holds the Authorization Request parameters (OID4VP 1.0
+	// Section 5.1). A signed request adds the Request Object claims to them
+	// below; an unsigned request sends them as they are.
 	requestClaims := jwt.MapClaims{
-		"iss":           req.ClientID,
-		"aud":           "https://self-issued.me/v2",
 		"client_id":     req.ClientID,
 		"response_type": "vp_token",
 		"response_mode": req.ResponseMode,
 		"nonce":         nonce,
-		"iat":           now.Unix(),
-		"exp":           now.Add(requestObjectTTL).Unix(),
-		"jti":           requestID,
 	}
 	if isDCAPI {
 		// OID4VP 1.0 Appendix A.2: response_uri and state are not used over the
@@ -323,12 +339,32 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 		}
 		responseEncKey = &privateEncJWK
 	}
+	// OID4VP 1.0 Section 5.9.3, redirect_uri: "All Verifier metadata
+	// parameters MUST be passed using the client_metadata parameter defined in
+	// Section 5.1." Every prefix this verifier uses carries it in the request.
 	requestClaims["client_metadata"] = clientMetadata
 
-	requestJWT, err := p.signAuthorizationRequestObject(clientIDPrefix, req.ClientID, requestClaims, req.ResponseURI)
-	if err != nil {
-		writeServerError(w, "sign request object", err)
-		return
+	var requestJWT string
+	var requestParameters map[string]string
+	if unsignedRequest {
+		requestParameters, err = unsignedAuthorizationRequestParameters(requestClaims)
+		if err != nil {
+			writeServerError(w, "encode authorization request parameters", err)
+			return
+		}
+	} else {
+		// Request Object claims (RFC 9101 Section 4; OID4VP 1.0 Section 5.8
+		// for aud under Static Discovery).
+		requestClaims["iss"] = req.ClientID
+		requestClaims["aud"] = "https://self-issued.me/v2"
+		requestClaims["iat"] = now.Unix()
+		requestClaims["exp"] = now.Add(requestObjectTTL).Unix()
+		requestClaims["jti"] = requestID
+		requestJWT, err = p.signAuthorizationRequestObject(clientIDPrefix, req.ClientID, requestClaims, req.ResponseURI)
+		if err != nil {
+			writeServerError(w, "sign request object", err)
+			return
+		}
 	}
 
 	responseEncEnc := ""
@@ -372,6 +408,7 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 		"request_id":       requestID,
 		"client_id":        req.ClientID,
 		"client_id_prefix": string(clientIDPrefix),
+		"request_signed":   !unsignedRequest,
 		"response_mode":    req.ResponseMode,
 		"response_uri":     req.ResponseURI,
 		"has_dcql_query":   dcqlQuery != "",
@@ -403,6 +440,12 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 		queryAnnotations = append(queryAnnotations, p.vpAnnotation("scope_alias")...)
 	}
 
+	requestFormAnnotations := p.vpAnnotation("request_object_typ")
+	if unsignedRequest {
+		eventData["authorization_request_parameters"] = requestParameters
+		requestFormAnnotations = p.vpAnnotation("unsigned_request")
+	}
+
 	p.emitEvent(
 		sessionID,
 		lookingglass.EventTypeFlowStep,
@@ -414,7 +457,7 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 					queryAnnotations,
 					p.vpAnnotation("direct_post")...,
 				),
-				p.vpAnnotation("request_object_typ")...,
+				requestFormAnnotations...,
 			),
 			p.vpAnnotation("client_id_prefix")...,
 		)...,
@@ -422,9 +465,6 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 
 	responsePayload := map[string]interface{}{
 		"request_id":          requestID,
-		"request_uri":         p.verifierBaseURL() + "/request/" + requestID,
-		"request_uri_method":  requestURIMethod,
-		"request":             requestJWT,
 		"response_mode":       req.ResponseMode,
 		"response_uri":        req.ResponseURI,
 		"state":               state,
@@ -444,7 +484,38 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 	if responseEncKey != nil {
 		responsePayload["encrypted_response_enc_values_supported"] = encValues
 	}
+	if unsignedRequest {
+		// The whole request: the party that hands it to the Wallet adds these
+		// to the query component of the Wallet's Authorization Endpoint URI.
+		responsePayload["authorization_request_parameters"] = requestParameters
+	} else {
+		responsePayload["request_uri"] = p.verifierBaseURL() + "/request/" + requestID
+		responsePayload["request_uri_method"] = requestURIMethod
+		responsePayload["request"] = requestJWT
+	}
 	writeJSON(w, http.StatusCreated, responsePayload)
+}
+
+// unsignedAuthorizationRequestParameters returns the Authorization Request
+// parameters of a request that is not signed, each as the string that goes
+// into the query. OID4VP 1.0 Section 5.1: "In the context of an authorization
+// request according to [RFC6749], parameters containing objects are
+// transferred as JSON-serialized strings (using the
+// application/x-www-form-urlencoded format as usual for request parameters)."
+func unsignedAuthorizationRequestParameters(parameters jwt.MapClaims) (map[string]string, error) {
+	encoded := make(map[string]string, len(parameters))
+	for name, value := range parameters {
+		if text, ok := value.(string); ok {
+			encoded[name] = text
+			continue
+		}
+		serialized, err := json.Marshal(value)
+		if err != nil {
+			return nil, fmt.Errorf("serialize %s: %w", name, err)
+		}
+		encoded[name] = string(serialized)
+	}
+	return encoded, nil
 }
 
 func (p *Plugin) handleGetAuthorizationRequest(w http.ResponseWriter, r *http.Request) {
@@ -457,7 +528,9 @@ func (p *Plugin) handleGetAuthorizationRequest(w http.ResponseWriter, r *http.Re
 	p.mu.RLock()
 	session, ok := p.requests[requestID]
 	p.mu.RUnlock()
-	if !ok {
+	// A request under the redirect_uri Client Identifier Prefix is not signed
+	// and has no Request Object, so no request_uri exists for it.
+	if !ok || session.RequestJWT == "" {
 		writeOID4VPError(w, http.StatusNotFound, "invalid_request_uri", "request object not found")
 		return
 	}
@@ -496,7 +569,7 @@ func (p *Plugin) handlePostAuthorizationRequest(w http.ResponseWriter, r *http.R
 	p.mu.RLock()
 	routeSession, exists := p.requests[requestID]
 	p.mu.RUnlock()
-	if !exists {
+	if !exists || routeSession.RequestJWT == "" {
 		writeOID4VPError(w, http.StatusNotFound, "invalid_request_uri", "request object not found")
 		return
 	}

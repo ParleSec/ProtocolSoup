@@ -42,7 +42,7 @@ Every response carries `X-Conformance-Counterparty`, a notice that it serves del
 - `GET /health`, `GET /robots.txt`.
 - `/scenarios/...` and the scenario well-known documents: one group per requirement failing case, below.
 
-Every scenario named `<id>` is identified by `https://<host>/scenarios/<id>`. Request objects are signed ES256 with the counterparty's own key under the `decentralized_identifier:did:web:<host>:scenarios:<id>` Client Identifier Prefix, whose DID Document is `GET /scenarios/<id>/did.json`. Issuer metadata sits where OpenID4VCI 1.0 Section 12.2.2 and RFC 8414 Section 3 insert the well-known path.
+Every scenario named `<id>` is identified by `https://<host>/scenarios/<id>`. Request objects are signed ES256 with the counterparty's own key under the `decentralized_identifier:did:web:<host>:scenarios:<id>` Client Identifier Prefix, whose DID Document is `GET /scenarios/<id>/did.json`. VP-020 is the exception: its `client_id` uses `redirect_uri:`. Issuer metadata sits where OpenID4VCI 1.0 Section 12.2.2 and RFC 8414 Section 3 insert the well-known path.
 
 | Requirement | Routes | What is invalid |
 |-------------|--------|-----------------|
@@ -52,6 +52,7 @@ Every scenario named `<id>` is identified by `https://<host>/scenarios/<id>`. Re
 | VP-004 | `GET /scenarios/vp-004/request` | The signed request wrapped in JSON and served as `application/json` |
 | VP-011 | `GET /scenarios/vp-011/request` | A `transaction_data` entry of a type no wallet supports |
 | VP-012 | `POST /scenarios/vp-012/request` | The returned request object's `wallet_nonce` differs from the one POSTed |
+| VP-020 | `GET /scenarios/vp-020/request` | A validly signed request object whose `client_id` is `redirect_uri:` followed by its `response_uri`, a prefix that gives the wallet no key to verify it with |
 | CW-H017 | `GET /scenarios/cw-h017/request` | An ES256 request object whose signature does not verify |
 | CI-010 | `GET /scenarios/ci-010/credential-offer`, issuer and AS metadata, `POST /scenarios/ci-010/token`, `POST /scenarios/ci-010/credential` | The Credential Response carries an empty `credentials` array |
 | CW-006 | `GET /scenarios/cw-006/credential-offer` | The pre-authorized grant carries an empty `tx_code` object |

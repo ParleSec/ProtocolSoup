@@ -14,6 +14,7 @@ interface OID4VPWalletModalProps {
   clientIDPrefix?: string
   requestURI: string
   walletHandoffPayload: string
+  walletHandoffSameDeviceOnly: boolean
   walletHandoffQRCodeDataURL: string
   walletHandoffQRCodeError: string | null
   credentialProfileLabel: string
@@ -40,6 +41,7 @@ export function OID4VPWalletModal({
   clientIDPrefix,
   requestURI,
   walletHandoffPayload,
+  walletHandoffSameDeviceOnly,
   walletHandoffQRCodeDataURL,
   walletHandoffQRCodeError,
   credentialProfileLabel,
@@ -122,6 +124,11 @@ export function OID4VPWalletModal({
               <pre className="p-2 rounded bg-surface-950 text-[11px] text-surface-300 overflow-x-auto">
                 {walletHandoffPayload}
               </pre>
+              {walletHandoffSameDeviceOnly && (
+                <p className="pt-1 text-[11px] sm:text-xs text-surface-400">
+                  Unsigned request: the deep link carries the Authorization Request parameters and has no request_uri, so it is not drawn as a QR code (OpenID4VP 1.0 Section 5.7).
+                </p>
+              )}
               {walletHandoffQRCodeDataURL && (
                 <div className="pt-2 flex flex-col items-center gap-2">
                   <img

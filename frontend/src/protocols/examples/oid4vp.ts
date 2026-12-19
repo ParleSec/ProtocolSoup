@@ -13,7 +13,6 @@ const createRequest = await fetch('/oid4vp/request/create', {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({
-    client_id: 'redirect_uri:https://verifier.example.com/callback',
     response_mode: 'direct_post',
     response_uri: window.location.origin + '/oid4vp/response',
     dcql_query: {
@@ -32,10 +31,19 @@ const createRequest = await fetch('/oid4vp/request/create', {
   }),
 }).then(r => r.json());
 
-// createRequest includes request_id, request_uri, request JWT, state, nonce
+// With no client_id_prefix the verifier uses the redirect_uri Client
+// Identifier Prefix: client_id is "redirect_uri:" followed by response_uri.
+// Such a request is not signed (OpenID4VP 1.0 Section 5.9.3), so there is
+// no Request Object and no request_uri. createRequest includes request_id,
+// state, nonce, client_id and authorization_request_parameters.
 
-// 2) Wallet resolves request_uri
-const requestObject = await fetch(createRequest.request_uri).then(r => r.json());
+// 2) Hand the request to the wallet: its parameters go in the query of the
+//    wallet's Authorization Endpoint URI. dcql_query and client_metadata are
+//    already JSON-serialized strings (Section 5.1).
+const authorizationRequest = new URL('openid4vp://authorize');
+authorizationRequest.search = new URLSearchParams(
+  createRequest.authorization_request_parameters,
+).toString();
 
 // 3) Wallet submits vp_token + state to response_uri
 await fetch(createRequest.response_uri, {
@@ -67,6 +75,9 @@ const createRequest = await fetch('/oid4vp/request/create', {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({
+    // A signed request: the Request Object is returned in "request" and
+    // served at request_uri.
+    client_id_prefix: 'x509_san_dns',
     response_mode: 'direct_post.jwt',
     response_uri: window.location.origin + '/oid4vp/response',
     dcql_query: {

@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -133,6 +136,12 @@ func TestLookingGlassOID4VCIAndOID4VPPermutations(t *testing.T) {
 				for _, method := range methods {
 					for _, walletMode := range walletModes {
 						cred, prefix, mode, method, walletMode := cred, prefix, mode, method, walletMode
+						// A redirect_uri request is not signed and has no
+						// request_uri, so there is no request_uri_method to
+						// pick (OID4VP 1.0 Sections 5.1 and 5.9.3).
+						if prefix == "redirect_uri" && method == "post" {
+							continue
+						}
 						name := cred.name + "/" + prefix + "/" + mode + "/" + method + "/" + walletMode
 						t.Run("vp-submit/dcql/"+name, func(t *testing.T) {
 							env.submitLookingGlassVP(t, lookingGlassVPSubmit{
@@ -168,6 +177,102 @@ func TestLookingGlassOID4VCIAndOID4VPPermutations(t *testing.T) {
 					})
 				})
 			}
+		}
+	}
+}
+
+// TestRedirectURIRequestThroughTheWalletAPI runs the request OID4VP 1.0 Section
+// 5.9.3 defines for the redirect_uri Client Identifier Prefix against the
+// verifier and the wallet: the verifier sends it unsigned, the wallet resolves
+// it from its parameters, and a Request Object under the same Client
+// Identifier is refused with invalid_request_object (RFC 9101 Section 6.2).
+func TestRedirectURIRequestThroughTheWalletAPI(t *testing.T) {
+	env := startLookingGlassMatrixEnv(t)
+
+	status, created := env.postJSON(t, env.baseURL+"/oid4vp/request/create", map[string]interface{}{
+		"response_mode": "direct_post",
+		"response_uri":  env.baseURL + "/oid4vp/response",
+		"dcql_query": map[string]interface{}{
+			"credentials": []map[string]interface{}{{
+				"id":     "university_degree",
+				"format": "dc+sd-jwt",
+				"meta":   map[string]interface{}{"vct_values": []string{"https://protocolsoup.com/credentials/university_degree"}},
+			}},
+		},
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("VP create status %d: %v", status, created)
+	}
+	parameters, _ := created["authorization_request_parameters"].(map[string]interface{})
+	if len(parameters) == 0 || created["request"] != nil || created["request_uri"] != nil {
+		t.Fatalf("the verifier did not answer with an unsigned request: %v", created)
+	}
+	query := url.Values{}
+	claims := map[string]interface{}{"jti": asString(created["request_id"])}
+	for name, value := range parameters {
+		query.Set(name, asString(value))
+		claims[name] = value
+		if name == "dcql_query" || name == "client_metadata" {
+			var object map[string]interface{}
+			if err := json.Unmarshal([]byte(asString(value)), &object); err != nil {
+				t.Fatalf("%s is not a JSON-serialized object: %v", name, err)
+			}
+			claims[name] = object
+		}
+	}
+	requestURI := (&url.URL{Scheme: "openid4vp", Host: "authorize", RawQuery: query.Encode()}).String()
+
+	status, resolved := env.postJSON(t, env.walletURL+"/api/resolve", map[string]interface{}{"openid4vp_uri": requestURI})
+	if status != http.StatusOK {
+		t.Fatalf("wallet resolve status %d: %v", status, resolved)
+	}
+	if asString(resolved["request"]) != "" || asString(resolved["openid4vp_uri"]) != requestURI {
+		t.Fatalf("resolve must return the unsigned request as the URI it arrived in, got request %q openid4vp_uri %q", asString(resolved["request"]), asString(resolved["openid4vp_uri"]))
+	}
+	for _, name := range []string{"client_id", "nonce", "state", "response_uri", "response_mode"} {
+		if asString(resolved[name]) != asString(parameters[name]) || asString(resolved[name]) == "" {
+			t.Fatalf("resolved %s = %q, want %q", name, asString(resolved[name]), asString(parameters[name]))
+		}
+	}
+	trust, _ := resolved["trust"].(map[string]interface{})
+	if trust["client_id_prefix"] != "redirect_uri" || trust["request_object_verification"] != nil {
+		t.Fatalf("trust = %v, want the redirect_uri prefix with no request object to verify", trust)
+	}
+	payload, _ := resolved["request_payload"].(map[string]interface{})
+	if _, decoded := payload["dcql_query"].(map[string]interface{}); !decoded {
+		t.Fatalf("request_payload dcql_query = %T, want the decoded object", payload["dcql_query"])
+	}
+	var sawEvent bool
+	events, _ := resolved["_looking_glass_events"].([]interface{})
+	for _, raw := range events {
+		if event, _ := raw.(map[string]interface{}); event["title"] == "Unsigned Authorization Request Received" {
+			sawEvent = true
+		}
+	}
+	if !sawEvent {
+		t.Fatalf("resolve reported no Unsigned Authorization Request Received event: %v", events)
+	}
+
+	// The same request as a Request Object, signed with a key generated here.
+	// Nothing gives the wallet a way to trust it under this prefix.
+	signingKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate request signing key: %v", err)
+	}
+	requestJWT := signECDSAJWT(t, signingKey, claims, map[string]interface{}{"typ": "oauth-authz-req+jwt"})
+	status, shown := env.postJSON(t, env.walletURL+"/api/resolve", map[string]interface{}{"request": requestJWT})
+	if status != http.StatusOK {
+		t.Fatalf("wallet resolve of the signed request status %d: %v", status, shown)
+	}
+	shownTrust, _ := shown["trust"].(map[string]interface{})
+	verification, _ := shownTrust["request_object_verification"].(map[string]interface{})
+	if verification["verified"] != false || !strings.Contains(asString(verification["error"]), "cannot be signed") {
+		t.Fatalf("request_object_verification = %v, want a failed verification that says why", verification)
+	}
+	for _, path := range []string{"/api/preview", "/api/present"} {
+		status, refused := env.postJSON(t, env.walletURL+path, map[string]interface{}{"request": requestJWT})
+		if status != http.StatusBadRequest || refused["error"] != "invalid_request_object" {
+			t.Fatalf("%s answered %d %v, want 400 invalid_request_object", path, status, refused)
 		}
 	}
 }
@@ -351,19 +456,34 @@ func (env *lookingGlassMatrixEnv) submitLookingGlassVP(t *testing.T, tc lookingG
 		t.Fatalf("VP create status %d: %v", status, created)
 	}
 	requestID := strings.TrimSpace(asString(created["request_id"]))
-	requestJWT := strings.TrimSpace(asString(created["request"]))
-	if requestID == "" || requestJWT == "" {
-		t.Fatalf("VP create missing request_id/request: %v", created)
+	if requestID == "" {
+		t.Fatalf("VP create missing request_id: %v", created)
 	}
 
 	baseSubmit := map[string]interface{}{
 		"request_id":                  requestID,
-		"request":                     requestJWT,
-		"request_uri":                 strings.TrimSpace(asString(created["request_uri"])),
 		"response_mode":               asString(created["response_mode"]),
 		"credential_format":           tc.format,
 		"credential_configuration_id": tc.configID,
 		"looking_glass_session_id":    "lg-vp-" + tc.format,
+	}
+	// A redirect_uri request is not signed: the verifier returns its
+	// Authorization Request parameters and the wallet is handed them as an
+	// openid4vp: URI. Every other prefix hands over a signed Request Object.
+	requestJWT := strings.TrimSpace(asString(created["request"]))
+	parameters, unsigned := created["authorization_request_parameters"].(map[string]interface{})
+	switch {
+	case tc.prefix == "redirect_uri" && unsigned && requestJWT == "":
+		query := url.Values{}
+		for name, value := range parameters {
+			query.Set(name, asString(value))
+		}
+		baseSubmit["openid4vp_uri"] = (&url.URL{Scheme: "openid4vp", Host: "authorize", RawQuery: query.Encode()}).String()
+	case tc.prefix != "redirect_uri" && !unsigned && requestJWT != "":
+		baseSubmit["request"] = requestJWT
+		baseSubmit["request_uri"] = strings.TrimSpace(asString(created["request_uri"]))
+	default:
+		t.Fatalf("VP create under %s returned the wrong request form: %v", tc.prefix, created)
 	}
 	if tc.stepwise {
 		for _, step := range []string{"bootstrap", "issue_credential", "build_presentation", "submit_response"} {
@@ -607,6 +727,9 @@ func startLookingGlassMatrixEnv(t *testing.T) *lookingGlassMatrixEnv {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/import", wallet.handleAPIImport)
+	mux.HandleFunc("/api/resolve", wallet.handleAPIResolve)
+	mux.HandleFunc("/api/preview", wallet.handleAPIPreview)
+	mux.HandleFunc("/api/present", wallet.handleAPIPresent)
 	mux.HandleFunc("/submit", wallet.handleSubmit)
 	walletServer := httptest.NewServer(mux)
 	t.Cleanup(walletServer.Close)

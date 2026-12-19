@@ -1,12 +1,12 @@
 # OpenID4VP Protocol Implementation
 
-A standards-aligned implementation of OpenID for Verifiable Presentations (OID4VP) with signed request objects, `direct_post` / `direct_post.jwt`, backend W3C Digital Credentials API (`dc_api.jwt`) processing, HAIP mode enforcement, verifier policy evaluation, and DCQL-based credential contract validation.
+A standards-aligned implementation of OpenID for Verifiable Presentations (OID4VP) with signed request objects, unsigned `redirect_uri` requests, `direct_post` / `direct_post.jwt`, backend W3C Digital Credentials API (`dc_api.jwt`) processing, HAIP mode enforcement, verifier policy evaluation, and DCQL-based credential contract validation.
 
 ## Overview
 
 This implementation provides:
 
-- **Request Object Creation**: Signed authorization request JWTs with `typ=oauth-authz-req+jwt`
+- **Authorization Request Creation**: signed request objects with `typ=oauth-authz-req+jwt`, or unsigned Authorization Request parameters under the `redirect_uri` Client Identifier Prefix (OID4VP 1.0 Section 5.9.3)
 - **DCQL-First Contracts**: Enforces `dcql_query` xor `scope`; a `scope` value is an alias for a DCQL query this verifier defines (OID4VP 1.0 Section 5.5)
 - **Default Presentation Request**: the canonical request targets the mDL (`mso_mdoc`, doctype `org.iso.18013.5.1.mDL`) when no explicit `dcql_query`/`scope` is supplied; SD-JWT VC and the W3C formats remain selectable via an explicit query
 - **Response Modes**: Supports `direct_post` and `direct_post.jwt`; DC API building blocks are not an end-to-end browser implementation
@@ -47,8 +47,8 @@ The OID4VP implementation is mounted as plugin ID `oid4vp` in the backend protoc
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| POST | `/oid4vp/request/create` | Create signed OID4VP request object |
-| GET | `/oid4vp/request/{requestID}` | Retrieve request object by URI |
+| POST | `/oid4vp/request/create` | Create an OID4VP Authorization Request: a signed request object, or `authorization_request_parameters` for an unsigned `redirect_uri` request |
+| GET | `/oid4vp/request/{requestID}` | Retrieve a signed request object by URI |
 | POST | `/oid4vp/request/{requestID}` | Retrieve request object via POST transport |
 | POST | `/oid4vp/response` | Wallet submission endpoint (`direct_post` / `direct_post.jwt` correlated by `state`; `dc_api.jwt` correlated by `request_id`) |
 | GET | `/oid4vp/result/{requestID}` | Fetch verification status/result (`pending` or `completed`) |
@@ -62,7 +62,7 @@ The OID4VP implementation is mounted as plugin ID `oid4vp` in the backend protoc
 
 ## Request and Response Contracts
 
-### Request Object Rules
+### Authorization Request Rules
 
 - `client_id` must use a Client Identifier Prefix this profile supports
 - Exactly one of `dcql_query` or `scope` must be provided
@@ -84,6 +84,7 @@ The OID4VP implementation is mounted as plugin ID `oid4vp` in the backend protoc
   - `expected_origins` is included for signed requests
 - In HAIP mode (`profile: "haip"`): DCQL is required, the response mode must be encrypted (`direct_post.jwt`/`dc_api.jwt`), and the signed-request Client Identifier Prefix must be `x509_hash`; out-of-profile choices are rejected with `invalid_request`
 - Request JWT header `typ` must be `oauth-authz-req+jwt`
+- A `redirect_uri` request is not signed (OID4VP 1.0 Section 5.9.3): the create response carries `authorization_request_parameters` and no `request` or `request_uri`, and `request_uri_method` must be absent (Section 5.1)
 
 ### Wallet Response Rules
 
@@ -113,7 +114,7 @@ Failures are emitted with deterministic machine-readable reason codes (for examp
 
 ### Supported Client Identifier Prefixes
 
-- `redirect_uri`
+- `redirect_uri` (unsigned requests; `client_id` = `redirect_uri:<response_uri>`)
 - `verifier_attestation`
 - `x509_san_dns`
 - `x509_hash` (HAIP-mandated; `client_id` = `x509_hash:<base64url(SHA-256(leaf-cert-DER))>`)
@@ -122,6 +123,13 @@ Failures are emitted with deterministic machine-readable reason codes (for examp
 
 - Not in the supported set. OpenID4VP 1.0 Section 5.9.3 requires the request to be signed with a private key associated with the DID, and the verifier holds no DID key
 - Request creation answers `invalid_client` when the prefix is selected with `client_id_prefix` or carried in `client_id` (`TestCreateAuthorizationRequestRefusesDecentralizedIdentifier`)
+
+#### `redirect_uri`
+
+- The request is not signed. OpenID4VP 1.0 Section 5.9.3: "Requests using the redirect_uri Client Identifier Prefix cannot be signed because there is no method for the Wallet to obtain a trusted key for verification."
+- The create response carries the request as `authorization_request_parameters`, with `dcql_query` and `client_metadata` as JSON-serialized strings; the request endpoints answer `404 invalid_request_uri` for it
+- All verifier metadata is passed in `client_metadata`
+- `request_uri_method` is refused with `invalid_request` (`TestRedirectURIPrefixRefusesRequestURIMethod`)
 
 #### `verifier_attestation`
 
@@ -152,7 +160,7 @@ The verifier reads these files once, at startup, and answers every request from 
 |-------|-----------------|
 | `invalid_request` | Missing/malformed request parameters or invalid state mapping |
 | `invalid_client` | Unsupported or invalid Client Identifier Prefix, or a `client_id` that does not match it |
-| `invalid_request_uri` | Unknown or expired request object |
+| `invalid_request_uri` | Unknown or expired request object, or a request that is not signed and so has none |
 | `invalid_request_object` | Request object type/header contract failure |
 | `server_error` | Internal failure (signing/persistence/decryption pipeline) |
 

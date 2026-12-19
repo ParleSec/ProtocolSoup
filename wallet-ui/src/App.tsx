@@ -86,6 +86,9 @@ type ResolveResponse = {
   request_id?: string
   request_uri?: string
   request?: string
+  // Set when the request arrived as unsigned Authorization Request parameters:
+  // it has no request or request_uri, so this URI is the request.
+  openid4vp_uri?: string
   request_uri_source?: string
   response_mode?: string
   response_uri?: string
@@ -1293,7 +1296,7 @@ export default function WalletApp() {
       resolveInFlightRef.current = true
       setResolveInFlight(true)
       enterOID4VPMode()
-      setBanner('Resolving request object')
+      setBanner('Resolving authorization request')
       try {
         const payload = buildResolvePayloadFromInput(rawInput, extras)
         const response = await apiRequest<ResolveResponse>('/api/resolve', 'POST', payload, 'resolve')
@@ -1331,7 +1334,7 @@ export default function WalletApp() {
           setIssuanceProgress('ready')
         }
         setActiveView('review')
-        setBanner('Request object resolved', 'success')
+        setBanner(response.openid4vp_uri ? 'Authorization request resolved' : 'Request object resolved', 'success')
       } finally { resolveInFlightRef.current = false; setResolveInFlight(false) }
     },
     [apiRequest, enterOID4VPMode, setBanner],
@@ -1524,15 +1527,21 @@ export default function WalletApp() {
 
     const payload: Record<string, unknown> = {
       request_id: String(resolved.request_id || ''),
-      request: String(resolved.request || ''),
-      request_uri: String(resolved.request_uri || ''),
       credential_id: credentialID,
       credential_format: credentialFormat,
       credential_configuration_id: credentialConfigurationID,
       disclosure_claims: selectedDisclosureClaims,
       approve_external_trust: externalTrustApproval,
     }
-    if (resolved.client_id) payload.client_id = String(resolved.client_id)
+    if (resolved.openid4vp_uri) {
+      // An unsigned request (OID4VP 1.0 Section 5.9.3) is its Authorization
+      // Request parameters, so it goes back as the URI it arrived in.
+      payload.openid4vp_uri = String(resolved.openid4vp_uri)
+    } else {
+      payload.request = String(resolved.request || '')
+      payload.request_uri = String(resolved.request_uri || '')
+      if (resolved.client_id) payload.client_id = String(resolved.client_id)
+    }
     return payload
   }, [activeCredentialEntry, externalTrustApproval, resolved, selectedCredentialID, selectedDisclosureClaims, selectedIssueOption])
 
@@ -2501,12 +2510,25 @@ export default function WalletApp() {
               </div>
             ) : (
               <>
-                <Expandable title="Request Object (JWT)" icon={FileCode2} defaultOpen>
-                  {String(resolved?.request || '')}
-                </Expandable>
-                <Expandable title="Request Header + Payload" icon={FileCode2}>
-                  {formatJSON({ header: resolved?.request_header || {}, payload: resolved?.request_payload || {}, trust: resolved?.trust || {} })}
-                </Expandable>
+                {resolved?.openid4vp_uri ? (
+                  <>
+                    <Expandable title="Authorization Request (unsigned)" icon={FileCode2} defaultOpen>
+                      {String(resolved.openid4vp_uri)}
+                    </Expandable>
+                    <Expandable title="Authorization Request Parameters" icon={FileCode2}>
+                      {formatJSON({ parameters: resolved.request_payload || {}, trust: resolved.trust || {} })}
+                    </Expandable>
+                  </>
+                ) : (
+                  <>
+                    <Expandable title="Request Object (JWT)" icon={FileCode2} defaultOpen>
+                      {String(resolved?.request || '')}
+                    </Expandable>
+                    <Expandable title="Request Header + Payload" icon={FileCode2}>
+                      {formatJSON({ header: resolved?.request_header || {}, payload: resolved?.request_payload || {}, trust: resolved?.trust || {} })}
+                    </Expandable>
+                  </>
+                )}
                 <Expandable title={preview?.vp_document ? 'VP Document (Data Integrity)' : 'VP Header + Payload'} icon={FileCode2}>
                   {preview?.vp_document
                     ? formatJSON({ document: preview.vp_document, proof: preview.vp_proof || {} })

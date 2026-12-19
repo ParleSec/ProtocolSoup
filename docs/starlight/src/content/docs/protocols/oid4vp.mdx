@@ -33,8 +33,8 @@ the pages are published.
 
 | Flow ID | Name | Steps | Description |
 |---------|------|-------|-------------|
-| `oid4vp-direct-post` | DCQL + direct_post | 4 | Verifier creates signed request object, wallet fetches from `request_uri`, posts `vp_token` + `state` to `response_uri`, verifier validates and evaluates policy |
-| `oid4vp-direct-post-jwt` | DCQL + direct_post.jwt | 4 | Verifier creates signed request, wallet fetches from `request_uri`, posts an ECDH-ES `response` JWE whose payload is the JSON Authorization Response (`vp_token` + `state`), verifier decrypts and evaluates policy |
+| `oid4vp-direct-post` | DCQL + direct_post | 4 | Verifier creates the Authorization Request (a signed Request Object the wallet fetches from `request_uri`, or unsigned parameters under the `redirect_uri` prefix), wallet posts `vp_token` + `state` to `response_uri`, verifier validates and evaluates policy |
+| `oid4vp-direct-post-jwt` | DCQL + direct_post.jwt | 4 | Verifier creates the Authorization Request (signed and fetched from `request_uri`, or unsigned under `redirect_uri`), wallet posts an ECDH-ES `response` JWE whose payload is the JSON Authorization Response (`vp_token` + `state`), verifier decrypts and evaluates policy |
 
 The table lists the flows available in Looking Glass. `profile: "haip"` and
 `dc_api.jwt` are backend API capabilities covered by Go tests; there is no
@@ -126,7 +126,7 @@ OpenID4VP 1.0 Section 5.5: "Wallets MAY support requesting Presentations using O
 | `com.protocolsoup.university_degree_jwt_vc_json_presentation` | `university_degree_jwt_vc_json` | `jwt_vc_json` | type `https://protocolsoup.com/oid4vci/contexts/university-degree/v1#UniversityDegreeCredential` |
 | `com.protocolsoup.university_degree_ldp_vc_presentation` | `university_degree_ldp_vc` | `ldp_vc` | type `https://protocolsoup.com/oid4vci/contexts/university-degree/v1#UniversityDegreeCredential` |
 
-A request made with `scope` carries that parameter and no `dcql_query`. The wallet builds, and the verifier checks, the response for the aliased query, so `vp_token` is keyed by the Credential Query `id` in the table. Several values can be sent space-delimited; the ids are distinct, as Section 5.5 requires, so each Presentation is answered under its own key. The verifier refuses a value that is not in the table with HTTP 400 `invalid_scope`, and the hosted wallet reports one with the same code (Section 8.5: "Requested scope value is invalid, unknown, or malformed"). A wallet from elsewhere does not know this mapping unless it is given it. In Looking Glass, the event for the created request shows the aliased query as `scope_dcql_query`, since the request object itself carries only the scope value.
+A request made with `scope` carries that parameter and no `dcql_query`. The wallet builds, and the verifier checks, the response for the aliased query, so `vp_token` is keyed by the Credential Query `id` in the table. Several values can be sent space-delimited; the ids are distinct, as Section 5.5 requires, so each Presentation is answered under its own key. The verifier refuses a value that is not in the table with HTTP 400 `invalid_scope`, and the hosted wallet reports one with the same code (Section 8.5: "Requested scope value is invalid, unknown, or malformed"). A wallet from elsewhere does not know this mapping unless it is given it. In Looking Glass, the event for the created request shows the aliased query as `scope_dcql_query`, since the request itself carries only the scope value.
 
 ## Request and Response Contracts
 
@@ -209,7 +209,9 @@ Credential Manager), not a hosted web wallet.
 ### Wallet HAIP (`direct_post.jwt`)
 
 - Public authorization endpoint: `https://wallet.protocolsoup.com/authorize`
-  (`client_id`, `request_uri`, `request_uri_method`).
+  (`client_id`, `request_uri`, `request_uri_method`). HAIP requests are
+  signed; the same endpoint takes the parameters of an unsigned
+  `redirect_uri` request outside HAIP.
 - Request-object retrieval supports GET and RFC-compatible POST (with an
   optional `wallet_nonce`, which the verifier signs into the request object).
 - External `x509_hash` verifiers are accepted only after the request object's
@@ -294,7 +296,16 @@ OpenID4VP 1.0 Section 5.9 defines the Client Identifier Prefixes: the part of `c
 
 ### `redirect_uri`
 
-Verifier identity is established by the redirect URI trust context. The `client_id` equals the `response_uri`.
+The `client_id` is `redirect_uri:` followed by the verifier's Response URI. A request under this prefix is not signed. OpenID4VP 1.0 Section 5.9.3: "Requests using the redirect_uri Client Identifier Prefix cannot be signed because there is no method for the Wallet to obtain a trusted key for verification."
+
+- `POST /oid4vp/request/create` answers with `authorization_request_parameters`: the Authorization Request parameters as strings, with `dcql_query` and `client_metadata` JSON-serialized (Section 5.1). The response has no `request`, `request_uri` or `request_uri_method`, and the request endpoints answer `404 invalid_request_uri` for it.
+- Sending `request_uri_method` with this prefix is refused with `400 invalid_request`. Section 5.1: "request_uri_method parameter MUST NOT be present if a request_uri parameter is not present."
+- All verifier metadata travels in `client_metadata`, including the response encryption key for `direct_post.jwt` (Section 5.9.3).
+- The hosted wallet reads the request from its parameters, at `GET /authorize` or as `openid4vp_uri` on its JSON API. It sends the response to the URI the `client_id` names and refuses a `response_uri` that names another.
+- The hosted wallet refuses a Request Object under this prefix with `invalid_request_object`: no key is associated with the client, so RFC 9101 Section 6.2 cannot be met.
+- In Looking Glass this is the prefix of the general profile, because it is the one a self-hosted wallet accepts with no trust configuration. The hand-off is same-device: the deep link carries the whole request, and no QR code is drawn. Section 5.7 recommends `request_uri` across devices, "since Authorization Request size might be large and might not fit in a QR code". Choose `verifier_attestation`, `x509_san_dns` or `x509_hash` for a signed request and a QR code.
+
+Earlier releases signed `redirect_uri` requests and returned `request` and `request_uri` for them. That response shape is gone, which is a breaking change to `POST /oid4vp/request/create` for callers that used the default prefix.
 
 ### `decentralized_identifier`
 
@@ -338,13 +349,18 @@ appoint its own trust root.
 
 ### Not implemented
 
-- `openid_federation` is not currently implemented. Unknown Client Identifier
-  Prefixes follow the Final fallback policy and are treated as pre-registered.
+- `openid_federation` is not implemented.
+- Pre-registered clients are not implemented. The verifier's parser classifies
+  a `client_id` with no recognised prefix as pre-registered (OpenID4VP 1.0
+  Section 5.9.2), which it does not support, so request creation answers
+  `invalid_client`. The hosted wallet registers no verifiers and refuses a
+  `client_id` that carries no prefix it supports.
 
 ## Verifier Evaluation Flow (OID4VP §5, §6, §8)
 
-1. **Create Authorization Request** — Verifier builds a signed request object (`typ=oauth-authz-req+jwt`, `aud=https://self-issued.me/v2`) containing `client_id`, `response_type=vp_token`, `response_mode`, `response_uri`, `dcql_query` (or `scope`), `nonce`, `state`, and `exp`. Publishes it at a `request_uri`.
-2. **Wallet Fetches Request Object** — Wallet fetches the compact signed JWT
+1. **Create Authorization Request** — Verifier builds the request: `client_id`, `response_type=vp_token`, `response_mode`, `response_uri`, `dcql_query` (or `scope`), `nonce`, `state` and `client_metadata`. Under `verifier_attestation`, `x509_san_dns` and `x509_hash` it is a signed request object (`typ=oauth-authz-req+jwt`, `aud=https://self-issued.me/v2`, with `exp`) published at a `request_uri`. Under `redirect_uri` it is not signed and is handed to the wallet as Authorization Request parameters (Section 5.9.3).
+2. **Wallet Fetches Request Object** — Signed requests only; an unsigned
+   request has nothing to fetch. Wallet fetches the compact signed JWT
    from `request_uri` with media type `application/oauth-authz-req+jwt`. GET is
    the default; `request_uri_method=post` (OpenID4VP 1.0 Section 5.10) has the
    wallet POST a `wallet_nonce` and receive a request object bound to that nonce.
@@ -372,8 +388,8 @@ appoint its own trust root.
 
 | Endpoint Role | Purpose |
 |---------------|---------|
-| Authorization Request Endpoint | Verifier creates and publishes a request object / request URI |
-| Request URI Retrieval Endpoint | Wallet fetches request object by `request_uri` |
+| Authorization Request Endpoint | Verifier creates the request: a request object published at a request URI, or unsigned parameters under `redirect_uri` |
+| Request URI Retrieval Endpoint | Wallet fetches a signed request object by `request_uri` |
 | Verifier Attestation Discovery | OpenID discovery metadata for the verifier attestation issuer |
 | Verifier Attestation AS Metadata | OAuth 2.0 Authorization Server metadata for the attestation issuer |
 | Verifier Attestation JWKS | Public signing keys used to validate `verifier_attestation` request objects |

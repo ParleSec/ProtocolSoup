@@ -34,48 +34,15 @@ func init() {
 	})
 }
 
-// postRequestURI creates a request_uri_method=post Authorization Request and
-// returns its request_uri.
-func postRequestURI(ctx context.Context, env *capture.Env) (string, error) {
-	req, err := capture.NewJSON(env.BaseURL+"/oid4vp/request/create", map[string]any{
-		"response_mode":      "direct_post",
-		"response_uri":       env.BaseURL + "/oid4vp/response",
-		"request_uri_method": "post",
-		"dcql_query": map[string]any{
-			"credentials": []map[string]any{{
-				"id":     "degree",
-				"format": "dc+sd-jwt",
-				"meta":   map[string]any{"vct_values": []string{env.BaseURL + "/credentials/university_degree"}},
-			}},
-		},
-	})
-	if err != nil {
-		return "", err
-	}
-	resp, err := env.Setup(ctx, req)
-	if err != nil {
-		return "", err
-	}
-	if resp.Status != http.StatusCreated {
-		return "", fmt.Errorf("request creation answered %d %s", resp.Status, capture.Truncate(resp.Body))
-	}
-	body, err := resp.JSON()
-	if err != nil {
-		return "", err
-	}
-	requestURI, _ := body["request_uri"].(string)
-	if requestURI == "" {
-		return "", fmt.Errorf("request creation returned no request_uri")
-	}
-	env.NoteExpiry(capture.RequestObjectLifetime)
-	return requestURI, nil
-}
-
 // walletNonceBinding exercises OID4VP 1.0 Section 5.10: "When received, the
 // Verifier MUST use it as the wallet_nonce value in the signed authorization
 // request object."
 func walletNonceBinding(ctx context.Context, env *capture.Env, changeNonce bool) (conformance.ArtefactOutcome, error) {
-	requestURI, err := postRequestURI(ctx, env)
+	_, requestURI, err := capture.CreateRequest(ctx, env, capture.RequestOptions{
+		ResponseMode:     "direct_post",
+		Credential:       capture.SDJWTQuery(env.BaseURL + "/credentials/university_degree"),
+		RequestURIMethod: "post",
+	})
 	if err != nil {
 		return "", err
 	}

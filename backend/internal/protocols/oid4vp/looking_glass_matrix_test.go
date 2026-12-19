@@ -75,6 +75,12 @@ func TestLookingGlassOID4VPRequestCreatePermutations(t *testing.T) {
 			for _, method := range methods {
 				for _, query := range queries {
 					prefix, mode, method, query := prefix, mode, method, query
+					// A redirect_uri request is not signed and has no
+					// request_uri, so there is no request_uri_method to pick
+					// (OID4VP 1.0 Sections 5.1 and 5.9.3).
+					if prefix == "redirect_uri" && method == "post" {
+						continue
+					}
 					name := prefix + "/" + mode + "/" + method + "/" + query.name
 					t.Run(name, func(t *testing.T) {
 						effectiveMode := mode
@@ -110,6 +116,13 @@ func TestLookingGlassOID4VPRequestCreatePermutations(t *testing.T) {
 						created := decodeVPJSONMap(t, createResp)
 						if asVPString(created["request_id"]) == "" {
 							t.Fatal("expected request_id")
+						}
+						_, unsigned := created["authorization_request_parameters"]
+						_, hasRequestObject := created["request"].(string)
+						_, hasRequestURI := created["request_uri"].(string)
+						signed := hasRequestObject && hasRequestURI
+						if wantUnsigned := prefix == "redirect_uri"; unsigned != wantUnsigned || signed == wantUnsigned {
+							t.Fatalf("%s: unsigned parameters present = %t, signed request object present = %t", prefix, unsigned, signed)
 						}
 						if prefix == "x509_hash" && asVPString(created["response_mode"]) != "direct_post.jwt" {
 							t.Fatalf("x509_hash response_mode = %q, want direct_post.jwt", created["response_mode"])

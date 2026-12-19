@@ -224,7 +224,7 @@ requirements:
     tests:
       - package: ./internal/protocols/oid4vp
         file: backend/internal/protocols/oid4vp/plugin_test.go
-        name: TestRequestObjectContainsClientMetadataWithVPFormats
+        name: TestAuthorizationRequestCarriesClientMetadataWithVPFormats
     notes: >-
       Appendix B.2.2 defines the mso_mdoc members, whose algorithm
       identifiers are COSE values. Behavior covered by this row: Verifier
@@ -513,6 +513,107 @@ requirements:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/main_test.go
         name: TestScopeRequestIsAnsweredAsTheDCQLQueryItStandsFor
+
+  - id: VP-018
+    specification: oid4vp
+    section: "5.9.3"
+    level: MUST
+    title: redirect_uri requests pass Verifier metadata in client_metadata
+    question: "Where does a Verifier put its metadata when it uses the redirect_uri Client Identifier Prefix?"
+    statement: >-
+      All Verifier metadata parameters MUST be passed using the client_metadata
+      parameter defined in Section 5.1.
+    roles: [verifier, wallet]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vp
+      flow: oid4vp-direct-post
+    implementation:
+      - backend/internal/protocols/oid4vp/handlers.go
+      - backend/cmd/walletharness/main.go
+    tests:
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/plugin_test.go
+        name: TestRedirectURIPrefixRequestIsNotSigned
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/plugin_test.go
+        name: TestAuthorizationRequestCarriesClientMetadataWithVPFormats
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestUnsignedRedirectURIRequestIsReadFromItsParameters
+    notes: >-
+      The same paragraph says a request under this prefix cannot be signed.
+      Behavior covered by this row: under the redirect_uri Client Identifier
+      Prefix the verifier sends the request as unsigned Authorization Request
+      parameters, with vp_formats_supported and, for direct_post.jwt, the
+      response encryption key and enc values in client_metadata; the wallet
+      reads them from there.
+
+  - id: VP-019
+    specification: oid4vp
+    section: "5.1"
+    level: MUST NOT
+    title: request_uri_method is absent when request_uri is absent
+    question: "Can an OpenID4VP Authorization Request carry request_uri_method without a request_uri?"
+    statement: >-
+      request_uri_method parameter MUST NOT be present if a request_uri
+      parameter is not present.
+    roles: [verifier, wallet]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vp
+      flow: oid4vp-direct-post
+    implementation:
+      - backend/internal/protocols/oid4vp/handlers.go
+      - backend/cmd/walletharness/main.go
+    tests:
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/plugin_test.go
+        name: TestRedirectURIPrefixRefusesRequestURIMethod
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/plugin_test.go
+        name: TestRedirectURIPrefixRequestIsNotSigned
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestUnsignedRedirectURIRequestIsReadFromItsParameters
+    notes: >-
+      Behavior covered by this row: a request under the redirect_uri Client
+      Identifier Prefix has no request_uri, so the verifier sends no
+      request_uri_method with it and refuses to create one that asks for it;
+      the wallet refuses an Authorization Request that carries
+      request_uri_method and no request_uri.
+
+  - id: VP-020
+    specification: oid4vp
+    section: "5.1"
+    level: MUST
+    title: Wallet processes request_uri as RFC 9101 defines
+    question: "How does a wallet process an OpenID4VP request_uri when request_uri_method is absent?"
+    statement: >-
+      If the request_uri_method parameter is not present, the Wallet MUST
+      process the request_uri parameter as defined in [RFC9101].
+    roles: [wallet]
+    applicability: applicable
+    implementation:
+      - backend/cmd/walletharness/main.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestFetchRequestObjectConsumesFinalCompactJWTBody
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestRequestObjectUnderRedirectURIPrefixIsRefused
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/looking_glass_matrix_test.go
+        name: TestRedirectURIRequestThroughTheWalletAPI
+    notes: >-
+      RFC 9101 Section 6.2 has the signature of a Request Object validated
+      with a key associated with the client, and invalid_request_object
+      returned when the key is not. Behavior covered by this row: the wallet
+      retrieves the Request Object with GET and refuses to present to one
+      whose signature it cannot validate with a key the Client Identifier
+      Prefix associates with the client, including any Request Object under
+      the redirect_uri prefix.
 
   - id: CI-005
     specification: oid4vci

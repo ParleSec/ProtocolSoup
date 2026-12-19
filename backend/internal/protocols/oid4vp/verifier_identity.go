@@ -489,13 +489,9 @@ func (p *Plugin) signAuthorizationRequestObject(
 		}
 		return requestObject.SignedString(p.x509SANDNSSigner.privateKey)
 	default:
-		requestObject := jwt.NewWithClaims(jwt.SigningMethodRS256, requestClaims)
-		requestObject.Header["typ"] = "oauth-authz-req+jwt"
-		requestObject.Header["kid"] = p.keySet.RSAKeyID()
-		if err := ValidateRequestObjectType(fmt.Sprint(requestObject.Header["typ"])); err != nil {
-			return "", err
-		}
-		return requestObject.SignedString(p.keySet.RSAPrivateKey())
+		// redirect_uri requests are not signed (OID4VP 1.0 Section 5.9.3), and
+		// the verifier holds no signing key for any other prefix.
+		return "", fmt.Errorf("requests under Client Identifier Prefix %q are not signed by this verifier", clientIDPrefix)
 	}
 }
 

@@ -44,12 +44,14 @@ type RequestOptions struct {
 	// Scope, when set, asks with this scope parameter in place of a
 	// dcql_query holding Credential (OID4VP 1.0 Section 5.5).
 	Scope string
+	// RequestURIMethod, when set, is the request_uri_method the verifier
+	// puts beside the request_uri (OID4VP 1.0 Section 5.10).
+	RequestURIMethod string
 }
 
-// CreateRequest has the verifier create an Authorization Request and returns
-// its request_id and request_uri. It is preparation; the wallet-facing
-// exchange is the request_uri retrieval.
-func CreateRequest(ctx context.Context, env *Env, opts RequestOptions) (requestID, requestURI string, err error) {
+// requestBody is the verifier's request-creation body for opts under
+// clientIDPrefix; the HAIP profile chooses its own prefix, x509_hash.
+func requestBody(opts RequestOptions, clientIDPrefix string) map[string]any {
 	body := map[string]any{"response_mode": opts.ResponseMode}
 	if opts.Scope != "" {
 		body["scope"] = opts.Scope
@@ -58,8 +60,24 @@ func CreateRequest(ctx context.Context, env *Env, opts RequestOptions) (requestI
 	}
 	if opts.HAIP {
 		body["profile"] = "haip"
+	} else {
+		body["client_id_prefix"] = clientIDPrefix
 	}
-	req, err := NewJSON(env.BaseURL+"/oid4vp/request/create", body)
+	if opts.RequestURIMethod != "" {
+		body["request_uri_method"] = opts.RequestURIMethod
+	}
+	return body
+}
+
+// CreateRequest has the verifier create a signed Authorization Request and
+// returns its request_id and request_uri. Outside the HAIP profile it asks
+// for the verifier_attestation Client Identifier Prefix: a request_uri
+// references a Request Object, and the verifier's default prefix,
+// redirect_uri, sends a request that is not signed and has none (OID4VP 1.0
+// Section 5.9.3). It is preparation; the wallet-facing exchange is the
+// request_uri retrieval.
+func CreateRequest(ctx context.Context, env *Env, opts RequestOptions) (requestID, requestURI string, err error) {
+	req, err := NewJSON(env.BaseURL+"/oid4vp/request/create", requestBody(opts, "verifier_attestation"))
 	if err != nil {
 		return "", "", err
 	}
@@ -74,6 +92,97 @@ func CreateRequest(ctx context.Context, env *Env, opts RequestOptions) (requestI
 	}
 	env.NoteExpiry(RequestObjectLifetime)
 	return requestID, requestURI, nil
+}
+
+// UnsignedRequest is an Authorization Request under the redirect_uri Client
+// Identifier Prefix as the verifier returned it. It is not signed, so its
+// Authorization Request parameters are the request (OID4VP 1.0 Section
+// 5.9.3); a parameter that holds an object is a JSON-serialized string
+// (Section 5.1).
+type UnsignedRequest struct {
+	RequestID  string
+	Parameters map[string]string
+}
+
+// URI is the request as the openid4vp: URI a wallet is handed, with extra
+// parameters added to it.
+func (r *UnsignedRequest) URI(extra map[string]string) string {
+	query := url.Values{}
+	for name, value := range r.Parameters {
+		query.Set(name, value)
+	}
+	for name, value := range extra {
+		query.Set(name, value)
+	}
+	return (&url.URL{Scheme: "openid4vp", Host: "authorize", RawQuery: query.Encode()}).String()
+}
+
+// Object reads a parameter that holds a JSON-serialized object.
+func (r *UnsignedRequest) Object(name string) (map[string]any, error) {
+	var object map[string]any
+	if err := json.Unmarshal([]byte(r.Parameters[name]), &object); err != nil {
+		return nil, fmt.Errorf("authorization request parameter %s is not a JSON-serialized object: %w", name, err)
+	}
+	return object, nil
+}
+
+// RequestUnsignedRequest asks the verifier for an Authorization Request under
+// the redirect_uri Client Identifier Prefix and returns its answer. The
+// answer is recorded when record is set: the verifier hands an unsigned
+// request to nobody over HTTP, so its answer here is the one place the
+// request appears before a wallet is handed it.
+func RequestUnsignedRequest(ctx context.Context, env *Env, opts RequestOptions, record bool) (*Response, error) {
+	req, err := NewJSON(env.BaseURL+"/oid4vp/request/create", requestBody(opts, "redirect_uri"))
+	if err != nil {
+		return nil, err
+	}
+	send := env.Setup
+	if record {
+		send = env.Do
+	}
+	resp, err := send(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	env.NoteExpiry(RequestObjectLifetime)
+	return resp, nil
+}
+
+// ReadUnsignedRequest reads the verifier's answer as an unsigned request. It
+// fails when the answer carries a Request Object, a request_uri, or a
+// request_uri_method, which a request that is not signed does not have.
+func ReadUnsignedRequest(resp *Response) (*UnsignedRequest, error) {
+	if resp.Status != http.StatusCreated {
+		return nil, fmt.Errorf("request creation answered %d %s", resp.Status, Truncate(resp.Body))
+	}
+	created, err := resp.JSON()
+	if err != nil {
+		return nil, err
+	}
+	for _, member := range []string{"request", "request_uri", "request_uri_method"} {
+		if _, present := created[member]; present {
+			return nil, fmt.Errorf("the verifier answered a redirect_uri request with a %s member", member)
+		}
+	}
+	request := &UnsignedRequest{Parameters: map[string]string{}}
+	request.RequestID, _ = created["request_id"].(string)
+	parameters, _ := created["authorization_request_parameters"].(map[string]any)
+	for name, value := range parameters {
+		text, ok := value.(string)
+		if !ok {
+			return nil, fmt.Errorf("authorization request parameter %s is not a string", name)
+		}
+		request.Parameters[name] = text
+	}
+	if request.RequestID == "" || len(request.Parameters) == 0 {
+		return nil, fmt.Errorf("request creation returned no request_id or authorization_request_parameters")
+	}
+	for _, name := range []string{"request_uri", "request_uri_method", "request"} {
+		if _, present := request.Parameters[name]; present {
+			return nil, fmt.Errorf("the unsigned request carries a %s parameter", name)
+		}
+	}
+	return request, nil
 }
 
 // SetupJSON sends a preparation request and decodes its JSON body, failing
