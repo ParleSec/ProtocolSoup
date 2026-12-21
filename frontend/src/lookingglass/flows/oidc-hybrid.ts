@@ -17,6 +17,7 @@
 
 import {
   FlowExecutorBase,
+  type AuthorizationResponse,
   type FlowExecutorConfig,
   generateSecureRandom,
   generateCodeVerifier,
@@ -85,6 +86,10 @@ export class OIDCHybridExecutor extends FlowExecutorBase {
     })
 
     try {
+      // The issuer and the iss announcement of the OpenID Provider the
+      // request goes to (RFC 9207 Section 2.4)
+      await this.loadAuthorizationServerMetadata()
+
       // Generate security parameters
       await this.generateSecurityParams()
 
@@ -97,7 +102,14 @@ export class OIDCHybridExecutor extends FlowExecutorBase {
         currentStep: 'Awaiting user authorization',
       })
 
-      const authzResponse = await this.openAuthorizationPopup(authUrl)
+      const { error, error_description, response, ...authzResponse } = await this.openAuthorizationPopup(authUrl)
+
+      // RFC 9207 Section 2.4, before code, tokens, state or error are read
+      this.validateAuthorizationResponseIssuer(response, authzResponse.id_token)
+
+      if (error) {
+        throw new Error(error_description || error)
+      }
 
       // Validate state
       if (authzResponse.state !== this.state.securityParams.state) {
@@ -242,7 +254,10 @@ export class OIDCHybridExecutor extends FlowExecutorBase {
     id_token?: string
     token_type?: string
     expires_in?: number
-    state: string
+    state?: string
+    error?: string
+    error_description?: string
+    response: AuthorizationResponse
   }> {
     return new Promise((resolve, reject) => {
       // Use full screen on mobile devices
@@ -277,14 +292,7 @@ export class OIDCHybridExecutor extends FlowExecutorBase {
           clearInterval(pollTimer)
           popup.close()
 
-          const { error, error_description, ...tokens } = event.data
-
-          if (error) {
-            reject(new Error(error_description || error))
-            return
-          }
-
-          resolve(tokens)
+          resolve(event.data)
         }
       }
 

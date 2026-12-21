@@ -22,7 +22,12 @@
  * - Vulnerable to token substitution attacks
  */
 
-import { FlowExecutorBase, type FlowExecutorConfig, generateSecureRandom } from './base'
+import {
+  FlowExecutorBase,
+  type AuthorizationResponse,
+  type FlowExecutorConfig,
+  generateSecureRandom,
+} from './base'
 
 export interface ImplicitConfig extends FlowExecutorConfig {
   /** Include nonce for OIDC implicit flow */
@@ -84,6 +89,10 @@ export class ImplicitExecutor extends FlowExecutorBase {
     })
 
     try {
+      // The issuer and the iss announcement of the authorization server the
+      // request goes to (RFC 9207 Section 2.4)
+      await this.loadAuthorizationServerMetadata()
+
       // Generate security parameters
       await this.generateSecurityParams()
 
@@ -107,7 +116,31 @@ export class ImplicitExecutor extends FlowExecutorBase {
         currentStep: 'Awaiting user authorization',
       })
 
-      const tokens = await this.openAuthorizationPopup(authUrl)
+      const { error, error_description, response, ...tokens } = await this.openAuthorizationPopup(authUrl)
+
+      // RFC 9207 Section 2.4, before tokens, state or error are read
+      this.validateAuthorizationResponseIssuer(response, tokens.id_token)
+
+      if (error) {
+        this.addEvent({
+          type: 'error',
+          title: 'Authorization Denied',
+          description: error_description || error,
+          rfcReference: 'RFC 6749 Section 4.2.2.1',
+        })
+        throw new Error(error_description || error)
+      }
+
+      this.addEvent({
+        type: 'rfc',
+        title: 'RFC 6749 Section 4.2.2',
+        description: 'Access Token Response - Token received in URL fragment',
+        rfcReference: 'RFC 6749 Section 4.2.2',
+        data: {
+          location: 'URL fragment (after #)',
+          note: 'Fragment is NOT sent to server - only accessible to browser',
+        },
+      })
 
       // Validate state
       if (tokens.state !== this.state.securityParams.state) {
@@ -224,7 +257,10 @@ export class ImplicitExecutor extends FlowExecutorBase {
     id_token?: string
     token_type?: string
     expires_in?: number
-    state: string
+    state?: string
+    error?: string
+    error_description?: string
+    response: AuthorizationResponse
   }> {
     return new Promise((resolve, reject) => {
       // Use full screen on mobile devices
@@ -259,31 +295,7 @@ export class ImplicitExecutor extends FlowExecutorBase {
           clearInterval(pollTimer)
           popup.close()
 
-          const { error, error_description, ...tokens } = event.data
-
-          if (error) {
-            this.addEvent({
-              type: 'error',
-              title: 'Authorization Denied',
-              description: error_description || error,
-              rfcReference: 'RFC 6749 Section 4.2.2.1',
-            })
-            reject(new Error(error_description || error))
-            return
-          }
-
-          this.addEvent({
-            type: 'rfc',
-            title: 'RFC 6749 Section 4.2.2',
-            description: 'Access Token Response - Token received in URL fragment',
-            rfcReference: 'RFC 6749 Section 4.2.2',
-            data: {
-              location: 'URL fragment (after #)',
-              note: 'Fragment is NOT sent to server - only accessible to browser',
-            },
-          })
-
-          resolve(tokens)
+          resolve(event.data)
         }
       }
 

@@ -13,6 +13,7 @@
 
 import {
   FlowExecutorBase,
+  type AuthorizationResponse,
   type FlowExecutorConfig,
   generateSecureRandom,
   generateCodeVerifier,
@@ -59,6 +60,10 @@ export class AuthorizationCodeExecutor extends FlowExecutorBase {
     })
 
     try {
+      // The issuer and the iss announcement of the authorization server the
+      // request goes to (RFC 9207 Section 2.4)
+      await this.loadAuthorizationServerMetadata()
+
       // Step 1: Generate security parameters
       await this.generateSecurityParams()
 
@@ -85,7 +90,26 @@ export class AuthorizationCodeExecutor extends FlowExecutorBase {
         currentStep: 'Awaiting user authorization',
       })
       
-      const { code, state } = await this.openAuthorizationPopup(authUrl)
+      const callback = await this.openAuthorizationPopup(authUrl)
+
+      // RFC 9207 Section 2.4, before code, state or error is read
+      this.validateAuthorizationResponseIssuer(callback.response)
+
+      if (callback.error) {
+        this.addEvent({
+          type: 'error',
+          title: 'Authorization Denied',
+          description: callback.error_description || callback.error,
+          rfcReference: 'RFC 6749 Section 4.1.2.1',
+          data: { error: callback.error, error_description: callback.error_description },
+        })
+        throw new Error(callback.error_description || callback.error)
+      }
+
+      const { code, state } = callback
+      if (!code) {
+        throw new Error('Authorization response carries neither code nor error (RFC 6749 Section 4.1.2)')
+      }
 
       // Step 4: Validate state (CSRF protection)
       if (state !== this.state.securityParams.state) {
@@ -247,7 +271,13 @@ export class AuthorizationCodeExecutor extends FlowExecutorBase {
     return this.withCaptureQuery(`${this.config.baseUrl}/authorize?${params.toString()}`)
   }
 
-  private openAuthorizationPopup(authUrl: string): Promise<{ code: string; state: string }> {
+  private openAuthorizationPopup(authUrl: string): Promise<{
+    code?: string
+    state?: string
+    error?: string
+    error_description?: string
+    response: AuthorizationResponse
+  }> {
     return new Promise((resolve, reject) => {
       // Use full screen on mobile devices
       const isMobile = window.innerWidth < 640
@@ -282,21 +312,7 @@ export class AuthorizationCodeExecutor extends FlowExecutorBase {
           clearInterval(pollTimer)
           popup.close()
 
-          const { code, state, error, error_description } = event.data
-
-          if (error) {
-            this.addEvent({
-              type: 'error',
-              title: 'Authorization Denied',
-              description: error_description || error,
-              rfcReference: 'RFC 6749 Section 4.1.2.1',
-              data: { error, error_description },
-            })
-            reject(new Error(error_description || error))
-            return
-          }
-
-          resolve({ code, state })
+          resolve(event.data)
         }
       }
 
