@@ -107,7 +107,8 @@ The OIDC plugin extends the OAuth 2.0 plugin, sharing the Mock IdP and key manag
 | `registration.go` | Open Dynamic Client Registration and RFC 7592 client configuration management |
 | `registration_validate.go` | Registration metadata validation and defaults |
 | `clientauth.go` | OIDC token-endpoint client authentication (`private_key_jwt`, secrets, none) |
-| `request_uri.go` | Signed Request Object fetch/verify/merge with SSRF controls |
+| `request_uri.go` | Request Object fetch, verification against the client's registered keys, and merge |
+| `outbound.go` | The one fetch for a URL a client supplied (`request_uri`, `sector_identifier_uri`): https only, public addresses only, checked again when the connection is made |
 | `third_party.go` | ProtocolSoup third-party login initiator |
 | `rotate.go` | Operator-only OP signing-key rotation |
 
@@ -124,7 +125,7 @@ The OIDC plugin extends the OAuth 2.0 plugin, sharing the Mock IdP and key manag
 
 | Method | Endpoint | Description | Spec Reference |
 |--------|----------|-------------|----------------|
-| GET | `/oidc/.well-known/openid-configuration` | OpenID Provider metadata | OIDC Discovery §4 |
+| GET | `/.well-known/openid-configuration` | OpenID Provider metadata, at the Issuer followed by the well-known path | OIDC Discovery §4 |
 | GET | `/oidc/.well-known/jwks.json` | JSON Web Key Set | OIDC Core §10.1 |
 | GET | `/oidc/jwks` | JWKS (alternate path) | OIDC Core §10.1 |
 
@@ -449,7 +450,7 @@ cd docker
 docker compose up -d
 
 # Test discovery document
-curl http://localhost:8080/oidc/.well-known/openid-configuration | jq
+curl http://localhost:8080/.well-known/openid-configuration | jq
 
 # Test authorization flow (opens browser)
 open "http://localhost:8080/oidc/authorize?response_type=code&client_id=public-app&redirect_uri=http://localhost:3000/callback&scope=openid%20profile%20email&state=xyz&nonce=abc123"

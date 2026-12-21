@@ -1,17 +1,12 @@
 package oidc
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
-	"net/http"
-	"net/netip"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/ParleSec/ProtocolSoup/pkg/models"
@@ -475,45 +470,13 @@ func (p *Plugin) validateSectorIdentifierDocument(req *registrationRequest) erro
 const maxSectorIdentifierDocumentBytes = 64 * 1024
 
 func fetchSectorRedirectURIs(rawURL string) ([]string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	parsed, err := url.Parse(rawURL)
 	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" {
 		return nil, errors.New("sector_identifier_uri must be an HTTPS URL without userinfo or fragment")
 	}
-	if err := rejectSectorSSRF(ctx, parsed.Hostname()); err != nil {
-		return nil, err
-	}
-
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
-	transport.DialContext = secureSectorDialContext
-	client := &http.Client{
-		Timeout:   5 * time.Second,
-		Transport: transport,
-		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-			return errors.New("sector_identifier_uri redirects are not allowed")
-		},
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	body, err := guardedHTTPSGet("sector_identifier_uri", parsed, "application/json", maxSectorIdentifierDocumentBytes, 0)
 	if err != nil {
 		return nil, err
-	}
-	request.Header.Set("Accept", "application/json")
-	response, err := client.Do(request)
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("sector_identifier_uri returned HTTP %d", response.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxSectorIdentifierDocumentBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(body) > maxSectorIdentifierDocumentBytes {
-		return nil, errors.New("sector_identifier_uri response exceeds 64KB")
 	}
 	var redirectURIs []string
 	if err := json.Unmarshal(body, &redirectURIs); err != nil {
@@ -523,98 +486,4 @@ func fetchSectorRedirectURIs(rawURL string) ([]string, error) {
 		return nil, errors.New("sector_identifier_uri document is empty")
 	}
 	return redirectURIs, nil
-}
-
-func rejectSectorSSRF(ctx context.Context, host string) error {
-	addresses, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-	if err != nil {
-		return err
-	}
-	if len(addresses) == 0 {
-		return errors.New("sector_identifier_uri host resolved to no addresses")
-	}
-	for _, address := range addresses {
-		if isBlockedSectorAddress(address.IP) {
-			return fmt.Errorf("sector_identifier_uri resolves to blocked address %s", address.IP)
-		}
-	}
-	return nil
-}
-
-func secureSectorDialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	host, port, err := net.SplitHostPort(address)
-	if err != nil {
-		return nil, err
-	}
-	addresses, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-	if err != nil {
-		return nil, err
-	}
-	dialer := &net.Dialer{}
-	var lastErr error
-	for _, candidate := range addresses {
-		if isBlockedSectorAddress(candidate.IP) {
-			lastErr = fmt.Errorf("refusing blocked sector_identifier_uri address %s", candidate.IP)
-			continue
-		}
-		conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(candidate.IP.String(), port))
-		if dialErr == nil {
-			return conn, nil
-		}
-		lastErr = dialErr
-	}
-	if lastErr == nil {
-		lastErr = errors.New("sector_identifier_uri host resolved to no usable addresses")
-	}
-	return nil, lastErr
-}
-
-func isBlockedSectorAddress(ip net.IP) bool {
-	addr, ok := netip.AddrFromSlice(ip)
-	if !ok {
-		return true
-	}
-	addr = addr.Unmap()
-	if !addr.IsGlobalUnicast() {
-		return true
-	}
-	for _, prefix := range blockedSectorAddressPrefixes {
-		if prefix.Contains(addr) {
-			return true
-		}
-	}
-	return false
-}
-
-var blockedSectorAddressPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("10.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("127.0.0.0/8"),
-	netip.MustParsePrefix("169.254.0.0/16"),
-	netip.MustParsePrefix("172.16.0.0/12"),
-	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("192.31.196.0/24"),
-	netip.MustParsePrefix("192.52.193.0/24"),
-	netip.MustParsePrefix("192.88.99.0/24"),
-	netip.MustParsePrefix("192.168.0.0/16"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("198.51.100.0/24"),
-	netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("224.0.0.0/4"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("::/128"),
-	netip.MustParsePrefix("::1/128"),
-	netip.MustParsePrefix("64:ff9b::/96"),
-	netip.MustParsePrefix("64:ff9b:1::/48"),
-	netip.MustParsePrefix("100::/64"),
-	netip.MustParsePrefix("2001::/23"),
-	netip.MustParsePrefix("2001:db8::/32"),
-	netip.MustParsePrefix("2002::/16"),
-	netip.MustParsePrefix("3fff::/20"),
-	netip.MustParsePrefix("5f00::/16"),
-	netip.MustParsePrefix("fc00::/7"),
-	netip.MustParsePrefix("fe80::/10"),
-	netip.MustParsePrefix("ff00::/8"),
 }

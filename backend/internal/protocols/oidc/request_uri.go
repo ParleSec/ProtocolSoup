@@ -3,22 +3,14 @@ package oidc
 import (
 	"encoding/json"
 	"fmt"
-	"io"
-	"net"
-	"net/http"
-	"net/netip"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/ParleSec/ProtocolSoup/pkg/models"
 )
 
-const (
-	maxRequestObjectBytes  = 32 * 1024
-	requestURIFetchTimeout = 5 * time.Second
-)
+const maxRequestObjectBytes = 32 * 1024
 
 // applyRequestURI fetches and merges a Request Object passed by reference
 // (OIDC Core 1.0 Section 6.2 / §15.2 Dynamic OP MTI). Parameters in the Request
@@ -155,41 +147,19 @@ func (p *Plugin) applyPushedAuthorizationRequest(query url.Values, requestURI st
 	return merged, "", ""
 }
 
+// fetchRequestObject retrieves the Request Object a request_uri refers to.
+// OpenID Connect Core 1.0 Section 6.2: "The scheme used in the request_uri
+// value MUST be https, unless the target Request Object is signed in a way
+// that is verifiable by the Authorization Server." The fragment, which
+// Section 6.2 uses for a hash of the referenced resource, is not sent.
 func (p *Plugin) fetchRequestObject(requestURI string) (string, error) {
 	parsed, err := url.Parse(requestURI)
-	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Host == "" {
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" {
 		return "", fmt.Errorf("request_uri must be an https URL")
 	}
-	if err := rejectSSRFHost(parsed.Hostname()); err != nil {
+	body, err := guardedHTTPSGet("request_uri", parsed, "", maxRequestObjectBytes, 1)
+	if err != nil {
 		return "", err
-	}
-
-	client := &http.Client{
-		Timeout: requestURIFetchTimeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 2 {
-				return fmt.Errorf("too many redirects fetching request_uri")
-			}
-			if !strings.EqualFold(req.URL.Scheme, "https") {
-				return fmt.Errorf("request_uri redirects must remain https")
-			}
-			return rejectSSRFHost(req.URL.Hostname())
-		},
-	}
-	resp, err := client.Get(requestURI)
-	if err != nil {
-		return "", fmt.Errorf("failed to fetch request_uri")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("request_uri returned HTTP %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRequestObjectBytes+1))
-	if err != nil {
-		return "", fmt.Errorf("failed to read request_uri body")
-	}
-	if len(body) > maxRequestObjectBytes {
-		return "", fmt.Errorf("request_uri body too large")
 	}
 	return strings.TrimSpace(string(body)), nil
 }
@@ -217,10 +187,18 @@ func (p *Plugin) verifyRequestObjectJWT(raw string, client *models.Client) (map[
 		if client.RequestObjectSigningAlg != "" && client.RequestObjectSigningAlg != alg {
 			return nil, fmt.Errorf("request object alg does not match registered request_object_signing_alg")
 		}
+		// The client's keys are its registered jwks or, fetched through the
+		// OAuth 2.0 plugin's guarded resolver, its jwks_uri. OpenID Connect
+		// Core 1.0 Section 10.1: "If there are multiple keys in the
+		// referenced JWK Set document, a kid value MUST be provided in the
+		// JOSE Header."
+		if p.oauth2Plugin == nil {
+			return nil, fmt.Errorf("client keys are unavailable")
+		}
 		keyID, _ := decoded.Header["kid"].(string)
-		jwk, err := resolveClientJWK(client, keyID)
+		jwk, err := p.oauth2Plugin.ResolveClientVerificationKey(client, keyID, alg)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("no registered client key verifies the request object")
 		}
 		publicKey, err := jwk.ToPublicKey()
 		if err != nil {
@@ -254,69 +232,6 @@ func (p *Plugin) verifyRequestObjectJWT(raw string, client *models.Client) (map[
 		return nil, fmt.Errorf("request object iss must be the client_id")
 	}
 	return decoded.Payload, nil
-}
-
-func resolveClientJWK(client *models.Client, kid string) (*crypto.JWK, error) {
-	if client == nil {
-		return nil, fmt.Errorf("client required")
-	}
-	if client.JWKS != nil {
-		for i := range client.JWKS.Keys {
-			key := client.JWKS.Keys[i]
-			if kid == "" || key.Kid == kid {
-				return &key, nil
-			}
-		}
-	}
-	if client.JWKSURI != "" {
-		resp, err := (&http.Client{Timeout: requestURIFetchTimeout}).Get(client.JWKSURI)
-		if err != nil {
-			return nil, fmt.Errorf("failed to fetch client jwks_uri")
-		}
-		defer resp.Body.Close()
-		body, err := io.ReadAll(io.LimitReader(resp.Body, maxClientJWKSResponseSize))
-		if err != nil {
-			return nil, fmt.Errorf("failed to read client jwks_uri")
-		}
-		var jwks crypto.JWKS
-		if err := json.Unmarshal(body, &jwks); err != nil {
-			return nil, fmt.Errorf("invalid client jwks_uri document")
-		}
-		for i := range jwks.Keys {
-			key := jwks.Keys[i]
-			if kid == "" || key.Kid == kid {
-				return &key, nil
-			}
-		}
-	}
-	return nil, fmt.Errorf("no matching client key for request object")
-}
-
-const maxClientJWKSResponseSize = 64 * 1024
-
-func rejectSSRFHost(host string) error {
-	host = strings.TrimSpace(strings.ToLower(host))
-	if host == "" {
-		return fmt.Errorf("request_uri host is required")
-	}
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
-		return fmt.Errorf("request_uri must not target loopback hosts")
-	}
-	ips, err := net.LookupIP(host)
-	if err != nil {
-		return fmt.Errorf("request_uri host could not be resolved")
-	}
-	for _, ip := range ips {
-		addr, ok := netip.AddrFromSlice(ip)
-		if !ok {
-			continue
-		}
-		addr = addr.Unmap()
-		if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
-			return fmt.Errorf("request_uri must not target private or link-local addresses")
-		}
-	}
-	return nil
 }
 
 func audienceIncludes(raw interface{}, expected string) bool {

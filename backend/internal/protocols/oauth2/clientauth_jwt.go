@@ -165,6 +165,22 @@ func (p *Plugin) AuthenticatePrivateKeyJWTWithAudiences(
 	return client, validated, nil
 }
 
+// ResolveClientVerificationKey returns the registered public key of client
+// that verifies a JWS carrying kid and signed with algorithm. It reads the
+// client's jwks or, through the resolver that refuses non-public
+// destinations and redirects, its jwks_uri. Every server-side read of a
+// client's jwks_uri goes through here.
+func (p *Plugin) ResolveClientVerificationKey(client *models.Client, kid, algorithm string) (*internalcrypto.JWK, error) {
+	jwk, err := p.clientKeyResolver.resolve(client, kid, algorithm)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateClientAssertionKeyBinding(*jwk, algorithm); err != nil {
+		return nil, err
+	}
+	return jwk, nil
+}
+
 // clientIDFromClientAssertion reads the client identifier from an unverified
 // client_assertion JWT. Signature and claim validation still happen later.
 func clientIDFromClientAssertion(assertion string) (string, error) {
