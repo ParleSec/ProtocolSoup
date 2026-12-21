@@ -599,6 +599,107 @@ func cancelScenario(name, description string) *capture.Scenario {
 	})
 }
 
+// otherSiteOrigin is the Origin of a page that is not the OpenID Provider's.
+const otherSiteOrigin = "https://attacker.example"
+
+// forbidsFraming checks the two header fields that keep a page out of a frame.
+func forbidsFraming(page *capture.Response) error {
+	if got := page.Header.Get("X-Frame-Options"); !strings.EqualFold(got, "DENY") {
+		return fmt.Errorf("the sign-in page carries X-Frame-Options %q, not DENY", got)
+	}
+	if got := page.Header.Get("Content-Security-Policy"); !strings.Contains(got, "frame-ancestors 'none'") {
+		return fmt.Errorf("the sign-in page carries Content-Security-Policy %q, without frame-ancestors 'none'", got)
+	}
+	return nil
+}
+
+// cancelForm is the sign-in page's form as its Cancel control posts it.
+func cancelForm(env *capture.Env, loginRequestID string) (*http.Request, error) {
+	return capture.NewForm(env.BaseURL+authorizationPath, url.Values{
+		"login_request_id": {loginRequestID},
+		"user_action":      {"cancel"},
+	})
+}
+
+// leaveSignInPage cancels a login request from the sign-in page itself, so a
+// scenario that only looked at the page leaves nothing to redeem. It is never
+// recorded.
+func leaveSignInPage(ctx context.Context, env *capture.Env, loginRequestID string) error {
+	cancel, err := cancelForm(env, loginRequestID)
+	if err != nil {
+		return err
+	}
+	resp, err := env.Setup(ctx, cancel)
+	if err != nil {
+		return err
+	}
+	if resp.Status != http.StatusFound {
+		return fmt.Errorf("cancelling from the sign-in page was answered %d, not a redirect: %s", resp.Status, capture.Truncate(resp.Body))
+	}
+	return nil
+}
+
+// openSignInPage sends public-app's Authentication Request, which is
+// recorded, and returns the sign-in page and its login_request_id.
+func openSignInPage(ctx context.Context, env *capture.Env) (*capture.Response, string, error) {
+	req, err := authenticationRequest(env, clientID)
+	if err != nil {
+		return nil, "", err
+	}
+	page, err := authorize(ctx, env, http.MethodGet, req.query, true)
+	if err != nil {
+		return nil, "", err
+	}
+	loginRequestID, ok := signInPage(page)
+	if !ok {
+		return nil, "", fmt.Errorf("the Authentication Request was answered %d, not the sign-in page: %s", page.Status, capture.Truncate(page.Body))
+	}
+	return page, loginRequestID, nil
+}
+
+// unframedPageScenario opens the sign-in page and checks that no other page
+// may put it in a frame.
+func unframedPageScenario(name, description string) *capture.Scenario {
+	return scenario(name, description, accepted, func(ctx context.Context, env *capture.Env) (outcome, error) {
+		page, loginRequestID, err := openSignInPage(ctx, env)
+		if err != nil {
+			return "", err
+		}
+		if err := forbidsFraming(page); err != nil {
+			return "", err
+		}
+		return accepted, leaveSignInPage(ctx, env, loginRequestID)
+	})
+}
+
+// crossSiteSubmissionScenario posts the sign-in page's form the way a browser
+// sends a form another site posted. It posts the Cancel control, so no
+// credentials are sent and both exchanges are recorded. The login request is
+// still there afterwards, and is cancelled from the page itself.
+func crossSiteSubmissionScenario(name, description string) *capture.Scenario {
+	return scenario(name, description, rejected, func(ctx context.Context, env *capture.Env) (outcome, error) {
+		_, loginRequestID, err := openSignInPage(ctx, env)
+		if err != nil {
+			return "", err
+		}
+		forged, err := cancelForm(env, loginRequestID)
+		if err != nil {
+			return "", err
+		}
+		forged.Header.Set("Sec-Fetch-Site", "cross-site")
+		forged.Header.Set("Origin", otherSiteOrigin)
+		resp, err := env.Do(ctx, forged)
+		if err != nil {
+			return "", err
+		}
+		if resp.Status != http.StatusForbidden || resp.Header.Get("Location") != "" {
+			return "", fmt.Errorf("a sign-in form posted from another site was answered %d with Location %q, not 403 and no redirect: %s",
+				resp.Status, resp.Header.Get("Location"), capture.Truncate(resp.Body))
+		}
+		return rejected, leaveSignInPage(ctx, env, loginRequestID)
+	})
+}
+
 // ownIDToken obtains an ID Token for public-app and passes it, after alter,
 // as id_token_hint. The access and refresh tokens issued with it are revoked
 // when the scenario ends.

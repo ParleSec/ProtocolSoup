@@ -114,4 +114,14 @@ func TestWellKnownRoutesReachOwningUpstream(t *testing.T) {
 			}
 		})
 	}
+
+	// The OpenID Provider answers every method on its configuration path, so
+	// the gateway forwards them all and answers none itself.
+	for _, method := range []string{http.MethodHead, http.MethodPost} {
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, httptest.NewRequest(method, "/.well-known/openid-configuration", nil))
+		if got := response.Header().Get("X-Upstream"); got != "federation" {
+			t.Errorf("%s /.well-known/openid-configuration: status = %d, upstream = %q; want federation", method, response.Code, got)
+		}
+	}
 }

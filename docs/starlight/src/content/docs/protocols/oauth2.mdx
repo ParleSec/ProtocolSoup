@@ -72,9 +72,9 @@ Resource Owner Password Credentials (`grant_type=password`) is not implemented. 
 
 | Path | Methods | Purpose |
 |------|---------|---------|
-| `/oauth2/authorize` | GET, POST | Authorization endpoint (`response_type=code` or `token`) |
+| `/oauth2/authorize` | GET, POST | Authorization endpoint (`response_type=code` or `token`). The sign-in page it shows cannot be framed (`X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'`), and its form is accepted only from the page itself: a submission a browser marks as coming from another origin is answered `403` (RFC 6749 Sections 10.12 and 10.13) |
 | `/oauth2/device/authorize` | POST | RFC 8628 device authorization endpoint |
-| `/oauth2/device` | GET, POST | RFC 8628 verification URI (user enters `user_code`) |
+| `/oauth2/device` | GET, POST | RFC 8628 verification URI (user enters `user_code`). The page has the same protections as the `/oauth2/authorize` sign-in page: it cannot be framed, and a form a browser marks as posted from another origin is answered `403` |
 | `/oauth2/token` | POST | Token endpoint |
 | `/oauth2/resource` | GET | Protected resource: accepts a Bearer or DPoP-bound access token whose `aud` names it |
 | `/oauth2/introspect` | POST | Token introspection |

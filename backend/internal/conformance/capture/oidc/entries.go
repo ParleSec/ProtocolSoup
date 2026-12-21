@@ -616,6 +616,16 @@ func init() {
 		}), noRefusal))
 	capture.Register("OIDC-096", failingOnly(signInNotCapture+" The error response shows the status code of a redirect to the Redirection URI without one.", noOpenIDScope()))
 
+	// ---- Core Sections 3.1.2.3 and 6.2: rows added after the first pass ----
+	capture.Register("OIDC-097", entry(
+		unframedPageScenario("sign-in-page-forbids-framing",
+			requestLead+" and receives the sign-in page. The response carries X-Frame-Options: DENY and Content-Security-Policy: frame-ancestors 'none', so no other page can put the sign-in page in a frame."),
+		crossSiteSubmissionScenario("sign-in-form-posted-from-another-site",
+			requestLead+" and receives the sign-in page. It then posts the page's form with user_action=cancel and no credentials, marked the way a browser marks a form that another site posted: "+
+				"Sec-Fetch-Site: cross-site and an Origin that is not the OpenID Provider's. The OpenID Provider answers 403 and redirects nowhere.")))
+	capture.Register("OIDC-098", neither(requestObjectHost))
+	capture.Register("OIDC-099", neither(requestObjectHost))
+
 	// ---- Discovery Section 3: OpenID Provider Metadata ----
 	capture.Register("OIDD-001", passingOnly(configured("configuration-issuer",
 		"The document's issuer is the Issuer the request URL was built from: a URL with no query or fragment component.", issuerIsTheRequestURL), providerSends))

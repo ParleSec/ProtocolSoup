@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/url"
 	"strings"
 
@@ -77,18 +76,19 @@ func validateRegistrationRequest(req *registrationRequest) error {
 	}
 	req.ApplicationType = applicationType
 
-	for _, raw := range req.RedirectURIs {
-		if err := validateRedirectURI(raw, applicationType); err != nil {
-			return err
-		}
-	}
-
 	responseTypes, grantTypes, err := normalizeResponseAndGrantTypes(req.ResponseTypes, req.GrantTypes)
 	if err != nil {
 		return err
 	}
 	req.ResponseTypes = responseTypes
 	req.GrantTypes = grantTypes
+
+	usesImplicit := containsValue(grantTypes, "implicit")
+	for _, raw := range req.RedirectURIs {
+		if err := validateRedirectURI(raw, applicationType, usesImplicit); err != nil {
+			return err
+		}
+	}
 
 	authMethod := strings.TrimSpace(req.TokenEndpointAuthMethod)
 	if authMethod == "" {
@@ -325,7 +325,16 @@ func canonicalizeResponseType(raw string) (string, bool) {
 	}
 }
 
-func validateRedirectURI(raw, applicationType string) error {
+// validateRedirectURI holds a redirect_uri to OpenID Connect Dynamic Client
+// Registration 1.0 Section 2, application_type: "Web Clients using the OAuth
+// Implicit Grant Type MUST only register URLs using the https scheme as
+// redirect_uris; they MUST NOT use localhost as the hostname. Native Clients
+// MUST only register redirect_uris using custom URI schemes or loopback URLs
+// using the http scheme; loopback URLs use localhost or the IP loopback
+// literals 127.0.0.1 or [::1] as the hostname." And: "The Authorization
+// Server MUST verify that all the registered redirect_uris conform to these
+// constraints."
+func validateRedirectURI(raw, applicationType string, usesImplicit bool) error {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return invalidRedirectURI("redirect_uris entries must not be empty")
@@ -341,8 +350,16 @@ func validateRedirectURI(raw, applicationType string) error {
 	host := strings.ToLower(parsed.Hostname())
 	switch applicationType {
 	case "web":
+		if usesImplicit && scheme != "https" {
+			return invalidRedirectURI("web clients using the implicit grant type must register https redirect_uris (OpenID Connect Dynamic Client Registration 1.0 Section 2)")
+		}
 		if scheme != "https" {
-			if scheme == "http" && isLoopbackHost(host) {
+			// "Authorization Servers MAY reject Redirection URI values using
+			// the http scheme, other than the loopback case for Native
+			// Clients." A web client that does not use the implicit grant
+			// type may register an http loopback URL; every other http URL
+			// is refused.
+			if scheme == "http" && isLoopbackLiteral(host) {
 				return nil
 			}
 			return invalidRedirectURI("web clients must register https redirect_uris (except loopback http)")
@@ -357,12 +374,10 @@ func validateRedirectURI(raw, applicationType string) error {
 		switch {
 		case isCustomScheme(scheme):
 			return nil
-		case scheme == "http" && isLoopbackHost(host):
-			return nil
-		case scheme == "https" && host != "":
+		case scheme == "http" && isLoopbackLiteral(host):
 			return nil
 		default:
-			return invalidRedirectURI("native clients must use custom schemes or loopback http redirect_uris")
+			return invalidRedirectURI("native clients must register redirect_uris using custom URI schemes or loopback http URLs (OpenID Connect Dynamic Client Registration 1.0 Section 2)")
 		}
 	}
 	return nil
@@ -377,14 +392,10 @@ func isCustomScheme(scheme string) bool {
 	}
 }
 
-func isLoopbackHost(host string) bool {
-	if host == "localhost" {
-		return true
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.IsLoopback()
-	}
-	return false
+// isLoopbackLiteral reports whether host is one of the three loopback
+// hostnames the registration rules name: localhost, 127.0.0.1 or [::1].
+func isLoopbackLiteral(host string) bool {
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
 func validateHTTPSURL(raw, field string) error {

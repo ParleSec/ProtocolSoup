@@ -473,16 +473,24 @@ func (p *Plugin) writeFormPost(w http.ResponseWriter, redirectURI string, params
 func (p *Plugin) writeAuthorizationErrorPage(w http.ResponseWriter, status int, errorCode, description string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	body := `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">` +
+	_ = authorizationErrorPageTemplate.Execute(w, struct {
+		Error       string
+		Description string
+	}{Error: errorCode, Description: description})
+}
+
+// authorizationErrorPageTemplate is the page writeAuthorizationErrorPage
+// shows. The error description can repeat a value from the request, and
+// html/template escapes it.
+var authorizationErrorPageTemplate = template.Must(template.New("authorization_error").Parse(
+	`<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">` +
 		`<title>Authorization Error</title></head><body>` +
 		`<h1>Authorization request rejected</h1>` +
 		`<p>The OpenID Provider cannot continue and will not redirect, because the ` +
 		`request did not present a valid client_id and redirect_uri.</p>` +
-		`<p><strong>error:</strong> ` + htmlEscape(errorCode) + `</p>` +
-		`<p><strong>error_description:</strong> ` + htmlEscape(description) + `</p>` +
-		`</body></html>`
-	_, _ = w.Write([]byte(body))
-}
+		`<p><strong>error:</strong> {{.Error}}</p>` +
+		`<p><strong>error_description:</strong> {{.Description}}</p>` +
+		`</body></html>`))
 
 // currentAuthSession returns the authenticated end-user session if the request
 // carries a valid, unexpired session cookie.

@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
+	"html/template"
 	"net/http"
 	"net/url"
 	"strings"
@@ -33,11 +33,6 @@ func (p *Plugin) emitEvent(sessionID string, eventType lookingglass.EventType, t
 	}
 	broadcaster := p.lookingGlass.NewEventBroadcaster(sessionID)
 	broadcaster.Emit(eventType, title, data, annotations...)
-}
-
-// htmlEscape escapes a string for safe inclusion in HTML
-func htmlEscape(s string) string {
-	return html.EscapeString(s)
 }
 
 // handleAuthorize handles OIDC authorization requests.
@@ -328,6 +323,24 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// OpenID Connect Dynamic Client Registration 1.0 Section 2,
+	// default_max_age: "Specifies that the End-User MUST be actively
+	// authenticated if the End-User was authenticated longer ago than the
+	// specified number of seconds. The max_age request parameter overrides
+	// this default value."
+	if !maxAgePresent && client.DefaultMaxAge != nil {
+		maxAge, maxAgePresent = int(*client.DefaultMaxAge), true
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityInfo, "default_max_age Applied", map[string]interface{}{
+			"client_id":       clientID,
+			"default_max_age": *client.DefaultMaxAge,
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeRFCReference,
+			Title:       "Default Maximum Authentication Age",
+			Description: "The request carries no max_age, so the default_max_age the Client registered bounds how long ago the End-User may have been authenticated.",
+			Reference:   "OpenID Connect Dynamic Client Registration 1.0 Section 2",
+		})
+	}
+
 	// id_token_hint (OIDC Core 1.0 Section 3.1.2.2): "When an id_token_hint is
 	// present, the OP MUST validate that it was the issuer of the ID Token."
 	if idTokenHint != "" {
@@ -548,8 +561,7 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		IssuerState:                query.Get("_ps_issuer_state"),
 	})
 
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
+	p.endUserPages.WriteHeaders(w)
 
 	// PAR + usable session: show a continue confirmation with no password
 	// fields so preload visits and password managers cannot complete auth
@@ -559,27 +571,16 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		if user, ok := p.mockIdP.GetUser(session.UserID); ok && user.Email != "" {
 			displayName = user.Email
 		}
-		_, _ = fmt.Fprint(w, p.generateOIDCContinuePage(
-			html.EscapeString(client.Name),
-			html.EscapeString(sessionID),
-			html.EscapeString(loginRequestID),
-			html.EscapeString(displayName),
-			html.EscapeString(scope),
-			client,
-		))
+		page := newEndUserPage(clientID, client, sessionID, loginRequestID, scope)
+		page.DisplayName = displayName
+		_ = endUserPageTemplates.ExecuteTemplate(w, "continue", page)
 		return
 	}
 
-	loginPage := p.generateOIDCLoginPage(
-		html.EscapeString(clientID),
-		html.EscapeString(scope),
-		html.EscapeString(sessionID),
-		html.EscapeString(client.Name),
-		html.EscapeString(loginRequestID),
-		html.EscapeString(loginHint),
-		client,
-	)
-	_, _ = fmt.Fprint(w, loginPage)
+	page := newEndUserPage(clientID, client, sessionID, loginRequestID, scope)
+	page.LoginHint = loginHint
+	page.DemoUsers = p.mockIdP.GetDemoUserPresets()
+	_ = endUserPageTemplates.ExecuteTemplate(w, "sign_in", page)
 }
 
 // containsScope reports whether scope (a space-delimited list) contains target
@@ -620,6 +621,31 @@ func (p *Plugin) handleAuthorizeSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessionID := p.getSessionFromRequest(r)
+
+	// OpenID Connect Core 1.0 Section 3.1.2.3: "When interacting with the
+	// End-User, the Authorization Server MUST employ appropriate measures
+	// against Cross-Site Request Forgery and Clickjacking as, described in
+	// Sections 10.12 and 10.13 of OAuth 2.0 [RFC6749]." The sign-in form is
+	// posted by the page this server rendered, so a submission the browser
+	// reports as coming from another origin is refused before anything in it
+	// is read: no credentials are checked, no session is used and the login
+	// request stays unredeemed.
+	if err := p.endUserPages.CheckSubmission(r); err != nil {
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Sign-in Form Submission Refused", map[string]interface{}{
+			"from":           "User Agent",
+			"to":             "OpenID Provider",
+			"status":         http.StatusForbidden,
+			"sec_fetch_site": r.Header.Get("Sec-Fetch-Site"),
+			"origin":         r.Header.Get("Origin"),
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeSecurityHint,
+			Title:       "Cross-Site Request Forgery",
+			Description: "The browser reports that the sign-in form was posted from another origin. The form is posted only by the page this server rendered, so the submission is refused and nothing in it is read.",
+			Reference:   "OpenID Connect Core 1.0 Section 3.1.2.3; RFC 6749 Section 10.12",
+		})
+		writeOIDCError(w, http.StatusForbidden, "invalid_request", "The sign-in form was submitted from another origin")
+		return
+	}
 
 	// Get form values
 	email := r.FormValue("email")
@@ -720,24 +746,14 @@ func (p *Plugin) handleAuthorizeSubmit(w http.ResponseWriter, r *http.Request) {
 	// Validate user credentials
 	user, err := p.mockIdP.ValidateCredentials(email, password)
 	if err != nil {
-		// Return to login page with error - HTML escape all values to prevent XSS
+		// Show the sign-in page again, with the reason.
 		client, _ := p.mockIdP.GetClient(clientID)
-		clientName := ""
-		if client != nil {
-			clientName = client.Name
-		}
-		loginPage := p.generateOIDCLoginPage(
-			html.EscapeString(clientID),
-			html.EscapeString(scope),
-			html.EscapeString(sessionID),
-			html.EscapeString(clientName),
-			html.EscapeString(requestInfo.ID),
-			html.EscapeString(requestInfo.LoginHint),
-			nil, // omit branding on the error redisplay; values are already escaped above
-		)
-		loginPage = strings.Replace(loginPage, "<!-- ERROR -->", `<div class="error">Invalid email or password</div>`, 1)
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = fmt.Fprint(w, loginPage)
+		page := newEndUserPage(clientID, client, sessionID, requestInfo.ID, scope)
+		page.LoginHint = requestInfo.LoginHint
+		page.DemoUsers = p.mockIdP.GetDemoUserPresets()
+		page.Error = "Invalid email or password"
+		p.endUserPages.WriteHeaders(w)
+		_ = endUserPageTemplates.ExecuteTemplate(w, "sign_in", page)
 		return
 	}
 
@@ -1542,13 +1558,59 @@ func (p *Plugin) issueOIDCTokens(authCode *models.AuthorizationCode) (*models.To
 	return response, nil
 }
 
-func (p *Plugin) generateOIDCContinuePage(clientName, sessionID, loginRequestID, displayName, scope string, client *models.Client) string {
-	formAction := "/oidc/authorize"
-	if sessionID != "" {
-		formAction += "?lg_session=" + url.QueryEscape(sessionID)
+// endUserPage is what the sign-in and Continue pages show the End-User.
+type endUserPage struct {
+	ClientName     string
+	Client         *models.Client
+	FormAction     string
+	LoginRequestID string
+	LoginHint      string
+	DisplayName    string
+	Scopes         []string
+	DemoUsers      []mockidp.DemoUserPreset
+	Error          string
+}
+
+// newEndUserPage fills in what the sign-in and Continue pages share. The
+// client is named by its registered client_name, or by its client_id when it
+// registered none.
+func newEndUserPage(clientID string, client *models.Client, sessionID, loginRequestID, scope string) endUserPage {
+	page := endUserPage{
+		ClientName:     clientID,
+		Client:         client,
+		FormAction:     "/oidc/authorize",
+		LoginRequestID: loginRequestID,
+		Scopes:         strings.Fields(scope),
 	}
-	metadataHTML := buildClientMetadataHTML(client)
-	return `<!DOCTYPE html>
+	if client != nil && client.Name != "" {
+		page.ClientName = client.Name
+	}
+	if sessionID != "" {
+		action := url.URL{Path: page.FormAction, RawQuery: url.Values{"lg_session": {sessionID}}.Encode()}
+		page.FormAction = action.String()
+	}
+	return page
+}
+
+// endUserPageTemplates holds the "sign_in" and "continue" pages. html/template
+// escapes every value for the place it lands in (element content, attribute
+// value or URL), so callers pass values as they received them. RFC 6749
+// Section 10.14 has the Authorization Server sanitize any value it receives.
+var endUserPageTemplates = template.Must(template.New("oidc_end_user_pages").Parse(
+	`{{define "client_metadata"}}{{with .Client}}` +
+		`{{if .LogoURI}}<div class="client-branding"><img src="{{.LogoURI}}" alt="Client logo"/></div>{{end}}` +
+		`{{if or .PolicyURI .TosURI .ClientURI}}<div class="client-links">` +
+		`{{if .PolicyURI}}<a href="{{.PolicyURI}}" target="_blank" rel="noopener noreferrer">Privacy Policy</a>{{end}}` +
+		`{{if .TosURI}}<a href="{{.TosURI}}" target="_blank" rel="noopener noreferrer">Terms of Service</a>{{end}}` +
+		`{{if .ClientURI}}<a href="{{.ClientURI}}" target="_blank" rel="noopener noreferrer">Client Home</a>{{end}}` +
+		`</div>{{end}}{{end}}{{end}}` +
+		`{{define "scopes"}}{{range .Scopes}}<span{{if eq . "openid"}} class="openid"{{end}}>{{.}}</span>{{else}}<span>none</span>{{end}}{{end}}` +
+		`{{define "demo_users"}}{{if .DemoUsers}}<div class="demo-users"><h3>Demo Users (click to autofill)</h3>` +
+		`{{range .DemoUsers}}{{if and .Credentials.Email .Credentials.Password}}` +
+		`<div class="demo-user" data-email="{{.Credentials.Email}}" data-password="{{.Credentials.Password}}" onclick="fillCredentials(this.dataset.email || '', this.dataset.password || '')">` +
+		`<div class="name">{{.Name}}</div><div class="email">{{.Credentials.Email}}</div></div>` +
+		`{{end}}{{end}}</div>{{end}}{{end}}` +
+		`{{define "continue"}}<!DOCTYPE html>
 <html>
 <head>
     <meta charset="UTF-8">
@@ -1644,48 +1706,23 @@ func (p *Plugin) generateOIDCContinuePage(clientName, sessionID, loginRequestID,
             <div class="oidc-badge">OpenID Connect</div>
         </div>
         <div class="client-info">
-            <span>Continue to <strong>` + clientName + `</strong></span>
+            <span>Continue to <strong>{{.ClientName}}</strong></span>
         </div>
-        ` + metadataHTML + `
-        <div class="session-info">Signed in as <strong>` + displayName + `</strong></div>
-        <form method="POST" action="` + formAction + `" autocomplete="off">
-            <input type="hidden" name="login_request_id" value="` + loginRequestID + `">
+        {{template "client_metadata" .}}
+        <div class="session-info">Signed in as <strong>{{.DisplayName}}</strong></div>
+        <form method="POST" action="{{.FormAction}}" autocomplete="off">
+            <input type="hidden" name="login_request_id" value="{{.LoginRequestID}}">
             <button type="submit" name="user_action" value="continue">Continue</button>
         </form>
-        <form method="POST" action="` + formAction + `" autocomplete="off">
-            <input type="hidden" name="login_request_id" value="` + loginRequestID + `">
+        <form method="POST" action="{{.FormAction}}" autocomplete="off">
+            <input type="hidden" name="login_request_id" value="{{.LoginRequestID}}">
             <button type="submit" name="user_action" value="cancel" formnovalidate class="cancel">Cancel</button>
         </form>
-        <div class="scopes">Requested scopes: ` + formatOIDCScopes(scope) + `</div>
+        <div class="scopes">Requested scopes: {{template "scopes" .}}</div>
     </div>
 </body>
-</html>`
-}
-
-func (p *Plugin) generateOIDCLoginPage(clientID, scope, sessionID, clientName, loginRequestID, loginHint string, client *models.Client) string {
-	// All string arguments except those derived below must already be HTML-escaped.
-	if clientName == "" {
-		if client != nil && client.Name != "" {
-			clientName = html.EscapeString(client.Name)
-		} else if found, exists := p.mockIdP.GetClient(clientID); exists {
-			// clientID is escaped; GetClient may miss. Fall back carefully.
-			clientName = html.EscapeString(found.Name)
-			client = found
-		} else {
-			clientName = clientID
-		}
-	}
-	formAction := "/oidc/authorize"
-	if sessionID != "" {
-		formAction += "?lg_session=" + url.QueryEscape(sessionID)
-	}
-
-	demoUsersHTML := buildDemoUsersHTML(p.mockIdP.GetDemoUserPresets())
-	metadataHTML := buildClientMetadataHTML(client)
-	// Arguments are expected to already be HTML-escaped by the caller.
-	emailValue := loginHint
-
-	return `<!DOCTYPE html>
+</html>{{end}}` +
+		`{{define "sign_in"}}<!DOCTYPE html>
 <html>
 <head>
     <meta charset="UTF-8">
@@ -1870,18 +1907,18 @@ func (p *Plugin) generateOIDCLoginPage(clientID, scope, sessionID, clientName, l
         </div>
         
         <div class="client-info">
-            <span>Signing in to <strong>` + clientName + `</strong></span>
+            <span>Signing in to <strong>{{.ClientName}}</strong></span>
         </div>
-        ` + metadataHTML + `
+        {{template "client_metadata" .}}
 
-        <!-- ERROR -->
+        {{if .Error}}<div class="error">{{.Error}}</div>{{end}}
 
-        <form method="POST" action="` + formAction + `" autocomplete="off">
-            <input type="hidden" name="login_request_id" value="` + loginRequestID + `">
+        <form method="POST" action="{{.FormAction}}" autocomplete="off">
+            <input type="hidden" name="login_request_id" value="{{.LoginRequestID}}">
             
             <div class="form-group">
                 <label for="email">Email</label>
-                <input type="email" id="email" name="email" value="` + emailValue + `" placeholder="alice@example.com" required autocomplete="username">
+                <input type="email" id="email" name="email" value="{{.LoginHint}}" placeholder="alice@example.com" required autocomplete="username">
             </div>
             
             <div class="form-group">
@@ -1893,15 +1930,15 @@ func (p *Plugin) generateOIDCLoginPage(clientID, scope, sessionID, clientName, l
                 <button type="submit" name="user_action" value="login">Sign In with OpenID Connect</button>
             </div>
         </form>
-        <form method="POST" action="` + formAction + `" autocomplete="off">
-            <input type="hidden" name="login_request_id" value="` + loginRequestID + `">
+        <form method="POST" action="{{.FormAction}}" autocomplete="off">
+            <input type="hidden" name="login_request_id" value="{{.LoginRequestID}}">
             <button type="submit" name="user_action" value="cancel" formnovalidate class="cancel">Cancel</button>
         </form>
 
-        ` + demoUsersHTML + `
+        {{template "demo_users" .}}
 
         <div class="scopes">
-            Requested scopes: ` + formatOIDCScopes(scope) + `
+            Requested scopes: {{template "scopes" .}}
         </div>
     </div>
 
@@ -1912,62 +1949,7 @@ func (p *Plugin) generateOIDCLoginPage(clientID, scope, sessionID, clientName, l
         }
     </script>
 </body>
-</html>`
-}
-
-func buildClientMetadataHTML(client *models.Client) string {
-	if client == nil {
-		return ""
-	}
-	var parts []string
-	if client.LogoURI != "" {
-		parts = append(parts, `<div class="client-branding"><img src="`+html.EscapeString(client.LogoURI)+`" alt="Client logo"/></div>`)
-	}
-	var links []string
-	if client.PolicyURI != "" {
-		links = append(links, `<a href="`+html.EscapeString(client.PolicyURI)+`" target="_blank" rel="noopener noreferrer">Privacy Policy</a>`)
-	}
-	if client.TosURI != "" {
-		links = append(links, `<a href="`+html.EscapeString(client.TosURI)+`" target="_blank" rel="noopener noreferrer">Terms of Service</a>`)
-	}
-	if client.ClientURI != "" {
-		links = append(links, `<a href="`+html.EscapeString(client.ClientURI)+`" target="_blank" rel="noopener noreferrer">Client Home</a>`)
-	}
-	if len(links) > 0 {
-		parts = append(parts, `<div class="client-links">`+strings.Join(links, "")+`</div>`)
-	}
-	return strings.Join(parts, "")
-}
-
-func buildDemoUsersHTML(presets []mockidp.DemoUserPreset) string {
-	if len(presets) == 0 {
-		return ""
-	}
-
-	var builder strings.Builder
-	builder.WriteString(`<div class="demo-users">`)
-	builder.WriteString(`<h3>Demo Users (click to autofill)</h3>`)
-	for _, preset := range presets {
-		email := preset.Credentials.Email
-		password := preset.Credentials.Password
-		if email == "" || password == "" {
-			continue
-		}
-		builder.WriteString(`<div class="demo-user" data-email="`)
-		builder.WriteString(html.EscapeString(email))
-		builder.WriteString(`" data-password="`)
-		builder.WriteString(html.EscapeString(password))
-		builder.WriteString(`" onclick="fillCredentials(this.dataset.email || '', this.dataset.password || '')">`)
-		builder.WriteString(`<div class="name">`)
-		builder.WriteString(html.EscapeString(preset.Name))
-		builder.WriteString(`</div>`)
-		builder.WriteString(`<div class="email">`)
-		builder.WriteString(html.EscapeString(email))
-		builder.WriteString(`</div></div>`)
-	}
-	builder.WriteString(`</div>`)
-	return builder.String()
-}
+</html>{{end}}`))
 
 type loginRequestInfo struct {
 	ID                         string
@@ -2056,20 +2038,4 @@ func newLoginRequestID() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
-}
-
-func formatOIDCScopes(scope string) string {
-	if scope == "" {
-		return "<span>none</span>"
-	}
-	scopes := strings.Split(scope, " ")
-	result := ""
-	for _, s := range scopes {
-		if s == "openid" {
-			result += `<span class="openid">` + s + `</span>`
-		} else {
-			result += "<span>" + s + "</span>"
-		}
-	}
-	return result
 }

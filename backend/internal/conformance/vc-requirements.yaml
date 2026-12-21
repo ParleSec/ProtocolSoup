@@ -8378,6 +8378,82 @@ requirements:
         file: backend/internal/protocols/oidc/core_test.go
         name: TestCodeFlowAuthorizationResponseIsAQueryRedirectThatIsNotA307
 
+  - id: OIDC-097
+    specification: oidc-core
+    section: "3.1.2.3"
+    level: MUST
+    title: Sign-in pages guard against request forgery and clickjacking
+    question: "Must an OpenID Provider protect its sign-in page against CSRF and clickjacking?"
+    statement: >-
+      When interacting with the End-User, the Authorization Server MUST employ
+      appropriate measures against Cross-Site Request Forgery and Clickjacking
+      as, described in Sections 10.12 and 10.13 of OAuth 2.0 [RFC6749].
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_authorization_code
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oauth2/enduser_pages.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestSignInPageIsNotFramedAndItsFormRefusesCrossSiteSubmission
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestEndUserPageGuardAcceptsItsOwnOriginBehindAProxy
+
+  - id: OIDC-098
+    specification: oidc-core
+    section: "6.2"
+    level: MUST
+    title: response_type and client_id in OAuth syntax match the Request Object
+    question: "Must response_type and client_id be sent as OAuth parameters when request_uri is used?"
+    statement: >-
+      So that the request is a valid OAuth 2.0 Authorization Request, values
+      for the response_type and client_id parameters MUST be included using the
+      OAuth 2.0 request syntax, since they are REQUIRED by OAuth 2.0. The values
+      for these parameters MUST match those in the Request Object, if present.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/request_uri.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestRequestObjectByReferenceNeedsTheOAuthSyntaxParametersAndMatchingValues
+    notes: >-
+      The sentences bind the Relying Party that makes the request. This row
+      records the OpenID Provider's side of them: a request that leaves either
+      parameter out of the OAuth 2.0 request syntax, or whose Request Object
+      carries another value for one, is refused with invalid_request.
+
+  - id: OIDC-099
+    specification: oidc-core
+    section: "6.2"
+    level: MUST
+    title: scope with openid is passed in OAuth syntax alongside request_uri
+    question: "Must scope containing openid still be sent as an OAuth parameter when request_uri is used?"
+    statement: >-
+      Even if a scope parameter is present in the referenced Request Object, a
+      scope parameter MUST always be passed using the OAuth 2.0 request syntax
+      containing the openid scope value to indicate to the underlying OAuth 2.0
+      logic that this is an OpenID Connect request.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/request_uri.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestRequestObjectByReferenceNeedsTheOAuthSyntaxParametersAndMatchingValues
+    notes: >-
+      The sentence binds the Relying Party that makes the request. This row
+      records the OpenID Provider's side of it: a request_uri request whose
+      OAuth 2.0 request syntax carries no scope, or a scope without openid, is
+      refused with invalid_request, whatever scope the Request Object carries.
+
   - id: OIDD-001
     specification: oidc-discovery
     section: "3"

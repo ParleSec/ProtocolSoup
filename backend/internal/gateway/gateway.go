@@ -188,7 +188,9 @@ func (g *Gateway) Router() http.Handler {
 
 	// The OP is the pathless origin issuer, so OIDC Discovery 1.0 §4, RFC 8414
 	// §3 and RFC 9728 §3.1 place its metadata at the bare well-known paths.
-	r.Get("/.well-known/openid-configuration", g.handleOriginWellKnown("oidc"))
+	// Every method on the OpenID Provider's configuration path goes to the
+	// provider, which serves GET and HEAD and answers 405 to the rest.
+	r.Handle("/.well-known/openid-configuration", g.handleOriginWellKnown("oidc"))
 	r.Get("/.well-known/oauth-authorization-server", g.handleOriginWellKnown("oidc"))
 	r.Get("/.well-known/oauth-protected-resource", g.handleOriginWellKnown("oidc"))
 

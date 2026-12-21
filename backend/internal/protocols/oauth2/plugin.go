@@ -22,6 +22,7 @@ type Plugin struct {
 	keySet                *crypto.KeySet
 	lookingGlass          *lookingglass.Engine
 	baseURL               string
+	endUserPages          EndUserPageGuard
 	loginRequests         map[string]loginRequestInfo
 	loginRequestsMu       sync.RWMutex
 	loginRequestTTL       time.Duration
@@ -70,6 +71,7 @@ func NewPlugin() *Plugin {
 func (p *Plugin) Initialize(ctx context.Context, config plugin.PluginConfig) error {
 	p.SetConfig(config)
 	p.baseURL = config.BaseURL
+	p.endUserPages.ServedFrom(config.BaseURL)
 
 	if idp, ok := config.MockIdP.(*mockidp.MockIdP); ok {
 		p.mockIdP = idp

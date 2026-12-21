@@ -22,6 +22,7 @@ type Plugin struct {
 	keySet          *crypto.KeySet
 	lookingGlass    *lookingglass.Engine
 	baseURL         string
+	endUserPages    oauth2.EndUserPageGuard
 	loginRequests   map[string]loginRequestInfo
 	loginRequestsMu sync.RWMutex
 	loginRequestTTL time.Duration
@@ -54,6 +55,7 @@ func NewPlugin(oauth2Plugin *oauth2.Plugin) *Plugin {
 func (p *Plugin) Initialize(ctx context.Context, config plugin.PluginConfig) error {
 	p.SetConfig(config)
 	p.baseURL = config.BaseURL
+	p.endUserPages.ServedFrom(config.BaseURL)
 
 	if idp, ok := config.MockIdP.(*mockidp.MockIdP); ok {
 		p.mockIdP = idp
@@ -97,7 +99,13 @@ func (p *Plugin) Shutdown(ctx context.Context) error {
 func (p *Plugin) RegisterRoutes(router chi.Router) {
 	// OpenID Provider configuration. The server routes the origin's
 	// well-known path here; the handler answers at no other location.
+	// OpenID Connect Discovery 1.0 Section 4.1: "An OpenID Provider's
+	// configuration information MUST be retrieved using an HTTP GET request
+	// at the previously specified path." HEAD is answered with the same header
+	// fields and no content (RFC 9110 Section 9.3.2); every other method is
+	// answered 405.
 	router.Get(providerConfigurationWellKnown, p.handleDiscovery)
+	router.Head(providerConfigurationWellKnown, p.handleDiscovery)
 
 	// OAuth 2.0 Authorization Server Metadata (RFC 8414) for the same issuer
 	router.Get(authorizationServerWellKnown, p.handleAuthorizationServerMetadata)

@@ -1,7 +1,7 @@
 package oidc
 
 import (
-	"html"
+	"html/template"
 	"net/http"
 	"net/url"
 	"strings"
@@ -25,24 +25,18 @@ func (p *Plugin) handleThirdPartyInitiate(w http.ResponseWriter, r *http.Request
 	sessionID := p.getSessionFromRequest(r)
 
 	if clientID == "" {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		writeHTML(w, p.generateThirdPartyInitiatePage("", ""))
+		writeThirdPartyInitiatePage(w, http.StatusOK, "", "")
 		return
 	}
 
 	client, exists := p.mockIdP.GetClient(clientID)
 	if !exists {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusBadRequest)
-		writeHTML(w, p.generateThirdPartyInitiatePage(html.EscapeString(clientID), "Unknown client_id"))
+		writeThirdPartyInitiatePage(w, http.StatusBadRequest, clientID, "Unknown client_id")
 		return
 	}
 	initiateURI := strings.TrimSpace(client.InitiateLoginURI)
 	if initiateURI == "" {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusBadRequest)
-		writeHTML(w, p.generateThirdPartyInitiatePage(html.EscapeString(clientID), "Client has no registered initiate_login_uri"))
+		writeThirdPartyInitiatePage(w, http.StatusBadRequest, clientID, "Client has no registered initiate_login_uri")
 		return
 	}
 	if err := validateHTTPSURL(initiateURI, "initiate_login_uri"); err != nil {
@@ -88,12 +82,18 @@ func (p *Plugin) handleThirdPartyInitiate(w http.ResponseWriter, r *http.Request
 	http.Redirect(w, r, dest.String(), http.StatusFound)
 }
 
-func (p *Plugin) generateThirdPartyInitiatePage(escapedClientID, errMsg string) string {
-	errorHTML := ""
-	if errMsg != "" {
-		errorHTML = `<div class="error">` + html.EscapeString(errMsg) + `</div>`
-	}
-	return `<!DOCTYPE html>
+// writeThirdPartyInitiatePage shows the initiator's form. html/template
+// escapes the client_id it repeats and the reason it gives.
+func writeThirdPartyInitiatePage(w http.ResponseWriter, status int, clientID, reason string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_ = thirdPartyInitiatePageTemplate.Execute(w, struct {
+		ClientID string
+		Error    string
+	}{ClientID: clientID, Error: reason})
+}
+
+var thirdPartyInitiatePageTemplate = template.Must(template.New("third_party_initiate").Parse(`<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8"/>
@@ -112,10 +112,10 @@ func (p *Plugin) generateThirdPartyInitiatePage(escapedClientID, errMsg string) 
   <div class="card">
     <h1>Third-Party Login Initiator</h1>
     <p class="note">This ProtocolSoup page demonstrates OIDC Core §4 by redirecting to a registered RP <code>initiate_login_uri</code>. It is not itself a standardized OP endpoint.</p>
-    ` + errorHTML + `
+    {{if .Error}}<div class="error">{{.Error}}</div>{{end}}
     <form method="GET" action="/oidc/third-party/initiate">
       <label>client_id
-        <input name="client_id" value="` + escapedClientID + `" required />
+        <input name="client_id" value="{{.ClientID}}" required />
       </label>
       <label>login_hint (optional)
         <input name="login_hint" />
@@ -127,9 +127,4 @@ func (p *Plugin) generateThirdPartyInitiatePage(escapedClientID, errMsg string) 
     </form>
   </div>
 </body>
-</html>`
-}
-
-func writeHTML(w http.ResponseWriter, page string) {
-	_, _ = w.Write([]byte(page))
-}
+</html>`))

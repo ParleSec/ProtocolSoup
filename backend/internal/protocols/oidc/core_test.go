@@ -685,3 +685,215 @@ func TestRefreshedIDTokenKeepsTheOriginalAuthentication(t *testing.T) {
 		t.Errorf("the refreshed ID Token has a nonce Claim: %v", nonce)
 	}
 }
+
+// RFC 6749 Section 10.14 has the Authorization Server sanitize any value it
+// receives. The sign-in page repeats the login_hint, the page for an unknown
+// client repeats nothing it cannot escape, and the third-party initiator
+// repeats the client_id: none of them reaches a page as markup.
+func TestEndUserPagesEscapeReceivedValues(t *testing.T) {
+	p := newTestPlugin(t)
+	const markup = `"><script>alert(1)</script>`
+	const escaped = "&lt;script&gt;alert(1)&lt;/script&gt;"
+
+	page := doAuthorize(t, p, authenticationRequest(url.Values{"login_hint": {markup}}))
+	if page.Code != http.StatusOK {
+		t.Fatalf("authorize status = %d, want the sign-in page", page.Code)
+	}
+	signInPage := page.Body.String()
+	if strings.Contains(signInPage, "<script>alert(1)") || !strings.Contains(signInPage, escaped) {
+		t.Fatal("the sign-in page does not show the login_hint escaped")
+	}
+
+	// A failed attempt shows the page again, with the reason and the same
+	// headers, and the login_hint still escaped.
+	match := loginRequestIDRe.FindStringSubmatch(signInPage)
+	if match == nil {
+		t.Fatal("no login_request_id on the sign-in page")
+	}
+	form := url.Values{"login_request_id": {match[1]}, "email": {"alice@example.com"}, "password": {"not-the-password"}}
+	attempt := httptest.NewRequest(http.MethodPost, "/oidc/authorize", strings.NewReader(form.Encode()))
+	attempt.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	again := httptest.NewRecorder()
+	p.handleAuthorizeSubmit(again, attempt)
+	againPage := again.Body.String()
+	if again.Code != http.StatusOK || !strings.Contains(againPage, "Invalid email or password") {
+		t.Fatalf("failed sign-in answered %d, want the sign-in page with the reason", again.Code)
+	}
+	if strings.Contains(againPage, "<script>alert(1)") || !strings.Contains(againPage, escaped) {
+		t.Fatal("the redisplayed sign-in page does not show the login_hint escaped")
+	}
+	if got := again.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Errorf("redisplayed page: X-Frame-Options = %q, want DENY", got)
+	}
+
+	unknown := doAuthorize(t, p, authenticationRequest(url.Values{"client_id": {markup}}))
+	if unknown.Code != http.StatusBadRequest || unknown.Header().Get("Location") != "" {
+		t.Fatalf("unknown client_id answered %d Location=%q, want 400 and no redirect", unknown.Code, unknown.Header().Get("Location"))
+	}
+	if strings.Contains(unknown.Body.String(), "<script>alert(1)") {
+		t.Fatal("the authorization error page carries the client_id as markup")
+	}
+
+	initiate := httptest.NewRequest(http.MethodGet, "/oidc/third-party/initiate?"+url.Values{"client_id": {markup}}.Encode(), nil)
+	initiator := httptest.NewRecorder()
+	p.handleThirdPartyInitiate(initiator, initiate)
+	initiatorPage := initiator.Body.String()
+	if initiator.Code != http.StatusBadRequest || !strings.Contains(initiatorPage, "Unknown client_id") {
+		t.Fatalf("third-party initiation for an unknown client answered %d", initiator.Code)
+	}
+	if strings.Contains(initiatorPage, "<script>alert(1)") || !strings.Contains(initiatorPage, escaped) {
+		t.Fatal("the third-party initiator page does not show the client_id escaped")
+	}
+}
+
+// Section 3.1.2.3: "When interacting with the End-User, the Authorization
+// Server MUST employ appropriate measures against Cross-Site Request Forgery
+// and Clickjacking as, described in Sections 10.12 and 10.13 of OAuth 2.0
+// [RFC6749]." The sign-in page may not be put in a frame, and its form is
+// accepted only from the page itself: a submission the browser marks as coming
+// from another origin is refused, and it uses nothing up.
+func TestSignInPageIsNotFramedAndItsFormRefusesCrossSiteSubmission(t *testing.T) {
+	p := newTestPlugin(t)
+	page := doAuthorize(t, p, authenticationRequest(nil))
+	if page.Code != http.StatusOK {
+		t.Fatalf("authorize status = %d, want the sign-in page", page.Code)
+	}
+	if got := page.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Errorf("X-Frame-Options = %q, want DENY", got)
+	}
+	if got := page.Header().Get("Content-Security-Policy"); got != "frame-ancestors 'none'" {
+		t.Errorf("Content-Security-Policy = %q, want frame-ancestors 'none'", got)
+	}
+	if got := page.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", got)
+	}
+
+	post := func(headers map[string]string, form url.Values) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "https://op.example.com/oidc/authorize", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		for name, value := range headers {
+			req.Header.Set(name, value)
+		}
+		rr := httptest.NewRecorder()
+		p.handleAuthorizePost(rr, req)
+		return rr
+	}
+	user, ok := p.mockIdP.GetUser(testUserID)
+	if !ok {
+		t.Fatalf("seeded user %q not found", testUserID)
+	}
+	loginRequestID := extractLoginRequestID(t, page.Body.String())
+	credentials := url.Values{"email": {user.Email}, "password": {user.Password}, "login_request_id": {loginRequestID}}
+	cancel := url.Values{"user_action": {"cancel"}, "login_request_id": {loginRequestID}}
+
+	for name, headers := range map[string]map[string]string{
+		"another site":                    {"Sec-Fetch-Site": "cross-site", "Origin": "https://attacker.example"},
+		"another origin of the same site": {"Sec-Fetch-Site": "same-site", "Origin": "https://login.example.com"},
+		"an Origin that is not the provider's, from a browser that sends no Sec-Fetch-Site": {"Origin": "https://attacker.example"},
+	} {
+		for action, form := range map[string]url.Values{"sign-in": credentials, "cancel": cancel} {
+			rr := post(headers, form)
+			if rr.Code != http.StatusForbidden || rr.Header().Get("Location") != "" || len(rr.Result().Cookies()) != 0 {
+				t.Errorf("%s posted from %s: answered %d Location=%q with %d cookies, want 403 and nothing else",
+					action, name, rr.Code, rr.Header().Get("Location"), len(rr.Result().Cookies()))
+			}
+		}
+	}
+
+	// The refused submissions redeemed nothing: the page's own submission of
+	// the same login request is answered with the Authentication Response.
+	accepted := post(map[string]string{"Sec-Fetch-Site": "same-origin", "Origin": "https://op.example.com"}, credentials)
+	if accepted.Code != http.StatusFound || redirectParam(t, accepted.Header().Get("Location"), "code") == "" {
+		t.Fatalf("the page's own submission was answered %d %s, want a code", accepted.Code, accepted.Header().Get("Location"))
+	}
+
+	// Section 3.1.2.1 has the Authorization Endpoint take an Authentication
+	// Request by POST, and the Client page that posts one is on another site.
+	// Only the sign-in form is held to its own origin.
+	request := post(map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://rp.example"}, authenticationRequest(nil))
+	if request.Code != http.StatusOK {
+		t.Fatalf("an Authentication Request posted from the Client's site was answered %d, want the sign-in page", request.Code)
+	}
+	_ = extractLoginRequestID(t, request.Body.String())
+}
+
+// Section 6.2: "So that the request is a valid OAuth 2.0 Authorization
+// Request, values for the response_type and client_id parameters MUST be
+// included using the OAuth 2.0 request syntax, since they are REQUIRED by
+// OAuth 2.0. The values for these parameters MUST match those in the Request
+// Object, if present." And: "Even if a scope parameter is present in the
+// referenced Request Object, a scope parameter MUST always be passed using the
+// OAuth 2.0 request syntax containing the openid scope value to indicate to
+// the underlying OAuth 2.0 logic that this is an OpenID Connect request."
+func TestRequestObjectByReferenceNeedsTheOAuthSyntaxParametersAndMatchingValues(t *testing.T) {
+	query := func(change func(url.Values)) url.Values {
+		values := url.Values{
+			"client_id":     {"rp"},
+			"response_type": {"code id_token"},
+			"scope":         {"openid"},
+			"state":         {"from-the-query"},
+			"request_uri":   {"https://rp.example/request.jwt"},
+		}
+		if change != nil {
+			change(values)
+		}
+		return values
+	}
+	object := func(change func(map[string]interface{})) map[string]interface{} {
+		claims := map[string]interface{}{
+			"client_id":     "rp",
+			"response_type": "code id_token",
+			"scope":         "openid email",
+			"state":         "from-the-object",
+			"nonce":         "n-1",
+		}
+		if change != nil {
+			change(claims)
+		}
+		return claims
+	}
+
+	// "the OpenID Connect request parameter values contained in the referenced
+	// JWT supersede those passed using the OAuth 2.0 request syntax."
+	merged, code, description := mergeRequestObject(query(nil), object(nil))
+	if code != "" {
+		t.Fatalf("a matching Request Object was refused: %s %s", code, description)
+	}
+	if merged.Get("state") != "from-the-object" || merged.Get("scope") != "openid email" || merged.Get("nonce") != "n-1" || merged.Has("request_uri") {
+		t.Fatalf("merged parameters = %v, want the Request Object's values and no request_uri", merged)
+	}
+
+	accepted := map[string]struct {
+		query  func(url.Values)
+		object func(map[string]interface{})
+	}{
+		"the Request Object carries neither parameter": {object: func(claims map[string]interface{}) {
+			delete(claims, "client_id")
+			delete(claims, "response_type")
+		}},
+		"the same response_type values in another order": {object: func(claims map[string]interface{}) { claims["response_type"] = "id_token code" }},
+	}
+	for name, tc := range accepted {
+		if _, code, description := mergeRequestObject(query(tc.query), object(tc.object)); code != "" {
+			t.Errorf("%s: refused with %s %s", name, code, description)
+		}
+	}
+
+	refused := map[string]struct {
+		query  func(url.Values)
+		object func(map[string]interface{})
+	}{
+		"response_type only in the Request Object":    {query: func(values url.Values) { values.Del("response_type") }},
+		"client_id only in the Request Object":        {query: func(values url.Values) { values.Del("client_id") }},
+		"scope only in the Request Object":            {query: func(values url.Values) { values.Del("scope") }},
+		"an OAuth syntax scope without openid":        {query: func(values url.Values) { values.Set("scope", "email") }},
+		"another client_id in the Request Object":     {object: func(claims map[string]interface{}) { claims["client_id"] = "another-rp" }},
+		"another response_type in the Request Object": {object: func(claims map[string]interface{}) { claims["response_type"] = "code" }},
+	}
+	for name, tc := range refused {
+		merged, code, _ := mergeRequestObject(query(tc.query), object(tc.object))
+		if code != "invalid_request" || merged != nil {
+			t.Errorf("%s: error = %q with parameters %v, want invalid_request and none", name, code, merged)
+		}
+	}
+}
