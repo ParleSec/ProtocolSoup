@@ -199,6 +199,34 @@ func TestIssuerMetadataBreaksOneRuleEach(t *testing.T) {
 		t.Fatalf("cw-h004 authorization server metadata must advertise DPoP and attest_jwt_client_auth: %v", as)
 	}
 
+	if got := metadata("asm-016")["authorization_servers"].([]interface{}); len(got) != 1 || got[0] != base+"asm-016/" {
+		t.Fatalf("asm-016 authorization_servers = %v, want one identifier with a trailing slash", got)
+	}
+	for scenario, wantIssuer := range map[string]string{"asm-016": base + "asm-016/", "asm-017": base + "asm-017/", "iss-014": base + "iss-014"} {
+		if _, listed := metadata(scenario)["authorization_servers"]; listed != (scenario == "asm-016") {
+			t.Fatalf("%s lists authorization_servers: %t", scenario, listed)
+		}
+		resp, body = get(t, server.URL+"/.well-known/oauth-authorization-server/scenarios/"+scenario)
+		as = decodeJSON(t, body)
+		methods, _ := as["code_challenge_methods_supported"].([]interface{})
+		if resp.StatusCode != http.StatusOK || as["issuer"] != wantIssuer || as["authorization_endpoint"] != base+scenario+"/authorize" ||
+			len(methods) != 1 || methods[0] != "S256" {
+			t.Fatalf("%s authorization server metadata = %v", scenario, as)
+		}
+		for _, absent := range []string{"authorization_response_iss_parameter_supported", "pushed_authorization_request_endpoint"} {
+			if _, present := as[absent]; present {
+				t.Fatalf("%s authorization server metadata carries %s", scenario, absent)
+			}
+		}
+		// The location RFC 8414 Section 3.1 gives has no terminating slash.
+		if resp, _ := get(t, server.URL+"/.well-known/oauth-authorization-server/scenarios/"+scenario+"/"); resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("%s metadata with a terminating slash: %d, want 404", scenario, resp.StatusCode)
+		}
+		if resp, _ := get(t, server.URL+"/scenarios/"+scenario+"/authorize"); resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s authorization endpoint: %d, want 400", scenario, resp.StatusCode)
+		}
+	}
+
 	offer := func(scenario string) map[string]interface{} {
 		_, body := get(t, server.URL+"/scenarios/"+scenario+"/credential-offer")
 		return decodeJSON(t, body)["grants"].(map[string]interface{})["urn:ietf:params:oauth:grant-type:pre-authorized_code"].(map[string]interface{})

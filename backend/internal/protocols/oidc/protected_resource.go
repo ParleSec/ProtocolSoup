@@ -165,6 +165,36 @@ func (p *Plugin) writeUserInfoError(w http.ResponseWriter, status int, errorCode
 	json.NewEncoder(w).Encode(response)
 }
 
+// challengeUserInfo answers a UserInfo Request that carries no access token.
+// RFC 6750 Section 3.1: "If the request lacks any authentication information
+// (e.g., the client was unaware that authentication is necessary or attempted
+// using an unsupported authentication method), the resource server SHOULD NOT
+// include an error code or other error information." The challenge keeps the
+// resource_metadata parameter of RFC 9728 Section 5.1, which names where the
+// resource describes itself and is not error information.
+func (p *Plugin) challengeUserInfo(w http.ResponseWriter, sessionID, reason string) {
+	challenge := "Bearer"
+	if p.mockIdP != nil {
+		if issuer := p.mockIdP.GetIssuer(); issuer != "" {
+			challenge += ` resource_metadata="` + strings.TrimRight(issuer, "/") + userInfoResourceMetadataPath + `"`
+		}
+	}
+	p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "UserInfo Challenges The Client", map[string]interface{}{
+		"endpoint":         "/oidc/userinfo",
+		"status":           http.StatusUnauthorized,
+		"www_authenticate": challenge,
+		"reason":           reason,
+	}, lookingglass.Annotation{
+		Type:        lookingglass.AnnotationTypeExplanation,
+		Title:       "A Challenge With No Error Code",
+		Description: `"If the request lacks any authentication information (e.g., the client was unaware that authentication is necessary or attempted using an unsupported authentication method), the resource server SHOULD NOT include an error code or other error information." The answer is 401 with a Bearer challenge that names the resource's metadata and carries no error.`,
+		Reference:   "RFC 6750 Section 3.1",
+	})
+	w.Header().Set("WWW-Authenticate", challenge)
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusUnauthorized)
+}
+
 func protectedResourceChallenge(issuer, errorCode, description, errorURI string) string {
 	challenge := `Bearer error="` + errorCode + `", error_description="` + description + `"`
 	if errorURI != "" {

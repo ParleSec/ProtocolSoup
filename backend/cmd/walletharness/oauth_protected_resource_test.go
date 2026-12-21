@@ -219,8 +219,9 @@ func TestOID4VCICallbackFetchesProtectedResourceEndpoint(t *testing.T) {
 		RedirectURI:   walletBaseURL + "/api/oid4vci/callback",
 		CodeVerifier:  "verifier",
 		AuthorizationServerMetadata: &resolvedAuthorizationServerMetadata{
-			Issuer:        issuer,
-			TokenEndpoint: issuer + "/token",
+			Issuer:                            issuer,
+			TokenEndpoint:                     issuer + "/token",
+			AuthorizationResponseIssSupported: true,
 		},
 		HAIPSession:      haipSession,
 		ExpectedIss:      issuer,

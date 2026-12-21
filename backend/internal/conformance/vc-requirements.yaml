@@ -36,6 +36,24 @@ specifications:
     version: RFC 7636
     url: https://www.rfc-editor.org/rfc/rfc7636.html
     section_anchor: "#section-{section}"
+  - id: rfc8414
+    title: OAuth 2.0 Authorization Server Metadata
+    short_title: RFC 8414
+    version: RFC 8414
+    url: https://www.rfc-editor.org/rfc/rfc8414.html
+    section_anchor: "#section-{section}"
+  - id: rfc9068
+    title: JSON Web Token (JWT) Profile for OAuth 2.0 Access Tokens
+    short_title: RFC 9068
+    version: RFC 9068
+    url: https://www.rfc-editor.org/rfc/rfc9068.html
+    section_anchor: "#section-{section}"
+  - id: rfc9207
+    title: OAuth 2.0 Authorization Server Issuer Identification
+    short_title: RFC 9207
+    version: RFC 9207
+    url: https://www.rfc-editor.org/rfc/rfc9207.html
+    section_anchor: "#section-{section}"
   - id: rfc9449
     title: OAuth 2.0 Demonstrating Proof of Possession
     short_title: RFC 9449
@@ -2936,7 +2954,7 @@ requirements:
     statement: >-
       If the client is capable of using "S256", it MUST use "S256", as "S256" is
       Mandatory To Implement (MTI) on the server.
-    roles: [authorization_server]
+    roles: [authorization_server, wallet]
     applicability: applicable
     looking_glass:
       protocol: oauth2
@@ -2944,6 +2962,7 @@ requirements:
     implementation:
       - backend/internal/mockidp/users.go
       - backend/internal/protocols/oauth2/handlers.go
+      - backend/cmd/walletharness/oid4vci_client.go
     tests:
       - package: ./internal/protocols/oauth2
         file: backend/internal/protocols/oauth2/rfc7636_test.go
@@ -2951,10 +2970,15 @@ requirements:
       - package: ./internal/mockidp
         file: backend/internal/mockidp/provider_test.go
         name: TestPKCEVerifiesS256AndNothingElse
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/oid4vci_client_test.go
+        name: TestPKCES256ChallengeGeneration
     notes: >-
-      The MUST binds the client. This row records what the same sentence says of
-      the server: S256 is Mandatory To Implement. It is the one transformation
-      this server supports.
+      The MUST binds the client. The hosted wallet is a client that can use
+      S256, so it sends S256 in every authorization request and refuses an
+      authorization server whose metadata lists code challenge methods without
+      S256. Of the server, the same sentence says S256 is Mandatory To
+      Implement. It is the one transformation this server supports.
 
   - id: PKCE-002
     specification: rfc7636
@@ -4553,6 +4577,1600 @@ requirements:
       - package: ./internal/vc
         file: backend/internal/vc/did_test.go
         name: TestDIDKeyP384SecuresAndVerifiesCredential
+
+  - id: ASM-001
+    specification: rfc8414
+    section: "2"
+    level: REQUIRED
+    title: issuer is an https URL with no query or fragment
+    question: "What must the issuer value of authorization server metadata be?"
+    statement: >-
+      issuer REQUIRED. The authorization server's issuer identifier, which is
+      a URL that uses the "https" scheme and has no query or fragment
+      components.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/clientauth_jwt.go
+      - backend/internal/protocols/oidc/authorization_server.go
+      - backend/internal/protocols/oid4vci/authorization_server_metadata.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc8414_test.go
+        name: TestAuthorizationServerMetadataCarriesTheRequiredMembers
+      - package: ./internal/core
+        file: backend/internal/core/oauth2_metadata_test.go
+        name: TestOAuth2AuthorizationServerMetadataUsesCanonicalPathIssuerRule
+    notes: >-
+      A local development run reaches the app over loopback http, where the
+      issuer identifier is an http URL. Production mode refuses to start
+      unless the base URL uses https.
+
+  - id: ASM-002
+    specification: rfc8414
+    section: "2"
+    level: REQUIRED
+    title: authorization_endpoint present when a grant type uses it
+    question: "When must authorization server metadata carry authorization_endpoint?"
+    statement: >-
+      authorization_endpoint URL of the authorization server's authorization
+      endpoint [RFC6749]. This is REQUIRED unless no grant types are supported
+      that use the authorization endpoint.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/clientauth_jwt.go
+      - backend/internal/protocols/oidc/authorization_server.go
+      - backend/internal/protocols/oid4vci/authorization_server_metadata.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc8414_test.go
+        name: TestAuthorizationServerMetadataCarriesTheRequiredMembers
+
+  - id: ASM-003
+    specification: rfc8414
+    section: "2"
+    level: REQUIRED
+    title: token_endpoint present unless only the implicit grant is supported
+    question: "When must authorization server metadata carry token_endpoint?"
+    statement: >-
+      token_endpoint URL of the authorization server's token endpoint
+      [RFC6749]. This is REQUIRED unless only the implicit grant type is
+      supported.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/clientauth_jwt.go
+      - backend/internal/protocols/oidc/authorization_server.go
+      - backend/internal/protocols/oid4vci/authorization_server_metadata.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc8414_test.go
+        name: TestAuthorizationServerMetadataCarriesTheRequiredMembers
+
+  - id: ASM-004
+    specification: rfc8414
+    section: "2"
+    level: MUST
+    title: jwks_uri uses the https scheme
+    question: "Which scheme must the jwks_uri of authorization server metadata use?"
+    statement: >-
+      jwks_uri OPTIONAL. URL of the authorization server's JWK Set [JWK]
+      document. The referenced document contains the signing key(s) the client
+      uses to validate signatures from the authorization server. This URL MUST
+      use the "https" scheme.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/clientauth_jwt.go
+      - backend/internal/protocols/oidc/authorization_server.go
+      - backend/internal/protocols/oid4vci/authorization_server_metadata.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc8414_test.go
+        name: TestAuthorizationServerMetadataJWKSURIUsesHTTPS
+    notes: >-
+      A local development run reaches the app over loopback http, where
+      jwks_uri is an http URL. Production mode refuses to start unless the
+      base URL uses https.
+
+  - id: ASM-005
+    specification: rfc8414
+    section: "2"
+    level: RECOMMENDED
+    title: scopes_supported lists the supported scope values
+    question: "Should authorization server metadata list the scope values the server supports?"
+    statement: >-
+      scopes_supported RECOMMENDED. JSON array containing a list of the OAuth
+      2.0 [RFC6749] "scope" values that this authorization server supports.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/clientauth_jwt.go
+      - backend/internal/protocols/oidc/authorization_server.go
+      - backend/internal/protocols/oid4vci/authorization_server_metadata.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc8414_test.go
+        name: TestAuthorizationServerMetadataCarriesTheRequiredMembers
+
+  - id: ASM-006
+    specification: rfc8414
+    section: "2"
+    level: REQUIRED
+    title: response_types_supported lists the supported response types
+    question: "Must authorization server metadata list the response_type values the server supports?"
+    statement: >-
+      response_types_supported REQUIRED. JSON array containing a list of the
+      OAuth 2.0 "response_type" values that this authorization server
+      supports.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/clientauth_jwt.go
+      - backend/internal/protocols/oidc/authorization_server.go
+      - backend/internal/protocols/oid4vci/authorization_server_metadata.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc8414_test.go
+        name: TestAuthorizationServerMetadataCarriesTheRequiredMembers
+    notes: >-
+      The agent registration service at /agentauth supports no grant type that
+      uses the authorization endpoint, so it supports zero response types. Its
+      document omits this member under Section 3.2 (ASM-013), which governs a
+      claim with zero elements. Erratum 7793, reported and not yet verified,
+      proposes making this member required only when a grant type uses the
+      authorization endpoint.
+
+  - id: ASM-007
+    specification: rfc8414
+    section: "2"
+    level: MUST
+    title: Token endpoint signing algorithms listed with a JWT method
+    question: "When must metadata list the JWS algorithms for client authentication at the token endpoint?"
+    statement: >-
+      This metadata entry MUST be present if either of these authentication
+      methods are specified in the "token_endpoint_auth_methods_supported"
+      entry.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/clientauth_jwt.go
+      - backend/internal/protocols/oidc/authorization_server.go
+      - backend/internal/protocols/oid4vci/authorization_server_metadata.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc8414_test.go
+        name: TestAuthorizationServerMetadataListsClientAssertionAlgorithms
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/clientauth_jwt_test.go
+        name: TestOAuthAuthorizationServerMetadataAdvertisesImplementedJWTAuth
+
+  - id: ASM-008
+    specification: rfc8414
+    section: "2"
+    level: SHOULD
+    title: RS256 supported for JWT client authentication
+    question: "Which JWS algorithm should a token endpoint support for JWT client authentication?"
+    statement: >-
+      Servers SHOULD support "RS256".
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/clientauth_jwt.go
+      - backend/internal/protocols/oidc/authorization_server.go
+      - backend/internal/protocols/oid4vci/authorization_server_metadata.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc8414_test.go
+        name: TestAuthorizationServerMetadataListsClientAssertionAlgorithms
+
+  - id: ASM-009
+    specification: rfc8414
+    section: "2"
+    level: MUST NOT
+    title: none is not a client authentication signing algorithm
+    question: "May metadata list none as a signing algorithm for JWT client authentication?"
+    statement: >-
+      The value "none" MUST NOT be used.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/clientauth_jwt.go
+      - backend/internal/protocols/oidc/authorization_server.go
+      - backend/internal/protocols/oid4vci/authorization_server_metadata.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc8414_test.go
+        name: TestAuthorizationServerMetadataListsClientAssertionAlgorithms
+
+  - id: ASM-010
+    specification: rfc8414
+    section: "2"
+    level: MUST
+    title: Revocation endpoint signing algorithms listed with a JWT method
+    question: "When must metadata list the JWS algorithms for client authentication at the revocation endpoint?"
+    statement: >-
+      This metadata entry MUST be present if either of these authentication
+      methods are specified in the
+      "revocation_endpoint_auth_methods_supported" entry.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/clientauth_jwt.go
+      - backend/internal/protocols/oidc/authorization_server.go
+      - backend/internal/protocols/oid4vci/authorization_server_metadata.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc8414_test.go
+        name: TestAuthorizationServerMetadataListsClientAssertionAlgorithms
+
+  - id: ASM-011
+    specification: rfc8414
+    section: "3"
+    level: MUST
+    title: Metadata published at the inserted well-known path
+    question: "Where must an authorization server publish its metadata document?"
+    statement: >-
+      Authorization servers supporting metadata MUST make a JSON document
+      containing metadata as specified in Section 2 available at a path formed
+      by inserting a well-known URI string into the authorization server's
+      issuer identifier between the host component and the path component, if
+      any.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/clientauth_jwt.go
+      - backend/internal/protocols/oidc/authorization_server.go
+      - backend/internal/protocols/oid4vci/authorization_server_metadata.go
+      - backend/internal/core/server.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc8414_test.go
+        name: TestAuthorizationServerMetadataIsServedForItsOwnIssuerOnly
+      - package: ./internal/core
+        file: backend/internal/core/metadata_locations_test.go
+        name: TestEachIssuerPublishesMetadataOnlyAtItsOwnLocation
+
+  - id: ASM-012
+    specification: rfc8414
+    section: "3.2"
+    level: MUST
+    title: Metadata response is a JSON object with 200 and application/json
+    question: "What status code and content type must an authorization server metadata response use?"
+    statement: >-
+      A successful response MUST use the 200 OK HTTP status code and return a
+      JSON object using the "application/json" content type that contains a
+      set of claims as its members that are a subset of the metadata values
+      defined in Section 2.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/clientauth_jwt.go
+      - backend/internal/protocols/oidc/authorization_server.go
+      - backend/internal/protocols/oid4vci/authorization_server_metadata.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc8414_test.go
+        name: TestAuthorizationServerMetadataResponseIsAJSONObjectWithoutEmptyClaims
+
+  - id: ASM-013
+    specification: rfc8414
+    section: "3.2"
+    level: MUST
+    title: Claims with zero elements omitted from the metadata
+    question: "May authorization server metadata carry a claim with an empty array?"
+    statement: >-
+      Claims with zero elements MUST be omitted from the response.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/clientauth_jwt.go
+      - backend/internal/protocols/oidc/authorization_server.go
+      - backend/internal/protocols/oid4vci/authorization_server_metadata.go
+      - backend/internal/protocols/agentauth/metadata.go
+    tests:
+      - package: ./internal/protocols/agentauth
+        file: backend/internal/protocols/agentauth/agentauth_test.go
+        name: TestMetadataOmitsClaimsWithZeroElements
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc8414_test.go
+        name: TestAuthorizationServerMetadataResponseIsAJSONObjectWithoutEmptyClaims
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/metadata_issuer_test.go
+        name: TestMetadataDocumentsOmitClaimsWithZeroElements
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/haip_conformance_test.go
+        name: TestAuthorizationServerMetadataOmitsClaimsWithZeroElements
+
+  - id: ASM-014
+    specification: rfc8414
+    section: "3.3"
+    level: MUST
+    title: Returned issuer identical to the issuer identifier queried
+    question: "What must the issuer in a metadata response equal?"
+    statement: >-
+      The "issuer" value returned MUST be identical to the authorization
+      server's issuer identifier value into which the well-known URI string
+      was inserted to create the URL used to retrieve the metadata.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/clientauth_jwt.go
+      - backend/internal/protocols/oidc/authorization_server.go
+      - backend/internal/protocols/oid4vci/authorization_server_metadata.go
+      - backend/internal/core/server.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc8414_test.go
+        name: TestAuthorizationServerMetadataIsServedForItsOwnIssuerOnly
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/metadata_issuer_test.go
+        name: TestAuthorizationServerMetadataIsServedOnlyForTheOriginIssuer
+      - package: ./internal/core
+        file: backend/internal/core/metadata_locations_test.go
+        name: TestEachIssuerPublishesMetadataOnlyAtItsOwnLocation
+
+  - id: ASM-015
+    specification: rfc8414
+    section: "3.1"
+    level: MUST
+    title: Metadata queried with an HTTP GET at the well-known path
+    question: "How must a client request an authorization server's metadata document?"
+    statement: >-
+      An authorization server metadata document MUST be queried using an HTTP
+      "GET" request at the previously specified path.
+    roles: [wallet]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vci
+      flow: oid4vci-issuer-initiated
+    implementation:
+      - backend/cmd/walletharness/oid4vci_external.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/issuer_identification_test.go
+        name: TestAuthorizationServerMetadataIsQueriedWithGETAtTheInsertedPath
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/oid4vci_external_test.go
+        name: TestWellKnownMetadataURLCandidatesWithIssuerPath
+
+  - id: ASM-016
+    specification: rfc8414
+    section: "3.1"
+    level: MUST
+    title: Terminating slash removed before the well-known string is inserted
+    question: "What happens to a trailing slash in an issuer identifier when the metadata URL is formed?"
+    statement: >-
+      If the issuer identifier value contains a path component, any
+      terminating "/" MUST be removed before inserting "/.well-known/" and the
+      well-known URI suffix between the host component and the path component.
+    roles: [wallet]
+    applicability: applicable
+    implementation:
+      - backend/cmd/walletharness/oid4vci_external.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/oid4vci_external_test.go
+        name: TestWellKnownMetadataURLCandidatesStripOAuthASTrailingSlash
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/issuer_identification_test.go
+        name: TestImportUsesAuthorizationServerMetadataOnlyForItsOwnIdentifier
+
+  - id: ASM-017
+    specification: rfc8414
+    section: "3.3"
+    level: MUST NOT
+    title: Metadata not used when its issuer differs from the identifier
+    question: "When must a client discard an authorization server metadata response?"
+    statement: >-
+      If these values are not identical, the data contained in the response
+      MUST NOT be used.
+    roles: [wallet]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vci
+      flow: oid4vci-issuer-initiated
+    implementation:
+      - backend/cmd/walletharness/oid4vci_external.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/issuer_identification_test.go
+        name: TestImportUsesAuthorizationServerMetadataOnlyForItsOwnIdentifier
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/oid4vci_external_test.go
+        name: TestAuthorizationServerMetadataWithoutIssuerIsNotUsed
+
+  - id: ASM-018
+    specification: rfc8414
+    section: "4"
+    level: MUST
+    title: Issuer strings compared code point by code point
+    question: "How must a client compare the issuer in metadata with the issuer identifier?"
+    statement: >-
+      Comparisons between the two strings MUST be performed as a Unicode
+      code-point-to-code-point equality comparison.
+    roles: [wallet]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vci
+      flow: oid4vci-issuer-initiated
+    implementation:
+      - backend/cmd/walletharness/oid4vci_external.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/issuer_identification_test.go
+        name: TestIssuerIdentifiersAreComparedCodePointByCodePoint
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/issuer_identification_test.go
+        name: TestImportUsesAuthorizationServerMetadataOnlyForItsOwnIdentifier
+
+  - id: ASM-019
+    specification: rfc8414
+    section: "4"
+    level: MUST NOT
+    title: No Unicode Normalization before issuer strings are compared
+    question: "May a client apply Unicode Normalization before comparing issuer values?"
+    statement: >-
+      Unicode Normalization [USA15] MUST NOT be applied at any point to either
+      the JSON string or the string it is to be compared against.
+    roles: [wallet]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vci
+      flow: oid4vci-issuer-initiated
+    implementation:
+      - backend/cmd/walletharness/oid4vci_external.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/issuer_identification_test.go
+        name: TestIssuerIdentifiersAreComparedCodePointByCodePoint
+
+  - id: ATJWT-001
+    specification: rfc9068
+    section: "2.1"
+    level: MUST
+    title: JWT access tokens are signed
+    question: "Must a JWT access token be signed?"
+    statement: >-
+      JWT access tokens MUST be signed.
+    roles: [authorization_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: client_credentials
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc9068_test.go
+        name: TestAccessTokenIsSignedWithRS256UnderAPublishedKey
+
+  - id: ATJWT-002
+    specification: rfc9068
+    section: "2.1"
+    level: RECOMMENDED
+    title: JWT access tokens signed with asymmetric cryptography
+    question: "Which kind of signing algorithm should a JWT access token use?"
+    statement: >-
+      Although JWT access tokens can use any signing algorithm, use of
+      asymmetric cryptography is RECOMMENDED as it simplifies the process of
+      acquiring validation information for resource servers (see Section 4).
+    roles: [authorization_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: client_credentials
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc9068_test.go
+        name: TestAccessTokenIsSignedWithRS256UnderAPublishedKey
+
+  - id: ATJWT-003
+    specification: rfc9068
+    section: "2.1"
+    level: MUST NOT
+    title: JWT access tokens do not use the none algorithm
+    question: "May a JWT access token use none as its signing algorithm?"
+    statement: >-
+      JWT access tokens MUST NOT use "none" as the signing algorithm.
+    roles: [authorization_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: client_credentials
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc9068_test.go
+        name: TestAccessTokenIsSignedWithRS256UnderAPublishedKey
+
+  - id: ATJWT-004
+    specification: rfc9068
+    section: "2.1"
+    level: MUST
+    title: RS256 supported by the authorization server and the resource server
+    question: "Which signature algorithm must JWT access token issuers and resource servers support?"
+    statement: >-
+      Authorization servers and resource servers conforming to this
+      specification MUST include RS256 (as defined in [RFC7518]) among their
+      supported signature algorithms.
+    roles: [authorization_server, resource_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: client_credentials
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/protocols/oauth2/resource.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc9068_test.go
+        name: TestAccessTokenIsSignedWithRS256UnderAPublishedKey
+
+  - id: ATJWT-005
+    specification: rfc9068
+    section: "2.1"
+    level: MUST
+    title: typ header declares a JWT access token
+    question: "What must the typ header of a JWT access token declare?"
+    statement: >-
+      JWT access tokens MUST include this media type in the "typ" header
+      parameter to explicitly declare that the JWT represents an access token
+      complying with this profile.
+    roles: [authorization_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: client_credentials
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc9068_test.go
+        name: TestAccessTokenTypIsAtJWT
+
+  - id: ATJWT-006
+    specification: rfc9068
+    section: "2.1"
+    level: SHOULD
+    title: typ header value is at+jwt
+    question: "Which typ value should a JWT access token carry?"
+    statement: >-
+      Per the definition of "typ" in Section 4.1.9 of [RFC7515], it is
+      RECOMMENDED that the "application/" prefix be omitted. Therefore, the
+      "typ" value used SHOULD be "at+jwt".
+    roles: [authorization_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: client_credentials
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc9068_test.go
+        name: TestAccessTokenTypIsAtJWT
+
+  - id: ATJWT-007
+    specification: rfc9068
+    section: "2.2"
+    level: REQUIRED
+    title: iss claim present in a JWT access token
+    question: "Must a JWT access token carry an iss claim?"
+    statement: >-
+      iss REQUIRED - as defined in Section 4.1.1 of [RFC7519].
+    roles: [authorization_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: client_credentials
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestAuthorizationCodeAccessTokenFollowsRFC9068
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestClientCredentialsTokenNamesTheResourceAndTheClient
+
+  - id: ATJWT-008
+    specification: rfc9068
+    section: "2.2"
+    level: REQUIRED
+    title: exp claim present in a JWT access token
+    question: "Must a JWT access token carry an exp claim?"
+    statement: >-
+      exp REQUIRED - as defined in Section 4.1.4 of [RFC7519].
+    roles: [authorization_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: client_credentials
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestAuthorizationCodeAccessTokenFollowsRFC9068
+
+  - id: ATJWT-009
+    specification: rfc9068
+    section: "2.2"
+    level: REQUIRED
+    title: aud claim present in a JWT access token
+    question: "Must a JWT access token carry an aud claim?"
+    statement: >-
+      aud REQUIRED - as defined in Section 4.1.3 of [RFC7519].
+    roles: [authorization_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: client_credentials
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestAuthorizationCodeAccessTokenFollowsRFC9068
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestClientCredentialsTokenNamesTheResourceAndTheClient
+
+  - id: ATJWT-010
+    specification: rfc9068
+    section: "2.2"
+    level: REQUIRED
+    title: sub claim present in a JWT access token
+    question: "Must a JWT access token carry a sub claim?"
+    statement: >-
+      sub REQUIRED - as defined in Section 4.1.2 of [RFC7519].
+    roles: [authorization_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: client_credentials
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestAuthorizationCodeAccessTokenFollowsRFC9068
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc9068_test.go
+        name: TestAccessTokenSubjectIsTheClientOrTheResourceOwner
+
+  - id: ATJWT-011
+    specification: rfc9068
+    section: "2.2"
+    level: REQUIRED
+    title: client_id claim present in a JWT access token
+    question: "Must a JWT access token carry a client_id claim?"
+    statement: >-
+      client_id REQUIRED - as defined in Section 4.3 of [RFC8693].
+    roles: [authorization_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: client_credentials
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestAuthorizationCodeAccessTokenFollowsRFC9068
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestClientCredentialsTokenNamesTheResourceAndTheClient
+
+  - id: ATJWT-012
+    specification: rfc9068
+    section: "2.2"
+    level: REQUIRED
+    title: iat claim present in a JWT access token
+    question: "Must a JWT access token carry an iat claim?"
+    statement: >-
+      iat REQUIRED - as defined in Section 4.1.6 of [RFC7519]. This claim
+      identifies the time at which the JWT access token was issued.
+    roles: [authorization_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: client_credentials
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestAuthorizationCodeAccessTokenFollowsRFC9068
+
+  - id: ATJWT-013
+    specification: rfc9068
+    section: "2.2"
+    level: REQUIRED
+    title: jti claim present in a JWT access token
+    question: "Must a JWT access token carry a jti claim?"
+    statement: >-
+      jti REQUIRED - as defined in Section 4.1.7 of [RFC7519].
+    roles: [authorization_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: client_credentials
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestAuthorizationCodeAccessTokenFollowsRFC9068
+
+  - id: ATJWT-014
+    specification: rfc9068
+    section: "2.2"
+    level: SHOULD
+    title: sub is the resource owner when one is involved
+    question: "What should sub be in a JWT access token issued through the authorization code grant?"
+    statement: >-
+      In cases of access tokens obtained through grants where a resource owner
+      is involved, such as the authorization code grant, the value of "sub"
+      SHOULD correspond to the subject identifier of the resource owner.
+    roles: [authorization_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: authorization_code
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc9068_test.go
+        name: TestAccessTokenSubjectIsTheClientOrTheResourceOwner
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestAuthorizationCodeAccessTokenFollowsRFC9068
+
+  - id: ATJWT-015
+    specification: rfc9068
+    section: "2.2"
+    level: SHOULD
+    title: sub identifies the client when no resource owner is involved
+    question: "What should sub be in a JWT access token issued through the client credentials grant?"
+    statement: >-
+      In cases of access tokens obtained through grants where no resource
+      owner is involved, such as the client credentials grant, the value of
+      "sub" SHOULD correspond to an identifier the authorization server uses
+      to indicate the client application.
+    roles: [authorization_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: client_credentials
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc9068_test.go
+        name: TestAccessTokenSubjectIsTheClientOrTheResourceOwner
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestClientCredentialsTokenNamesTheResourceAndTheClient
+
+  - id: ATJWT-016
+    specification: rfc9068
+    section: "2.2.3"
+    level: SHOULD
+    title: scope claim present when the request carried scope
+    question: "Should a JWT access token carry a scope claim?"
+    statement: >-
+      If an authorization request includes a scope parameter, the
+      corresponding issued JWT access token SHOULD include a "scope" claim as
+      defined in Section 4.2 of [RFC8693].
+    roles: [authorization_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: client_credentials
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc9068_test.go
+        name: TestAccessTokenScopeBelongsToTheResourceItsAudienceNames
+
+  - id: ATJWT-017
+    specification: rfc9068
+    section: "2.2.3"
+    level: MUST
+    title: Every scope string has meaning for the resource in aud
+    question: "How must the scope claim of a JWT access token relate to its aud claim?"
+    statement: >-
+      All the individual scope strings in the "scope" claim MUST have meaning
+      for the resources indicated in the "aud" claim.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/resource.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc9068_test.go
+        name: TestAccessTokenScopeBelongsToTheResourceItsAudienceNames
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestTokenEndpointResourceParameter
+
+  - id: ATJWT-018
+    specification: rfc9068
+    section: "3"
+    level: SHOULD
+    title: aud equals the resource parameter of the request
+    question: "What should aud be when the token request names a resource?"
+    statement: >-
+      If the request includes a "resource" parameter (as defined in
+      [RFC8707]), the resulting JWT access token "aud" claim SHOULD have the
+      same value as the "resource" parameter in the request.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/resource.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestTokenEndpointResourceParameter
+
+  - id: ATJWT-019
+    specification: rfc9068
+    section: "3"
+    level: MUST NOT
+    title: No JWT access token when its authorization would be ambiguous
+    question: "When must an authorization server refuse to issue a JWT access token?"
+    statement: >-
+      The authorization server MUST NOT issue a JWT access token if the
+      authorization granted by the token would be ambiguous.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/resource.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestTokenEndpointResourceParameter
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestTokenEndpointRejectsScopesOfDifferentResources
+
+  - id: ATJWT-020
+    specification: rfc9068
+    section: "3"
+    level: MUST
+    title: Default resource indicator in aud when no resource is requested
+    question: "What must aud be when the token request names no resource?"
+    statement: >-
+      If the request does not include a "resource" parameter, the
+      authorization server MUST use a default resource indicator in the "aud"
+      claim.
+    roles: [authorization_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: client_credentials
+    implementation:
+      - backend/internal/protocols/oauth2/resource.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestClientCredentialsTokenNamesTheResourceAndTheClient
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestAuthorizationCodeAccessTokenFollowsRFC9068
+
+  - id: ATJWT-021
+    specification: rfc9068
+    section: "3"
+    level: SHOULD
+    title: Default resource indicator inferred from scope
+    question: "How should an authorization server choose the default resource indicator for aud?"
+    statement: >-
+      If a "scope" parameter is present in the request, the authorization
+      server SHOULD use it to infer the value of the default resource
+      indicator to be used in the "aud" claim.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/resource.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestSCIMClientCredentialsTokenNamesTheSCIMResource
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestSSFClientCredentialsIssuesShortLivedResourceAudience
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc9068_test.go
+        name: TestAccessTokenScopeBelongsToTheResourceItsAudienceNames
+
+  - id: ATJWT-022
+    specification: rfc9068
+    section: "3"
+    level: SHOULD
+    title: invalid_scope when scope values refer to different resources
+    question: "What should happen when requested scope values belong to different resources?"
+    statement: >-
+      If the values in the "scope" parameter refer to different default
+      resource indicator values, the authorization server SHOULD reject the
+      request with "invalid_scope" as described in Section 4.1.2.1 of
+      [RFC6749].
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/resource.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestTokenEndpointRejectsScopesOfDifferentResources
+
+  - id: ATJWT-023
+    specification: rfc9068
+    section: "4"
+    level: SHOULD
+    title: Signing keys and issuer advertised through metadata
+    question: "How should an authorization server tell resource servers its signing keys and issuer?"
+    statement: >-
+      Authorization servers SHOULD use OAuth 2.0 Authorization Server Metadata
+      [RFC8414] to advertise to resource servers their signing keys via
+      "jwks_uri" and what "iss" claim value to expect via the "issuer"
+      metadata value.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/clientauth_jwt.go
+      - backend/internal/protocols/oidc/authorization_server.go
+    tests:
+      - package: ./internal/core
+        file: backend/internal/core/metadata_locations_test.go
+        name: TestAccessTokenValidatesWithThePublishedMetadataAlone
+
+  - id: ATJWT-024
+    specification: rfc9068
+    section: "4"
+    level: MUST
+    title: Metadata and OpenID Connect discovery agree
+    question: "Must authorization server metadata and OpenID Connect discovery publish the same values?"
+    statement: >-
+      If an authorization server supports both OAuth 2.0 Authorization Server
+      Metadata and OpenID Connect discovery, the values provided MUST be
+      consistent across the two publication methods.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/authorization_server.go
+      - backend/internal/protocols/oidc/discovery.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/metadata_behaviour_test.go
+        name: TestTheTwoMetadataDocumentsAgree
+      - package: ./internal/core
+        file: backend/internal/core/protected_resource_metadata_test.go
+        name: TestOriginIssuerPublishesBothMetadataDocuments
+
+  - id: ATJWT-025
+    specification: rfc9068
+    section: "5"
+    level: MUST
+    title: Distinct aud value for each resource
+    question: "How must one issuer tell apart JWT access tokens for different resources?"
+    statement: >-
+      To prevent cross-JWT confusion, authorization servers MUST use a
+      distinct identifier as an "aud" claim value to uniquely identify access
+      tokens issued by the same issuer for distinct resources.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/resource.go
+      - backend/internal/protocols/oauth2/handlers.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc9068_test.go
+        name: TestAccessTokenScopeBelongsToTheResourceItsAudienceNames
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestSCIMClientCredentialsTokenNamesTheSCIMResource
+
+  - id: ATJWT-026
+    specification: rfc9068
+    section: "4"
+    level: MUST
+    title: Resource server rejects a token whose typ is not at+jwt
+    question: "Which typ values must a resource server accept on a JWT access token?"
+    statement: >-
+      The resource server MUST verify that the "typ" header value is "at+jwt"
+      or "application/at+jwt" and reject tokens carrying any other value.
+    roles: [resource_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: client_credentials
+    implementation:
+      - backend/internal/protocols/oauth2/resource.go
+      - backend/internal/crypto/jwt.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestProtectedResourceRejectsJWTsThatAreNotItsAccessTokens
+      - package: ./internal/crypto
+        file: backend/internal/crypto/jwt_test.go
+        name: TestValidateAccessTokenRunsEachRFC9068Check
+
+  - id: ATJWT-027
+    specification: rfc9068
+    section: "4"
+    level: MUST
+    title: iss claim exactly matches the expected issuer identifier
+    question: "How must a resource server check the iss claim of a JWT access token?"
+    statement: >-
+      The issuer identifier for the authorization server (which is typically
+      obtained during discovery) MUST exactly match the value of the "iss"
+      claim.
+    roles: [resource_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: client_credentials
+    implementation:
+      - backend/internal/protocols/oauth2/resource.go
+      - backend/internal/crypto/jwt.go
+    tests:
+      - package: ./internal/crypto
+        file: backend/internal/crypto/jwt_test.go
+        name: TestValidateAccessTokenRunsEachRFC9068Check
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/userinfo_test.go
+        name: TestOIDCAccessTokenFollowsRFC9068
+
+  - id: ATJWT-028
+    specification: rfc9068
+    section: "4"
+    level: MUST
+    title: Token rejected when aud does not name the resource server
+    question: "How must a resource server check the aud claim of a JWT access token?"
+    statement: >-
+      The resource server MUST validate that the "aud" claim contains a
+      resource indicator value corresponding to an identifier the resource
+      server expects for itself. The JWT access token MUST be rejected if
+      "aud" does not contain a resource indicator of the current resource
+      server as a valid audience.
+    roles: [resource_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: client_credentials
+    implementation:
+      - backend/internal/protocols/oauth2/resource.go
+      - backend/internal/crypto/jwt.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/resource_test.go
+        name: TestProtectedResourceRejectsTokenForAnotherAudience
+      - package: ./internal/crypto
+        file: backend/internal/crypto/jwt_test.go
+        name: TestValidateAccessTokenRunsEachRFC9068Check
+
+  - id: ATJWT-029
+    specification: rfc9068
+    section: "4"
+    level: MUST
+    title: Signature of every JWT access token validated
+    question: "Must a resource server validate the signature of a JWT access token?"
+    statement: >-
+      The resource server MUST validate the signature of all incoming JWT
+      access tokens according to [RFC7515] using the algorithm specified in
+      the JWT "alg" Header Parameter.
+    roles: [resource_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: client_credentials
+    implementation:
+      - backend/internal/protocols/oauth2/resource.go
+      - backend/internal/crypto/jwt.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc9068_test.go
+        name: TestProtectedResourceRejectsUnsignedAndForgedTokens
+      - package: ./internal/crypto
+        file: backend/internal/crypto/jwt_test.go
+        name: TestValidateAccessTokenRunsEachRFC9068Check
+
+  - id: ATJWT-030
+    specification: rfc9068
+    section: "4"
+    level: MUST
+    title: Resource server rejects alg none
+    question: "What must a resource server do with a JWT whose alg is none?"
+    statement: >-
+      The resource server MUST reject any JWT in which the value of "alg" is
+      "none".
+    roles: [resource_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: client_credentials
+    implementation:
+      - backend/internal/protocols/oauth2/resource.go
+      - backend/internal/crypto/jwt.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc9068_test.go
+        name: TestProtectedResourceRejectsUnsignedAndForgedTokens
+
+  - id: ATJWT-031
+    specification: rfc9068
+    section: "4"
+    level: MUST
+    title: Signature checked with the authorization server's keys
+    question: "Which keys must a resource server use to validate a JWT access token?"
+    statement: >-
+      The resource server MUST use the keys provided by the authorization
+      server.
+    roles: [resource_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: client_credentials
+    implementation:
+      - backend/internal/protocols/oauth2/resource.go
+      - backend/internal/crypto/jwt.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc9068_test.go
+        name: TestProtectedResourceRejectsUnsignedAndForgedTokens
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc9068_test.go
+        name: TestAccessTokenIsSignedWithRS256UnderAPublishedKey
+      - package: ./internal/core
+        file: backend/internal/core/metadata_locations_test.go
+        name: TestAccessTokenValidatesWithThePublishedMetadataAlone
+
+  - id: ATJWT-032
+    specification: rfc9068
+    section: "4"
+    level: MUST
+    title: Token rejected at or after its exp time
+    question: "How must a resource server check the exp claim of a JWT access token?"
+    statement: >-
+      The current time MUST be before the time represented by the "exp" claim.
+    roles: [resource_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: client_credentials
+    implementation:
+      - backend/internal/protocols/oauth2/resource.go
+      - backend/internal/crypto/jwt.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestProtectedResourceChecksValidityExpiryAndScope
+      - package: ./internal/crypto
+        file: backend/internal/crypto/jwt_test.go
+        name: TestValidateAccessTokenRunsEachRFC9068Check
+
+  - id: ATJWT-033
+    specification: rfc9068
+    section: "4"
+    level: MUST
+    title: Validation failures answered with invalid_token
+    question: "How must a resource server answer a JWT access token that fails validation?"
+    statement: >-
+      The resource server MUST handle errors as described in Section 3.1 of
+      [RFC6750]. In particular, in case of any failure in the validation
+      checks listed above, the authorization server response MUST include the
+      error code "invalid_token".
+    roles: [resource_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/resource.go
+      - backend/internal/protocols/oidc/claims.go
+      - backend/internal/protocols/oidc/protected_resource.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc9068_test.go
+        name: TestProtectedResourceChallengesWithoutAnErrorCodeWhenNoTokenIsPresented
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/metadata_issuer_test.go
+        name: TestUserInfoChallengesWithoutAnErrorCodeWhenNoTokenIsPresented
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc9068_test.go
+        name: TestProtectedResourceRejectsUnsignedAndForgedTokens
+
+  - id: ATJWT-034
+    specification: rfc9068
+    section: "4"
+    level: SHOULD
+    title: Authorization claims used to decide the call
+    question: "Should a resource server use the scope claim of a JWT access token?"
+    statement: >-
+      If the JWT access token includes authorization claims as described in
+      Section 2.2.3, the resource server SHOULD use them in combination with
+      any other contextual information available to determine whether the
+      current call should be authorized or rejected.
+    roles: [resource_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: client_credentials
+    implementation:
+      - backend/internal/protocols/oauth2/resource.go
+      - backend/internal/crypto/jwt.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc6749_test.go
+        name: TestProtectedResourceChecksValidityExpiryAndScope
+
+  - id: ISS-001
+    specification: rfc9207
+    section: "2"
+    level: MUST
+    title: iss parameter in every authorization response
+    question: "Must an authorization response carry the iss parameter?"
+    statement: >-
+      In authorization responses to the client, including error responses, an
+      authorization server supporting this specification MUST indicate its
+      identity by including the iss parameter in the response.
+    roles: [authorization_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: authorization_code
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc9207_test.go
+        name: TestAuthorizationResponsesNameTheIssuerTheMetadataPublishes
+
+  - id: ISS-002
+    specification: rfc9207
+    section: "2"
+    level: MUST
+    title: iss is an https URL with no query or fragment
+    question: "What form must the iss parameter of an authorization response have?"
+    statement: >-
+      Its value MUST be a URL that uses the "https" scheme without any query
+      or fragment components.
+    roles: [authorization_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: authorization_code
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc9207_test.go
+        name: TestAuthorizationResponsesNameTheIssuerTheMetadataPublishes
+    notes: >-
+      A local development run reaches the app over loopback http, where the
+      issuer identifier is an http URL. Production mode refuses to start
+      unless the base URL uses https.
+
+  - id: ISS-003
+    specification: rfc9207
+    section: "2.3"
+    level: MUST
+    title: Issuer identifier provided to clients
+    question: "How does a client learn the issuer identifier to compare iss with?"
+    statement: >-
+      Authorization servers supporting this specification MUST provide their
+      issuer identifier to enable clients to validate the iss parameter
+      effectively.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/clientauth_jwt.go
+      - backend/internal/protocols/oidc/authorization_server.go
+      - backend/internal/protocols/oid4vci/authorization_server_metadata.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc9207_test.go
+        name: TestAuthorizationResponsesNameTheIssuerTheMetadataPublishes
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc8414_test.go
+        name: TestAuthorizationServerMetadataCarriesTheRequiredMembers
+
+  - id: ISS-004
+    specification: rfc9207
+    section: "2.3"
+    level: MUST
+    title: Metadata issuer identical to the iss parameter
+    question: "Must the issuer in metadata equal the iss parameter of authorization responses?"
+    statement: >-
+      The issuer identifier included in the server's metadata value issuer
+      MUST be identical to the iss parameter's value.
+    roles: [authorization_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oauth2
+      flow: authorization_code
+    implementation:
+      - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/protocols/oidc/authorize.go
+      - backend/internal/protocols/oauth2/clientauth_jwt.go
+      - backend/internal/protocols/oidc/authorization_server.go
+      - backend/internal/protocols/oid4vci/authorization_server_metadata.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc9207_test.go
+        name: TestAuthorizationResponsesNameTheIssuerTheMetadataPublishes
+
+  - id: ISS-005
+    specification: rfc9207
+    section: "2.3"
+    level: MUST
+    title: authorization_response_iss_parameter_supported set to true
+    question: "How must an authorization server announce that it sends the iss parameter?"
+    statement: >-
+      The server MUST indicate its support for the iss parameter by setting
+      the metadata parameter authorization_response_iss_parameter_supported,
+      defined in Section 3, to true.
+    roles: [authorization_server]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/clientauth_jwt.go
+      - backend/internal/protocols/oidc/authorization_server.go
+      - backend/internal/protocols/oid4vci/authorization_server_metadata.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc9207_test.go
+        name: TestAuthorizationResponsesNameTheIssuerTheMetadataPublishes
+
+  - id: ISS-006
+    specification: rfc9207
+    section: "2.4"
+    level: MUST
+    title: iss parameter identical to the iss claim of a returned ID Token
+    question: "How must the iss parameter relate to an ID Token returned from the authorization endpoint?"
+    statement: >-
+      In OpenID Connect [OIDC.Core] flows where an ID Token is returned from
+      the authorization endpoint, the value in the iss parameter MUST always
+      be identical to the iss claim in the ID Token.
+    roles: [authorization_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_hybrid
+    implementation:
+      - backend/internal/protocols/oidc/authorize.go
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/metadata_issuer_test.go
+        name: TestHybridAuthorizationResponseIssIsTheIDTokenIssuer
+
+  - id: ISS-007
+    specification: rfc9207
+    section: "2.4"
+    level: MUST
+    title: Client extracts, decodes and compares the iss parameter
+    question: "What must a client do with the iss parameter of an authorization response?"
+    statement: >-
+      Clients that support this specification MUST extract the value of the
+      iss parameter from authorization responses they receive if the parameter
+      is present. Clients MUST then decode the value from its
+      "application/x-www-form-urlencoded" form according to Appendix B of
+      [RFC6749] and compare the result to the issuer identifier of the
+      authorization server where the authorization request was sent to.
+    roles: [wallet]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vci
+      flow: oid4vci-issuer-initiated
+    implementation:
+      - backend/cmd/walletharness/oid4vci_external.go
+      - backend/cmd/walletharness/oid4vci_client.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/issuer_identification_test.go
+        name: TestAuthorizationResponseIssValidation
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/issuer_identification_test.go
+        name: TestOID4VCICallbackValidatesIssBeforeItReadsTheResponse
+
+  - id: ISS-008
+    specification: rfc9207
+    section: "2.4"
+    level: MUST
+    title: iss compared by simple string comparison
+    question: "How must a client compare the iss parameter with the expected issuer identifier?"
+    statement: >-
+      This comparison MUST use simple string comparison as defined in Section
+      6.2.1 of [RFC3986].
+    roles: [wallet]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vci
+      flow: oid4vci-issuer-initiated
+    implementation:
+      - backend/cmd/walletharness/oid4vci_external.go
+      - backend/cmd/walletharness/oid4vci_client.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/issuer_identification_test.go
+        name: TestAuthorizationResponseIssValidation
+
+  - id: ISS-009
+    specification: rfc9207
+    section: "2.4"
+    level: MUST
+    title: Response rejected and grant stopped when iss does not match
+    question: "What must a client do when the iss parameter names another authorization server?"
+    statement: >-
+      If the value does not match the expected issuer identifier, clients MUST
+      reject the authorization response and MUST NOT proceed with the
+      authorization grant.
+    roles: [wallet]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vci
+      flow: oid4vci-issuer-initiated
+    implementation:
+      - backend/cmd/walletharness/oid4vci_external.go
+      - backend/cmd/walletharness/oid4vci_client.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/issuer_identification_test.go
+        name: TestOID4VCICallbackValidatesIssBeforeItReadsTheResponse
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/oid4vci_client_test.go
+        name: TestRFC9207IssMismatchRejection
+
+  - id: ISS-010
+    specification: rfc9207
+    section: "2.4"
+    level: MUST NOT
+    title: Error response not attributed before iss is checked
+    question: "May a client trust an authorization error response before it has checked iss?"
+    statement: >-
+      For error responses, clients MUST NOT assume that the error originates
+      from the intended authorization server.
+    roles: [wallet]
+    applicability: applicable
+    implementation:
+      - backend/cmd/walletharness/oid4vci_external.go
+      - backend/cmd/walletharness/oid4vci_client.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/issuer_identification_test.go
+        name: TestOID4VCICallbackValidatesIssBeforeItReadsTheResponse
+
+  - id: ISS-011
+    specification: rfc9207
+    section: "2.4"
+    level: MUST
+    title: iss compared with the issuer of the server's metadata
+    question: "Which issuer value must a client compare the iss parameter with?"
+    statement: >-
+      More precisely, clients that interact with authorization servers
+      supporting OAuth metadata [RFC8414] MUST compare the iss parameter value
+      to the issuer value in the server's metadata document.
+    roles: [wallet]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vci
+      flow: oid4vci-issuer-initiated
+    implementation:
+      - backend/cmd/walletharness/oid4vci_external.go
+      - backend/cmd/walletharness/oid4vci_client.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/issuer_identification_test.go
+        name: TestOID4VCICallbackValidatesIssBeforeItReadsTheResponse
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/oid4vci_client_test.go
+        name: TestRFC9207IssMismatchRejection
+
+  - id: ISS-012
+    specification: rfc9207
+    section: "2.4"
+    level: MUST
+    title: Client retains whether each authorization server supports iss
+    question: "What must a client remember about each authorization server's support for iss?"
+    statement: >-
+      If clients interact with both authorization servers supporting this
+      specification and authorization servers not supporting this
+      specification, clients MUST retain state about whether each
+      authorization server supports the iss parameter.
+    roles: [wallet]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vci
+      flow: oid4vci-issuer-initiated
+    implementation:
+      - backend/cmd/walletharness/oid4vci_external.go
+      - backend/cmd/walletharness/oid4vci_client.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/issuer_identification_test.go
+        name: TestOID4VCICallbackValidatesIssBeforeItReadsTheResponse
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/issuer_identification_test.go
+        name: TestImportDiscardsAnIssResponseFromAServerThatDoesNotAnnounceIt
+
+  - id: ISS-013
+    specification: rfc9207
+    section: "2.4"
+    level: MUST
+    title: Response without iss rejected from a server that supports it
+    question: "What must a client do when a response lacks iss from a server that announces it?"
+    statement: >-
+      Clients MUST reject authorization responses without the iss parameter
+      from authorization servers that do support the parameter according to
+      the client's configuration.
+    roles: [wallet]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vci
+      flow: oid4vci-issuer-initiated
+    implementation:
+      - backend/cmd/walletharness/oid4vci_external.go
+      - backend/cmd/walletharness/oid4vci_client.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/issuer_identification_test.go
+        name: TestAuthorizationResponseIssValidation
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/issuer_identification_test.go
+        name: TestOID4VCICallbackValidatesIssBeforeItReadsTheResponse
+
+  - id: ISS-014
+    specification: rfc9207
+    section: "2.4"
+    level: SHOULD
+    title: Response with iss discarded from a server that does not announce it
+    question: "What should a client do with iss from a server that does not announce support for it?"
+    statement: >-
+      Clients SHOULD discard authorization responses with the iss parameter
+      from authorization servers that do not indicate their support for the
+      parameter.
+    roles: [wallet]
+    applicability: applicable
+    implementation:
+      - backend/cmd/walletharness/oid4vci_external.go
+      - backend/cmd/walletharness/oid4vci_client.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/issuer_identification_test.go
+        name: TestAuthorizationResponseIssValidation
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/issuer_identification_test.go
+        name: TestImportDiscardsAnIssResponseFromAServerThatDoesNotAnnounceIt
 
 examples:
   - id: dpop-proof

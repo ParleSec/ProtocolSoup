@@ -348,15 +348,29 @@ func buildErrorRedirect(redirectURI, responseMode, state, errorCode, errorDescri
 		params.Set("iss", iss)
 	}
 	if responseMode == "fragment" {
-		u.Fragment = params.Encode()
-	} else {
-		existing := u.Query()
-		for key := range params {
-			existing.Set(key, params.Get(key))
-		}
-		u.RawQuery = existing.Encode()
+		return fragmentResponseLocation(u, params), nil
 	}
+	existing := u.Query()
+	for key := range params {
+		existing.Set(key, params.Get(key))
+	}
+	u.RawQuery = existing.Encode()
 	return u.String(), nil
+}
+
+// fragmentResponseLocation returns the redirection URI with the response
+// parameters in its fragment. OAuth 2.0 Multiple Response Type Encoding
+// Practices Section 2.1 has the parameters "encoded in the fragment added to
+// the redirect_uri", in the application/x-www-form-urlencoded format RFC 6749
+// Section 4.2.2 uses. The encoded parameters are appended as they are:
+// assigning them to url.URL.Fragment would percent-encode them a second time,
+// and a client that decodes the fragment once would read "iss" and every
+// other value still encoded.
+func fragmentResponseLocation(redirectURI *url.URL, params url.Values) string {
+	target := *redirectURI
+	target.Fragment = ""
+	target.RawFragment = ""
+	return target.String() + "#" + params.Encode()
 }
 
 // redirectAuthError delivers an authorization error to the client by

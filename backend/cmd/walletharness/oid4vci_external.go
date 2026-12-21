@@ -469,6 +469,16 @@ func (s *walletHarnessServer) handleAPIOID4VCICallback(w http.ResponseWriter, r 
 		fail(consumeErr.Error())
 		return
 	}
+	// RFC 9207 Section 2.4 comes before anything else in the response is
+	// read, the error parameters included: "For error responses, clients MUST
+	// NOT assume that the error originates from the intended authorization
+	// server." url.Values has already decoded iss from its
+	// application/x-www-form-urlencoded form.
+	issSupported := pending.AuthorizationServerMetadata != nil && pending.AuthorizationServerMetadata.AuthorizationResponseIssSupported
+	if err := validateAuthorizationResponseIss(pending.ExpectedIss, r.URL.Query().Get("iss"), issSupported, pending.UseHAIP); err != nil {
+		fail(err.Error())
+		return
+	}
 	if upstreamError := strings.TrimSpace(r.URL.Query().Get("error")); upstreamError != "" {
 		fail(firstNonEmpty(strings.TrimSpace(r.URL.Query().Get("error_description")), upstreamError))
 		return
@@ -476,12 +486,6 @@ func (s *walletHarnessServer) handleAPIOID4VCICallback(w http.ResponseWriter, r 
 	code := strings.TrimSpace(r.URL.Query().Get("code"))
 	if code == "" {
 		fail("authorization response is missing code")
-		return
-	}
-	requireIss := pending.UseHAIP ||
-		(pending.AuthorizationServerMetadata != nil && pending.AuthorizationServerMetadata.AuthorizationResponseIssSupported)
-	if err := validateAuthorizationResponseIss(pending.ExpectedIss, r.URL.Query().Get("iss"), requireIss); err != nil {
-		fail(err.Error())
 		return
 	}
 	if err := validateExactRedirectURI(pending.RedirectURI, ""); err != nil {
@@ -1033,10 +1037,7 @@ func (s *walletHarnessServer) startExternalAuthorizationCodeImport(
 	}
 	redirectURI := callbackBaseURL + "/api/oid4vci/callback"
 	state := randomValue(24)
-	codeVerifier, codeChallenge, codeChallengeMethod, err := buildPKCES256Pair(
-		authorizationServerMetadata.CodeChallengeMethodsSupported,
-		usePAR || useHAIP,
-	)
+	codeVerifier, codeChallenge, err := buildPKCES256Pair(authorizationServerMetadata.CodeChallengeMethodsSupported)
 	if err != nil {
 		return nil, &walletAPIError{
 			Status:      http.StatusBadGateway,
@@ -1107,7 +1108,6 @@ func (s *walletHarnessServer) startExternalAuthorizationCodeImport(
 			authorizationServerMetadata,
 			configurationMetadata,
 			codeChallenge,
-			codeChallengeMethod,
 		)
 		if err != nil {
 			return nil, err
@@ -1429,7 +1429,6 @@ func buildExternalAuthorizationURL(
 	authorizationServerMetadata *resolvedAuthorizationServerMetadata,
 	configurationMetadata map[string]interface{},
 	codeChallenge string,
-	codeChallengeMethod string,
 ) (string, error) {
 	authorizationURL, err := url.Parse(strings.TrimSpace(authorizationEndpoint))
 	if err != nil {
@@ -1445,7 +1444,7 @@ func buildExternalAuthorizationURL(
 	query.Set("redirect_uri", strings.TrimSpace(redirectURI))
 	query.Set("state", strings.TrimSpace(state))
 	query.Set("code_challenge", strings.TrimSpace(codeChallenge))
-	query.Set("code_challenge_method", strings.TrimSpace(codeChallengeMethod))
+	query.Set("code_challenge_method", "S256")
 	query.Set("nonce", randomValue(16))
 	if scope := scopeFromCredentialConfiguration(configurationMetadata, authorizationServerMetadata); scope != "" {
 		query.Set("scope", scope)

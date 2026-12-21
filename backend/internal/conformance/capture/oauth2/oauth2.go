@@ -625,11 +625,11 @@ func codeExchange(clientID string, authorizationChanges []change, tokenChanges .
 	}
 }
 
-// machineGrant prepares a client_credentials request from machine-client
-// over HTTP Basic.
-func machineGrant(changes ...change) func(ctx context.Context, env *capture.Env) (credentials, tokenCall, error) {
+// clientCredentialsGrant prepares a client_credentials request from a seeded
+// confidential client over HTTP Basic.
+func clientCredentialsGrant(clientID string, changes ...change) func(ctx context.Context, env *capture.Env) (credentials, tokenCall, error) {
 	return func(ctx context.Context, env *capture.Env) (credentials, tokenCall, error) {
-		client, err := seededClient(ctx, env, machineClientID)
+		client, err := seededClient(ctx, env, clientID)
 		if err != nil {
 			return credentials{}, tokenCall{}, err
 		}
@@ -639,4 +639,9 @@ func machineGrant(changes ...change) func(ctx context.Context, env *capture.Env)
 		}
 		return client, call, nil
 	}
+}
+
+// machineGrant prepares a client_credentials request from machine-client.
+func machineGrant(changes ...change) func(ctx context.Context, env *capture.Env) (credentials, tokenCall, error) {
+	return clientCredentialsGrant(machineClientID, changes...)
 }

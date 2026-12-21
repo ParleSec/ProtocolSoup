@@ -124,6 +124,10 @@ func init() {
 	registerRefresh()
 	registerResourceAndSecurity()
 	registerPKCE()
+	registerMetadata()
+	registerAccessTokenProfile()
+	registerAccessTokenValidation()
+	registerIssuerIdentification()
 }
 
 func registerClientAuthentication() {
@@ -504,7 +508,7 @@ func registerAuthorizationCodeGrant() {
 					return "", fmt.Errorf("the replay was answered %v, not invalid_grant", body["error"])
 				}
 				accessToken, _ := tokens["access_token"].(string)
-				resource, err := presentToken(ctx, env, accessToken)
+				resource, err := presentAt(ctx, env, resourcePath, accessToken)
 				if err != nil {
 					return "", err
 				}
@@ -869,16 +873,6 @@ func registerRefresh() {
 		noRefusal))
 }
 
-// presentToken sends accessToken to GET /oauth2/resource as a Bearer token.
-func presentToken(ctx context.Context, env *capture.Env, accessToken string) (*capture.Response, error) {
-	req, err := http.NewRequest(http.MethodGet, env.BaseURL+"/oauth2/resource", nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+accessToken)
-	return env.Do(ctx, req)
-}
-
 func registerResourceAndSecurity() {
 	// machineAccessToken obtains a client_credentials token without
 	// recording it.
@@ -907,7 +901,7 @@ func registerResourceAndSecurity() {
 					return "", err
 				}
 				accessToken, _ := tokens["access_token"].(string)
-				resp, err := presentToken(ctx, env, accessToken)
+				resp, err := presentAt(ctx, env, resourcePath, accessToken)
 				if err != nil {
 					return "", err
 				}
@@ -930,7 +924,7 @@ func registerResourceAndSecurity() {
 					return "", err
 				}
 				accessToken, _ := tokens["access_token"].(string)
-				resp, err := presentToken(ctx, env, accessToken[:len(accessToken)-4]+"AAAA")
+				resp, err := presentAt(ctx, env, resourcePath, accessToken[:len(accessToken)-4]+"AAAA")
 				if err != nil {
 					return "", err
 				}

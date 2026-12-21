@@ -22,13 +22,19 @@ description: "Delegated authorization flows with PKCE, private_key_jwt, introspe
 
 ### Normative requirements
 
-Every RFC 6749 and RFC 7636 requirement ProtocolSoup tracks has its own page at
+Every RFC 6749, RFC 7636, RFC 8414, RFC 9068 and RFC 9207 requirement
+ProtocolSoup tracks has its own page at
 [protocolsoup.com/spec/rfc6749](https://protocolsoup.com/spec/rfc6749) (and
-`/spec/rfc7636`; the RFC 9449 DPoP requirements are at `/spec/rfc9449`). Each
+`/spec/rfc7636`, `/spec/rfc8414`, `/spec/rfc9068` and `/spec/rfc9207`; the
+RFC 9449 DPoP requirements are at `/spec/rfc9449`). Each
 page quotes the requirement, links the RFC section, and shows ProtocolSoup's
 self-test verdict for the build serving the page with links to the tests
-behind it. The rows cover the roles this sandbox plays, authorization server
-and resource server; requirements that bind only the client are not tracked.
+behind it. The RFC 6749, RFC 7636 and RFC 9068 rows cover the roles this
+sandbox plays, authorization server and resource server; requirements that
+bind only the client are not tracked. The RFC 8414 and RFC 9207 rows, and
+the RFC 7636 rule that a client uses `S256`, also cover the client: there the
+hosted wallet is the OAuth client of the OpenID4VCI issuer's authorization
+server.
 See [Agent Discovery](/deploy/agent-discovery/#normative-requirement-pages)
 for how the pages are published.
 
@@ -220,7 +226,10 @@ issue tokens for, or does not fit the requested scope. A scope that mixes
 header, `iss` equal to `{base}/oauth2`, `aud` containing its own URL, the
 signature and `exp`. Any failure answers `401` with `invalid_token`. An ID
 Token, a refresh token, a token from the OpenID Provider or a token issued for
-another resource is therefore refused. A token that passes those checks and
+another resource is therefore refused. A request that carries no access
+token, or an `Authorization` header for another scheme, answers `401` with the
+challenge `WWW-Authenticate: Bearer` alone: no error code and no body (RFC
+6750 §3.1). A token that passes those checks and
 whose scope does not cover the resource answers `403` with
 `insufficient_scope` (RFC 6749 §7, RFC 6750 §3.1).
 

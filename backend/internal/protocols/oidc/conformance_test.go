@@ -40,7 +40,7 @@ func redirectParam(t *testing.T, location, key string) string {
 		return v
 	}
 	if u.Fragment != "" {
-		if f, err := url.ParseQuery(u.Fragment); err == nil {
+		if f, err := url.ParseQuery(u.EscapedFragment()); err == nil {
 			return f.Get(key)
 		}
 	}

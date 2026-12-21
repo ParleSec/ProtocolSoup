@@ -52,4 +52,6 @@ At `/oauth2/authorize` the opposite request is the one refused. `code_challenge_
 
 `TestS256CodeChallengeIsVerifiedAndTheTokenRequestContinues` first checks that the RFC 7636 Appendix B verifier and challenge are an `S256` pair, then sends that challenge to `/oauth2/authorize`, signs in, and redeems the code at `/oauth2/token` with the verifier. The token endpoint answers 200 with a token response. `TestPKCEVerifiesS256AndNothingElse` asserts that the verification function accepts the Appendix B pair under `S256` and refuses `plain` and an absent method.
 
+The hosted wallet is a client the MUST binds. `TestPKCES256ChallengeGeneration` asserts that it derives an `S256` challenge whether the authorization server's metadata lists `S256`, lists it beside `plain`, or lists no method, and that it refuses to build an authorization request when `code_challenge_methods_supported` lists `plain` alone.
+
 The captured passing exchange, `s256-supported`, is the same Appendix B flow against the deployed server. The failing one, `plain-not-supported`, sends the challenge with `plain` and with no method and records both `invalid_request` redirects.

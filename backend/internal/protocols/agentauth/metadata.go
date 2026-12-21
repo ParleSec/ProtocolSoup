@@ -46,13 +46,15 @@ func (p *Plugin) AuthorizationServerMetadata() map[string]interface{} {
 		"revocation_endpoint_auth_methods_supported": []string{"none"},
 		"jwks_uri": p.origin() + "/api/.well-known/jwks.json",
 
+		// grant_types_supported is stated because RFC 8414 Section 2 says of
+		// it: "If omitted, the default value is "["authorization_code",
+		// "implicit"]"", and this server supports neither.
 		"grant_types_supported": []string{grantTypeJWTBearer, grantTypeClaim},
-		// RFC 8414 Section 2 marks response_types_supported REQUIRED. This
-		// server has no authorization endpoint — an agent registers over a
-		// back channel and never redirects a browser — so the honest value is
-		// the empty list rather than a response type nothing here implements.
-		"response_types_supported": []string{},
-		"scopes_supported":         []string{"agent:read", "agent:write"},
+		// There is no authorization_endpoint and no response_types_supported.
+		// No grant type here uses the authorization endpoint, so the server
+		// supports zero response types, and RFC 8414 Section 3.2 says:
+		// "Claims with zero elements MUST be omitted from the response."
+		"scopes_supported": []string{"agent:read", "agent:write"},
 		// The assertion is signed by the server that consumes it, so there is
 		// no separate client authentication step at the token endpoint, and
 		// token_endpoint_auth_signing_alg_values_supported is left out: RFC

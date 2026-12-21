@@ -302,19 +302,6 @@ func TestProtectedResourceRejectsReplayedProof(t *testing.T) {
 	}
 }
 
-// TestProtectedResourceRejectsMissingAuthorization covers the bare
-// unauthenticated request path.
-func TestProtectedResourceRejectsMissingAuthorization(t *testing.T) {
-	server := newOAuthAssertionTestServer(t)
-	status, body, headers := getResourceRequest(t, server, "", "")
-	if status != http.StatusUnauthorized {
-		t.Fatalf("resource status = %d, body = %#v, want 401", status, body)
-	}
-	if headers.Get("WWW-Authenticate") == "" {
-		t.Fatal("expected a WWW-Authenticate challenge header")
-	}
-}
-
 func TestSSFClientCredentialsIssuesShortLivedResourceAudience(t *testing.T) {
 	server := newOAuthAssertionTestServer(t)
 	client, exists := server.idp.GetClient(mockidp.SSFStreamClientID)

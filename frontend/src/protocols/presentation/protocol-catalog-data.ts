@@ -41,7 +41,7 @@ export const PROTOCOL_CATALOG_DATA: ProtocolCatalogDataItem[] = [
     description: 'The industry-standard authorization framework for delegated access. Enables applications to obtain limited access to user accounts without exposing credentials.',
     spec: 'RFC 6749',
     specUrl: 'https://datatracker.ietf.org/doc/html/rfc6749',
-    specs: ['rfc6749', 'rfc7636'],
+    specs: ['rfc6749', 'rfc7636', 'rfc8414', 'rfc9068', 'rfc9207'],
     flows: [
       {
         id: 'authorization-code',

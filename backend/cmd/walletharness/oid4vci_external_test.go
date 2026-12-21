@@ -1074,6 +1074,7 @@ func TestOID4VCICallbackPassesPendingHAIPSession(t *testing.T) {
 			TokenEndpointAuthMethodsSupported:  []string{"attest_jwt_client_auth"},
 			RequirePushedAuthorizationRequests: true,
 			DPoPSigningAlgValuesSupported:      []string{"ES256"},
+			AuthorizationResponseIssSupported:  true,
 		},
 		HAIPSession: haipSession,
 		ExpectedIss: credentialIssuer,

@@ -431,7 +431,10 @@ func (p *Plugin) handleAuthorizeSubmit(w http.ResponseWriter, r *http.Request) {
 			"redirect_uri": redirectURI,
 			"scope":        scope,
 		})
-		writeOAuth2Error(w, "server_error", "Failed to create authorization code", state)
+		// RFC 6749 Section 4.1.2.1 returns server_error to the client "via
+		// an HTTP redirect", and RFC 9207 Section 2 has every authorization
+		// response, "including error responses", carry iss.
+		p.redirectAuthorizeQueryError(w, r, redirectURI, state, "server_error", "Failed to create authorization code")
 		return
 	}
 

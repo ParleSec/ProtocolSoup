@@ -196,9 +196,10 @@ a row needs the wallet's authorization_code issuance, the conformance client
 also plays the End-User: it signs in at the Mock IdP as a demo user and
 delivers the Authorization Response to the wallet's callback. The login
 itself is not recorded; the callback request and the wallet's Token and
-Credential Requests are. For the RFC 6749 and RFC 7636 rows the conformance
-client acts as the seeded clients `public-app`, `demo-app` and
-`machine-client` and as the End-User's user agent at `/oauth2/authorize`.
+Credential Requests are. For the RFC 6749, RFC 7636, RFC 8414, RFC 9068 and
+RFC 9207 rows the conformance client acts as the seeded clients `public-app`,
+`demo-app`, `machine-client` and `scim-client` and as the End-User's user
+agent at `/oauth2/authorize`.
 The sign-in is not recorded there either, so a row that only the
 authorization response can show says so; the one recorded sign-in is a
 deliberately wrong password, which shows the authorization endpoint issuing

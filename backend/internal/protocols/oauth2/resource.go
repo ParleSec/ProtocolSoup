@@ -161,30 +161,44 @@ func (p *Plugin) tokenAudienceOrError(w http.ResponseWriter, sessionID string, r
 	return audience, true
 }
 
+// errNoAuthenticationInformation is a request that presents no access token
+// under a scheme this resource supports: no Authorization header, or one for
+// another authentication scheme.
+var errNoAuthenticationInformation = errors.New("the request carries no access token under the Bearer or DPoP scheme")
+
 // parseAuthorizedToken extracts the access token from the Authorization
 // header, accepting both the Bearer and DPoP presentation schemes (RFC 9449
 // Section 7.1 reuses the proof header's name as the auth scheme too).
 func parseAuthorizedToken(r *http.Request) (scheme, token string, err error) {
 	authorization := strings.TrimSpace(r.Header.Get("Authorization"))
 	if authorization == "" {
-		return "", "", errors.New("missing Authorization header")
+		return "", "", errNoAuthenticationInformation
 	}
-	parts := strings.SplitN(authorization, " ", 2)
-	if len(parts) != 2 {
-		return "", "", errors.New("malformed Authorization header")
+	presented, token, _ := strings.Cut(authorization, " ")
+	switch {
+	case strings.EqualFold(presented, dpop.HeaderName):
+		scheme = "DPoP"
+	case strings.EqualFold(presented, "Bearer"):
+		scheme = "Bearer"
+	default:
+		return "", "", errNoAuthenticationInformation
 	}
-	token = strings.TrimSpace(parts[1])
+	token = strings.TrimSpace(token)
 	if token == "" {
 		return "", "", errors.New("missing access token")
 	}
-	switch {
-	case strings.EqualFold(parts[0], dpop.HeaderName):
-		return "DPoP", token, nil
-	case strings.EqualFold(parts[0], "Bearer"):
-		return "Bearer", token, nil
-	default:
-		return "", "", errors.New("unsupported Authorization scheme (expected Bearer or DPoP)")
-	}
+	return scheme, token, nil
+}
+
+// writeResourceChallenge answers a request that carries no authentication
+// information. RFC 6750 Section 3.1: "If the request lacks any authentication
+// information (e.g., the client was unaware that authentication is necessary
+// or attempted using an unsupported authentication method), the resource
+// server SHOULD NOT include an error code or other error information."
+func writeResourceChallenge(w http.ResponseWriter) {
+	w.Header().Set("WWW-Authenticate", "Bearer")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusUnauthorized)
 }
 
 // writeResourceAuthError writes an RFC 6750/RFC 9449 WWW-Authenticate
@@ -216,6 +230,21 @@ func (p *Plugin) handleProtectedResource(w http.ResponseWriter, r *http.Request)
 	sessionID := p.getSessionFromRequest(r)
 
 	scheme, token, err := parseAuthorizedToken(r)
+	if errors.Is(err, errNoAuthenticationInformation) {
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Protected Resource Challenges The Client", map[string]interface{}{
+			"endpoint":         "/oauth2/resource",
+			"status":           http.StatusUnauthorized,
+			"www_authenticate": "Bearer",
+			"reason":           err.Error(),
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeExplanation,
+			Title:       "A Challenge With No Error Code",
+			Description: `"If the request lacks any authentication information (e.g., the client was unaware that authentication is necessary or attempted using an unsupported authentication method), the resource server SHOULD NOT include an error code or other error information." The answer is 401 with WWW-Authenticate: Bearer and nothing else.`,
+			Reference:   "RFC 6750 Section 3.1",
+		})
+		writeResourceChallenge(w)
+		return
+	}
 	if err != nil {
 		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Protected Resource Request Rejected", map[string]interface{}{
 			"endpoint": "/oauth2/resource",

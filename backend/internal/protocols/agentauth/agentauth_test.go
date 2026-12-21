@@ -526,10 +526,43 @@ func TestAuthorizationServerMetadataIsWellFormed(t *testing.T) {
 		}
 	}
 
-	// RFC 8414 Section 2 marks this REQUIRED even for a server with no
-	// authorization endpoint.
-	if _, present := metadata["response_types_supported"]; !present {
-		t.Error("response_types_supported is missing")
+}
+
+// TestMetadataOmitsClaimsWithZeroElements covers RFC 8414 Section 3.2:
+// "Claims with zero elements MUST be omitted from the response." No grant
+// type this server supports uses the authorization endpoint, so it supports
+// zero response types: the served document carries neither
+// authorization_endpoint nor response_types_supported, and no member is an
+// empty array or null.
+func TestMetadataOmitsClaimsWithZeroElements(t *testing.T) {
+	p := newTestPlugin(t)
+	response := httptest.NewRecorder()
+	p.handleAuthorizationServerMetadata(response, httptest.NewRequest(http.MethodGet,
+		testIssuer+"/.well-known/oauth-authorization-server/agentauth", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", response.Code)
+	}
+	var metadata map[string]interface{}
+	if err := json.Unmarshal(response.Body.Bytes(), &metadata); err != nil {
+		t.Fatalf("the response is not a JSON object: %v", err)
+	}
+	for _, name := range []string{"authorization_endpoint", "response_types_supported"} {
+		if value, present := metadata[name]; present {
+			t.Errorf("%s = %#v; a server with no authorization endpoint omits it", name, value)
+		}
+	}
+	for name, value := range metadata {
+		if values, isArray := value.([]interface{}); isArray && len(values) == 0 {
+			t.Errorf("%s is an empty array; a claim with zero elements is omitted", name)
+		}
+		if value == nil {
+			t.Errorf("%s is null", name)
+		}
+	}
+	// With the default grant types not supported, the member that says so is
+	// present: its absence would mean authorization_code and implicit.
+	if grants, _ := metadata["grant_types_supported"].([]interface{}); len(grants) == 0 {
+		t.Error("grant_types_supported is missing; its default names grant types this server does not support")
 	}
 }
 

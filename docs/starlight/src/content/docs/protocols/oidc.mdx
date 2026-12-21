@@ -125,7 +125,11 @@ description: "Identity layer on OAuth 2.0 with ID tokens, discovery, and UserInf
   OP issuer, `aud` contains `{issuer}/oidc/userinfo`, the signature verifies
   and the token has not expired. Any failure answers `401` with
   `invalid_token`. An ID Token, a refresh token, or an access token from the
-  OAuth 2.0 authorization server at `/oauth2` is therefore refused. The
+  OAuth 2.0 authorization server at `/oauth2` is therefore refused. A request
+  that carries no access token, or an `Authorization` header for another
+  scheme, answers `401` with a `WWW-Authenticate: Bearer` challenge that
+  carries `resource_metadata` (RFC 9728 Section 5.1) and no error code or body
+  (RFC 6750 Section 3.1). The
   Relying Party is read from the token's `client_id` claim (RFC 8693
   Section 4.3).
 - The OP issues access tokens for UserInfo only. A `resource` parameter

@@ -83,7 +83,7 @@ func (s *walletHarnessServer) startProtectedResourceAuthorization(
 	clientID := firstNonEmpty(strings.TrimSpace(s.haipAttestedClientID), strings.TrimSpace(s.oid4vciClientID), callbackBaseURL)
 	redirectURI := callbackBaseURL + "/api/oid4vci/callback"
 	state := randomValue(24)
-	codeVerifier, codeChallenge, _, err := buildPKCES256Pair(asMetadata.CodeChallengeMethodsSupported, true)
+	codeVerifier, codeChallenge, err := buildPKCES256Pair(asMetadata.CodeChallengeMethodsSupported)
 	if err != nil {
 		return nil, &walletAPIError{
 			Status:      http.StatusBadGateway,
