@@ -54,6 +54,18 @@ specifications:
     version: RFC 9207
     url: https://www.rfc-editor.org/rfc/rfc9207.html
     section_anchor: "#section-{section}"
+  - id: oidc-core
+    title: OpenID Connect Core 1.0
+    short_title: OIDC Core 1.0
+    version: 1.0 incorporating errata set 2
+    url: https://openid.net/specs/openid-connect-core-1_0.html
+    section_anchor: "#rfc.section.{section}"
+  - id: oidc-discovery
+    title: OpenID Connect Discovery 1.0
+    short_title: OIDC Discovery 1.0
+    version: 1.0 incorporating errata set 2
+    url: https://openid.net/specs/openid-connect-discovery-1_0.html
+    section_anchor: "#rfc.section.{section}"
   - id: rfc9449
     title: OAuth 2.0 Demonstrating Proof of Possession
     short_title: RFC 9449
@@ -2623,10 +2635,14 @@ requirements:
       flow: refresh_token
     implementation:
       - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/protocols/oidc/userinfo.go
     tests:
       - package: ./internal/protocols/oauth2
         file: backend/internal/protocols/oauth2/rfc6749_test.go
         name: TestRefreshCannotWidenTheScope
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/refresh_test.go
+        name: TestOpenIDProviderRefreshCannotWidenTheScope
     notes: >-
       The sentence binds the client that makes the request. This row records the
       authorization server's side of it: a request that exceeds the granted
@@ -2707,10 +2723,14 @@ requirements:
     applicability: applicable
     implementation:
       - backend/internal/protocols/oauth2/handlers.go
+      - backend/internal/protocols/oidc/userinfo.go
     tests:
       - package: ./internal/protocols/oauth2
         file: backend/internal/protocols/oauth2/rfc6749_test.go
         name: TestNewRefreshTokenKeepsTheScopeOfTheOneItReplaces
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/refresh_test.go
+        name: TestOpenIDProviderRefreshTokenKeepsItsScope
 
   - id: OA-050
     specification: rfc6749
@@ -6171,6 +6191,2781 @@ requirements:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/issuer_identification_test.go
         name: TestImportDiscardsAnIssResponseFromAServerThatDoesNotAnnounceIt
+
+  - id: OIDC-001
+    specification: oidc-core
+    section: "2"
+    level: REQUIRED
+    title: ID Token iss is the Issuer Identifier
+    question: "What must the iss Claim of an ID Token be?"
+    statement: >-
+      iss REQUIRED. Issuer Identifier for the Issuer of the response. The iss
+      value is a case-sensitive URL using the https scheme that contains
+      scheme, host, and optionally, port number and path components and no
+      query or fragment components.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_authorization_code
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestIDTokenCarriesTheClaimsSection2Requires
+    notes: >-
+      A local development run reaches the app over loopback http, where the
+      Issuer Identifier and the endpoint URLs are http URLs. Production mode
+      refuses to start unless the base URL uses https.
+
+  - id: OIDC-002
+    specification: oidc-core
+    section: "2"
+    level: REQUIRED
+    title: ID Token sub identifies the End-User in at most 255 characters
+    question: "What must the sub Claim of an ID Token be?"
+    statement: >-
+      sub REQUIRED. Subject Identifier. A locally unique and never reassigned
+      identifier within the Issuer for the End-User, which is intended to be
+      consumed by the Client, e.g., 24400320 or
+      AItOawmwtWwcT0k51BayewNvutrJUqsvl6qs7A4. It MUST NOT exceed 255 ASCII
+      [RFC20] characters in length.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_authorization_code
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestIDTokenCarriesTheClaimsSection2Requires
+
+  - id: OIDC-003
+    specification: oidc-core
+    section: "2"
+    level: REQUIRED
+    title: ID Token aud contains the client_id of the Relying Party
+    question: "What must the aud Claim of an ID Token contain?"
+    statement: >-
+      aud REQUIRED. Audience(s) that this ID Token is intended for. It MUST
+      contain the OAuth 2.0 client_id of the Relying Party as an audience
+      value.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_authorization_code
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestIDTokenCarriesTheClaimsSection2Requires
+
+  - id: OIDC-004
+    specification: oidc-core
+    section: "2"
+    level: REQUIRED
+    title: ID Token carries exp
+    question: "Must an ID Token say when it expires?"
+    statement: >-
+      exp REQUIRED. Expiration time on or after which the ID Token MUST NOT be
+      accepted by the RP when performing authentication with the OP.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_authorization_code
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestIDTokenCarriesTheClaimsSection2Requires
+
+  - id: OIDC-005
+    specification: oidc-core
+    section: "2"
+    level: REQUIRED
+    title: ID Token carries iat
+    question: "Must an ID Token say when it was issued?"
+    statement: >-
+      iat REQUIRED. Time at which the JWT was issued.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_authorization_code
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestIDTokenCarriesTheClaimsSection2Requires
+
+  - id: OIDC-006
+    specification: oidc-core
+    section: "2"
+    level: REQUIRED
+    title: auth_time present when max_age or an Essential auth_time is requested
+    question: "When must an ID Token carry auth_time?"
+    statement: >-
+      When a max_age request is made or when auth_time is requested as an
+      Essential Claim, then this Claim is REQUIRED; otherwise, its inclusion
+      is OPTIONAL.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestAuthTimeIsReturnedWhenItIsRequested
+    notes: >-
+      This OpenID Provider puts auth_time in every ID Token.
+
+  - id: OIDC-007
+    specification: oidc-core
+    section: "2"
+    level: MUST
+    title: ID Token nonce is the value the Authentication Request sent
+    question: "What must an OpenID Provider do with the nonce of an Authentication Request?"
+    statement: >-
+      If present in the Authentication Request, Authorization Servers MUST
+      include a nonce Claim in the ID Token with the Claim Value being the
+      nonce value sent in the Authentication Request.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_authorization_code
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestIDTokenCarriesTheClaimsSection2Requires
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestAuthorizationEndpointIDTokenCarriesNonceAndTheHashClaims
+
+  - id: OIDC-008
+    specification: oidc-core
+    section: "2"
+    level: MUST
+    title: ID Token is signed using JWS
+    question: "Must an ID Token be signed?"
+    statement: >-
+      ID Tokens MUST be signed using JWS [JWS] and optionally both signed and
+      then encrypted using JWS [JWS] and JWE [JWE] respectively, thereby
+      providing authentication, integrity, non-repudiation, and optionally,
+      confidentiality, per Section 16.14.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_authorization_code
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestIDTokenIsSignedWithRS256UnderAKeyTheJWKSetPublishes
+    notes: >-
+      This OpenID Provider does not encrypt ID Tokens.
+
+  - id: OIDC-009
+    specification: oidc-core
+    section: "2"
+    level: MUST NOT
+    title: ID Token alg is not none
+    question: "May an ID Token use none as its alg value?"
+    statement: >-
+      ID Tokens MUST NOT use none as the alg value unless the Response Type
+      used returns no ID Token from the Authorization Endpoint (such as when
+      using the Authorization Code Flow) and the Client explicitly requested
+      the use of none at Registration time.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_authorization_code
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/discovery.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestIDTokenIsSignedWithRS256UnderAKeyTheJWKSetPublishes
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/discovery_test.go
+        name: TestProviderConfigurationCarriesTheMetadataSection3Defines
+    notes: >-
+      This OpenID Provider signs every ID Token with RS256 and does not let a
+      Client register none as its ID Token signing algorithm.
+
+  - id: OIDC-010
+    specification: oidc-core
+    section: "2"
+    level: SHOULD NOT
+    title: ID Token header carries no x5u, x5c, jku or jwk
+    question: "Should an ID Token carry its key in the JOSE Header?"
+    statement: >-
+      ID Tokens SHOULD NOT use the JWS or JWE x5u, x5c, jku, or jwk Header
+      Parameter fields.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_authorization_code
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestIDTokenIsSignedWithRS256UnderAKeyTheJWKSetPublishes
+
+  - id: OIDC-011
+    specification: oidc-core
+    section: "3.1.2.1"
+    level: MUST
+    title: Authorization Endpoint supports GET and POST
+    question: "Which HTTP methods must an OpenID Provider's Authorization Endpoint support?"
+    statement: >-
+      Authorization Servers MUST support the use of the HTTP GET and POST
+      methods defined in RFC 7231 [RFC7231] at the Authorization Endpoint.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/conformance_test.go
+        name: TestAuthorizationEndpointAcceptsPost
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestAuthorizePublicClientWithPKCEReachesLogin
+
+  - id: OIDC-012
+    specification: oidc-core
+    section: "3.1.2.1"
+    level: REQUIRED
+    title: Authentication Request carries the openid scope value
+    question: "Must an Authentication Request contain the openid scope value?"
+    statement: >-
+      scope REQUIRED. OpenID Connect requests MUST contain the openid scope
+      value.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestAuthorizeMissingOpenIDScopeRedirectsInvalidScope
+    notes: >-
+      The sentence binds the Relying Party that makes the request. This row
+      records what the OpenID Provider at /oidc/authorize does with a request
+      that breaks it. The specification leaves the behaviour unspecified when
+      openid is absent; this OpenID Provider returns invalid_scope to the
+      Client's redirect_uri.
+
+  - id: OIDC-013
+    specification: oidc-core
+    section: "3.1.2.1"
+    level: SHOULD
+    title: Scope values that are not understood are ignored
+    question: "What should an OpenID Provider do with a scope value it does not understand?"
+    statement: >-
+      Scope values used that are not understood by an implementation SHOULD be
+      ignored.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/metadata_behaviour_test.go
+        name: TestScopeValuesTheProviderDoesNotSupportAreIgnored
+
+  - id: OIDC-014
+    specification: oidc-core
+    section: "3.1.2.1"
+    level: MUST
+    title: redirect_uri exactly matches a registered Redirection URI
+    question: "How must an OpenID Provider compare redirect_uri with the registered values?"
+    statement: >-
+      redirect_uri REQUIRED. Redirection URI to which the response will be
+      sent. This URI MUST exactly match one of the Redirection URI values for
+      the Client pre-registered at the OpenID Provider, with the matching
+      performed as described in Section 6.2.1 of [RFC3986] (Simple String
+      Comparison).
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestAuthorizeUnregisteredRedirectURIIsNotRedirected
+
+  - id: OIDC-015
+    specification: oidc-core
+    section: "3.1.2.1"
+    level: MUST NOT
+    title: prompt=none shows no user interface
+    question: "May an OpenID Provider show a page when the request carries prompt=none?"
+    statement: >-
+      none The Authorization Server MUST NOT display any authentication or
+      consent user interface pages.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestPromptNoneNeverShowsAPage
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestAuthorizePromptNoneWithoutSessionReturnsLoginRequired
+
+  - id: OIDC-016
+    specification: oidc-core
+    section: "3.1.2.1"
+    level: SHOULD
+    title: prompt=login prompts the End-User for reauthentication
+    question: "What should an OpenID Provider do when the request carries prompt=login?"
+    statement: >-
+      login The Authorization Server SHOULD prompt the End-User for
+      reauthentication.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestPromptLoginAndAnExceededMaxAgeReauthenticateTheEndUser
+
+  - id: OIDC-017
+    specification: oidc-core
+    section: "3.1.2.1"
+    level: SHOULD
+    title: prompt=consent prompts the End-User for consent
+    question: "What should an OpenID Provider do when the request carries prompt=consent?"
+    statement: >-
+      consent The Authorization Server SHOULD prompt the End-User for consent
+      before returning information to the Client.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/metadata_behaviour_test.go
+        name: TestPromptConsentIsNotCompletedFromASessionAlone
+    notes: >-
+      The sign-in page is where the End-User consents: it names the Client and
+      the requested scopes and has a Cancel control.
+
+  - id: OIDC-018
+    specification: oidc-core
+    section: "3.1.2.1"
+    level: SHOULD
+    title: prompt=select_account prompts for an account
+    question: "What should an OpenID Provider do when the request carries prompt=select_account?"
+    statement: >-
+      select_account The Authorization Server SHOULD prompt the End-User to
+      select a user account.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestPromptSelectAccountIsNotCompletedFromASessionAlone
+    notes: >-
+      The sign-in page is where the End-User chooses the account, so a request
+      carrying select_account is never completed from a session alone.
+
+  - id: OIDC-019
+    specification: oidc-core
+    section: "3.1.2.1"
+    level: MUST
+    title: max_age exceeded means active re-authentication
+    question: "What must an OpenID Provider do when the End-User signed in longer ago than max_age?"
+    statement: >-
+      If the elapsed time is greater than this value, the OP MUST attempt to
+      actively re-authenticate the End-User.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestPromptLoginAndAnExceededMaxAgeReauthenticateTheEndUser
+
+  - id: OIDC-020
+    specification: oidc-core
+    section: "3.1.2.1"
+    level: MUST
+    title: max_age request returns auth_time
+    question: "Must the ID Token carry auth_time when the request used max_age?"
+    statement: >-
+      When max_age is used, the ID Token returned MUST include an auth_time
+      Claim Value.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestAuthTimeIsReturnedWhenItIsRequested
+
+  - id: OIDC-021
+    specification: oidc-core
+    section: "3.1.2.1"
+    level: SHOULD NOT
+    title: Unsupported ui_locales cause no error
+    question: "Should an OpenID Provider fail a request whose ui_locales it does not support?"
+    statement: >-
+      ui_locales OPTIONAL. End-User's preferred languages and scripts for the
+      user interface, represented as a space-separated list of BCP47 [RFC5646]
+      language tag values, ordered by preference. [...] An error SHOULD NOT
+      result if some or all of the requested locales are not supported by the
+      OpenID Provider.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestDisplayLocaleACRAndUnrecognizedParametersCauseNoError
+    notes: >-
+      The sign-in page is in English.
+
+  - id: OIDC-022
+    specification: oidc-core
+    section: "3.1.2.1"
+    level: MUST
+    title: id_token_hint End-User not logged in means an error
+    question: "What must an OpenID Provider return when the End-User an id_token_hint names is not logged in?"
+    statement: >-
+      If the End-User identified by the ID Token is already logged in or is
+      logged in as a result of the request (with the OP possibly evaluating
+      other information beyond the ID Token in this decision), then the
+      Authorization Server returns a positive response; otherwise, it MUST
+      return an error, such as login_required.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestIDTokenHintForAnotherEndUserGetsNoTokens
+
+  - id: OIDC-023
+    specification: oidc-core
+    section: "3.1.2.2"
+    level: MUST
+    title: OAuth 2.0 parameters are validated
+    question: "Must an OpenID Provider validate the OAuth 2.0 parameters of an Authentication Request?"
+    statement: >-
+      The Authorization Server MUST validate all the OAuth 2.0 parameters
+      according to the OAuth 2.0 specification.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestAuthorizeUnsupportedResponseTypeRedirects
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestAuthorizeUnknownClientIsNotRedirected
+
+  - id: OIDC-024
+    specification: oidc-core
+    section: "3.1.2.2"
+    level: MUST
+    title: REQUIRED parameters are present
+    question: "Must an OpenID Provider check that an Authentication Request carries every REQUIRED parameter?"
+    statement: >-
+      The Authorization Server MUST verify that all the REQUIRED parameters
+      are present and their usage conforms to this specification.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestAuthorizeMissingClientIDIsNotRedirected
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestAuthorizeIDTokenWithoutNonceRedirectsInvalidRequest
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestAuthorizeMissingOpenIDScopeRedirectsInvalidScope
+
+  - id: OIDC-025
+    specification: oidc-core
+    section: "3.1.2.2"
+    level: MUST
+    title: Requested sub value gets a positive response only for that End-User
+    question: "When may an OpenID Provider answer a request for a specific sub value positively?"
+    statement: >-
+      If the sub (subject) Claim is requested with a specific value for the ID
+      Token, the Authorization Server MUST only send a positive response if
+      the End-User identified by that sub value has an active session with the
+      Authorization Server or has been Authenticated as a result of the
+      request.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestRequestedSubValueMustBeTheEndUser
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestIDTokenHintForAnotherEndUserGetsNoTokens
+
+  - id: OIDC-026
+    specification: oidc-core
+    section: "3.1.2.2"
+    level: MUST NOT
+    title: No tokens for a different End-User
+    question: "May an OpenID Provider answer a request for one End-User with tokens for another?"
+    statement: >-
+      The Authorization Server MUST NOT reply with an ID Token or Access Token
+      for a different user, even if they have an active session with the
+      Authorization Server.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestIDTokenHintForAnotherEndUserGetsNoTokens
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestRequestedSubValueMustBeTheEndUser
+
+  - id: OIDC-027
+    specification: oidc-core
+    section: "3.1.2.2"
+    level: MUST
+    title: id_token_hint is an ID Token this OpenID Provider issued
+    question: "Must an OpenID Provider check that it issued the ID Token passed as id_token_hint?"
+    statement: >-
+      When an id_token_hint is present, the OP MUST validate that it was the
+      issuer of the ID Token.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestIDTokenHintMustBeAnIDTokenTheProviderIssued
+
+  - id: OIDC-028
+    specification: oidc-core
+    section: "3.1.2.2"
+    level: SHOULD
+    title: Expired ID Token accepted as id_token_hint
+    question: "Should an OpenID Provider accept an expired ID Token as id_token_hint?"
+    statement: >-
+      The OP SHOULD accept ID Tokens when the RP identified by the ID Token
+      has a current session or had a recent session at the OP, even when the
+      exp time has passed.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestIDTokenHintMustBeAnIDTokenTheProviderIssued
+    notes: >-
+      This OpenID Provider keeps no record of Relying Party sessions, so it
+      accepts every ID Token it signed, under a current or a retired key,
+      whatever its exp.
+
+  - id: OIDC-029
+    specification: oidc-core
+    section: "3.1.2.2"
+    level: SHOULD
+    title: Unrecognized request parameters are ignored
+    question: "What should an OpenID Provider do with a request parameter it does not recognize?"
+    statement: >-
+      As specified in OAuth 2.0 [RFC6749], Authorization Servers SHOULD ignore
+      unrecognized request parameters.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestDisplayLocaleACRAndUnrecognizedParametersCauseNoError
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestClientSentInternalParametersAreIgnored
+
+  - id: OIDC-030
+    specification: oidc-core
+    section: "3.1.2.3"
+    level: MUST
+    title: prompt=login reauthenticates an authenticated End-User
+    question: "Must an OpenID Provider reauthenticate an End-User who already has a session when prompt=login?"
+    statement: >-
+      The Authentication Request contains the prompt parameter with the value
+      login. In this case, the Authorization Server MUST reauthenticate the
+      End-User even if the End-User is already authenticated.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestPromptLoginAndAnExceededMaxAgeReauthenticateTheEndUser
+
+  - id: OIDC-031
+    specification: oidc-core
+    section: "3.1.2.3"
+    level: MUST
+    title: prompt=none without an authenticated End-User returns an error
+    question: "What must an OpenID Provider return for prompt=none when no End-User is authenticated?"
+    statement: >-
+      The Authentication Request contains the prompt parameter with the value
+      none. In this case, the Authorization Server MUST return an error if an
+      End-User is not already Authenticated or could not be silently
+      Authenticated.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestPromptNoneNeverShowsAPage
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestAuthorizePromptNoneWithoutSessionReturnsLoginRequired
+
+  - id: OIDC-032
+    specification: oidc-core
+    section: "3.1.2.4"
+    level: MUST
+    title: Authorization decision obtained before information is released
+    question: "Must an OpenID Provider obtain an authorization decision before it releases information?"
+    statement: >-
+      Once the End-User is authenticated, the Authorization Server MUST obtain
+      an authorization decision before releasing information to the Relying
+      Party.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/conformance_test.go
+        name: TestLoginCancelReturnsAccessDenied
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/metadata_behaviour_test.go
+        name: TestPromptConsentIsNotCompletedFromASessionAlone
+    notes: >-
+      The sign-in page names the Client and the requested scopes. Sign In is
+      the End-User's approval and Cancel is the refusal, which returns
+      access_denied.
+
+  - id: OIDC-033
+    specification: oidc-core
+    section: "3.1.2.5"
+    level: MUST
+    title: Code flow response parameters are in the query
+    question: "Where must the Authorization Response of the Authorization Code Flow carry its parameters?"
+    statement: >-
+      When using the Authorization Code Flow, the Authorization Response MUST
+      return the parameters defined in Section 4.1.2 of OAuth 2.0 [RFC6749] by
+      adding them as query parameters to the redirect_uri specified in the
+      Authorization Request using the application/x-www-form-urlencoded
+      format, unless a different Response Mode was specified.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_authorization_code
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestCodeFlowAuthorizationResponseIsAQueryRedirectThatIsNotA307
+
+  - id: OIDC-034
+    specification: oidc-core
+    section: "3.1.2.6"
+    level: MUST NOT
+    title: No redirect to an invalid Redirection URI
+    question: "May an OpenID Provider send an error to a Redirection URI that is not valid?"
+    statement: >-
+      If the Redirection URI is invalid, the Authorization Server MUST NOT
+      redirect the User Agent to the invalid Redirection URI.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestAuthorizeUnregisteredRedirectURIIsNotRedirected
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestAuthorizeUnknownClientIsNotRedirected
+
+  - id: OIDC-035
+    specification: oidc-core
+    section: "3.1.2.6"
+    level: REQUIRED
+    title: Error response returns the state of the request
+    question: "Must an Authentication Error Response return the state the request carried?"
+    statement: >-
+      state OAuth 2.0 state value. REQUIRED if the Authorization Request
+      included the state parameter. Set to the value received from the Client.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/conformance_test.go
+        name: TestLoginCancelReturnsAccessDenied
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestEssentialACRThatCannotBeMetFailsTheAuthentication
+
+  - id: OIDC-036
+    specification: oidc-core
+    section: "3.1.3.1"
+    level: MUST
+    title: Confidential Client authenticates at the Token Endpoint
+    question: "Must a Confidential Client authenticate when it redeems an Authorization Code?"
+    statement: >-
+      If the Client is a Confidential Client, then it MUST authenticate to the
+      Token Endpoint using the authentication method registered for its
+      client_id, as described in Section 9.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_authorization_code
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/clientauth.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/conformance_test.go
+        name: TestTokenEndpointInvalidClientReturnsBasicChallenge
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/conformance_test.go
+        name: TestAuthorizationCodeBoundToIssuingClient
+    notes: >-
+      The sentence binds the Client. This row records that the Token Endpoint
+      at /oidc/token refuses a Confidential Client's Token Request that does
+      not authenticate.
+
+  - id: OIDC-037
+    specification: oidc-core
+    section: "3.1.3.2"
+    level: MUST
+    title: Authorization Code is redeemed only by the Client it was issued to
+    question: "Must the Token Endpoint check which Client an Authorization Code was issued to?"
+    statement: >-
+      The Authorization Server MUST validate the Token Request as follows:
+      [...] Ensure the Authorization Code was issued to the authenticated
+      Client.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/conformance_test.go
+        name: TestAuthorizationCodeBoundToIssuingClient
+
+  - id: OIDC-038
+    specification: oidc-core
+    section: "3.1.3.2"
+    level: MUST
+    title: Authorization Code is not accepted a second time
+    question: "Must the Token Endpoint refuse an Authorization Code that was already used?"
+    statement: >-
+      The Authorization Server MUST validate the Token Request as follows:
+      [...] If possible, verify that the Authorization Code has not been
+      previously used.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/conformance_test.go
+        name: TestAuthorizationCodeReplayRevokesAccessToken
+
+  - id: OIDC-039
+    specification: oidc-core
+    section: "3.1.3.3"
+    level: MUST
+    title: Token Response token_type is Bearer
+    question: "What must the token_type of an OpenID Connect Token Response be?"
+    statement: >-
+      The OAuth 2.0 token_type response parameter value MUST be Bearer, as
+      specified in OAuth 2.0 Bearer Token Usage [RFC6750], unless another
+      Token Type has been negotiated with the Client.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_authorization_code
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestTokenResponseCarriesAnIDTokenABearerTokenAndNoStore
+    notes: >-
+      A Client that sends a DPoP proof with its Token Request has negotiated
+      another Token Type and receives token_type DPoP (RFC 9449 Section 5).
+
+  - id: OIDC-040
+    specification: oidc-core
+    section: "3.1.3.3"
+    level: MUST
+    title: Token Response carries id_token
+    question: "Must the Token Response of an OpenID Connect code flow carry an ID Token?"
+    statement: >-
+      In addition to the response parameters specified by OAuth 2.0, the
+      following parameters MUST be included in the response: id_token ID Token
+      value associated with the authenticated session.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_authorization_code
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestTokenResponseCarriesAnIDTokenABearerTokenAndNoStore
+
+  - id: OIDC-041
+    specification: oidc-core
+    section: "3.1.3.3"
+    level: MUST
+    title: Token Response is sent with Cache-Control no-store
+    question: "Which HTTP header must a Token Response that contains tokens carry?"
+    statement: >-
+      All Token Responses that contain tokens, secrets, or other sensitive
+      information MUST include the following HTTP response header fields and
+      values: [...] Cache-Control no-store
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_authorization_code
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestTokenResponseCarriesAnIDTokenABearerTokenAndNoStore
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestRefreshedIDTokenKeepsTheOriginalAuthentication
+
+  - id: OIDC-042
+    specification: oidc-core
+    section: "3.2.2.1"
+    level: REQUIRED
+    title: Implicit Flow request carries a nonce
+    question: "Must an Authentication Request of the Implicit Flow carry a nonce?"
+    statement: >-
+      nonce REQUIRED. String value used to associate a Client session with an
+      ID Token, and to mitigate replay attacks.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestAuthorizeIDTokenWithoutNonceRedirectsInvalidRequest
+    notes: >-
+      The sentence binds the Relying Party that makes the request. This row
+      records what the OpenID Provider at /oidc/authorize does with a request
+      that breaks it. It returns invalid_request.
+
+  - id: OIDC-043
+    specification: oidc-core
+    section: "3.2.2.6"
+    level: MUST
+    title: Implicit Flow error response is in the fragment
+    question: "Where must an OpenID Provider put the Error Response of the Implicit Flow?"
+    statement: >-
+      Whenever Error Response parameters are returned, such as when End-User
+      denies the authorization or the End-User authentication fails, the
+      Authorization Server MUST return the error Authorization Response in the
+      fragment component of the Redirection URI, as defined in Section 4.2.2.1
+      of OAuth 2.0 [RFC6749] and OAuth 2.0 Multiple Response Type Encoding
+      Practices [OAuth.Responses], unless a different Response Mode was
+      specified.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestAuthorizeIDTokenWithoutNonceRedirectsInvalidRequest
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_helpers_test.go
+        name: TestBuildErrorRedirectQueryAndFragment
+
+  - id: OIDC-044
+    specification: oidc-core
+    section: "3.2.2.10"
+    level: REQUIRED
+    title: Implicit Flow ID Token carries the nonce Claim
+    question: "Must an ID Token of the Implicit Flow carry a nonce Claim?"
+    statement: >-
+      nonce Use of the nonce Claim is REQUIRED for this flow.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_implicit
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestAuthorizationEndpointIDTokenCarriesNonceAndTheHashClaims
+
+  - id: OIDC-045
+    specification: oidc-core
+    section: "3.2.2.10"
+    level: REQUIRED
+    title: at_hash present when the Implicit Flow returns an Access Token
+    question: "When must an ID Token of the Implicit Flow carry at_hash?"
+    statement: >-
+      If the ID Token is issued from the Authorization Endpoint with an
+      access_token value, which is the case for the response_type value
+      id_token token, this is REQUIRED; it MAY NOT be used when no Access
+      Token is issued, which is the case for the response_type value id_token.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_implicit
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestAuthorizationEndpointIDTokenCarriesNonceAndTheHashClaims
+      - package: ./internal/crypto
+        file: backend/internal/crypto/jwt_test.go
+        name: TestIDTokenHashClaims
+
+  - id: OIDC-046
+    specification: oidc-core
+    section: "3.3.2.11"
+    level: REQUIRED
+    title: at_hash present when the Hybrid Flow returns an Access Token
+    question: "When must an ID Token from the Authorization Endpoint of the Hybrid Flow carry at_hash?"
+    statement: >-
+      If the ID Token is issued from the Authorization Endpoint with an
+      access_token value, which is the case for the response_type value code
+      id_token token, this is REQUIRED; otherwise, its inclusion is OPTIONAL.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_hybrid
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestAuthorizationEndpointIDTokenCarriesNonceAndTheHashClaims
+      - package: ./internal/crypto
+        file: backend/internal/crypto/jwt_test.go
+        name: TestIDTokenHashClaims
+
+  - id: OIDC-047
+    specification: oidc-core
+    section: "3.3.2.11"
+    level: REQUIRED
+    title: c_hash present when the Hybrid Flow returns a code
+    question: "When must an ID Token from the Authorization Endpoint of the Hybrid Flow carry c_hash?"
+    statement: >-
+      If the ID Token is issued from the Authorization Endpoint with a code,
+      which is the case for the response_type values code id_token and code
+      id_token token, this is REQUIRED; otherwise, its inclusion is OPTIONAL.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_hybrid
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestAuthorizationEndpointIDTokenCarriesNonceAndTheHashClaims
+      - package: ./internal/crypto
+        file: backend/internal/crypto/jwt_test.go
+        name: TestIDTokenHashClaims
+
+  - id: OIDC-048
+    specification: oidc-core
+    section: "3.3.3.6"
+    level: MUST
+    title: Hybrid Flow ID Tokens carry the same iss and sub
+    question: "Must the two ID Tokens of a Hybrid Flow name the same Issuer and subject?"
+    statement: >-
+      If an ID Token is returned from both the Authorization Endpoint and from
+      the Token Endpoint, which is the case for the response_type values code
+      id_token and code id_token token, the iss and sub Claim Values MUST be
+      identical in both ID Tokens.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_hybrid
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestHybridFlowIDTokensAgree
+
+  - id: OIDC-049
+    specification: oidc-core
+    section: "3.3.3.6"
+    level: SHOULD
+    title: Hybrid Flow ID Tokens carry the same authentication Claims
+    question: "Should both ID Tokens of a Hybrid Flow carry the Claims about the authentication?"
+    statement: >-
+      All Claims about the Authentication event present in either SHOULD be
+      present in both.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_hybrid
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestHybridFlowIDTokensAgree
+
+  - id: OIDC-050
+    specification: oidc-core
+    section: "5.2"
+    level: SHOULD NOT
+    title: Unsupported claims_locales cause no error
+    question: "Should an OpenID Provider fail a request whose claims_locales it does not support?"
+    statement: >-
+      claims_locales OPTIONAL. End-User's preferred languages and scripts for
+      Claims being returned, represented as a space-separated list of BCP47
+      [RFC5646] language tag values, ordered by preference. An error SHOULD
+      NOT result if some or all of the requested locales are not supported by
+      the OpenID Provider.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestDisplayLocaleACRAndUnrecognizedParametersCauseNoError
+
+  - id: OIDC-051
+    specification: oidc-core
+    section: "5.3"
+    level: MUST
+    title: UserInfo Endpoint supports GET and POST
+    question: "Which HTTP methods must the UserInfo Endpoint support?"
+    statement: >-
+      The UserInfo Endpoint MUST support the use of the HTTP GET and HTTP POST
+      methods defined in RFC 7231 [RFC7231].
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_userinfo
+    implementation:
+      - backend/internal/protocols/oidc/claims.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestUserInfoResponseIsAJSONObjectOverGETAndPOST
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/conformance_test.go
+        name: TestUserInfoAcceptsAccessTokenInPostBody
+
+  - id: OIDC-052
+    specification: oidc-core
+    section: "5.3"
+    level: MUST
+    title: UserInfo Endpoint accepts Bearer Access Tokens
+    question: "How must the UserInfo Endpoint accept an Access Token?"
+    statement: >-
+      The UserInfo Endpoint MUST accept Access Tokens as OAuth 2.0 Bearer
+      Token Usage [RFC6750].
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_userinfo
+    implementation:
+      - backend/internal/protocols/oidc/claims.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/userinfo_test.go
+        name: TestUserInfoRequiresBearerToken
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestUserInfoResponseIsAJSONObjectOverGETAndPOST
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/conformance_test.go
+        name: TestUserInfoAcceptsAccessTokenInPostBody
+
+  - id: OIDC-053
+    specification: oidc-core
+    section: "5.3"
+    level: SHOULD
+    title: UserInfo Endpoint supports CORS
+    question: "Should the UserInfo Endpoint support Cross-Origin Resource Sharing?"
+    statement: >-
+      The UserInfo Endpoint SHOULD support the use of Cross-Origin Resource
+      Sharing (CORS) [CORS] and/or other methods as appropriate to enable
+      JavaScript Clients and other Browser-Based Clients to access it.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/corspolicy/corspolicy.go
+      - backend/internal/core/server.go
+      - backend/internal/gateway/gateway.go
+    tests:
+      - package: ./internal/core
+        file: backend/internal/core/metadata_locations_test.go
+        name: TestAuthorizationEndpointDoesNotUseCORS
+    notes: >-
+      The origins that may read the response are the deployment's configured
+      allowed origins (SHOWCASE_CORS_ORIGINS).
+
+  - id: OIDC-054
+    specification: oidc-core
+    section: "5.3.2"
+    level: MUST
+    title: UserInfo Claims are the members of a JSON object
+    question: "In what form must the UserInfo Endpoint return Claims?"
+    statement: >-
+      The UserInfo Claims MUST be returned as the members of a JSON object
+      unless a signed or encrypted response was requested during Client
+      Registration.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_userinfo
+    implementation:
+      - backend/internal/protocols/oidc/claims.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestUserInfoResponseIsAJSONObjectOverGETAndPOST
+
+  - id: OIDC-055
+    specification: oidc-core
+    section: "5.3.2"
+    level: SHOULD
+    title: A Claim that is not returned is omitted
+    question: "How should a UserInfo Response represent a Claim it does not return?"
+    statement: >-
+      If a Claim is not returned, that Claim Name SHOULD be omitted from the
+      JSON object representing the Claims; it SHOULD NOT be present with a
+      null or empty string value.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_userinfo
+    implementation:
+      - backend/internal/protocols/oidc/claims.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestUserInfoResponseIsAJSONObjectOverGETAndPOST
+
+  - id: OIDC-056
+    specification: oidc-core
+    section: "5.3.2"
+    level: MUST
+    title: UserInfo Response always carries sub
+    question: "Must a UserInfo Response carry the sub Claim?"
+    statement: >-
+      The sub (subject) Claim MUST always be returned in the UserInfo
+      Response.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_userinfo
+    implementation:
+      - backend/internal/protocols/oidc/claims.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestUserInfoResponseIsAJSONObjectOverGETAndPOST
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/userinfo_test.go
+        name: TestUserInfoReturnsSubjectForValidToken
+
+  - id: OIDC-057
+    specification: oidc-core
+    section: "5.3.2"
+    level: MUST
+    title: UserInfo Response Content-Type is application/json
+    question: "What Content-Type must a UserInfo Response that is a JSON object carry?"
+    statement: >-
+      The UserInfo Endpoint MUST return a content-type header to indicate
+      which format is being returned. The content-type of the HTTP response
+      MUST be application/json if the response body is a text JSON object; the
+      response body SHOULD be encoded using UTF-8.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_userinfo
+    implementation:
+      - backend/internal/protocols/oidc/claims.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestUserInfoResponseIsAJSONObjectOverGETAndPOST
+
+  - id: OIDC-058
+    specification: oidc-core
+    section: "5.3.2"
+    level: MUST
+    title: Signed UserInfo Response Content-Type is application/jwt
+    question: "What Content-Type must a signed UserInfo Response carry?"
+    statement: >-
+      If the UserInfo Response is signed and/or encrypted, then the Claims are
+      returned in a JWT and the content-type MUST be application/jwt.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/claims.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestSignedUserInfoReturnsJWT
+
+  - id: OIDC-059
+    specification: oidc-core
+    section: "5.3.2"
+    level: MUST
+    title: Signed UserInfo Response carries iss and aud
+    question: "Which Claims must a signed UserInfo Response carry?"
+    statement: >-
+      If signed, the UserInfo Response MUST contain the Claims iss (issuer)
+      and aud (audience) as members. The iss value MUST be the OP's Issuer
+      Identifier URL. The aud value MUST be or include the RP's Client ID
+      value.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/claims.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestSignedUserInfoReturnsJWT
+
+  - id: OIDC-060
+    specification: oidc-core
+    section: "5.5"
+    level: MUST
+    title: Members of the claims request that are not understood are ignored
+    question: "What must an OpenID Provider do with a member of the claims request it does not understand?"
+    statement: >-
+      Other members MAY be present. Any members used that are not understood
+      MUST be ignored.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/claims.go
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestClaimsRequestToleratesUnknownMembersAndUnavailableClaims
+
+  - id: OIDC-061
+    specification: oidc-core
+    section: "5.5.1"
+    level: MUST
+    title: Individual Claims request is null or a JSON object
+    question: "What may the value of an individual Claim in the claims request be?"
+    statement: >-
+      The userinfo and id_token members of the claims request both are JSON
+      objects with the names of the individual Claims being requested as the
+      member names. The member values MUST be one of the following:
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/claims.go
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/conformance_test.go
+        name: TestAuthorizationRejectsMalformedClaims
+    notes: >-
+      The two values the list allows are null and a JSON object. This OpenID
+      Provider returns invalid_request for any other value.
+
+  - id: OIDC-062
+    specification: oidc-core
+    section: "5.5.1"
+    level: MUST NOT
+    title: No error when a requested Claim is not returned
+    question: "May an OpenID Provider fail a request because it cannot return a requested Claim?"
+    statement: >-
+      Note that even if the Claims are not available because the End-User did
+      not authorize their release or they are not present, the Authorization
+      Server MUST NOT generate an error when Claims are not returned, whether
+      they are Essential or Voluntary, unless otherwise specified in the
+      description of the specific claim.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/claims.go
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestClaimsRequestToleratesUnknownMembersAndUnavailableClaims
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestRequestedClaimValueThatDoesNotMatchIsNotReturned
+
+  - id: OIDC-063
+    specification: oidc-core
+    section: "5.5.1"
+    level: MUST
+    title: A requested sub value that does not match fails the authentication
+    question: "What must happen when the End-User's sub is not the value the claims request asks for?"
+    statement: >-
+      When the Claim value does not match the requested value, the Claim is
+      not included in the response. If the Claim was sub, a mismatch MUST
+      cause the authentication to fail, as described in Section 3.1.2.2.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/claims.go
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestRequestedSubValueMustBeTheEndUser
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestRequestedClaimValueThatDoesNotMatchIsNotReturned
+
+  - id: OIDC-064
+    specification: oidc-core
+    section: "5.5.1"
+    level: MUST
+    title: Unknown members of an individual Claim request are ignored
+    question: "What must an OpenID Provider do with an unknown member of an individual Claim request?"
+    statement: >-
+      Other members MAY be defined to provide additional information about the
+      requested Claims. Any members used that are not understood MUST be
+      ignored.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/claims.go
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestClaimsRequestToleratesUnknownMembersAndUnavailableClaims
+
+  - id: OIDC-065
+    specification: oidc-core
+    section: "5.5.1.1"
+    level: MUST
+    title: Essential acr request returns a matching acr
+    question: "What acr must an ID Token carry when acr is requested as an Essential Claim with values?"
+    statement: >-
+      If the acr Claim is requested as an Essential Claim for the ID Token
+      with a value or values parameter requesting specific Authentication
+      Context Class Reference values and the implementation supports the
+      claims parameter, the Authorization Server MUST return an acr Claim
+      Value that matches one of the requested values.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/claims.go
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestEssentialACRThatCannotBeMetFailsTheAuthentication
+
+  - id: OIDC-066
+    specification: oidc-core
+    section: "5.5.1.1"
+    level: MUST
+    title: Essential acr that cannot be met is a failed authentication
+    question: "What must an OpenID Provider do when it cannot meet an Essential acr request?"
+    statement: >-
+      If this is an Essential Claim and the requirement cannot be met, then
+      the Authorization Server MUST treat that outcome as a failed
+      authentication attempt.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/claims.go
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestEssentialACRThatCannotBeMetFailsTheAuthentication
+    notes: >-
+      This OpenID Provider performs one Authentication Context Class, the one
+      acr_values_supported lists, and returns access_denied to the Client's
+      redirect_uri for an Essential request it cannot meet.
+
+  - id: OIDC-067
+    specification: oidc-core
+    section: "5.5.1.1"
+    level: SHOULD
+    title: Voluntary acr that cannot be provided returns the current acr
+    question: "Which acr should an ID Token carry when a Voluntary acr request cannot be met?"
+    statement: >-
+      If the Claim is not Essential and a requested value cannot be provided,
+      the Authorization Server SHOULD return the session's current acr as the
+      value of the acr Claim.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/claims.go
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestVoluntaryACRThatCannotBeProvidedReturnsTheSessionsACR
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestEssentialACRThatCannotBeMetFailsTheAuthentication
+
+  - id: OIDC-068
+    specification: oidc-core
+    section: "6.1"
+    level: MUST
+    title: Unsupported request parameter returns request_not_supported
+    question: "What must an OpenID Provider that does not support the request parameter return?"
+    statement: >-
+      Should an OP not support this parameter and an RP uses it, the OP MUST
+      return the request_not_supported error.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/request_uri.go
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/conformance_test.go
+        name: TestAuthorizationRejectsRequestObject
+    notes: >-
+      This OpenID Provider does not support the request parameter, and its
+      configuration says so with request_parameter_supported false.
+
+  - id: OIDC-069
+    specification: oidc-core
+    section: "6.2"
+    level: MUST
+    title: Unsupported request_uri parameter returns request_uri_not_supported
+    question: "What must an OpenID Provider that does not support the request_uri parameter return?"
+    statement: >-
+      Should an OP not support this parameter and an RP uses it, the OP MUST
+      return the request_uri_not_supported error.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/request_uri.go
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/conformance_test.go
+        name: TestAuthorizationRejectsRequestObject
+    notes: >-
+      This OpenID Provider supports request_uri only where Dynamic Client
+      Registration is enabled, and request_uri_parameter_supported says which
+      applies to a deployment.
+
+  - id: OIDC-070
+    specification: oidc-core
+    section: "6.3.2"
+    level: MUST
+    title: Request Object alg is the registered request_object_signing_alg
+    question: "Which alg must a Request Object use?"
+    statement: >-
+      To perform Signature Validation, the alg Header Parameter in the JOSE
+      Header MUST match the value of the request_object_signing_alg set during
+      Client Registration [OpenID.Registration] or a value that was
+      pre-registered by other means.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/request_uri.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/metadata_behaviour_test.go
+        name: TestUnsignedRequestObjectIsAcceptedOnlyFromAClientRegisteredForNone
+
+  - id: OIDC-071
+    specification: oidc-core
+    section: "6.3.2"
+    level: MUST
+    title: Request Object that fails signature validation returns an error
+    question: "What must an OpenID Provider do when a Request Object's signature does not validate?"
+    statement: >-
+      The Authorization Server MUST return an error if signature validation
+      fails.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/request_uri.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/outbound_test.go
+        name: TestSignedRequestObjectIsVerifiedWithTheClientsRegisteredKey
+
+  - id: OIDC-072
+    specification: oidc-core
+    section: "8"
+    level: MUST
+    title: Discovery document lists the Subject Identifier types
+    question: "Must an OpenID Provider say which Subject Identifier types it supports?"
+    statement: >-
+      The OpenID Provider's Discovery document MUST list its supported Subject
+      Identifier types in the subject_types_supported element.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_discovery
+    implementation:
+      - backend/internal/protocols/oidc/discovery.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/discovery_test.go
+        name: TestProviderConfigurationCarriesTheMetadataSection3Defines
+
+  - id: OIDC-073
+    specification: oidc-core
+    section: "8.1"
+    level: MUST
+    title: Pairwise sub is unique for each Sector Identifier
+    question: "Must a pairwise Subject Identifier differ from one Sector Identifier to the next?"
+    statement: >-
+      When pairwise Subject Identifiers are used, the OpenID Provider MUST
+      calculate a unique sub (subject) value for each Sector Identifier.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/mockidp/provider.go
+    tests:
+      - package: ./internal/mockidp
+        file: backend/internal/mockidp/provider_test.go
+        name: TestPairwiseSubjectIsDeterministicAndSectorBound
+
+  - id: OIDC-074
+    specification: oidc-core
+    section: "8.1"
+    level: MUST
+    title: Several redirect_uri hosts need a sector_identifier_uri
+    question: "When must a Client that asks for pairwise identifiers register a sector_identifier_uri?"
+    statement: >-
+      If there are multiple hostnames in the registered redirect_uris, the
+      Client MUST register a sector_identifier_uri.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration_validate.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestPairwiseRegistrationRequiresSectorDocumentForMultipleHosts
+    notes: >-
+      The sentence binds the Client. This row records that the Dynamic Client
+      Registration Endpoint at /oidc/register refuses a registration that
+      breaks it.
+
+  - id: OIDC-075
+    specification: oidc-core
+    section: "9"
+    level: MUST
+    title: private_key_jwt aud names the Authorization Server
+    question: "Must an OpenID Provider check the audience of a private_key_jwt assertion?"
+    statement: >-
+      aud REQUIRED. Audience. The aud (audience) Claim. Value that identifies
+      the Authorization Server as an intended audience. The Authorization
+      Server MUST verify that it is an intended audience for the token.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/clientauth.go
+      - backend/internal/protocols/oauth2/clientauth_jwt.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/clientauth_jwt_test.go
+        name: TestClientAssertionClaimAndHeaderValidationReasons
+
+  - id: OIDC-076
+    specification: oidc-core
+    section: "9"
+    level: MUST
+    title: private_key_jwt assertion is used once
+    question: "May a private_key_jwt assertion be presented twice?"
+    statement: >-
+      jti REQUIRED. JWT ID. A unique identifier for the token, which can be
+      used to prevent reuse of the token. These tokens MUST only be used once,
+      unless conditions for reuse were negotiated between the parties; any
+      such negotiation is beyond the scope of this specification.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/clientauth.go
+      - backend/internal/protocols/oauth2/clientauth_jwt.go
+    tests:
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/clientauth_jwt_test.go
+        name: TestConcurrentClientAssertionReplayAllowsExactlyOneRequest
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/clientauth_jwt_test.go
+        name: TestClientAssertionClaimAndHeaderValidationReasons
+
+  - id: OIDC-077
+    specification: oidc-core
+    section: "10.1"
+    level: MUST
+    title: Signing key is published in the JWK Set and named by kid
+    question: "Where must a Relying Party be able to find the key that signed an ID Token?"
+    statement: >-
+      The private key used to sign the content MUST be associated with a
+      public key used for signature verification published by the sender in
+      its JWK Set document. If there are multiple keys in the referenced JWK
+      Set document, a kid value MUST be provided in the JOSE Header.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_authorization_code
+    implementation:
+      - backend/internal/crypto/keys.go
+      - backend/internal/protocols/oidc/discovery.go
+      - backend/internal/crypto/jwt.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestIDTokenIsSignedWithRS256UnderAKeyTheJWKSetPublishes
+
+  - id: OIDC-078
+    specification: oidc-core
+    section: "10.1.1"
+    level: SHOULD
+    title: JWK Set retains recently decommissioned signing keys
+    question: "Should a JWK Set keep a signing key after it is rotated out?"
+    statement: >-
+      The JWK Set document at the jwks_uri SHOULD retain recently
+      decommissioned signing keys for a reasonable period of time to
+      facilitate a smooth transition.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/crypto/keys.go
+      - backend/internal/protocols/oidc/discovery.go
+    tests:
+      - package: ./internal/crypto
+        file: backend/internal/crypto/keys_persistence_test.go
+        name: TestRotateRetainsRetiredKeysAndPersists
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestIDTokenIsSignedWithRS256UnderAKeyTheJWKSetPublishes
+
+  - id: OIDC-079
+    specification: oidc-core
+    section: "11"
+    level: MUST
+    title: Consent obtained before a Refresh Token for offline access
+    question: "Must an OpenID Provider obtain consent before it returns a Refresh Token for offline access?"
+    statement: >-
+      The OP MUST always obtain consent to returning a Refresh Token that
+      enables offline access to the requested resources.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/metadata_behaviour_test.go
+        name: TestOfflineAccessNeedsConsentOnARequestThatReturnsACode
+
+  - id: OIDC-080
+    specification: oidc-core
+    section: "11"
+    level: MUST
+    title: offline_access ignored without prompt=consent
+    question: "What must an OpenID Provider do with offline_access when the request has no prompt=consent?"
+    statement: >-
+      Upon receipt of a scope parameter containing the offline_access value,
+      the Authorization Server: [...] MUST ensure that the prompt parameter
+      contains consent unless other conditions for processing the request
+      permitting offline access to the requested resources are in place;
+      unless one or both of these conditions are fulfilled, then it MUST
+      ignore the offline_access request,
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/metadata_behaviour_test.go
+        name: TestOfflineAccessNeedsConsentOnARequestThatReturnsACode
+
+  - id: OIDC-081
+    specification: oidc-core
+    section: "11"
+    level: MUST
+    title: offline_access ignored when no Authorization Code is returned
+    question: "What must an OpenID Provider do with offline_access in a flow that returns no code?"
+    statement: >-
+      Upon receipt of a scope parameter containing the offline_access value,
+      the Authorization Server: [...] MUST ignore the offline_access request
+      unless the Client is using a response_type value that would result in an
+      Authorization Code being returned,
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/metadata_behaviour_test.go
+        name: TestOfflineAccessNeedsConsentOnARequestThatReturnsACode
+
+  - id: OIDC-082
+    specification: oidc-core
+    section: "12.1"
+    level: MUST
+    title: Refresh Token is validated and bound to its Client
+    question: "What must the Token Endpoint check before it honours a Refresh Request?"
+    statement: >-
+      The Authorization Server MUST validate the Refresh Token, MUST verify
+      that it was issued to the Client, and must verify that the Client
+      successfully authenticated it has a Client Authentication method.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestRefreshTokenIsRedeemedOnlyByTheAuthenticatedClientItWasIssuedTo
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/refresh_test.go
+        name: TestOpenIDProviderRefreshCannotWidenTheScope
+
+  - id: OIDC-083
+    specification: oidc-core
+    section: "12.2"
+    level: MUST
+    title: Refreshed ID Token keeps iss
+    question: "Must an ID Token from a refresh name the same Issuer as the original?"
+    statement: >-
+      If an ID Token is returned as a result of a token refresh request, the
+      following requirements apply: [...] its iss Claim Value MUST be the same
+      as in the ID Token issued when the original authentication occurred,
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestRefreshedIDTokenKeepsTheOriginalAuthentication
+
+  - id: OIDC-084
+    specification: oidc-core
+    section: "12.2"
+    level: MUST
+    title: Refreshed ID Token keeps sub
+    question: "Must an ID Token from a refresh name the same subject as the original?"
+    statement: >-
+      If an ID Token is returned as a result of a token refresh request, the
+      following requirements apply: [...] its sub Claim Value MUST be the same
+      as in the ID Token issued when the original authentication occurred,
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestRefreshedIDTokenKeepsTheOriginalAuthentication
+
+  - id: OIDC-085
+    specification: oidc-core
+    section: "12.2"
+    level: MUST
+    title: Refreshed ID Token iat is the time of the refresh
+    question: "What must the iat of an ID Token from a refresh be?"
+    statement: >-
+      If an ID Token is returned as a result of a token refresh request, the
+      following requirements apply: [...] its iat Claim MUST represent the
+      time that the new ID Token is issued,
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestRefreshedIDTokenKeepsTheOriginalAuthentication
+
+  - id: OIDC-086
+    specification: oidc-core
+    section: "12.2"
+    level: MUST
+    title: Refreshed ID Token keeps aud
+    question: "Must an ID Token from a refresh carry the same audience as the original?"
+    statement: >-
+      If an ID Token is returned as a result of a token refresh request, the
+      following requirements apply: [...] its aud Claim Value MUST be the same
+      as in the ID Token issued when the original authentication occurred,
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestRefreshedIDTokenKeepsTheOriginalAuthentication
+
+  - id: OIDC-087
+    specification: oidc-core
+    section: "12.2"
+    level: MUST
+    title: Refreshed ID Token auth_time is the original authentication
+    question: "What must the auth_time of an ID Token from a refresh be?"
+    statement: >-
+      If an ID Token is returned as a result of a token refresh request, the
+      following requirements apply: [...] if the ID Token contains an
+      auth_time Claim, its value MUST represent the time of the original
+      authentication - not the time that the new ID token is issued,
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestRefreshedIDTokenKeepsTheOriginalAuthentication
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/refresh_test.go
+        name: TestRefreshIDTokenPreservesAuthTimeAndOmitsNonce
+
+  - id: OIDC-088
+    specification: oidc-core
+    section: "12.2"
+    level: SHOULD NOT
+    title: Refreshed ID Token has no nonce
+    question: "Should an ID Token from a refresh carry a nonce Claim?"
+    statement: >-
+      If an ID Token is returned as a result of a token refresh request, the
+      following requirements apply: [...] it SHOULD NOT have a nonce Claim,
+      even when the ID Token issued at the time of the original authentication
+      contained nonce; however, if it is present, its value MUST be the same
+      as in the ID Token issued at the time of the original authentication,
+      and
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestRefreshedIDTokenKeepsTheOriginalAuthentication
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/refresh_test.go
+        name: TestRefreshIDTokenPreservesAuthTimeAndOmitsNonce
+
+  - id: OIDC-089
+    specification: oidc-core
+    section: "15.1"
+    level: MUST
+    title: RS256 ID Token signing is supported
+    question: "Which ID Token signing algorithm must every OpenID Provider support?"
+    statement: >-
+      OPs MUST support signing ID Tokens with the RSA SHA-256 algorithm (an
+      alg value of RS256), unless the OP only supports returning ID Tokens
+      from the Token Endpoint (as is the case for the Authorization Code Flow)
+      and only allows Clients to register specifying none as the requested ID
+      Token signing algorithm.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_authorization_code
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/discovery.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestIDTokenIsSignedWithRS256UnderAKeyTheJWKSetPublishes
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/discovery_test.go
+        name: TestProviderConfigurationCarriesTheMetadataSection3Defines
+
+  - id: OIDC-090
+    specification: oidc-core
+    section: "15.1"
+    level: MUST
+    title: prompt parameter is supported
+    question: "Must every OpenID Provider support the prompt parameter?"
+    statement: >-
+      OPs MUST support the prompt parameter, as defined in Section 3.1.2,
+      including the specified user interface behaviors such as none and login.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestPromptNoneNeverShowsAPage
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestPromptLoginAndAnExceededMaxAgeReauthenticateTheEndUser
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/metadata_behaviour_test.go
+        name: TestPromptConsentIsNotCompletedFromASessionAlone
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestPromptSelectAccountIsNotCompletedFromASessionAlone
+
+  - id: OIDC-091
+    specification: oidc-core
+    section: "15.1"
+    level: MUST
+    title: display parameter is supported
+    question: "Must every OpenID Provider support the display parameter?"
+    statement: >-
+      OPs MUST support the display parameter, as defined in Section 3.1.2.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestDisplayLocaleACRAndUnrecognizedParametersCauseNoError
+    notes: >-
+      Section 15.1 says what support means here, in a note to this sentence:
+      the parameter's use must not result in an error. This OpenID Provider
+      shows the same page for every display value.
+
+  - id: OIDC-092
+    specification: oidc-core
+    section: "15.1"
+    level: MUST
+    title: ui_locales and claims_locales are supported
+    question: "Must every OpenID Provider support the ui_locales and claims_locales parameters?"
+    statement: >-
+      OPs MUST support requests for preferred languages and scripts for the
+      user interface and for Claims via the ui_locales and claims_locales
+      request parameters, as defined in Section 3.1.2.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestDisplayLocaleACRAndUnrecognizedParametersCauseNoError
+    notes: >-
+      Section 15.1 says what support means here, in a note to this sentence:
+      the parameters' use must not result in errors.
+
+  - id: OIDC-093
+    specification: oidc-core
+    section: "15.1"
+    level: MUST
+    title: auth_time is returned when requested
+    question: "Must every OpenID Provider be able to return auth_time?"
+    statement: >-
+      OPs MUST support returning the time at which the End-User authenticated
+      via the auth_time Claim, when requested, as defined in Section 2.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestAuthTimeIsReturnedWhenItIsRequested
+
+  - id: OIDC-094
+    specification: oidc-core
+    section: "15.1"
+    level: MUST
+    title: max_age is enforced
+    question: "Must every OpenID Provider enforce max_age?"
+    statement: >-
+      OPs MUST support enforcing a maximum authentication age via the max_age
+      parameter, as defined in Section 3.1.2.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestPromptLoginAndAnExceededMaxAgeReauthenticateTheEndUser
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestAuthTimeIsReturnedWhenItIsRequested
+
+  - id: OIDC-095
+    specification: oidc-core
+    section: "15.1"
+    level: MUST
+    title: acr_values parameter is supported
+    question: "Must every OpenID Provider support the acr_values parameter?"
+    statement: >-
+      OPs MUST support requests for specific Authentication Context Class
+      Reference values via the acr_values parameter, as defined in Section
+      3.1.2.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestDisplayLocaleACRAndUnrecognizedParametersCauseNoError
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestVoluntaryACRThatCannotBeProvidedReturnsTheSessionsACR
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/conformance_test.go
+        name: TestAcrValuesReturnsAdvertisedContext
+    notes: >-
+      Section 15.1 says what support means here, in a note to this sentence:
+      the parameter's use must not result in an error.
+
+  - id: OIDC-096
+    specification: oidc-core
+    section: "16.22"
+    level: MUST NOT
+    title: Redirect to the Redirection URI is not a 307
+    question: "May an OpenID Provider redirect to the Redirection URI with HTTP 307?"
+    statement: >-
+      Therefore, HTTP 307 redirects MUST NOT be used when redirecting to the
+      Redirection URI.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_authorization_code
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/authorize.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestCodeFlowAuthorizationResponseIsAQueryRedirectThatIsNotA307
+
+  - id: OIDD-001
+    specification: oidc-discovery
+    section: "3"
+    level: REQUIRED
+    title: issuer metadata value is an https URL without query or fragment
+    question: "What must the issuer value of an OpenID Provider's configuration be?"
+    statement: >-
+      issuer REQUIRED. URL using the https scheme with no query or fragment
+      components that the OP asserts as its Issuer Identifier.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_discovery
+    implementation:
+      - backend/internal/protocols/oidc/discovery.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/discovery_test.go
+        name: TestProviderConfigurationCarriesTheMetadataSection3Defines
+    notes: >-
+      A local development run reaches the app over loopback http, where the
+      Issuer Identifier and the endpoint URLs are http URLs. Production mode
+      refuses to start unless the base URL uses https.
+
+  - id: OIDD-002
+    specification: oidc-discovery
+    section: "3"
+    level: REQUIRED
+    title: authorization_endpoint is published as an https URL
+    question: "Must an OpenID Provider's configuration carry authorization_endpoint?"
+    statement: >-
+      authorization_endpoint REQUIRED. URL of the OP's OAuth 2.0 Authorization
+      Endpoint [OpenID.Core]. This URL MUST use the https scheme and MAY
+      contain port, path, and query parameter components.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_discovery
+    implementation:
+      - backend/internal/protocols/oidc/discovery.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/discovery_test.go
+        name: TestProviderConfigurationCarriesTheMetadataSection3Defines
+    notes: >-
+      A local development run reaches the app over loopback http, where the
+      Issuer Identifier and the endpoint URLs are http URLs. Production mode
+      refuses to start unless the base URL uses https.
+
+  - id: OIDD-003
+    specification: oidc-discovery
+    section: "3"
+    level: REQUIRED
+    title: token_endpoint is published unless only the Implicit Flow is used
+    question: "When must an OpenID Provider's configuration carry token_endpoint?"
+    statement: >-
+      token_endpoint URL of the OP's OAuth 2.0 Token Endpoint [OpenID.Core].
+      This is REQUIRED unless only the Implicit Flow is used. This URL MUST
+      use the https scheme and MAY contain port, path, and query parameter
+      components.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_discovery
+    implementation:
+      - backend/internal/protocols/oidc/discovery.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/discovery_test.go
+        name: TestProviderConfigurationCarriesTheMetadataSection3Defines
+    notes: >-
+      A local development run reaches the app over loopback http, where the
+      Issuer Identifier and the endpoint URLs are http URLs. Production mode
+      refuses to start unless the base URL uses https.
+
+  - id: OIDD-004
+    specification: oidc-discovery
+    section: "3"
+    level: RECOMMENDED
+    title: userinfo_endpoint is published as an https URL
+    question: "Should an OpenID Provider's configuration carry userinfo_endpoint?"
+    statement: >-
+      userinfo_endpoint RECOMMENDED. URL of the OP's UserInfo Endpoint
+      [OpenID.Core]. This URL MUST use the https scheme and MAY contain port,
+      path, and query parameter components.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_discovery
+    implementation:
+      - backend/internal/protocols/oidc/discovery.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/discovery_test.go
+        name: TestProviderConfigurationCarriesTheMetadataSection3Defines
+    notes: >-
+      A local development run reaches the app over loopback http, where the
+      Issuer Identifier and the endpoint URLs are http URLs. Production mode
+      refuses to start unless the base URL uses https.
+
+  - id: OIDD-005
+    specification: oidc-discovery
+    section: "3"
+    level: REQUIRED
+    title: jwks_uri is published as an https URL
+    question: "Must an OpenID Provider's configuration carry jwks_uri?"
+    statement: >-
+      jwks_uri REQUIRED. URL of the OP's JWK Set [JWK] document, which MUST
+      use the https scheme.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_discovery
+    implementation:
+      - backend/internal/protocols/oidc/discovery.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/discovery_test.go
+        name: TestProviderConfigurationCarriesTheMetadataSection3Defines
+    notes: >-
+      A local development run reaches the app over loopback http, where the
+      Issuer Identifier and the endpoint URLs are http URLs. Production mode
+      refuses to start unless the base URL uses https.
+
+  - id: OIDD-006
+    specification: oidc-discovery
+    section: "3"
+    level: RECOMMENDED
+    title: registration_endpoint is published where registration is offered
+    question: "Should an OpenID Provider's configuration carry registration_endpoint?"
+    statement: >-
+      registration_endpoint RECOMMENDED. URL of the OP's Dynamic Client
+      Registration Endpoint [OpenID.Registration], which MUST use the https
+      scheme.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/discovery.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestDiscoveryAdvertisesRegistrationWhenEnabled
+    notes: >-
+      The member is published by a deployment that has Dynamic Client
+      Registration enabled and is absent from one that has not.
+
+  - id: OIDD-007
+    specification: oidc-discovery
+    section: "3"
+    level: RECOMMENDED
+    title: scopes_supported lists the scope values, openid among them
+    question: "Should an OpenID Provider's configuration list the scope values it supports?"
+    statement: >-
+      scopes_supported RECOMMENDED. JSON array containing a list of the OAuth
+      2.0 [RFC6749] scope values that this server supports. The server MUST
+      support the openid scope value.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_discovery
+    implementation:
+      - backend/internal/protocols/oidc/discovery.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/discovery_test.go
+        name: TestProviderConfigurationCarriesTheMetadataSection3Defines
+
+  - id: OIDD-008
+    specification: oidc-discovery
+    section: "3"
+    level: REQUIRED
+    title: response_types_supported lists code, id_token and id_token token
+    question: "Which response_type values must a Dynamic OpenID Provider's configuration list?"
+    statement: >-
+      response_types_supported REQUIRED. JSON array containing a list of the
+      OAuth 2.0 response_type values that this OP supports. Dynamic OpenID
+      Providers MUST support the code, id_token, and the id_token token
+      Response Type values.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_discovery
+    implementation:
+      - backend/internal/protocols/oidc/discovery.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/discovery_test.go
+        name: TestProviderConfigurationCarriesTheMetadataSection3Defines
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/discovery_test.go
+        name: TestDiscoveryMetadataIsAccurate
+
+  - id: OIDD-009
+    specification: oidc-discovery
+    section: "3"
+    level: MUST
+    title: Dynamic OpenID Provider supports authorization_code and implicit
+    question: "Which Grant Type values must a Dynamic OpenID Provider support?"
+    statement: >-
+      Dynamic OpenID Providers MUST support the authorization_code and
+      implicit Grant Type values and MAY support other Grant Types.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_discovery
+    implementation:
+      - backend/internal/protocols/oidc/discovery.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/discovery_test.go
+        name: TestProviderConfigurationCarriesTheMetadataSection3Defines
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/discovery_test.go
+        name: TestDiscoveryMetadataIsAccurate
+
+  - id: OIDD-010
+    specification: oidc-discovery
+    section: "3"
+    level: REQUIRED
+    title: subject_types_supported lists public or pairwise
+    question: "Must an OpenID Provider's configuration carry subject_types_supported?"
+    statement: >-
+      subject_types_supported REQUIRED. JSON array containing a list of the
+      Subject Identifier types that this OP supports. Valid types include
+      pairwise and public.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_discovery
+    implementation:
+      - backend/internal/protocols/oidc/discovery.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/discovery_test.go
+        name: TestProviderConfigurationCarriesTheMetadataSection3Defines
+
+  - id: OIDD-011
+    specification: oidc-discovery
+    section: "3"
+    level: REQUIRED
+    title: id_token_signing_alg_values_supported includes RS256
+    question: "Which algorithm must id_token_signing_alg_values_supported include?"
+    statement: >-
+      id_token_signing_alg_values_supported REQUIRED. JSON array containing a
+      list of the JWS signing algorithms (alg values) supported by the OP for
+      the ID Token to encode the Claims in a JWT [JWT]. The algorithm RS256
+      MUST be included.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_discovery
+    implementation:
+      - backend/internal/protocols/oidc/discovery.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/discovery_test.go
+        name: TestProviderConfigurationCarriesTheMetadataSection3Defines
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/discovery_test.go
+        name: TestDiscoveryMetadataIsAccurate
+
+  - id: OIDD-012
+    specification: oidc-discovery
+    section: "3"
+    level: SHOULD
+    title: Request Objects may be signed with none and RS256
+    question: "Which Request Object signing algorithms should an OpenID Provider support?"
+    statement: >-
+      request_object_signing_alg_values_supported OPTIONAL. JSON array
+      containing a list of the JWS signing algorithms (alg values) supported
+      by the OP for Request Objects, which are described in Section 6.1 of
+      OpenID Connect Core 1.0 [OpenID.Core]. [...] Servers SHOULD support none
+      and RS256.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_discovery
+    implementation:
+      - backend/internal/protocols/oidc/discovery.go
+      - backend/internal/protocols/oidc/request_uri.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/metadata_behaviour_test.go
+        name: TestTheTwoMetadataDocumentsAgree
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/metadata_behaviour_test.go
+        name: TestUnsignedRequestObjectIsAcceptedOnlyFromAClientRegisteredForNone
+
+  - id: OIDD-013
+    specification: oidc-discovery
+    section: "3"
+    level: MUST NOT
+    title: Token Endpoint JWT authentication supports RS256 and never none
+    question: "Which algorithms may token_endpoint_auth_signing_alg_values_supported list?"
+    statement: >-
+      token_endpoint_auth_signing_alg_values_supported OPTIONAL. JSON array
+      containing a list of the JWS signing algorithms (alg values) supported
+      by the Token Endpoint for the signature on the JWT [JWT] used to
+      authenticate the Client at the Token Endpoint for the private_key_jwt
+      and client_secret_jwt authentication methods. Servers SHOULD support
+      RS256. The value none MUST NOT be used.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_discovery
+    implementation:
+      - backend/internal/protocols/oidc/discovery.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/discovery_test.go
+        name: TestProviderConfigurationCarriesTheMetadataSection3Defines
+
+  - id: OIDD-014
+    specification: oidc-discovery
+    section: "3"
+    level: RECOMMENDED
+    title: claims_supported lists the Claim Names
+    question: "Should an OpenID Provider's configuration list the Claims it can supply?"
+    statement: >-
+      claims_supported RECOMMENDED. JSON array containing a list of the Claim
+      Names of the Claims that the OpenID Provider MAY be able to supply
+      values for.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_discovery
+    implementation:
+      - backend/internal/protocols/oidc/discovery.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/discovery_test.go
+        name: TestProviderConfigurationCarriesTheMetadataSection3Defines
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/discovery_test.go
+        name: TestDiscoveryMetadataIsAccurate
+
+  - id: OIDD-015
+    specification: oidc-discovery
+    section: "3"
+    level: SHOULD
+    title: Endpoints Clients access directly support CORS
+    question: "Which OpenID Provider endpoints should support Cross-Origin Resource Sharing?"
+    statement: >-
+      The Token Endpoint, UserInfo Endpoint, jwks_uri endpoint, Dynamic Client
+      Registration Endpoint, and any other endpoints directly accessed by
+      Clients SHOULD support the use of Cross-Origin Resource Sharing (CORS)
+      [CORS] and/or other methods as appropriate to enable JavaScript Clients
+      and other Browser-Based Clients to access them.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/corspolicy/corspolicy.go
+      - backend/internal/core/server.go
+      - backend/internal/gateway/gateway.go
+    tests:
+      - package: ./internal/core
+        file: backend/internal/core/metadata_locations_test.go
+        name: TestAuthorizationEndpointDoesNotUseCORS
+      - package: ./internal/gateway
+        file: backend/internal/gateway/gateway_test.go
+        name: TestGatewayDoesNotUseCORSAtTheAuthorizationEndpoint
+    notes: >-
+      The origins that may read a response are the deployment's configured
+      allowed origins (SHOWCASE_CORS_ORIGINS).
+
+  - id: OIDD-016
+    specification: oidc-discovery
+    section: "3"
+    level: NOT RECOMMENDED
+    title: Authorization Endpoint does not use CORS
+    question: "Should an OpenID Provider's Authorization Endpoint use Cross-Origin Resource Sharing?"
+    statement: >-
+      The use of CORS at the Authorization Endpoint is NOT RECOMMENDED as it
+      is redirected to by the client and not directly accessed.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/corspolicy/corspolicy.go
+      - backend/internal/core/server.go
+      - backend/internal/gateway/gateway.go
+    tests:
+      - package: ./internal/core
+        file: backend/internal/core/metadata_locations_test.go
+        name: TestAuthorizationEndpointDoesNotUseCORS
+      - package: ./internal/gateway
+        file: backend/internal/gateway/gateway_test.go
+        name: TestGatewayDoesNotUseCORSAtTheAuthorizationEndpoint
+
+  - id: OIDD-017
+    specification: oidc-discovery
+    section: "4"
+    level: MUST
+    title: Configuration is at /.well-known/openid-configuration of the Issuer
+    question: "Where must an OpenID Provider publish its configuration?"
+    statement: >-
+      OpenID Providers supporting Discovery MUST make a JSON document
+      available at the path formed by concatenating the string
+      /.well-known/openid-configuration to the Issuer.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_discovery
+    implementation:
+      - backend/internal/protocols/oidc/discovery.go
+      - backend/internal/core/server.go
+    tests:
+      - package: ./internal/core
+        file: backend/internal/core/metadata_locations_test.go
+        name: TestProviderConfigurationIsPublishedOnlyAtTheIssuersLocation
+
+  - id: OIDD-018
+    specification: oidc-discovery
+    section: "4"
+    level: MUST
+    title: Configuration is returned as application/json
+    question: "With which content type must an OpenID Provider return its configuration?"
+    statement: >-
+      openid-configuration MUST point to a JSON document compliant with this
+      specification and MUST be returned using the application/json content
+      type.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_discovery
+    implementation:
+      - backend/internal/protocols/oidc/discovery.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/discovery_test.go
+        name: TestProviderConfigurationResponseIsAJSONObjectNamingTheIDTokenIssuer
+
+  - id: OIDD-019
+    specification: oidc-discovery
+    section: "4"
+    level: SHOULD
+    title: openid-configuration endpoint supports CORS
+    question: "Should the openid-configuration endpoint support Cross-Origin Resource Sharing?"
+    statement: >-
+      The openid-configuration endpoint SHOULD support the use of Cross-Origin
+      Resource Sharing (CORS) [CORS] and/or other methods as appropriate to
+      enable JavaScript Clients and other Browser-Based Clients to access it.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/corspolicy/corspolicy.go
+      - backend/internal/core/server.go
+      - backend/internal/gateway/gateway.go
+    tests:
+      - package: ./internal/core
+        file: backend/internal/core/metadata_locations_test.go
+        name: TestAuthorizationEndpointDoesNotUseCORS
+    notes: >-
+      The origins that may read the response are the deployment's configured
+      allowed origins (SHOWCASE_CORS_ORIGINS).
+
+  - id: OIDD-020
+    specification: oidc-discovery
+    section: "4.1"
+    level: MUST
+    title: Configuration is retrieved with GET
+    question: "Which HTTP method retrieves an OpenID Provider's configuration?"
+    statement: >-
+      An OpenID Provider's configuration information MUST be retrieved using
+      an HTTP GET request at the previously specified path.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_discovery
+    implementation:
+      - backend/internal/protocols/oidc/discovery.go
+      - backend/internal/protocols/oidc/plugin.go
+    tests:
+      - package: ./internal/core
+        file: backend/internal/core/metadata_locations_test.go
+        name: TestProviderConfigurationIsPublishedOnlyAtTheIssuersLocation
+    notes: >-
+      The sentence binds the Relying Party. This row records that the OpenID
+      Provider serves the document to GET and answers any other method with
+      405.
+
+  - id: OIDD-021
+    specification: oidc-discovery
+    section: "4.2"
+    level: MUST
+    title: Configuration response is 200 with a JSON object
+    question: "What must a successful OpenID Provider Configuration Response be?"
+    statement: >-
+      A successful response MUST use the 200 OK HTTP status code and return a
+      JSON object using the application/json content type that contains a set
+      of Claims as its members that are a subset of the Metadata values
+      defined in Section 3.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_discovery
+    implementation:
+      - backend/internal/protocols/oidc/discovery.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/discovery_test.go
+        name: TestProviderConfigurationResponseIsAJSONObjectNamingTheIDTokenIssuer
+
+  - id: OIDD-022
+    specification: oidc-discovery
+    section: "4.2"
+    level: MUST
+    title: Configuration omits Claims with zero elements
+    question: "May an OpenID Provider's configuration carry an empty array?"
+    statement: >-
+      Claims with zero elements MUST be omitted from the response.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_discovery
+    implementation:
+      - backend/internal/protocols/oidc/discovery.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/metadata_issuer_test.go
+        name: TestMetadataDocumentsOmitClaimsWithZeroElements
+
+  - id: OIDD-023
+    specification: oidc-discovery
+    section: "4.3"
+    level: MUST
+    title: issuer is identical to the URL the configuration was retrieved from
+    question: "What must the issuer of a retrieved configuration be identical to?"
+    statement: >-
+      The issuer value returned MUST be identical to the Issuer URL that was
+      used as the prefix to /.well-known/openid-configuration to retrieve the
+      configuration information.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_discovery
+    implementation:
+      - backend/internal/protocols/oidc/discovery.go
+    tests:
+      - package: ./internal/core
+        file: backend/internal/core/metadata_locations_test.go
+        name: TestProviderConfigurationIsPublishedOnlyAtTheIssuersLocation
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/discovery_test.go
+        name: TestDiscoveryMetadataIsAccurate
+
+  - id: OIDD-024
+    specification: oidc-discovery
+    section: "4.3"
+    level: MUST
+    title: issuer is identical to the iss of ID Tokens
+    question: "Must the issuer of the configuration equal the iss of the ID Tokens the Issuer signs?"
+    statement: >-
+      This MUST also be identical to the iss Claim value in ID Tokens issued
+      from this Issuer.
+    roles: [openid_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: oidc
+      flow: oidc_discovery
+    implementation:
+      - backend/internal/protocols/oidc/discovery.go
+      - backend/internal/crypto/jwt.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/discovery_test.go
+        name: TestProviderConfigurationResponseIsAJSONObjectNamingTheIDTokenIssuer
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestIDTokenCarriesTheClaimsSection2Requires
 
 examples:
   - id: dpop-proof

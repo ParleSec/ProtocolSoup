@@ -891,10 +891,15 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
-  /oidc/.well-known/openid-configuration:
+  /.well-known/openid-configuration:
     get:
       tags: [OIDC]
       summary: OpenID Provider metadata
+      description: >-
+        The OpenID Provider's configuration, at the Issuer followed by
+        /.well-known/openid-configuration (OpenID Connect Discovery 1.0
+        Section 4). It is published at no other path, and any method other
+        than GET is answered 405.
       operationId: oidcDiscovery
       responses:
         "200":

@@ -42,7 +42,7 @@ Use federation when you need OAuth 2.0, OIDC, SAML 2.0, OID4VCI, and OID4VP in a
 
 ### OIDC
 
-- `GET /oidc/.well-known/openid-configuration`
+- `GET /.well-known/openid-configuration` (the Issuer followed by the well-known path; OIDC Discovery 1.0 Section 4)
 - `GET /oidc/.well-known/jwks.json`
 - `GET|POST /oidc/authorize`, `POST /oidc/token`, `GET|POST /oidc/userinfo`
 

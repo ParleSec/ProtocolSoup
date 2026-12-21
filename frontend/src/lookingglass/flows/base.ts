@@ -192,6 +192,14 @@ export interface AuthorizationResponse {
 
 export type FlowStateListener = (state: FlowExecutorState) => void
 
+/**
+ * Where the OpenID Provider publishes its configuration. OpenID Connect
+ * Discovery 1.0 Section 4 forms the path by appending
+ * /.well-known/openid-configuration to the Issuer. This OP's Issuer is the
+ * origin, not the /oidc prefix its endpoints sit under.
+ */
+export const PROVIDER_CONFIGURATION_URL = '/.well-known/openid-configuration'
+
 // ============================================================================
 // Base Executor Class
 // ============================================================================
@@ -422,7 +430,9 @@ export abstract class FlowExecutorBase {
   protected async loadAuthorizationServerMetadata(): Promise<Record<string, unknown>> {
     this.authorizationServer = null
     const openIDProvider = this.config.baseUrl.endsWith('/oidc')
-    const url = `${this.config.baseUrl}/.well-known/${openIDProvider ? 'openid-configuration' : 'oauth-authorization-server'}`
+    const url = openIDProvider
+      ? PROVIDER_CONFIGURATION_URL
+      : `${this.config.baseUrl}/.well-known/oauth-authorization-server`
     const { response, data } = await this.makeRequest('GET', url, {
       step: 'Authorization Server Metadata Request',
       rfcReference: openIDProvider ? 'OIDC Discovery 1.0 Section 4' : 'RFC 8414 Section 3',

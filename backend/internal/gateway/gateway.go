@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ParleSec/ProtocolSoup/internal/corspolicy"
 	"github.com/ParleSec/ProtocolSoup/internal/palette"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/cors"
@@ -143,14 +144,14 @@ func (g *Gateway) Router() http.Handler {
 	r := chi.NewRouter()
 
 	if len(g.cfg.CORSOrigins) > 0 {
-		r.Use(cors.Handler(cors.Options{
+		r.Use(corspolicy.ExceptAuthorizationEndpoint(cors.Handler(cors.Options{
 			AllowedOrigins:   g.cfg.CORSOrigins,
 			AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 			AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "DPoP", "X-Request-ID", "X-Looking-Glass-Session", "X-Looking-Glass-Session-Token", "If-Match", "If-None-Match"},
 			ExposedHeaders:   []string{"Link", "X-Request-ID", "ETag", "Location", "DPoP-Nonce", "WWW-Authenticate"},
 			AllowCredentials: true,
 			MaxAge:           300,
-		}))
+		})))
 	}
 
 	r.Get("/health", g.handleHealth)

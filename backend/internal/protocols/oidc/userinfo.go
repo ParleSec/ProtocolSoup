@@ -60,8 +60,15 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		p.writeAuthorizationErrorPage(w, http.StatusBadRequest, "invalid_request", "Invalid request encoding")
 		return
 	}
-	query := r.Form
+	query := withoutInternalParameters(r.Form)
 	sessionID := p.getSessionFromRequest(r)
+	if p.rejectUnsupportedResponseMode(w, sessionID, query.Get("response_mode")) {
+		return
+	}
+	// Only a request_uri the pushed authorization request endpoint issued
+	// brings the server's own parameters with it. A Request Object is the
+	// client's, so the same names in it are dropped after the merge.
+	pushed := strings.HasPrefix(strings.TrimSpace(query.Get("request_uri")), pushedRequestURIPrefix)
 
 	// Dynamic OPs MUST support Request Objects by reference (OIDC Core §15.2).
 	if merged, errCode, errDesc := p.applyRequestURI(query); errCode != "" {
@@ -91,6 +98,13 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	} else {
 		query = merged
+		if !pushed {
+			query = withoutInternalParameters(merged)
+		}
+	}
+	// A Request Object can carry response_mode too.
+	if p.rejectUnsupportedResponseMode(w, sessionID, query.Get("response_mode")) {
+		return
 	}
 
 	responseType := query.Get("response_type")
@@ -106,6 +120,7 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	responseModeRaw := query.Get("response_mode")
 	claimsParam := query.Get("claims")
 	loginHint := query.Get("login_hint")
+	idTokenHint := query.Get("id_token_hint")
 	authorizationDetailsParam := query.Get("authorization_details")
 
 	// Emit OIDC authorization request
@@ -256,7 +271,8 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	// The claims request parameter (OIDC Core 1.0 Section 5.5) is supported and
 	// advertised via claims_parameter_supported. Its value MUST be a JSON object;
 	// a malformed value is rejected as invalid_request rather than ignored.
-	if _, err := parseClaimsParameter(claimsParam); err != nil {
+	requestedClaimSet, claimsErr := parseClaimsParameter(claimsParam)
+	if claimsErr != nil {
 		p.redirectAuthError(w, r, redirectURI, responseType, responseMode, state,
 			"invalid_request", "The claims parameter is not a valid JSON object (OIDC Core 1.0 Section 5.5)", responseIss)
 		return
@@ -309,6 +325,56 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	maxAge, maxAgePresent, maxAgeErr := parseMaxAge(maxAgeRaw)
 	if maxAgeErr != "" {
 		p.redirectAuthError(w, r, redirectURI, responseType, responseMode, state, "invalid_request", maxAgeErr, responseIss)
+		return
+	}
+
+	// id_token_hint (OIDC Core 1.0 Section 3.1.2.2): "When an id_token_hint is
+	// present, the OP MUST validate that it was the issuer of the ID Token."
+	if idTokenHint != "" {
+		if _, hintErr := p.parseIDTokenHint(idTokenHint); hintErr != nil {
+			p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "id_token_hint Refused", map[string]interface{}{
+				"error":         "invalid_request",
+				"reason":        hintErr.Error(),
+				"id_token_hint": idTokenHint,
+				"issuer":        p.mockIdP.GetIssuer(),
+			}, lookingglass.Annotation{
+				Type:        lookingglass.AnnotationTypeSecurityHint,
+				Title:       "The OP Accepts Only Its Own ID Tokens As A Hint",
+				Description: `"When an id_token_hint is present, the OP MUST validate that it was the issuer of the ID Token. The OP SHOULD accept ID Tokens when the RP identified by the ID Token has a current session or had a recent session at the OP, even when the exp time has passed."`,
+				Severity:    "warning",
+				Reference:   "OpenID Connect Core 1.0 Section 3.1.2.2",
+			})
+			p.redirectAuthError(w, r, redirectURI, responseType, responseMode, state,
+				"invalid_request", "id_token_hint is not an ID Token this OpenID Provider issued: "+hintErr.Error(), responseIss)
+			return
+		}
+	}
+
+	// acr requested as an Essential Claim with specific values (OIDC Core 1.0
+	// Section 5.5.1.1): "the Authorization Server MUST return an acr Claim
+	// Value that matches one of the requested values. [...] If this is an
+	// Essential Claim and the requirement cannot be met, then the
+	// Authorization Server MUST treat that outcome as a failed authentication
+	// attempt." The OP performs one Authentication Context Class, so a request
+	// that excludes it cannot be met by any login and is refused before one.
+	// Section 3.1.2.6: "If the End-User denies the request or the End-User
+	// authentication fails, the OP (Authorization Server) informs the RP
+	// (Client) by using the Error Response parameters defined in Section
+	// 4.1.2.1 of OAuth 2.0".
+	if essentialACRUnmet(requestedClaimSet) {
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Essential acr Cannot Be Met", map[string]interface{}{
+			"error":                "access_denied",
+			"claims":               claimsParam,
+			"acr_values_supported": []string{acrSingleFactorLogin},
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeSecurityHint,
+			Title:       "An Essential acr The OP Cannot Satisfy Fails The Authentication",
+			Description: `"If this is an Essential Claim and the requirement cannot be met, then the Authorization Server MUST treat that outcome as a failed authentication attempt."`,
+			Severity:    "warning",
+			Reference:   "OpenID Connect Core 1.0 Section 5.5.1.1",
+		})
+		p.redirectAuthError(w, r, redirectURI, responseType, responseMode, state,
+			"access_denied", "The acr Claim is requested as Essential with values this OpenID Provider cannot satisfy (OIDC Core 1.0 Section 5.5.1.1)", responseIss)
 		return
 	}
 
@@ -375,6 +441,7 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		ResponseType:               responseType,
 		ResponseMode:               responseMode,
 		Claims:                     claimsParam,
+		IDTokenHint:                idTokenHint,
 		LoginHint:                  loginHint,
 		CredentialConfigurationIDs: credentialConfigurationIDs,
 		AuthorizationDetailsUsed:   authorizationDetailsUsed,
@@ -411,6 +478,16 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	session, hasSession := p.currentAuthSession(r)
 	now := time.Now()
 	needReauth := hasSession && reauthRequired(prompts, maxAge, maxAgePresent, session.CreatedAt, now)
+	// A session of an End-User other than the one the request is for (an
+	// id_token_hint, or a requested sub value) cannot answer it. Without
+	// prompt=none the sign-in page is shown, so the End-User the request
+	// names can log in as a result of it (OIDC Core 1.0 Section 3.1.2.2).
+	sessionIsForRequest := hasSession && p.endUserMismatch(clientID, claimsParam, idTokenHint, session.UserID) == ""
+	// prompt=select_account: "The Authorization Server SHOULD prompt the
+	// End-User to select a user account." The sign-in page is where an
+	// End-User chooses the account, so a request carrying it is never
+	// completed from a session alone.
+	selectAccount := containsValue(prompts, "select_account")
 
 	if containsValue(prompts, "none") {
 		// prompt=none MUST NOT display any UI. Without a usable session the OP
@@ -446,7 +523,7 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	// names the client and the requested scopes and can be cancelled, so a
 	// request carrying it is never completed from a session alone.
 	parBacked := params.PARRequestURI != ""
-	if hasSession && !needReauth && maxAgePresent && !parBacked && !containsValue(prompts, "consent") {
+	if hasSession && !needReauth && maxAgePresent && !parBacked && !containsValue(prompts, "consent") && !selectAccount && sessionIsForRequest {
 		p.issueAuthorizationResponse(w, r, sessionID, params, session.UserID, session.CreatedAt)
 		return
 	}
@@ -462,6 +539,7 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		ResponseType:               responseType,
 		ResponseMode:               responseMode,
 		Claims:                     claimsParam,
+		IDTokenHint:                idTokenHint,
 		LoginHint:                  loginHint,
 		CredentialConfigurationIDs: credentialConfigurationIDs,
 		AuthorizationDetailsUsed:   authorizationDetailsUsed,
@@ -476,7 +554,7 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	// PAR + usable session: show a continue confirmation with no password
 	// fields so preload visits and password managers cannot complete auth
 	// without an explicit click (FAPI2 SP Final §5.3.2.2 Note 3).
-	if parBacked && hasSession && !needReauth {
+	if parBacked && hasSession && !needReauth && !selectAccount && sessionIsForRequest {
 		displayName := session.UserID
 		if user, ok := p.mockIdP.GetUser(session.UserID); ok && user.Email != "" {
 			displayName = user.Email
@@ -628,6 +706,7 @@ func (p *Plugin) handleAuthorizeSubmit(w http.ResponseWriter, r *http.Request) {
 			ResponseType:               responseType,
 			ResponseMode:               responseMode,
 			Claims:                     requestInfo.Claims,
+			IDTokenHint:                requestInfo.IDTokenHint,
 			CredentialConfigurationIDs: requestInfo.CredentialConfigurationIDs,
 			AuthorizationDetailsUsed:   requestInfo.AuthorizationDetailsUsed,
 			PARRequestURI:              requestInfo.PARRequestURI,
@@ -664,10 +743,6 @@ func (p *Plugin) handleAuthorizeSubmit(w http.ResponseWriter, r *http.Request) {
 
 	p.consumeLoginRequest(loginRequestID)
 
-	// Record the fresh end-user authentication so later prompt=none and max_age
-	// requests can be answered correctly (OIDC Core 1.0 Section 3.1.2.1).
-	session := p.establishAuthSession(w, user.ID, clientID)
-
 	params := authParams{
 		ClientID:                   clientID,
 		RedirectURI:                redirectURI,
@@ -679,12 +754,24 @@ func (p *Plugin) handleAuthorizeSubmit(w http.ResponseWriter, r *http.Request) {
 		ResponseType:               responseType,
 		ResponseMode:               responseMode,
 		Claims:                     requestInfo.Claims,
+		IDTokenHint:                requestInfo.IDTokenHint,
 		CredentialConfigurationIDs: requestInfo.CredentialConfigurationIDs,
 		AuthorizationDetailsUsed:   requestInfo.AuthorizationDetailsUsed,
 		PARRequestURI:              requestInfo.PARRequestURI,
 		DPoPJKT:                    requestInfo.DPoPJKT,
 		IssuerState:                requestInfo.IssuerState,
 	}
+
+	// The End-User who signed in must be the one the request is for. When it
+	// is another, the authentication fails for this request and no session is
+	// established from it (OIDC Core 1.0 Sections 3.1.2.2 and 5.5.1).
+	if p.refuseOtherEndUser(w, r, sessionID, params, user.ID) {
+		return
+	}
+
+	// Record the fresh end-user authentication so later prompt=none and max_age
+	// requests can be answered correctly (OIDC Core 1.0 Section 3.1.2.1).
+	session := p.establishAuthSession(w, user.ID, clientID)
 
 	// auth_time is the moment this session was established, so a later silent
 	// reuse of the same session reports an identical auth_time (OIDC Core 1.0
@@ -706,6 +793,13 @@ func (p *Plugin) issueAuthorizationResponse(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	responseIss := p.authorizationResponseIssuer(params.Scope, params.IssuerState, params.CredentialConfigurationIDs)
+
+	// Every response is issued here, so this is where a response for an
+	// End-User other than the one the request names is stopped: a session
+	// reused under prompt=none, max_age or a pushed request's Continue.
+	if p.refuseOtherEndUser(w, r, sessionID, params, userID) {
+		return
+	}
 
 	hasCode := strings.Contains(params.ResponseType, "code")
 	hasToken := params.ResponseType == "token" ||
@@ -773,7 +867,7 @@ func (p *Plugin) issueAuthorizationResponse(w http.ResponseWriter, r *http.Reque
 		// Requested UserInfo claims (OIDC Core 1.0 Section 5.5) travel with the
 		// access token so the UserInfo endpoint knows which extra claims to
 		// return; identity claim values are not embedded (Section 5.4).
-		accessToken, err = jwtService.CreateAccessToken(p.accessTokenFor(subject, params.ClientID, params.Scope, requestedUserInfoClaimNames(params.Claims)))
+		accessToken, err = jwtService.CreateAccessToken(p.accessTokenFor(subject, params.ClientID, params.Scope, p.requestedUserInfoClaimNames(userID, params.Claims)))
 		if err != nil {
 			p.redirectAuthError(w, r, params.RedirectURI, params.ResponseType, params.ResponseMode, params.State,
 				"server_error", "Failed to create access token", responseIss)
@@ -804,7 +898,7 @@ func (p *Plugin) issueAuthorizationResponse(w http.ResponseWriter, r *http.Reque
 			if idClaims == nil {
 				idClaims = make(map[string]interface{})
 			}
-			for name, value := range p.mockIdP.UserClaimsByNames(userID, rc.idToken) {
+			for name, value := range p.requestedClaimValues(userID, rc.idToken) {
 				idClaims[name] = value
 			}
 		}
@@ -1155,6 +1249,42 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 		Reference:   "OpenID Connect Core 1.0 Section 12",
 	})
 
+	// RFC 6749 Section 6: "The requested scope MUST NOT include any scope not
+	// originally granted by the resource owner, and if omitted is treated as
+	// equal to the scope originally granted by the resource owner." Section
+	// 5.2, invalid_scope: "The requested scope is invalid, unknown,
+	// malformed, or exceeds the scope granted by the resource owner." The
+	// check reads a snapshot of the refresh token, so a refused request does
+	// not cost the client its refresh token.
+	if snapshot, live := p.mockIdP.GetRefreshToken(refreshToken); live && snapshot.ClientID == clientID {
+		granted := strings.Fields(snapshot.Scope)
+		var exceeding []string
+		for _, value := range strings.Fields(scope) {
+			if !containsValue(granted, value) {
+				exceeding = append(exceeding, value)
+			}
+		}
+		if len(exceeding) > 0 {
+			p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Refresh Refused: Scope Exceeds The Grant", map[string]interface{}{
+				"error":            "invalid_scope",
+				"client_id":        clientID,
+				"requested_scope":  scope,
+				"requested_scopes": strings.Fields(scope),
+				"granted_scope":    snapshot.Scope,
+				"granted_scopes":   granted,
+				"not_granted":      exceeding,
+			}, lookingglass.Annotation{
+				Type:        lookingglass.AnnotationTypeSecurityHint,
+				Title:       "A Refresh Cannot Widen The Scope",
+				Description: `"The requested scope MUST NOT include any scope not originally granted by the resource owner, and if omitted is treated as equal to the scope originally granted by the resource owner." The refresh token is not consumed by this refusal.`,
+				Severity:    "warning",
+				Reference:   "RFC 6749 Section 6",
+			})
+			writeOIDCTokenError(w, http.StatusBadRequest, "invalid_scope", "The requested scope exceeds the scope granted by the resource owner", "")
+			return
+		}
+	}
+
 	// Validate refresh token
 	rt, err := p.mockIdP.ValidateRefreshToken(refreshToken, clientID)
 	if err != nil {
@@ -1168,14 +1298,13 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	// Use original scope if not specified
+	// RFC 6749 Section 6: the scope "if omitted is treated as equal to the
+	// scope originally granted by the resource owner."
 	if scope == "" {
 		scope = rt.Scope
 	}
 
-	// Generate new tokens (including new ID token if openid scope)
 	jwtService := p.mockIdP.JWTService()
-	scopes := strings.Split(scope, " ")
 	subject, err := p.outwardSubject(clientID, rt.UserID)
 	if err != nil {
 		writeOIDCTokenError(w, http.StatusInternalServerError, "server_error", "Failed to resolve subject identifier", "")
@@ -1190,26 +1319,16 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 		writeOIDCTokenError(w, http.StatusInternalServerError, "server_error", "Failed to create access token", "")
 		return
 	}
-	p.mockIdP.TrackAccessToken(subject, accessToken)
 
-	// Create new refresh token (rotation)
-	newRefreshToken, err := jwtService.CreateRefreshToken(
-		subject,
-		clientID,
-		scope,
-		7*24*time.Hour,
-	)
+	// RFC 6749 Section 6: "If a new refresh token is issued, the refresh token
+	// scope MUST be identical to that of the refresh token included by the
+	// client in the request." The new refresh token carries the scope of the
+	// one it replaces, whatever narrower scope this request asked for.
+	newRefreshToken, err := jwtService.CreateRefreshToken(subject, clientID, rt.Scope, 7*24*time.Hour)
 	if err != nil {
 		writeOIDCTokenError(w, http.StatusInternalServerError, "server_error", "Failed to create refresh token", "")
 		return
 	}
-
-	// Store new refresh token, preserving the original authentication time so a
-	// rotated chain keeps reporting the same auth_time (OIDC Core 1.0 Section 12.2).
-	p.mockIdP.StoreRefreshToken(newRefreshToken, clientID, rt.UserID, scope, rt.AuthTime, time.Now().Add(7*24*time.Hour))
-	// The new access token joins the grant's access tokens, which revoking
-	// the refresh token invalidates (RFC 7009 Section 2.1).
-	p.mockIdP.RecordGrantTokens(accessToken, newRefreshToken, rt)
 
 	response := models.TokenResponse{
 		AccessToken:  accessToken,
@@ -1219,36 +1338,38 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 		Scope:        scope,
 	}
 
-	// Include new ID token if openid scope is present
-	hasOpenID := false
-	for _, s := range scopes {
-		if s == "openid" {
-			hasOpenID = true
-			break
-		}
-	}
-
-	if hasOpenID {
+	if containsValue(strings.Fields(scope), "openid") {
 		// auth_time MUST be the original authentication time, not now: the
-		// End-User did not re-authenticate to refresh. nonce is omitted, which
-		// is permitted (OIDC Core 1.0 Section 12.2 only constrains nonce when
-		// present). Scope claims are served from UserInfo, so the refreshed ID
-		// Token carries only authentication claims (Section 5.4).
-		// acr/amr describe the original authentication context, which persists
-		// across refresh (the session was established by a password login).
+		// End-User did not re-authenticate to refresh. nonce is omitted: OIDC
+		// Core 1.0 Section 12.2 says the refreshed ID Token "SHOULD NOT have a
+		// nonce Claim". Scope claims are served from UserInfo, so the refreshed
+		// ID Token carries only authentication claims (Section 5.4). acr/amr
+		// describe the original authentication context, which persists across
+		// refresh (the session was established by a password login).
 		idToken, err := jwtService.CreateIDTokenWithOptions(
 			subject,
 			clientID,
-			"", // No nonce for refresh
+			"",
 			rt.AuthTime,
 			time.Hour,
 			nil,
 			&crypto.IDTokenOptions{ACR: acrSingleFactorLogin, AMR: amrSingleFactorLogin},
 		)
-		if err == nil {
-			response.IDToken = idToken
+		if err != nil {
+			writeOIDCTokenError(w, http.StatusInternalServerError, "server_error", "Failed to create ID token", "")
+			return
 		}
+		response.IDToken = idToken
 	}
+
+	// Every token is signed: record them. The new refresh token keeps the
+	// original authentication time, so a rotated chain keeps reporting the
+	// same auth_time (OIDC Core 1.0 Section 12.2). The new access token joins
+	// the grant's access tokens, which revoking the refresh token invalidates
+	// (RFC 7009 Section 2.1).
+	p.mockIdP.TrackAccessToken(subject, accessToken)
+	p.mockIdP.StoreRefreshToken(newRefreshToken, clientID, rt.UserID, rt.Scope, rt.AuthTime, time.Now().Add(7*24*time.Hour))
+	p.mockIdP.RecordGrantTokens(accessToken, newRefreshToken, rt)
 
 	// Emit token refresh success
 	p.emitEvent(sessionID, lookingglass.EventTypeTokenIssued, "OIDC Tokens Refreshed", map[string]interface{}{
@@ -1340,7 +1461,7 @@ func (p *Plugin) issueOIDCTokens(authCode *models.AuthorizationCode) (*models.To
 		subject,
 		authCode.ClientID,
 		authCode.Scope,
-		requestedUserInfoClaimNames(authCode.Claims),
+		p.requestedUserInfoClaimNames(authCode.UserID, authCode.Claims),
 	))
 	if err != nil {
 		return nil, err
@@ -1401,7 +1522,7 @@ func (p *Plugin) issueOIDCTokens(authCode *models.AuthorizationCode) (*models.To
 		// In this flow the ID Token comes from here, so they are added here.
 		var idClaims map[string]interface{}
 		if requested, _ := parseClaimsParameter(authCode.Claims); requested != nil && len(requested.idToken) > 0 {
-			idClaims = p.mockIdP.UserClaimsByNames(authCode.UserID, requested.idToken)
+			idClaims = p.requestedClaimValues(authCode.UserID, requested.idToken)
 		}
 		idToken, err := jwtService.CreateIDTokenWithOptions(
 			subject,
@@ -1860,6 +1981,7 @@ type loginRequestInfo struct {
 	ResponseType               string
 	ResponseMode               string
 	Claims                     string
+	IDTokenHint                string
 	LoginHint                  string
 	CredentialConfigurationIDs []string
 	AuthorizationDetailsUsed   bool

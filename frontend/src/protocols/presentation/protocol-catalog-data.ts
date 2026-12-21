@@ -154,6 +154,7 @@ export const PROTOCOL_CATALOG_DATA: ProtocolCatalogDataItem[] = [
     description: 'An identity layer built on top of OAuth 2.0. Adds authentication to authorization, enabling clients to verify user identity and obtain basic profile information.',
     spec: 'OpenID Connect Core 1.0',
     specUrl: 'https://openid.net/specs/openid-connect-core-1_0.html',
+    specs: ['oidc-core', 'oidc-discovery'],
     flows: [
       {
         id: 'oidc-authorization-code',

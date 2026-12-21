@@ -95,8 +95,9 @@ func (p *Plugin) Shutdown(ctx context.Context) error {
 
 // RegisterRoutes registers the plugin's HTTP routes
 func (p *Plugin) RegisterRoutes(router chi.Router) {
-	// Discovery document
-	router.Get("/.well-known/openid-configuration", p.handleDiscovery)
+	// OpenID Provider configuration. The server routes the origin's
+	// well-known path here; the handler answers at no other location.
+	router.Get(providerConfigurationWellKnown, p.handleDiscovery)
 
 	// OAuth 2.0 Authorization Server Metadata (RFC 8414) for the same issuer
 	router.Get(authorizationServerWellKnown, p.handleAuthorizationServerMetadata)

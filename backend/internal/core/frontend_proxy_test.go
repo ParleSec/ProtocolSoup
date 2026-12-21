@@ -92,6 +92,32 @@ func TestBackendRetainsProtocolWellKnownPaths(t *testing.T) {
 	}
 }
 
+// The frontend runtime forwards the OpenID Provider's configuration path back
+// to this server, so a request for it that is not a GET must be answered
+// here: handed to the frontend it would be sent round again.
+func TestProviderConfigurationRequestsAreNeverHandedToTheFrontend(t *testing.T) {
+	frontend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Served-By", "frontend")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer frontend.Close()
+
+	server := newProxyTestServer(t, frontend.URL)
+
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodHead} {
+		request := httptest.NewRequest(method, "https://as.example/.well-known/openid-configuration", nil)
+		response := httptest.NewRecorder()
+		server.Router().ServeHTTP(response, request)
+
+		if got := response.Header().Get("X-Served-By"); got == "frontend" {
+			t.Errorf("%s was proxied to the frontend", method)
+		}
+		if response.Code != http.StatusMethodNotAllowed {
+			t.Errorf("%s = %d, want 405", method, response.Code)
+		}
+	}
+}
+
 // A page can answer with HTML or markdown depending on Accept, so the proxied
 // HTML response must tell caches to key on that header.
 func TestFrontendProxyMarksHTMLResponsesVaryingOnAccept(t *testing.T) {

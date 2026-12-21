@@ -6,7 +6,7 @@
  * Makes live requests to the discovery and JWKS endpoints, capturing responses.
  */
 
-import { FlowExecutorBase, type FlowExecutorConfig } from './base'
+import { FlowExecutorBase, PROVIDER_CONFIGURATION_URL, type FlowExecutorConfig } from './base'
 
 export class OIDCDiscoveryExecutor extends FlowExecutorBase {
   readonly flowType = 'oidc_discovery'
@@ -28,7 +28,7 @@ export class OIDCDiscoveryExecutor extends FlowExecutorBase {
     this.addEvent({
       type: 'info',
       title: 'Starting OIDC Discovery',
-      description: `GET ${this.config.baseUrl}/.well-known/openid-configuration`,
+      description: `GET ${PROVIDER_CONFIGURATION_URL}`,
       rfcReference: this.rfcReference,
     })
 
@@ -70,7 +70,7 @@ export class OIDCDiscoveryExecutor extends FlowExecutorBase {
     // Make the request
     const { response, data } = await this.makeRequest(
       'GET',
-      `${this.config.baseUrl}/.well-known/openid-configuration`,
+      PROVIDER_CONFIGURATION_URL,
       {
         headers: {
           'Accept': 'application/json',

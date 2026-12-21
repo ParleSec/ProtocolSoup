@@ -23,6 +23,15 @@ const BACKEND_PROXY_PREFIXES = [
   '/ssf',
 ] as const
 
+/**
+ * Forwarded to BACKEND_ORIGIN by exact path. The OpenID Provider's Issuer is
+ * the origin, so its configuration is published at the origin's well-known
+ * path (OpenID Connect Discovery 1.0 Section 4) and not under /oidc. The Go
+ * runtime answers it directly where it is the front door; this entry is for a
+ * deployment where the Next.js runtime is.
+ */
+const BACKEND_PROXY_PATHS: readonly string[] = ['/.well-known/openid-configuration']
+
 /** Stripped before forwarding to WALLET_BACKEND_ORIGIN. */
 const WALLET_PROXY_PREFIX = '/wallet-harness'
 
@@ -84,7 +93,10 @@ export function upstreamResponse(pathname: string, search: string): NextResponse
     return NextResponse.rewrite(target)
   }
 
-  if (BACKEND_PROXY_PREFIXES.some((prefix) => hasPrefix(pathname, prefix))) {
+  if (
+    BACKEND_PROXY_PATHS.includes(pathname) ||
+    BACKEND_PROXY_PREFIXES.some((prefix) => hasPrefix(pathname, prefix))
+  ) {
     const target = upstreamURL(configured('BACKEND_ORIGIN') || DEFAULT_BACKEND_ORIGIN, pathname, search)
     if (!target) {
       return configurationError('BACKEND_ORIGIN', 'must be an absolute http(s) URL.')

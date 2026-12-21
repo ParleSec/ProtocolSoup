@@ -1,8 +1,10 @@
 package oidc
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
@@ -244,20 +246,54 @@ func keysFromMap(input map[string]interface{}) []string {
 // tokens; the UserInfo endpoint reads it to know which extra claims to return.
 const requestedUserInfoClaimsTokenKey = "requested_userinfo_claims"
 
-// requestedClaims holds the claim names a client asked for via the claims
-// request parameter (OpenID Connect Core 1.0 Section 5.5), split by the delivery
-// location the client targeted.
+// claimRequest is one member of the userinfo or id_token object of the claims
+// request parameter (OpenID Connect Core 1.0 Section 5.5.1).
+type claimRequest struct {
+	// essential is the "essential" member. "The default is false."
+	essential bool
+	// values holds the "value" member and the members of "values": the Claim
+	// Values the client asked for. It is empty when the request names neither,
+	// and then any value satisfies the request.
+	values []json.RawMessage
+}
+
+// accepts reports whether value is a Claim Value the request asked for.
+// Section 5.5.1: "An equality comparison is used to determine whether the
+// requested Claim value matches." Both sides are compared as JSON.
+func (c claimRequest) accepts(value interface{}) bool {
+	if len(c.values) == 0 {
+		return true
+	}
+	have, err := json.Marshal(value)
+	if err != nil {
+		return false
+	}
+	for _, raw := range c.values {
+		var decoded interface{}
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			continue
+		}
+		if want, err := json.Marshal(decoded); err == nil && bytes.Equal(have, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// requestedClaims holds the individual Claims a client asked for via the
+// claims request parameter (OpenID Connect Core 1.0 Section 5.5), split by the
+// delivery location the client targeted.
 type requestedClaims struct {
-	userInfo []string
-	idToken  []string
+	userInfo map[string]claimRequest
+	idToken  map[string]claimRequest
 }
 
 // parseClaimsParameter parses the OIDC claims request parameter (OpenID Connect
-// Core 1.0 Section 5.5). It returns the claim names requested for the UserInfo
-// endpoint and for the ID Token. An empty value yields (nil, nil). A value that
-// is not a JSON object is malformed, returning an error so the caller can reject
-// the request with invalid_request (Section 5.5). Top-level members other than
-// userinfo and id_token are ignored, as the specification allows.
+// Core 1.0 Section 5.5). An empty value yields (nil, nil). A value that is not
+// a JSON object is malformed, returning an error so the caller can reject the
+// request with invalid_request. Top-level members other than userinfo and
+// id_token are ignored: "Any members used that are not understood MUST be
+// ignored."
 func parseClaimsParameter(raw string) (*requestedClaims, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -270,33 +306,98 @@ func parseClaimsParameter(raw string) (*requestedClaims, error) {
 	if err := json.Unmarshal([]byte(raw), &top); err != nil {
 		return nil, err
 	}
-	return &requestedClaims{
-		userInfo: sortedClaimNames(top.UserInfo),
-		idToken:  sortedClaimNames(top.IDToken),
-	}, nil
+	userInfo, err := parseClaimRequests(top.UserInfo)
+	if err != nil {
+		return nil, err
+	}
+	idToken, err := parseClaimRequests(top.IDToken)
+	if err != nil {
+		return nil, err
+	}
+	return &requestedClaims{userInfo: userInfo, idToken: idToken}, nil
 }
 
-func sortedClaimNames(members map[string]json.RawMessage) []string {
+// parseClaimRequests reads the members of a userinfo or id_token object.
+// Section 5.5.1: "The member values MUST be one of the following": null, or a
+// JSON object whose essential, value and values members this OP understands.
+// "Other members MAY be defined to provide additional information about the
+// requested Claims. Any members used that are not understood MUST be ignored."
+func parseClaimRequests(members map[string]json.RawMessage) (map[string]claimRequest, error) {
 	if len(members) == 0 {
-		return nil
+		return nil, nil
 	}
-	names := make([]string, 0, len(members))
-	for name := range members {
+	requests := make(map[string]claimRequest, len(members))
+	for name, raw := range members {
+		trimmed := bytes.TrimSpace(raw)
+		if bytes.Equal(trimmed, []byte("null")) {
+			requests[name] = claimRequest{}
+			continue
+		}
+		if len(trimmed) == 0 || trimmed[0] != '{' {
+			return nil, fmt.Errorf("the request for the %s Claim is neither null nor a JSON object", name)
+		}
+		var member struct {
+			Essential bool              `json:"essential"`
+			Value     json.RawMessage   `json:"value"`
+			Values    []json.RawMessage `json:"values"`
+		}
+		if err := json.Unmarshal(trimmed, &member); err != nil {
+			return nil, fmt.Errorf("the request for the %s Claim is malformed: %w", name, err)
+		}
+		request := claimRequest{essential: member.Essential}
+		if value := bytes.TrimSpace(member.Value); len(value) > 0 && !bytes.Equal(value, []byte("null")) {
+			request.values = append(request.values, member.Value)
+		}
+		request.values = append(request.values, member.Values...)
+		requests[name] = request
+	}
+	return requests, nil
+}
+
+// requestedClaimValues returns the individually requested Claims the End-User
+// holds a value for and whose value the request accepts. Section 5.5.1: "When
+// the Claim value does not match the requested value, the Claim is not
+// included in the response."
+func (p *Plugin) requestedClaimValues(userID string, requests map[string]claimRequest) map[string]interface{} {
+	names := make([]string, 0, len(requests))
+	for name := range requests {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	return names
+	claims := p.mockIdP.UserClaimsByNames(userID, names)
+	for name, value := range claims {
+		if !requests[name].accepts(value) {
+			delete(claims, name)
+		}
+	}
+	return claims
 }
 
 // requestedUserInfoClaimNames builds the access-token custom-claims map that
-// carries the UserInfo claim names requested via the claims parameter. It
-// returns nil when nothing was requested, so the token gains no extra claim.
-func requestedUserInfoClaimNames(rawClaims string) map[string]interface{} {
+// carries the names of the Claims requested for the UserInfo endpoint via the
+// claims parameter that the End-User holds an accepted value for. It returns
+// nil when there are none, so the token gains no extra claim.
+func (p *Plugin) requestedUserInfoClaimNames(userID, rawClaims string) map[string]interface{} {
 	rc, err := parseClaimsParameter(rawClaims)
-	if err != nil || rc == nil || len(rc.userInfo) == 0 {
+	if err != nil || rc == nil {
 		return nil
 	}
-	return map[string]interface{}{requestedUserInfoClaimsTokenKey: rc.userInfo}
+	names := keysFromMap(p.requestedClaimValues(userID, rc.userInfo))
+	if len(names) == 0 {
+		return nil
+	}
+	return map[string]interface{}{requestedUserInfoClaimsTokenKey: names}
+}
+
+// essentialACRUnmet reports whether the claims parameter requests acr for the
+// ID Token as an Essential Claim with values that do not include the one
+// Authentication Context Class this OP performs (Section 5.5.1.1).
+func essentialACRUnmet(requested *requestedClaims) bool {
+	if requested == nil {
+		return false
+	}
+	request, present := requested.idToken["acr"]
+	return present && request.essential && len(request.values) > 0 && !request.accepts(acrSingleFactorLogin)
 }
 
 // requestedUserInfoClaimsFromToken extracts the requested UserInfo claim names

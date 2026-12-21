@@ -54,6 +54,96 @@ func TestEachIssuerPublishesMetadataOnlyAtItsOwnLocation(t *testing.T) {
 	}
 }
 
+// OpenID Connect Discovery 1.0 Section 4: "OpenID Providers supporting
+// Discovery MUST make a JSON document available at the path formed by
+// concatenating the string /.well-known/openid-configuration to the Issuer."
+// Section 4.3: "The issuer value returned MUST be identical to the Issuer URL
+// that was used as the prefix to /.well-known/openid-configuration to retrieve
+// the configuration information." The Issuer is the origin, so the document is
+// served there and at no other path.
+func TestProviderConfigurationIsPublishedOnlyAtTheIssuersLocation(t *testing.T) {
+	server := newMetadataTestServer(t)
+
+	const location = "/.well-known/openid-configuration"
+	configuration := getJSON(t, server, location)
+	if configuration["issuer"] != "https://as.example" {
+		t.Fatalf("issuer = %v, want the URL %s was appended to", configuration["issuer"], location)
+	}
+
+	for _, path := range []string{
+		"/oidc/.well-known/openid-configuration",
+		"/.well-known/openid-configuration/oidc",
+	} {
+		request := httptest.NewRequest(http.MethodGet, "https://as.example"+path, nil)
+		response := httptest.NewRecorder()
+		server.Router().ServeHTTP(response, request)
+		if response.Code != http.StatusNotFound {
+			t.Errorf("GET %s = %d, want 404; body = %s", path, response.Code, response.Body.String())
+		}
+	}
+
+	// Section 4.1: "An OpenID Provider's configuration information MUST be
+	// retrieved using an HTTP GET request at the previously specified path."
+	post := httptest.NewRecorder()
+	server.Router().ServeHTTP(post, httptest.NewRequest(http.MethodPost, "https://as.example"+location, nil))
+	if post.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST %s = %d, want 405", location, post.Code)
+	}
+}
+
+// OpenID Connect Discovery 1.0 Section 3: "The use of CORS at the
+// Authorization Endpoint is NOT RECOMMENDED as it is redirected to by the
+// client and not directly accessed." The endpoints a Client accesses directly
+// "SHOULD support the use of Cross-Origin Resource Sharing (CORS)", and
+// Section 4 says the same of the openid-configuration endpoint.
+func TestAuthorizationEndpointDoesNotUseCORS(t *testing.T) {
+	server := newMetadataTestServer(t)
+	const origin = "https://client.example" // an allowed origin of the test server
+
+	send := func(method, path string, preflight bool) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(method, "https://as.example"+path, nil)
+		request.Header.Set("Origin", origin)
+		if preflight {
+			request.Header.Set("Access-Control-Request-Method", http.MethodGet)
+		}
+		response := httptest.NewRecorder()
+		server.Router().ServeHTTP(response, request)
+		return response
+	}
+
+	for _, path := range []string{
+		"/.well-known/openid-configuration",
+		"/oidc/.well-known/jwks.json",
+		"/oidc/userinfo",
+		"/oidc/token",
+	} {
+		if got := send(http.MethodGet, path, false).Header().Get("Access-Control-Allow-Origin"); got != origin {
+			t.Errorf("GET %s: Access-Control-Allow-Origin = %q, want %q", path, got, origin)
+		}
+		if got := send(http.MethodOptions, path, true).Header().Get("Access-Control-Allow-Origin"); got != origin {
+			t.Errorf("preflight %s: Access-Control-Allow-Origin = %q, want %q", path, got, origin)
+		}
+	}
+
+	authorize := "/oidc/authorize?response_type=code&client_id=demo-app&redirect_uri=http%3A%2F%2Flocalhost%3A3000%2Fcallback&scope=openid"
+	response := send(http.MethodGet, authorize, false)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s = %d, want the sign-in page", authorize, response.Code)
+	}
+	for _, preflight := range []bool{false, true} {
+		method := http.MethodGet
+		if preflight {
+			method = http.MethodOptions
+		}
+		headers := send(method, authorize, preflight).Header()
+		for name := range headers {
+			if strings.HasPrefix(name, "Access-Control-") {
+				t.Errorf("%s %s: the Authorization Endpoint answered with %s: %s", method, authorize, name, headers.Get(name))
+			}
+		}
+	}
+}
+
 // RFC 9068 Section 4: "Authorization servers SHOULD use OAuth 2.0
 // Authorization Server Metadata [RFC8414] to advertise to resource servers
 // their signing keys via "jwks_uri" and what "iss" claim value to expect via

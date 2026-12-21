@@ -69,6 +69,117 @@ func TestRefreshIDTokenPreservesAuthTimeAndOmitsNonce(t *testing.T) {
 	}
 }
 
+// refreshAtOP sends a Refresh Request to the OpenID Provider's Token Endpoint
+// for the public test client and returns the recorded response.
+func refreshAtOP(t *testing.T, p *Plugin, refreshToken, scope string) *httptest.ResponseRecorder {
+	t.Helper()
+	form := url.Values{}
+	form.Set("grant_type", "refresh_token")
+	form.Set("refresh_token", refreshToken)
+	form.Set("client_id", testPublicClient)
+	if scope != "" {
+		form.Set("scope", scope)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/oidc/token", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if err := req.ParseForm(); err != nil {
+		t.Fatalf("ParseForm: %v", err)
+	}
+	rr := httptest.NewRecorder()
+	p.handleRefreshTokenGrant(rr, req, "")
+	return rr
+}
+
+// TestOpenIDProviderRefreshCannotWidenTheScope covers RFC 6749 Section 6 at
+// the OpenID Provider's Token Endpoint: "The requested scope MUST NOT include
+// any scope not originally granted by the resource owner, and if omitted is
+// treated as equal to the scope originally granted by the resource owner." A
+// request for more is refused with invalid_scope and does not consume the
+// refresh token; a request without scope receives the scope originally granted.
+func TestOpenIDProviderRefreshCannotWidenTheScope(t *testing.T) {
+	p := newTestPlugin(t)
+	token := "refresh-" + time.Now().Format("150405.000000000")
+	p.mockIdP.StoreRefreshToken(token, testPublicClient, testUserID, "openid profile", time.Now(), time.Now().Add(24*time.Hour))
+
+	refused := refreshAtOP(t, p, token, "openid profile email")
+	if refused.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400; body=%s", refused.Code, refused.Body.String())
+	}
+	var problem map[string]interface{}
+	if err := json.Unmarshal(refused.Body.Bytes(), &problem); err != nil {
+		t.Fatalf("decode error response: %v", err)
+	}
+	if problem["error"] != "invalid_scope" {
+		t.Fatalf("error = %v, want invalid_scope", problem["error"])
+	}
+	if _, present := problem["access_token"]; present {
+		t.Fatal("a refused refresh request returned an access token")
+	}
+
+	// The refusal did not consume the refresh token, and an omitted scope
+	// is the scope originally granted.
+	granted := refreshAtOP(t, p, token, "")
+	if granted.Code != http.StatusOK {
+		t.Fatalf("refresh after the refusal: status = %d, want 200; body=%s", granted.Code, granted.Body.String())
+	}
+	var resp models.TokenResponse
+	if err := json.Unmarshal(granted.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode token response: %v", err)
+	}
+	if resp.Scope != "openid profile" {
+		t.Fatalf("scope = %q, want the scope originally granted", resp.Scope)
+	}
+	if scope, _ := decodeJWTClaims(t, resp.AccessToken)["scope"].(string); scope != "openid profile" {
+		t.Fatalf("access token scope = %q, want the scope originally granted", scope)
+	}
+}
+
+// TestOpenIDProviderRefreshTokenKeepsItsScope covers RFC 6749 Section 6: "If a
+// new refresh token is issued, the refresh token scope MUST be identical to
+// that of the refresh token included by the client in the request." A request
+// that narrows the scope receives a narrower access token, and the refresh
+// token issued with it still carries the scope of the one it replaces, so a
+// later request can ask for that scope again but for nothing beyond it.
+func TestOpenIDProviderRefreshTokenKeepsItsScope(t *testing.T) {
+	p := newTestPlugin(t)
+	token := "refresh-" + time.Now().Format("150405.000000000")
+	p.mockIdP.StoreRefreshToken(token, testPublicClient, testUserID, "openid profile email", time.Now(), time.Now().Add(24*time.Hour))
+
+	narrowed := refreshAtOP(t, p, token, "openid")
+	if narrowed.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", narrowed.Code, narrowed.Body.String())
+	}
+	var first models.TokenResponse
+	if err := json.Unmarshal(narrowed.Body.Bytes(), &first); err != nil {
+		t.Fatalf("decode token response: %v", err)
+	}
+	if first.Scope != "openid" {
+		t.Fatalf("scope = %q, want the narrowed scope", first.Scope)
+	}
+	stored, live := p.mockIdP.GetRefreshToken(first.RefreshToken)
+	if !live {
+		t.Fatal("the new refresh token is not live")
+	}
+	if stored.Scope != "openid profile email" {
+		t.Fatalf("new refresh token scope = %q, want the scope of the refresh token it replaces", stored.Scope)
+	}
+	if scope, _ := decodeJWTClaims(t, first.RefreshToken)["scope"].(string); scope != "openid profile email" {
+		t.Fatalf("new refresh token scope claim = %q, want the scope of the refresh token it replaces", scope)
+	}
+
+	again := refreshAtOP(t, p, first.RefreshToken, "openid profile email")
+	if again.Code != http.StatusOK {
+		t.Fatalf("asking for the original scope again: status = %d, want 200; body=%s", again.Code, again.Body.String())
+	}
+	var second models.TokenResponse
+	if err := json.Unmarshal(again.Body.Bytes(), &second); err != nil {
+		t.Fatalf("decode token response: %v", err)
+	}
+	if beyond := refreshAtOP(t, p, second.RefreshToken, "openid profile email address"); beyond.Code != http.StatusBadRequest {
+		t.Fatalf("asking beyond the original scope: status = %d, want 400", beyond.Code)
+	}
+}
+
 // TestRefreshedAccessTokensStayWithTheirGrant covers the OpenID Provider's
 // side of RFC 7009 Section 2.1: "the authorization server SHOULD also
 // invalidate all access tokens based on the same authorization grant" when a
