@@ -187,7 +187,7 @@ export class RefreshTokenExecutor extends FlowExecutorBase {
       })
     }
 
-    this.processTokenResponse(responseData)
+    await this.processTokenResponse(responseData)
   }
 }
 

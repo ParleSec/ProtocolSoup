@@ -155,7 +155,7 @@ export class ImplicitExecutor extends FlowExecutorBase {
       })
 
       // Process tokens from fragment
-      this.processImplicitTokens(tokens)
+      await this.processImplicitTokens(tokens)
 
       this.updateState({
         status: 'completed',
@@ -313,12 +313,23 @@ export class ImplicitExecutor extends FlowExecutorBase {
     })
   }
 
-  private processImplicitTokens(tokens: {
+  private async processImplicitTokens(tokens: {
     access_token?: string
     id_token?: string
     token_type?: string
     expires_in?: number
-  }): void {
+  }): Promise<void> {
+    // OIDC Core 1.0 Sections 3.2.2.11 and 3.2.2.9: the ID Token, and through
+    // at_hash the Access Token returned with it, are validated before either
+    // is kept.
+    const idToken = tokens.id_token
+      ? await this.validateReceivedIDToken(tokens.id_token, {
+          flow: 'implicit',
+          from: 'authorization_endpoint',
+          accessToken: tokens.access_token,
+        })
+      : undefined
+
     const stateTokens: typeof this.state.tokens = {}
     const decodedTokens = []
 
@@ -338,19 +349,17 @@ export class ImplicitExecutor extends FlowExecutorBase {
       })
     }
 
-    if (tokens.id_token) {
-      stateTokens.idToken = tokens.id_token
-      const decoded = this.decodeJwt(tokens.id_token, 'id_token')
-      decodedTokens.push(decoded)
+    if (idToken) {
+      stateTokens.idToken = idToken.raw
+      decodedTokens.push(idToken)
 
       this.addEvent({
         type: 'token',
         title: 'ID Token Received (OIDC)',
-        description: decoded.isValid ? 'ID token validated' : 'ID token has validation errors',
+        description: 'ID Token validated',
         rfcReference: 'OIDC Core 1.0 Section 3.2.2.5',
         data: {
-          isValid: decoded.isValid,
-          validationErrors: decoded.validationErrors,
+          isValid: idToken.isValid,
         },
       })
     }

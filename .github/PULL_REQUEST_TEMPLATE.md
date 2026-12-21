@@ -33,6 +33,7 @@ Fixes #
 - [ ] Frontend references: `cd frontend && npm run verify-refs`
 - [ ] JWK thumbprint (RFC 7638): `cd frontend && npm run verify-jwk-thumbprint`
 - [ ] DPoP proof generation / deep-links (RFC 9449): `cd frontend && npm run verify-dpop`
+- [ ] ID Token validation (OpenID Connect Core 1.0): `cd frontend && npm run verify-id-token`
 - [ ] Wallet UI: `cd wallet-ui && npx tsc --noEmit && npm run build`
 - [ ] Docs: `cd docs/starlight && npm run build`
 - [ ] OpenAPI: `npx @redocly/cli lint --config redocly.yaml gateway@v1 scim@v1 federation@v1 vc@v1`

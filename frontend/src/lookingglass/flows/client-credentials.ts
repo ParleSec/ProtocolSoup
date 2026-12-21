@@ -428,7 +428,7 @@ export class ClientCredentialsExecutor extends FlowExecutorBase {
       throw new Error('Authorization server did not return the requested DPoP-bound access token')
     }
 
-    this.processTokenResponse(responseBody)
+    await this.processTokenResponse(responseBody)
 
     if (dpopProof) {
       this.addEvent({

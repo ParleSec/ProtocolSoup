@@ -6,6 +6,17 @@
  */
 
 import type { DecodeCredentialAssurance, DecodeCredentialEvidence } from '../../utils/api'
+import {
+  IDTokenRejected,
+  base64UrlToBytes,
+  decodeIDToken,
+  idTokenReferences,
+  signingKeyFor,
+  validateIDToken,
+  type IDTokenFlow,
+  type IDTokenSource,
+  type ProviderKey,
+} from './id-token'
 
 // ============================================================================
 // Types
@@ -215,7 +226,9 @@ export abstract class FlowExecutorBase {
    * Section 2.4: "clients MUST retain state about whether each authorization
    * server supports the iss parameter."
    */
-  protected authorizationServer: { issuer: string; issParameterSupported: boolean } | null = null
+  protected authorizationServer: { issuer: string; issParameterSupported: boolean; jwksUri?: string } | null = null
+  /** The provider's JWK Set, as last retrieved from the jwks_uri in its metadata. */
+  private providerKeys: ProviderKey[] | null = null
 
   /** Flow type identifier (e.g., 'authorization_code', 'client_credentials') */
   abstract readonly flowType: string
@@ -429,6 +442,7 @@ export abstract class FlowExecutorBase {
    */
   protected async loadAuthorizationServerMetadata(): Promise<Record<string, unknown>> {
     this.authorizationServer = null
+    this.providerKeys = null
     const openIDProvider = this.config.baseUrl.endsWith('/oidc')
     const url = openIDProvider
       ? PROVIDER_CONFIGURATION_URL
@@ -454,7 +468,11 @@ export abstract class FlowExecutorBase {
 
     // RFC 9207 Section 3: "If omitted, the default value is false."
     const issParameterSupported = metadata.authorization_response_iss_parameter_supported === true
-    this.authorizationServer = { issuer: metadata.issuer, issParameterSupported }
+    this.authorizationServer = {
+      issuer: metadata.issuer,
+      issParameterSupported,
+      jwksUri: typeof metadata.jwks_uri === 'string' ? metadata.jwks_uri : undefined,
+    }
 
     this.addEvent({
       type: 'security',
@@ -581,7 +599,189 @@ export abstract class FlowExecutorBase {
     })
   }
 
-  /** Decode a JWT token */
+  /**
+   * Retrieves the provider's JWK Set from the jwks_uri in its metadata and
+   * keeps it. validateReceivedIDToken retrieves it again when an ID Token
+   * names a kid that is not in the kept set. OpenID Connect Core 1.0 Section
+   * 10.1.1: "The verifier knows to go back to the jwks_uri location to
+   * re-retrieve the keys when it sees an unfamiliar kid value."
+   */
+  protected async loadProviderSigningKeys(): Promise<ProviderKey[]> {
+    if (!this.authorizationServer) {
+      await this.loadAuthorizationServerMetadata()
+    }
+    const jwksUri = this.authorizationServer?.jwksUri
+    if (!jwksUri) {
+      throw new Error('The provider metadata names no jwks_uri, so there is no key to validate an ID Token signature with')
+    }
+
+    const { response, data } = await this.makeRequest('GET', jwksUri, {
+      step: 'JWK Set Request',
+      rfcReference: 'OIDC Core 1.0 Section 10.1.1',
+    })
+    const keys = response.ok && typeof data === 'object' && data !== null
+      ? (data as { keys?: unknown }).keys
+      : undefined
+    if (!Array.isArray(keys)) {
+      throw new Error(
+        `JWK Set unavailable: GET ${jwksUri} answered ${response.status} without a keys array, ` +
+        'so there is no key to validate an ID Token signature with'
+      )
+    }
+
+    const providerKeys = keys as ProviderKey[]
+    this.providerKeys = providerKeys
+    this.addEvent({
+      type: 'crypto',
+      title: 'JWK Set Retrieved',
+      description: `The provider publishes ${providerKeys.length} key(s) at its jwks_uri`,
+      rfcReference: 'RFC 7517 Section 5',
+      data: {
+        jwks_uri: jwksUri,
+        keys: providerKeys.map(key => ({ kid: key.kid, kty: key.kty, alg: key.alg, use: key.use })),
+      },
+    })
+    return providerKeys
+  }
+
+  /**
+   * Validates an ID Token as the Relying Party, before anything in it or
+   * anything returned with it is used: its signature against the provider's
+   * JWK Set, then iss, aud, azp, exp, nonce, at_hash and c_hash (OpenID
+   * Connect Core 1.0 Sections 3.1.3.7, 3.2.2.11 and 3.3.2.12). Each step's
+   * result goes into the event. Throws when the ID Token is rejected; the
+   * rejected token stays on show, marked invalid, and is not kept as a token.
+   *
+   * accessToken is the Access Token the same endpoint returned with the ID
+   * Token, and code the Authorization Code the Authorization Endpoint
+   * returned with it.
+   */
+  protected async validateReceivedIDToken(
+    idToken: string,
+    received: { flow: IDTokenFlow; from: IDTokenSource; accessToken?: string; code?: string }
+  ): Promise<DecodedToken> {
+    const references = idTokenReferences(received)
+    try {
+      if (!this.authorizationServer) {
+        await this.loadAuthorizationServerMetadata()
+      }
+      const server = this.authorizationServer
+      if (!server) {
+        throw new Error('Authorization server metadata was not read, so there is no issuer to validate the ID Token against')
+      }
+
+      const { header } = decodeIDToken(idToken, references.idToken)
+      let keys = this.providerKeys
+      if (!keys || !signingKeyFor(header, keys)) {
+        keys = await this.loadProviderSigningKeys()
+      }
+
+      const validated = await validateIDToken(idToken, keys, {
+        ...received,
+        issuer: server.issuer,
+        clientId: this.config.clientId,
+        nonce: this.state.securityParams.nonce,
+        now: Math.floor(Date.now() / 1000),
+      })
+
+      this.addEvent({
+        type: 'crypto',
+        title: 'ID Token Signature Verified',
+        description: validated.checks.find(result => result.subject === 'signature')?.detail ?? '',
+        rfcReference: references.idToken,
+        data: { alg: validated.header.alg, kid: validated.header.kid, jwks_uri: server.jwksUri },
+      })
+      this.addEvent({
+        type: 'security',
+        title: 'ID Token Validated',
+        description: `Every validation step passed: ${validated.checks.map(result => result.subject).join(', ')}`,
+        rfcReference: references.idToken,
+        data: { from: received.from, checks: validated.checks },
+      })
+
+      return {
+        type: 'id_token',
+        raw: idToken,
+        header: validated.header,
+        payload: validated.payload,
+        signature: validated.signature,
+        isValid: true,
+        validationErrors: [],
+      }
+    } catch (error) {
+      if (!(error instanceof IDTokenRejected)) {
+        throw error
+      }
+      const failed = error.checks.filter(result => !result.passed).map(result => result.detail)
+      this.updateState({
+        decodedTokens: [...this.state.decodedTokens, {
+          type: 'id_token',
+          raw: idToken,
+          ...error.decoded,
+          isValid: false,
+          validationErrors: failed.length > 0 ? failed : [error.message],
+        }],
+      })
+      this.addEvent({
+        type: 'error',
+        title: 'ID Token Rejected',
+        description: error.message,
+        rfcReference: error.reference,
+        data: { from: received.from, checks: error.checks },
+      })
+      throw error
+    }
+  }
+
+  /**
+   * Compares sub in a UserInfo Response with sub in the ID Token. OpenID
+   * Connect Core 1.0 Section 5.3.2: "The sub Claim in the UserInfo Response
+   * MUST be verified to exactly match the sub Claim in the ID Token; if they
+   * do not match, the UserInfo Response values MUST NOT be used."
+   *
+   * idTokenSubject is undefined when the client holds no ID Token for the
+   * Access Token it sent, which is the case for an Access Token pasted into
+   * the UserInfo flow. Nothing can be compared then, and the event says so.
+   */
+  protected compareUserInfoSubject(
+    userInfo: Record<string, unknown>,
+    idTokenSubject: unknown
+  ): 'matched' | 'mismatched' | 'unverified' {
+    const data = { userinfo_sub: userInfo.sub, id_token_sub: idTokenSubject }
+    if (idTokenSubject === undefined) {
+      this.addEvent({
+        type: 'security',
+        title: 'UserInfo sub Not Verified',
+        description: 'The client holds no ID Token for this Access Token, so sub in the UserInfo Response was not compared with one. The response is shown as the endpoint returned it',
+        rfcReference: 'OIDC Core 1.0 Section 5.3.2',
+        data,
+      })
+      return 'unverified'
+    }
+    if (typeof idTokenSubject === 'string' && userInfo.sub === idTokenSubject) {
+      this.addEvent({
+        type: 'security',
+        title: 'UserInfo sub Validated',
+        description: 'sub in the UserInfo Response exactly matches sub in the ID Token',
+        rfcReference: 'OIDC Core 1.0 Section 5.3.2',
+        data,
+      })
+      return 'matched'
+    }
+    this.addEvent({
+      type: 'error',
+      title: 'UserInfo Response Rejected',
+      description: 'sub in the UserInfo Response does not exactly match sub in the ID Token, so the UserInfo Response values are not used',
+      rfcReference: 'OIDC Core 1.0 Section 5.3.2',
+      data,
+    })
+    return 'mismatched'
+  }
+
+  /**
+   * Decodes a JWT for display. Apart from exp it validates nothing: an ID
+   * Token is validated by validateReceivedIDToken.
+   */
   protected decodeJwt(token: string, type: DecodedToken['type']): DecodedToken {
     const decoded: DecodedToken = {
       type,
@@ -591,8 +791,8 @@ export abstract class FlowExecutorBase {
     try {
       const parts = token.split('.')
       if (parts.length === 3) {
-        decoded.header = JSON.parse(atob(parts[0].replace(/-/g, '+').replace(/_/g, '/')))
-        decoded.payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')))
+        decoded.header = JSON.parse(new TextDecoder().decode(base64UrlToBytes(parts[0])))
+        decoded.payload = JSON.parse(new TextDecoder().decode(base64UrlToBytes(parts[1])))
         decoded.signature = parts[2]
 
         const validationErrors: string[] = []
@@ -602,13 +802,6 @@ export abstract class FlowExecutorBase {
         if (payload.exp && typeof payload.exp === 'number') {
           if (payload.exp * 1000 < Date.now()) {
             validationErrors.push('Token is expired')
-          }
-        }
-
-        // Check nonce for ID tokens
-        if (type === 'id_token' && this.state.securityParams.nonce) {
-          if (payload.nonce !== this.state.securityParams.nonce) {
-            validationErrors.push(`Nonce mismatch`)
           }
         }
 
@@ -626,8 +819,24 @@ export abstract class FlowExecutorBase {
     return decoded
   }
 
-  /** Process token response from token endpoint */
-  protected processTokenResponse(data: Record<string, unknown>): void {
+  /**
+   * Processes a token response from the token endpoint. An ID Token in it is
+   * validated first: when it is rejected, nothing from the response is kept.
+   * idTokenFlow names the flow, which decides the sections the ID Token is
+   * validated under.
+   */
+  protected async processTokenResponse(
+    data: Record<string, unknown>,
+    idTokenFlow: IDTokenFlow = 'authorization_code'
+  ): Promise<void> {
+    const idToken = typeof data.id_token === 'string'
+      ? await this.validateReceivedIDToken(data.id_token, {
+          flow: idTokenFlow,
+          from: 'token_endpoint',
+          accessToken: typeof data.access_token === 'string' ? data.access_token : undefined,
+        })
+      : undefined
+
     const tokens: FlowExecutorState['tokens'] = { ...this.state.tokens }
     const decodedTokens: DecodedToken[] = [...this.state.decodedTokens]
 
@@ -644,19 +853,18 @@ export abstract class FlowExecutorBase {
       })
     }
 
-    if (typeof data.id_token === 'string') {
-      tokens.idToken = data.id_token
-      const decoded = this.decodeJwt(data.id_token, 'id_token')
-      decodedTokens.push(decoded)
+    if (idToken) {
+      tokens.idToken = idToken.raw
+      decodedTokens.push(idToken)
 
       this.addEvent({
         type: 'token',
         title: 'ID Token Received (OIDC)',
-        description: decoded.isValid ? 'ID token validated' : 'ID token has validation errors',
+        description: 'ID Token validated',
         rfcReference: 'OIDC Core 1.0 Section 2',
         data: {
-          claims: decoded.payload ? Object.keys(decoded.payload) : [],
-          isValid: decoded.isValid,
+          claims: idToken.payload ? Object.keys(idToken.payload) : [],
+          isValid: idToken.isValid,
         },
       })
     }

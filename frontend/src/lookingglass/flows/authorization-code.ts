@@ -151,7 +151,7 @@ export class AuthorizationCodeExecutor extends FlowExecutorBase {
       this.addEvent({
         type: 'info',
         title: 'Authorization Code Flow Complete',
-        description: `Successfully obtained ${Object.keys(this.state.tokens).filter(k => this.state.tokens[k as keyof typeof this.state.tokens]).length} token(s)`,
+        description: `Successfully obtained ${[this.state.tokens.accessToken, this.state.tokens.idToken, this.state.tokens.refreshToken].filter(Boolean).length} token(s)`,
         rfcReference: this.rfcReference,
       })
 
@@ -395,7 +395,7 @@ export class AuthorizationCodeExecutor extends FlowExecutorBase {
       rfcReference: 'RFC 6749 Section 4.1.4',
     })
 
-    this.processTokenResponse(data as Record<string, unknown>)
+    await this.processTokenResponse(data as Record<string, unknown>)
   }
 }
 

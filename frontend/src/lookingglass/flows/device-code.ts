@@ -311,8 +311,7 @@ export class DeviceCodeExecutor extends FlowExecutorBase {
               data: { pollAttempts: pollCount },
             })
 
-            this.processTokenResponse(data as Record<string, unknown>)
-            resolve()
+            await this.processTokenResponse(data as Record<string, unknown>).then(resolve, reject)
             return
           }
 

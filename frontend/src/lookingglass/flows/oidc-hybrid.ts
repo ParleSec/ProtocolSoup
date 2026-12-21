@@ -116,18 +116,9 @@ export class OIDCHybridExecutor extends FlowExecutorBase {
         throw new Error('State mismatch - possible CSRF attack')
       }
 
-      // Validate c_hash if id_token present with code
-      if (authzResponse.id_token && authzResponse.code) {
-        await this.validateCHash(authzResponse.id_token, authzResponse.code)
-      }
-
-      // Validate at_hash if id_token present with access_token
-      if (authzResponse.id_token && authzResponse.access_token) {
-        await this.validateAtHash(authzResponse.id_token, authzResponse.access_token)
-      }
-
-      // Process tokens from authorization endpoint
-      this.processAuthorizationResponse(authzResponse)
+      // The ID Token is validated, with c_hash against the code and at_hash
+      // against the Access Token, before any of the three is used
+      await this.processAuthorizationResponse(authzResponse)
 
       // Exchange code for additional tokens
       if (authzResponse.code) {
@@ -310,119 +301,28 @@ export class OIDCHybridExecutor extends FlowExecutorBase {
     })
   }
 
-  private async validateCHash(idToken: string, code: string): Promise<void> {
-    // c_hash validation per OIDC Core 1.0 Section 3.3.2.11
-    const decoded = this.decodeJwt(idToken, 'id_token')
-    if (!decoded.payload) return
-
-    const cHash = decoded.payload.c_hash as string
-    if (!cHash) {
-      this.addEvent({
-        type: 'security',
-        title: 'c_hash Missing',
-        description: 'ID token should contain c_hash when code is present',
-        rfcReference: 'OIDC Core 1.0 Section 3.3.2.11',
-      })
-      return
-    }
-
-    // Compute expected c_hash
-    const encoder = new TextEncoder()
-    const hash = await crypto.subtle.digest('SHA-256', encoder.encode(code))
-    const halfHash = new Uint8Array(hash.slice(0, hash.byteLength / 2))
-    const expectedCHash = btoa(String.fromCharCode(...halfHash))
-      .replace(/\+/g, '-')
-      .replace(/\//g, '_')
-      .replace(/=+$/, '')
-
-    if (cHash === expectedCHash) {
-      this.addEvent({
-        type: 'security',
-        title: 'c_hash Validated',
-        description: 'Authorization code hash matches',
-        rfcReference: 'OIDC Core 1.0 Section 3.3.2.11',
-      })
-    } else {
-      this.addEvent({
-        type: 'error',
-        title: 'c_hash Mismatch',
-        description: 'Authorization code may have been tampered with — aborting flow per OIDC Core 1.0 Section 3.3.2.12',
-        rfcReference: 'OIDC Core 1.0 Section 3.3.2.12',
-      })
-      // OIDC Core 1.0 Section 3.3.2.12: "If the c_hash is not correct, the RP MUST abort."
-      throw new Error('c_hash validation failed — authorization code may have been tampered with (OIDC Core 1.0 Section 3.3.2.12)')
-    }
-  }
-
-  private async validateAtHash(idToken: string, accessToken: string): Promise<void> {
-    // at_hash validation per OIDC Core 1.0 Section 3.3.2.11
-    const decoded = this.decodeJwt(idToken, 'id_token')
-    if (!decoded.payload) return
-
-    const atHash = decoded.payload.at_hash as string
-    if (!atHash) {
-      this.addEvent({
-        type: 'security',
-        title: 'at_hash Missing',
-        description: 'ID token should contain at_hash when access_token is present',
-        rfcReference: 'OIDC Core 1.0 Section 3.3.2.11',
-      })
-      return
-    }
-
-    // Compute expected at_hash
-    const encoder = new TextEncoder()
-    const hash = await crypto.subtle.digest('SHA-256', encoder.encode(accessToken))
-    const halfHash = new Uint8Array(hash.slice(0, hash.byteLength / 2))
-    const expectedAtHash = btoa(String.fromCharCode(...halfHash))
-      .replace(/\+/g, '-')
-      .replace(/\//g, '_')
-      .replace(/=+$/, '')
-
-    if (atHash === expectedAtHash) {
-      this.addEvent({
-        type: 'security',
-        title: 'at_hash Validated',
-        description: 'Access token hash matches',
-        rfcReference: 'OIDC Core 1.0 Section 3.3.2.11',
-      })
-    } else {
-      this.addEvent({
-        type: 'error',
-        title: 'at_hash Mismatch',
-        description: 'Access token may have been tampered with — aborting flow per OIDC Core 1.0 Section 3.3.2.12',
-        rfcReference: 'OIDC Core 1.0 Section 3.3.2.12',
-      })
-      // OIDC Core 1.0 Section 3.3.2.12: hash validation failure means RP MUST abort
-      throw new Error('at_hash validation failed — access token may have been tampered with (OIDC Core 1.0 Section 3.3.2.12)')
-    }
-  }
-
-  private processAuthorizationResponse(response: {
+  private async processAuthorizationResponse(response: {
+    code?: string
     access_token?: string
     id_token?: string
     token_type?: string
     expires_in?: number
-  }): void {
+  }): Promise<void> {
+    const idToken = response.id_token
+      ? await this.validateReceivedIDToken(response.id_token, {
+          flow: 'hybrid',
+          from: 'authorization_endpoint',
+          accessToken: response.access_token,
+          code: response.code,
+        })
+      : undefined
+
     const tokens = { ...this.state.tokens }
     const decodedTokens = [...this.state.decodedTokens]
 
-    if (response.id_token) {
-      tokens.idToken = response.id_token
-      const decoded = this.decodeJwt(response.id_token, 'id_token')
-      decodedTokens.push(decoded)
-
-      // OIDC Core 1.0 Section 3.3.2.12: Validate ID token claims including nonce
-      if (!decoded.isValid && decoded.validationErrors?.length) {
-        this.addEvent({
-          type: 'error',
-          title: 'ID Token Validation Failed',
-          description: `Validation errors: ${decoded.validationErrors.join(', ')}`,
-          rfcReference: 'OIDC Core 1.0 Section 3.3.2.12',
-        })
-        // Per OIDC Core 1.0 Section 3.3.2.12: nonce must match, token must be valid
-        throw new Error(`ID token validation failed: ${decoded.validationErrors.join(', ')} (OIDC Core 1.0 Section 3.3.2.12)`)
-      }
+    if (idToken) {
+      tokens.idToken = idToken.raw
+      decodedTokens.push(idToken)
 
       this.addEvent({
         type: 'token',
@@ -500,7 +400,45 @@ export class OIDCHybridExecutor extends FlowExecutorBase {
       rfcReference: 'OIDC Core 1.0 Section 3.3.3.3',
     })
 
-    this.processTokenResponse(data as Record<string, unknown>)
+    const tokenResponse = data as Record<string, unknown>
+    this.requireSameEndUserInBothIDTokens(tokenResponse.id_token)
+    await this.processTokenResponse(tokenResponse, 'hybrid')
+  }
+
+  /**
+   * OpenID Connect Core 1.0 Section 3.3.3.6, for an ID Token from each
+   * endpoint: "the iss and sub Claim Values MUST be identical in both ID
+   * Tokens." The Token Response is refused when they are not.
+   */
+  private requireSameEndUserInBothIDTokens(fromTokenEndpoint: unknown): void {
+    const first = this.state.decodedTokens.find(token => token.type === 'id_token')?.payload
+    if (!first || typeof fromTokenEndpoint !== 'string') {
+      return
+    }
+    const second = this.decodeJwt(fromTokenEndpoint, 'id_token').payload
+    const identical = second?.iss === first.iss && second?.sub === first.sub
+    const data = {
+      authorization_endpoint: { iss: first.iss, sub: first.sub },
+      token_endpoint: { iss: second?.iss, sub: second?.sub },
+    }
+    if (!identical) {
+      const description = 'Token Response rejected: iss and sub in its ID Token are not identical to those in the ID Token from the Authorization Endpoint'
+      this.addEvent({
+        type: 'error',
+        title: 'Token Response Rejected',
+        description,
+        rfcReference: 'OIDC Core 1.0 Section 3.3.3.6',
+        data,
+      })
+      throw new Error(`${description} (OIDC Core 1.0 Section 3.3.3.6)`)
+    }
+    this.addEvent({
+      type: 'security',
+      title: 'Both ID Tokens Name the Same End-User',
+      description: 'iss and sub are identical in the ID Token from the Authorization Endpoint and the one from the Token Endpoint',
+      rfcReference: 'OIDC Core 1.0 Section 3.3.3.6',
+      data,
+    })
   }
 }
 

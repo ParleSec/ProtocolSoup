@@ -328,6 +328,8 @@ export interface UseRealFlowExecutorOptions {
   token?: string
   /** Access token (for UserInfo endpoint) */
   accessToken?: string
+  /** ID Token issued with that access token (for UserInfo endpoint) */
+  idToken?: string
   /** OID4VCI credential configuration override */
   oid4vciCredentialConfigurationID?: string
   /** OID4VCI credential format override */
@@ -623,6 +625,7 @@ export function useRealFlowExecutor(options: UseRealFlowExecutorOptions): RealFl
       refreshToken: options.refreshToken,
       token: options.token,
       accessToken: options.accessToken,
+      idToken: options.idToken,
       oid4vciCredentialConfigurationID: options.oid4vciCredentialConfigurationID,
       oid4vciCredentialFormat: options.oid4vciCredentialFormat,
       oid4vciWalletOfferEndpoint: options.oid4vciWalletOfferEndpoint,
@@ -677,6 +680,7 @@ export function useRealFlowExecutor(options: UseRealFlowExecutorOptions): RealFl
     options.flowId,
     options.token,
     options.accessToken,
+    options.idToken,
     options.oid4vciCredentialConfigurationID,
     options.oid4vciCredentialFormat,
     options.oid4vciWalletOfferEndpoint,

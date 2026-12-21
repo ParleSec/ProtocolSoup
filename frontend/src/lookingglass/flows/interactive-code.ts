@@ -13,7 +13,7 @@
  * - Token introspection and validation
  * 
  * Flow Steps:
- * 1. Discovery - Fetch OIDC discovery document & JWKS
+ * 1. Discovery - Fetch OIDC discovery document & JWK Set
  * 2. Security Setup - Generate state, PKCE parameters, nonce
  * 3. Authorization Request - Redirect to auth server
  * 4. User Authentication - User authenticates with IdP
@@ -63,20 +63,6 @@ interface DiscoveryDocument {
   code_challenge_methods_supported?: string[]
 }
 
-interface JWKSDocument {
-  keys: Array<{
-    kty: string
-    kid: string
-    use: string
-    alg: string
-    n?: string
-    e?: string
-    crv?: string
-    x?: string
-    y?: string
-  }>
-}
-
 export class InteractiveCodeExecutor extends FlowExecutorBase {
   readonly flowType = 'interaction-code'
   readonly flowName = 'Interaction Authorization Code Flow'
@@ -84,7 +70,6 @@ export class InteractiveCodeExecutor extends FlowExecutorBase {
 
   private flowConfig: InteractiveCodeConfig
   private discovery: DiscoveryDocument | null = null
-  private jwks: JWKSDocument | null = null
 
   constructor(config: InteractiveCodeConfig) {
     super(config)
@@ -280,54 +265,9 @@ export class InteractiveCodeExecutor extends FlowExecutorBase {
       },
     })
 
-    // Fetch JWKS
+    // The keys the ID Token signature is validated with
     if (this.discovery.jwks_uri) {
-      await this.fetchJWKS(this.discovery.jwks_uri)
-    }
-  }
-
-  /**
-   * Fetch JSON Web Key Set for token signature verification
-   */
-  private async fetchJWKS(jwksUri: string): Promise<void> {
-    this.addEvent({
-      type: 'crypto',
-      title: 'Fetching JWKS',
-      description: 'Retrieving public keys for token signature verification',
-      rfcReference: 'RFC 7517',
-    })
-
-    try {
-      const { response, data } = await this.makeRequest('GET', jwksUri, {
-        step: 'JWKS Request',
-        rfcReference: 'RFC 7517 (JSON Web Key)',
-      })
-
-      if (response.ok) {
-        this.jwks = data as JWKSDocument
-
-        this.addEvent({
-          type: 'crypto',
-          title: 'JWKS Retrieved',
-          description: `Found ${this.jwks.keys.length} public key(s) for signature verification`,
-          rfcReference: 'RFC 7517 Section 5',
-          data: {
-            keyCount: this.jwks.keys.length,
-            keys: this.jwks.keys.map(k => ({
-              kid: k.kid,
-              kty: k.kty,
-              alg: k.alg,
-              use: k.use,
-            })),
-          },
-        })
-      }
-    } catch {
-      this.addEvent({
-        type: 'info',
-        title: 'JWKS Fetch Failed',
-        description: 'Token signature verification will be limited',
-      })
+      await this.loadProviderSigningKeys()
     }
   }
 
@@ -662,41 +602,15 @@ export class InteractiveCodeExecutor extends FlowExecutorBase {
       },
     })
 
-    this.processTokenResponse(data as Record<string, unknown>)
-    await this.validateReceivedTokens()
+    await this.processTokenResponse(data as Record<string, unknown>)
+    this.describeReceivedTokens()
   }
 
   /**
-   * Additional validation of received tokens
+   * Reports what the received tokens say. The ID Token was validated in
+   * processTokenResponse, before any token was kept.
    */
-  private async validateReceivedTokens(): Promise<void> {
-    // Validate ID token nonce if applicable
-    if (this.flowConfig.includeNonce && this.state.tokens.idToken) {
-      const idTokenDecoded = this.state.decodedTokens.find(t => t.type === 'id_token')
-      
-      if (idTokenDecoded?.payload) {
-        const tokenNonce = idTokenDecoded.payload.nonce as string
-        const expectedNonce = this.state.securityParams.nonce
-
-        if (tokenNonce !== expectedNonce) {
-          this.addEvent({
-            type: 'error',
-            title: 'Nonce Mismatch',
-            description: 'ID token nonce does not match - possible replay attack',
-            rfcReference: 'OIDC Core 1.0 Section 3.1.3.7',
-            data: { expected: expectedNonce, received: tokenNonce },
-          })
-        } else {
-          this.addEvent({
-            type: 'security',
-            title: 'Nonce Validated',
-            description: 'ID token is bound to this authentication session',
-            rfcReference: 'OIDC Core 1.0 Section 3.1.3.7',
-          })
-        }
-      }
-    }
-
+  private describeReceivedTokens(): void {
     // Log token details
     if (this.state.tokens.accessToken) {
       const accessDecoded = this.state.decodedTokens.find(t => t.type === 'access_token')
@@ -774,13 +688,17 @@ export class InteractiveCodeExecutor extends FlowExecutorBase {
       })
 
       if (response.ok) {
-        this.addEvent({
-          type: 'info',
-          title: 'UserInfo Retrieved',
-          description: 'Additional user profile claims received',
-          rfcReference: 'OIDC Core 1.0 Section 5.3.2',
-          data: data as Record<string, unknown>,
-        })
+        const userInfo = data as Record<string, unknown>
+        const idToken = this.state.decodedTokens.filter(token => token.type === 'id_token').pop()
+        if (this.compareUserInfoSubject(userInfo, idToken?.payload?.sub) === 'matched') {
+          this.addEvent({
+            type: 'info',
+            title: 'UserInfo Retrieved',
+            description: 'Additional user profile claims received',
+            rfcReference: 'OIDC Core 1.0 Section 5.3.2',
+            data: userInfo,
+          })
+        }
       }
     } catch {
       this.addEvent({

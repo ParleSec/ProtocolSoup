@@ -17,6 +17,7 @@
     "verify-refs": "node scripts/verify-references.mjs",
     "verify-jwk-thumbprint": "node --experimental-strip-types scripts/verify-jwk-thumbprint.mjs",
     "verify-dpop": "node --experimental-strip-types scripts/verify-dpop.mjs",
+    "verify-id-token": "node --experimental-strip-types scripts/verify-id-token.mjs",
     "generate-og-image": "node scripts/generate-og-image.mjs"
   },
   "dependencies": {

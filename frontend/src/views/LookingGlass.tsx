@@ -204,6 +204,7 @@ export function LookingGlass() {
   const [refreshTokenInput, setRefreshTokenInput] = useState('')
   const [storedRefreshToken, setStoredRefreshToken] = useState<string | null>(null)
   const [storedAccessToken, setStoredAccessToken] = useState<string | null>(null)
+  const [storedIdToken, setStoredIdToken] = useState<string | null>(null)
   const [clientCredentialsAuthMethod, setClientCredentialsAuthMethod] = useState<ClientCredentialsAuthMethod>('client_secret_basic')
   const [clientCredentialsAccessTokenMode, setClientCredentialsAccessTokenMode] = useState<ClientCredentialsAccessTokenMode>('bearer')
   // Token input for introspection/revocation/userinfo flows
@@ -537,6 +538,7 @@ export function LookingGlass() {
     refreshToken: isRefreshTokenFlow ? activeRefreshToken : undefined,
     token: (isTokenIntrospectionFlow || isTokenRevocationFlow) ? activeToken : undefined,
     accessToken: isUserInfoFlow ? activeToken : undefined,
+    idToken: isUserInfoFlow && storedIdToken && activeToken === storedAccessToken ? storedIdToken : undefined,
     oid4vciCredentialConfigurationID: isOID4VCIFlow ? selectedOID4VCICredentialProfile.id : undefined,
     oid4vciCredentialFormat: isOID4VCIFlow ? selectedOID4VCICredentialProfile.format : undefined,
     oid4vciWalletOfferEndpoint: isOID4VCIIssuerInitiatedFlow ? oid4vciWalletOfferEndpoint.trim() || undefined : undefined,
@@ -787,6 +789,8 @@ export function LookingGlass() {
       }
       if (realExecutor.state.tokens.accessToken) {
         setStoredAccessToken(realExecutor.state.tokens.accessToken)
+        // The ID Token issued with it: the UserInfo flow compares sub against it
+        setStoredIdToken(realExecutor.state.tokens.idToken ?? null)
         // Remember which client obtained the token, so the revocation flow
         // asks as that client: Client Credentials runs as machine-client or,
         // with private_key_jwt, as the client registered for its key; every
@@ -798,7 +802,7 @@ export function LookingGlass() {
         }
       }
     }
-  }, [realExecutor.state?.status, realExecutor.state?.flowType, realExecutor.state?.tokens.refreshToken, realExecutor.state?.tokens.accessToken, realExecutor.state?.tokens.clientAssertion])
+  }, [realExecutor.state?.status, realExecutor.state?.flowType, realExecutor.state?.tokens.refreshToken, realExecutor.state?.tokens.accessToken, realExecutor.state?.tokens.idToken, realExecutor.state?.tokens.clientAssertion])
 
 
 
@@ -1118,6 +1122,7 @@ export function LookingGlass() {
     setInspectedToken('')
     setStoredRefreshToken(null)
     setStoredAccessToken(null)
+    setStoredIdToken(null)
     setRevocationClientId('public-app')
     setClientCredentialsAuthMethod('client_secret_basic')
     setClientCredentialsAccessTokenMode('bearer')
