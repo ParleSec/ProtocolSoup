@@ -23,6 +23,8 @@ interface CallbackData {
   code?: string
   // Common
   state?: string
+  /** RFC 9207 issuer identifier of the authorization server that created the response */
+  iss?: string
   // Implicit/Hybrid tokens
   access_token?: string
   id_token?: string
@@ -43,7 +45,10 @@ export function Callback() {
     const fragmentParams = parseFragment(window.location.hash)
     
     // Determine callback type and extract data
-    const data = extractCallbackData(queryParams, fragmentParams)
+    const data: CallbackData = {
+      ...extractCallbackData(queryParams, fragmentParams),
+      iss: queryParams.iss ?? fragmentParams.iss,
+    }
     setCallbackData(data)
 
     // Send to parent window if this is a popup
@@ -278,9 +283,12 @@ function sendToParent(data: CallbackData, options?: { fragmentError?: boolean })
   // Exclude the 'type' field from data since we're setting our own message type
   const { type: _callbackType, ...callbackData } = data
   
+  // The executor validates iss (RFC 9207 Section 2.4) against the response as
+  // this page received it, so both components go along undecoded.
   window.opener.postMessage({
     type: messageType,
     ...callbackData,
+    response: { query: window.location.search, fragment: window.location.hash },
   }, window.location.origin)
 }
 
@@ -334,6 +342,13 @@ function CallbackDetails({ data }: { data: CallbackData }) {
           <div className="flex items-start gap-2">
             <span className="text-blue-400 shrink-0">state:</span>
             <span className="text-surface-300">{data.state}</span>
+          </div>
+        )}
+
+        {data.iss && (
+          <div className="flex items-start gap-2">
+            <span className="text-blue-400 shrink-0">iss:</span>
+            <span className="text-surface-300 break-all">{data.iss}</span>
           </div>
         )}
 

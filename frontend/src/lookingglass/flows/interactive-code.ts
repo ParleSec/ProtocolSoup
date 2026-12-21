@@ -25,6 +25,7 @@
 
 import {
   FlowExecutorBase,
+  type AuthorizationResponse,
   type FlowExecutorConfig,
   type FlowEvent,
   generateSecureRandom,
@@ -39,8 +40,6 @@ export interface InteractiveCodeConfig extends FlowExecutorConfig {
   includeNonce?: boolean
   /** Enable step-by-step mode with pause points */
   stepByStep?: boolean
-  /** Fetch discovery document before authorization */
-  useDiscovery?: boolean
   /** Perform token introspection after obtaining tokens */
   introspectTokens?: boolean
   /** Fetch UserInfo endpoint after obtaining tokens */
@@ -92,7 +91,6 @@ export class InteractiveCodeExecutor extends FlowExecutorBase {
     this.flowConfig = {
       usePkce: true,
       includeNonce: true,
-      useDiscovery: true,
       introspectTokens: false,
       fetchUserInfo: true,
       stepByStep: false,
@@ -119,17 +117,16 @@ export class InteractiveCodeExecutor extends FlowExecutorBase {
         features: {
           pkce: this.flowConfig.usePkce,
           nonce: this.flowConfig.includeNonce,
-          discovery: this.flowConfig.useDiscovery,
           userinfo: this.flowConfig.fetchUserInfo,
         },
       },
     })
 
     try {
-      // Phase 1: Discovery (optional but recommended)
-      if (this.flowConfig.useDiscovery) {
-        await this.performDiscovery()
-      }
+      // Phase 1: Discovery. The issuer and the iss announcement it publishes
+      // are what the authorization response is checked against (RFC 9207
+      // Section 2.4)
+      await this.performDiscovery()
 
       // Phase 2: Security Parameter Generation
       await this.generateSecurityParams()
@@ -151,7 +148,26 @@ export class InteractiveCodeExecutor extends FlowExecutorBase {
         currentStep: 'Awaiting user authentication...',
       })
 
-      const { code, state } = await this.openAuthorizationPopup(authUrl)
+      const callback = await this.openAuthorizationPopup(authUrl)
+
+      // RFC 9207 Section 2.4, before code, state or error is read
+      this.validateAuthorizationResponseIssuer(callback.response)
+
+      if (callback.error) {
+        this.addEvent({
+          type: 'error',
+          title: 'Authorization Denied',
+          description: callback.error_description || callback.error,
+          rfcReference: 'RFC 6749 Section 4.1.2.1',
+          data: { error: callback.error, error_description: callback.error_description },
+        })
+        throw new Error(callback.error_description || callback.error)
+      }
+
+      const { code, state } = callback
+      if (!code) {
+        throw new Error('Authorization response carries neither code nor error (RFC 6749 Section 4.1.2)')
+      }
 
       // Phase 5: State validation (CSRF protection)
       await this.validateStateParameter(state)
@@ -242,57 +258,31 @@ export class InteractiveCodeExecutor extends FlowExecutorBase {
       rfcReference: 'OIDC Discovery 1.0',
     })
 
-    // Fetch discovery document
-    const discoveryUrl = `${this.config.baseUrl}/.well-known/openid-configuration`
-    
-    try {
-      const { response, data } = await this.makeRequest('GET', discoveryUrl, {
-        step: 'OpenID Discovery Request',
-        rfcReference: 'OIDC Discovery 1.0',
-      })
+    this.discovery = (await this.loadAuthorizationServerMetadata()) as unknown as DiscoveryDocument
 
-      if (!response.ok) {
-        this.addEvent({
-          type: 'info',
-          title: 'Discovery Unavailable',
-          description: 'Proceeding with default endpoint configuration',
-        })
-        return
-      }
-
-      this.discovery = data as DiscoveryDocument
-
-      this.addEvent({
-        type: 'rfc',
-        title: 'Discovery Document Retrieved',
-        description: `Found ${Object.keys(this.discovery).length} configuration parameters`,
-        rfcReference: 'OIDC Discovery 1.0 Section 3',
-        data: {
-          issuer: this.discovery.issuer,
-          endpoints: {
-            authorization: this.discovery.authorization_endpoint,
-            token: this.discovery.token_endpoint,
-            userinfo: this.discovery.userinfo_endpoint,
-            jwks: this.discovery.jwks_uri,
-          },
-          capabilities: {
-            pkce: this.discovery.code_challenge_methods_supported,
-            scopes: this.discovery.scopes_supported?.slice(0, 5),
-          },
+    this.addEvent({
+      type: 'rfc',
+      title: 'Discovery Document Retrieved',
+      description: `Found ${Object.keys(this.discovery).length} configuration parameters`,
+      rfcReference: 'OIDC Discovery 1.0 Section 3',
+      data: {
+        issuer: this.discovery.issuer,
+        endpoints: {
+          authorization: this.discovery.authorization_endpoint,
+          token: this.discovery.token_endpoint,
+          userinfo: this.discovery.userinfo_endpoint,
+          jwks: this.discovery.jwks_uri,
         },
-      })
+        capabilities: {
+          pkce: this.discovery.code_challenge_methods_supported,
+          scopes: this.discovery.scopes_supported?.slice(0, 5),
+        },
+      },
+    })
 
-      // Fetch JWKS
-      if (this.discovery.jwks_uri) {
-        await this.fetchJWKS(this.discovery.jwks_uri)
-      }
-
-    } catch {
-      this.addEvent({
-        type: 'info',
-        title: 'Discovery Failed',
-        description: 'Using fallback endpoint configuration',
-      })
+    // Fetch JWKS
+    if (this.discovery.jwks_uri) {
+      await this.fetchJWKS(this.discovery.jwks_uri)
     }
   }
 
@@ -488,7 +478,13 @@ export class InteractiveCodeExecutor extends FlowExecutorBase {
   /**
    * Open authorization popup and wait for callback
    */
-  private openAuthorizationPopup(authUrl: string): Promise<{ code: string; state: string }> {
+  private openAuthorizationPopup(authUrl: string): Promise<{
+    code?: string
+    state?: string
+    error?: string
+    error_description?: string
+    response: AuthorizationResponse
+  }> {
     return new Promise((resolve, reject) => {
       let safeAuthUrl: string
       try {
@@ -534,21 +530,7 @@ export class InteractiveCodeExecutor extends FlowExecutorBase {
           clearInterval(pollTimer)
           popup.close()
 
-          const { code, state, error, error_description } = event.data
-
-          if (error) {
-            this.addEvent({
-              type: 'error',
-              title: 'Authorization Denied',
-              description: error_description || error,
-              rfcReference: 'RFC 6749 Section 4.1.2.1',
-              data: { error, error_description },
-            })
-            reject(new Error(error_description || error))
-            return
-          }
-
-          resolve({ code, state })
+          resolve(event.data)
         }
       }
 
@@ -578,7 +560,7 @@ export class InteractiveCodeExecutor extends FlowExecutorBase {
   /**
    * Validate state parameter (CSRF protection)
    */
-  private async validateStateParameter(returnedState: string): Promise<void> {
+  private async validateStateParameter(returnedState: string | undefined): Promise<void> {
     if (returnedState !== this.state.securityParams.state) {
       this.addEvent({
         type: 'error',

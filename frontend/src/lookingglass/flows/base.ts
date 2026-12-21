@@ -181,6 +181,15 @@ export type CredentialInspectionMetadata =
       reason: string
     }
 
+/**
+ * An authorization response as the redirection endpoint received it: the
+ * query and fragment components of the redirect, before any decoding.
+ */
+export interface AuthorizationResponse {
+  query: string
+  fragment: string
+}
+
 export type FlowStateListener = (state: FlowExecutorState) => void
 
 // ============================================================================
@@ -192,6 +201,13 @@ export abstract class FlowExecutorBase {
   protected state: FlowExecutorState
   protected listeners: Set<FlowStateListener> = new Set()
   protected abortController: AbortController | null = null
+  /**
+   * What the client keeps about the authorization server it sends the
+   * authorization request to, read from that server's metadata. RFC 9207
+   * Section 2.4: "clients MUST retain state about whether each authorization
+   * server supports the iss parameter."
+   */
+  protected authorizationServer: { issuer: string; issParameterSupported: boolean } | null = null
 
   /** Flow type identifier (e.g., 'authorization_code', 'client_credentials') */
   abstract readonly flowType: string
@@ -393,6 +409,166 @@ export abstract class FlowExecutorBase {
     })
 
     return { response, data, exchange }
+  }
+
+  /**
+   * Reads the metadata of the authorization server at config.baseUrl before
+   * the authorization request is sent, and keeps its issuer and
+   * authorization_response_iss_parameter_supported for
+   * validateAuthorizationResponseIssuer. The OpenID Provider publishes OpenID
+   * Provider Metadata; the OAuth 2.0 authorization server publishes RFC 8414
+   * metadata.
+   */
+  protected async loadAuthorizationServerMetadata(): Promise<Record<string, unknown>> {
+    this.authorizationServer = null
+    const openIDProvider = this.config.baseUrl.endsWith('/oidc')
+    const url = `${this.config.baseUrl}/.well-known/${openIDProvider ? 'openid-configuration' : 'oauth-authorization-server'}`
+    const { response, data } = await this.makeRequest('GET', url, {
+      step: 'Authorization Server Metadata Request',
+      rfcReference: openIDProvider ? 'OIDC Discovery 1.0 Section 4' : 'RFC 8414 Section 3',
+    })
+
+    const metadata = response.ok && typeof data === 'object' && data !== null
+      ? data as Record<string, unknown>
+      : null
+    if (!metadata || typeof metadata.issuer !== 'string' || metadata.issuer === '') {
+      // RFC 9207 Section 2.4: "clients that interact with authorization
+      // servers supporting OAuth metadata [RFC8414] MUST compare the iss
+      // parameter value to the issuer value in the server's metadata
+      // document." Without that document there is no value to compare with.
+      throw new Error(
+        `Authorization server metadata unavailable: GET ${url} answered ${response.status} without an issuer, ` +
+        'so there is no issuer identifier to compare the iss parameter of the authorization response with (RFC 9207 Section 2.4)'
+      )
+    }
+
+    // RFC 9207 Section 3: "If omitted, the default value is false."
+    const issParameterSupported = metadata.authorization_response_iss_parameter_supported === true
+    this.authorizationServer = { issuer: metadata.issuer, issParameterSupported }
+
+    this.addEvent({
+      type: 'security',
+      title: 'Authorization Server Issuer Recorded',
+      description: issParameterSupported
+        ? 'The metadata announces the iss parameter: the authorization response must carry iss, equal to this issuer'
+        : 'The metadata does not announce the iss parameter: an authorization response that carries iss is discarded',
+      rfcReference: 'RFC 9207 Section 3',
+      data: {
+        issuer: metadata.issuer,
+        authorization_response_iss_parameter_supported: metadata.authorization_response_iss_parameter_supported,
+      },
+    })
+
+    return metadata
+  }
+
+  /**
+   * Applies RFC 9207 Section 2.4 to an authorization response, success or
+   * error. Call it before code, tokens, state or error are read: "For error
+   * responses, clients MUST NOT assume that the error originates from the
+   * intended authorization server." Throws when the response is rejected.
+   *
+   * idToken is the ID Token the authorization endpoint returned, when the
+   * response type returns one.
+   */
+  protected validateAuthorizationResponseIssuer(received: AuthorizationResponse, idToken?: string): void {
+    const server = this.authorizationServer
+    if (!server) {
+      throw new Error('Authorization server metadata was not read before the authorization response arrived (RFC 9207 Section 2.4)')
+    }
+
+    // "Clients MUST then decode the value from its
+    // "application/x-www-form-urlencoded" form according to Appendix B of
+    // [RFC6749]". URLSearchParams applies that decoding. Every iss the
+    // response carries is read, from whichever component carried it.
+    const fragment = received.fragment.startsWith('#') ? received.fragment.slice(1) : received.fragment
+    const issValues = [
+      ...new URLSearchParams(received.query).getAll('iss'),
+      ...new URLSearchParams(fragment).getAll('iss'),
+    ]
+    const idTokenIss = idToken === undefined ? undefined : this.decodeJwt(idToken, 'id_token').payload?.iss
+
+    const evidence: Record<string, unknown> = {
+      received: issValues.length === 1 ? issValues[0] : issValues,
+      expected: server.issuer,
+      authorization_response_iss_parameter_supported: server.issParameterSupported,
+      ...(idToken === undefined ? {} : { id_token_iss: idTokenIss }),
+      response: received,
+    }
+    const reject = (description: string, rfcReference = 'RFC 9207 Section 2.4'): never => {
+      this.addEvent({
+        type: 'error',
+        title: 'Authorization Response Rejected',
+        description,
+        rfcReference,
+        data: evidence,
+      })
+      throw new Error(description)
+    }
+
+    if (issValues.length === 0) {
+      // "Clients MUST reject authorization responses without the iss
+      // parameter from authorization servers that do support the parameter
+      // according to the client's configuration."
+      if (server.issParameterSupported) {
+        reject(
+          'Authorization response rejected: it carries no iss parameter, and the authorization server metadata ' +
+          'sets authorization_response_iss_parameter_supported to true (RFC 9207 Section 2.4)'
+        )
+      }
+      this.addEvent({
+        type: 'security',
+        title: 'iss Parameter Not Announced',
+        description: 'The authorization server metadata does not announce iss and the response carries none, so there is no issuer identifier to compare',
+        rfcReference: 'RFC 9207 Section 2.4',
+        data: evidence,
+      })
+      return
+    }
+
+    // "Clients SHOULD discard authorization responses with the iss parameter
+    // from authorization servers that do not indicate their support for the
+    // parameter."
+    if (!server.issParameterSupported) {
+      reject(
+        `Authorization response discarded: it carries iss "${issValues[0]}", and the authorization server metadata ` +
+        'does not set authorization_response_iss_parameter_supported to true (RFC 9207 Section 2.4)'
+      )
+    }
+
+    // "This comparison MUST use simple string comparison as defined in
+    // Section 6.2.1 of [RFC3986]." Nothing is trimmed, lowercased or
+    // normalised on either side.
+    const mismatched = issValues.find(value => value !== server.issuer)
+    if (mismatched !== undefined) {
+      reject(
+        `Authorization response rejected: iss "${mismatched}" is not the issuer "${server.issuer}" ` +
+        'of the authorization server the request was sent to (RFC 9207 Section 2.4)'
+      )
+    }
+
+    // RFC 9207 Section 2.4: "the value in the iss parameter MUST always be
+    // identical to the iss claim in the ID Token." Section 4: "if a client
+    // receives an authorization response that contains multiple issuer
+    // identifiers, the client MUST reject the response if these issuer
+    // identifiers do not match."
+    if (idToken !== undefined && idTokenIss !== server.issuer) {
+      reject(
+        `Authorization response rejected: the iss parameter "${server.issuer}" and the ID Token iss claim ` +
+        `${typeof idTokenIss === 'string' ? `"${idTokenIss}"` : '(absent)'} are not identical (RFC 9207 Section 2.4 and Section 4)`,
+        'RFC 9207 Section 4'
+      )
+    }
+
+    this.addEvent({
+      type: 'security',
+      title: 'iss Parameter Validated',
+      description: idToken === undefined
+        ? 'iss equals the issuer in the authorization server metadata, by simple string comparison'
+        : 'iss equals the issuer in the authorization server metadata and the iss claim of the ID Token, by simple string comparison',
+      rfcReference: 'RFC 9207 Section 2.4',
+      data: evidence,
+    })
   }
 
   /** Decode a JWT token */

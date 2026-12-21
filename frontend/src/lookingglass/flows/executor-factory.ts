@@ -77,7 +77,6 @@ export const FLOW_EXECUTOR_MAP: Record<string, {
     additionalConfig: { 
       usePkce: true, 
       includeNonce: true, 
-      useDiscovery: true,
       fetchUserInfo: true,
     },
   },
@@ -505,7 +504,6 @@ export function createFlowExecutor(
   if (flowId === 'interaction-code') {
     (fullConfig as InteractiveCodeConfig).usePkce = true;
     (fullConfig as InteractiveCodeConfig).includeNonce = true;
-    (fullConfig as InteractiveCodeConfig).useDiscovery = true;
     (fullConfig as InteractiveCodeConfig).fetchUserInfo = true
   }
 

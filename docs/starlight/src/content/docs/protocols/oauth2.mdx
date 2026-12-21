@@ -51,6 +51,8 @@ The implicit grant is implemented for the public `public-app` client so the frag
 
 Resource Owner Password Credentials (`grant_type=password`) is not implemented. RFC 9700 §2.4: "The resource owner password credentials grant MUST NOT be used." Use authorization code + PKCE instead.
 
+`/oauth2/authorize` puts `iss` in every authorization response, error responses included, and the authorization server metadata sets `authorization_response_iss_parameter_supported` to `true` (RFC 9207 Sections 2 and 2.3). The Looking Glass client of the authorization code, PKCE and implicit flows reads that metadata from `/oauth2/.well-known/oauth-authorization-server` before it sends the authorization request, and applies RFC 9207 Section 2.4 to the response before it reads `code`, the access token, `state` or `error`. RFC 9207 Section 2.4: "Clients MUST reject authorization responses without the iss parameter from authorization servers that do support the parameter according to the client's configuration." The decoded `iss` has to equal the metadata `issuer` by simple string comparison, so a trailing slash or a different letter case is a mismatch. A response that fails ends the run with an **Authorization Response Rejected** event that shows the received and expected values and the response as it arrived, and no Token Request is sent. A response that passes records **iss Parameter Validated**.
+
 ## Demo Scenarios
 
 - **Authorization Code Flow Demo** -- Complete redirect flow with consent

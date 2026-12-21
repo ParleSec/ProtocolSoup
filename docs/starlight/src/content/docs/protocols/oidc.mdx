@@ -61,6 +61,18 @@ description: "Identity layer on OAuth 2.0 with ID tokens, discovery, and UserInf
 - Access token: `typ` header `at+jwt`, `iss` equal to the discovery `issuer`, `aud` equal to `{issuer}/oidc/userinfo`, and `client_id` naming the Relying Party (RFC 9068 §2)
 - UserInfo: scope-dependent claims, subject consistency with ID token; signed responses include `iss` (OP issuer) and `aud` (RP client ID)
 - Hybrid: multiple response types in a single authorization request
+- Authorization response: `iss` equal to the discovery `issuer` (RFC 9207
+  Section 2.4). The Looking Glass client of the authorization code, implicit,
+  hybrid and interaction code flows reads the discovery document before it
+  sends the authentication request. The document sets
+  `authorization_response_iss_parameter_supported` to `true`, so the client
+  requires `iss` and compares it with `issuer` by simple string comparison
+  before it reads `code`, the tokens, `state` or `error`. When the response
+  carries an ID Token, the `iss` parameter and the ID Token's `iss` claim have
+  to be identical (RFC 9207 Sections 2.4 and 4). A response that fails ends
+  the run with an **Authorization Response Rejected** event that shows the
+  received and expected values and the response as it arrived, and no Token
+  Request is sent.
 
 ## Request Handling Notes
 
