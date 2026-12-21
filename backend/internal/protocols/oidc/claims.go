@@ -57,25 +57,28 @@ func (p *Plugin) handleUserInfo(w http.ResponseWriter, r *http.Request) {
 		p.writeUserInfoError(w, http.StatusBadRequest, "invalid_request", "More than one method used to transmit the access token (RFC 6750 Section 2)")
 		return
 	case authHeader != "":
-		parts := strings.SplitN(authHeader, " ", 2)
-		if len(parts) != 2 || strings.ToLower(parts[0]) != "bearer" {
+		scheme, presented, _ := strings.Cut(strings.TrimSpace(authHeader), " ")
+		if !strings.EqualFold(scheme, "Bearer") {
+			// An Authorization header for another scheme is an attempt
+			// "using an unsupported authentication method": the request
+			// carries no access token.
+			p.challengeUserInfo(w, sessionID, "the Authorization header does not use the Bearer scheme")
+			return
+		}
+		if strings.TrimSpace(presented) == "" {
 			p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Invalid Authorization Format", map[string]interface{}{
-				"error":           "expected_bearer",
+				"error":           "invalid_token",
 				"authorization":   authHeader,
 				"expected_scheme": "Bearer",
 			})
 			p.writeUserInfoError(w, http.StatusUnauthorized, "invalid_token", "Invalid Authorization header format")
 			return
 		}
-		accessToken = parts[1]
+		accessToken = presented
 	case bodyToken != "":
 		accessToken = bodyToken
 	default:
-		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Missing Authorization", map[string]interface{}{
-			"error":    "invalid_token",
-			"endpoint": "/oidc/userinfo",
-		})
-		p.writeUserInfoError(w, http.StatusUnauthorized, "invalid_token", "No access token presented (RFC 6750 Section 2)")
+		p.challengeUserInfo(w, sessionID, "the request carries no access token")
 		return
 	}
 

@@ -92,7 +92,11 @@ func (p *Plugin) handleAuthorizationServerMetadata(w http.ResponseWriter, r *htt
 		scopes = append(scopes, scope)
 	}
 	sort.Strings(scopes)
-	metadata["scopes_supported"] = scopes
+	// RFC 8414 Section 3.2: "Claims with zero elements MUST be omitted from
+	// the response."
+	if len(scopes) > 0 {
+		metadata["scopes_supported"] = scopes
+	}
 
 	p.emitEvent(
 		sessionID,

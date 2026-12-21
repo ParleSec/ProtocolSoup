@@ -876,18 +876,20 @@ func (p *Plugin) issueAuthorizationResponse(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	location := ""
 	if params.ResponseMode == "fragment" {
-		redirectURL.Fragment = out.Encode()
+		location = fragmentResponseLocation(redirectURL, out)
 	} else {
 		existing := redirectURL.Query()
 		for key := range out {
 			existing.Set(key, out.Get(key))
 		}
 		redirectURL.RawQuery = existing.Encode()
+		location = redirectURL.String()
 	}
 
 	// Redirect to client (safe - redirect URI validated against registered URIs)
-	http.Redirect(w, r, redirectURL.String(), http.StatusFound)
+	http.Redirect(w, r, location, http.StatusFound)
 }
 
 // handleToken handles OIDC token requests

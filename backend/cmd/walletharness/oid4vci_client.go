@@ -323,18 +323,16 @@ func generatePKCES256Challenge(codeVerifier string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-func buildPKCES256Pair(supportedMethods []string, requireS256 bool) (verifier string, challenge string, method string, err error) {
+// buildPKCES256Pair returns a code_verifier and its S256 code_challenge. RFC
+// 7636 Section 4.2: "If the client is capable of using "S256", it MUST use
+// "S256"". The wallet is, so it never sends "plain": an authorization server
+// whose metadata lists code challenge methods without S256 is refused.
+func buildPKCES256Pair(supportedMethods []string) (verifier string, challenge string, err error) {
+	if len(supportedMethods) > 0 && !containsStringFold(supportedMethods, "S256") {
+		return "", "", fmt.Errorf("authorization server code_challenge_methods_supported does not include S256 (RFC 7636 Section 4.2)")
+	}
 	verifier, challenge = mockidp.GeneratePKCE()
-	if len(supportedMethods) == 0 || containsStringFold(supportedMethods, "S256") {
-		return verifier, challenge, "S256", nil
-	}
-	if requireS256 {
-		return "", "", "", fmt.Errorf("authorization server does not advertise PKCE S256 and PAR/HAIP requires it")
-	}
-	if containsStringFold(supportedMethods, "plain") {
-		return verifier, verifier, "plain", nil
-	}
-	return "", "", "", fmt.Errorf("authorization server does not advertise a supported PKCE code_challenge_method")
+	return verifier, challenge, nil
 }
 
 func validateCredentialRequestSelectorExclusivity(configurationID string, credentialIdentifier string) error {
@@ -569,20 +567,40 @@ func selectCredentialRequestEncryptionKey(support *credentialRequestEncryptionSu
 	return intcrypto.JWK{}, "", fmt.Errorf("no suitable ECDH-ES P-256 encryption key in credential_request_encryption.jwks")
 }
 
-func validateAuthorizationResponseIss(expectedIss string, responseIss string, requireIss bool) error {
-	normalizedExpected := strings.TrimSpace(expectedIss)
-	normalizedResponse := strings.TrimSpace(responseIss)
-	if !requireIss && normalizedResponse == "" {
+// validateAuthorizationResponseIss applies RFC 9207 Section 2.4 to the iss
+// parameter of an authorization response, success or error.
+//
+// expectedIss is the issuer value of the metadata document of the
+// authorization server the request was sent to. issSupported is that
+// document's authorization_response_iss_parameter_supported, which the wallet
+// keeps with the pending request: "clients MUST retain state about whether
+// each authorization server supports the iss parameter." requireIss is set
+// where a profile requires the parameter whatever the metadata says (HAIP 1.0
+// Section 4).
+func validateAuthorizationResponseIss(expectedIss string, responseIss string, issSupported bool, requireIss bool) error {
+	if responseIss == "" {
+		// "Clients MUST reject authorization responses without the iss
+		// parameter from authorization servers that do support the parameter
+		// according to the client's configuration."
+		if issSupported || requireIss {
+			return fmt.Errorf("authorization response missing iss (RFC 9207 Section 2.4)")
+		}
 		return nil
 	}
-	if normalizedExpected == "" {
+	// "Clients SHOULD discard authorization responses with the iss parameter
+	// from authorization servers that do not indicate their support for the
+	// parameter."
+	if !issSupported {
+		return fmt.Errorf("authorization response carries iss %q, but the authorization server's metadata does not set authorization_response_iss_parameter_supported (RFC 9207 Section 2.4)", responseIss)
+	}
+	if expectedIss == "" {
 		return fmt.Errorf("authorization server issuer is unavailable for RFC 9207 iss validation")
 	}
-	if normalizedResponse == "" {
-		return fmt.Errorf("authorization response missing iss (RFC 9207)")
-	}
-	if !sameURLIdentifier(normalizedExpected, normalizedResponse) {
-		return fmt.Errorf("authorization response iss %q does not match authorization server issuer %q", normalizedResponse, normalizedExpected)
+	// "This comparison MUST use simple string comparison as defined in
+	// Section 6.2.1 of [RFC3986]." The value is compared as it was decoded
+	// from the query, with nothing trimmed or normalized.
+	if !sameURLIdentifier(expectedIss, responseIss) {
+		return fmt.Errorf("authorization response iss %q does not match authorization server issuer %q", responseIss, expectedIss)
 	}
 	return nil
 }

@@ -178,7 +178,7 @@ func TestBuildErrorRedirectQueryAndFragment(t *testing.T) {
 	if u.Fragment == "" {
 		t.Fatalf("fragment mode must populate fragment: %q", target)
 	}
-	fr, _ := url.ParseQuery(u.Fragment)
+	fr, _ := url.ParseQuery(u.EscapedFragment())
 	if fr.Get("error") != "login_required" || fr.Get("state") != "st9" {
 		t.Errorf("fragment error params wrong: %q", target)
 	}

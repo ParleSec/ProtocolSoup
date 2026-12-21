@@ -1354,6 +1354,14 @@ func TestOIDFCAEPInteropNegativePaths(t *testing.T) {
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("missing Authorization %d, want 401: %s", resp.StatusCode, raw)
 	}
+	// RFC 6750 Section 3.1: "If the request lacks any authentication
+	// information (e.g., the client was unaware that authentication is
+	// necessary or attempted using an unsupported authentication method),
+	// the resource server SHOULD NOT include an error code or other error
+	// information."
+	if got := resp.Header.Get("WWW-Authenticate"); got != `Bearer realm="ssf"` || len(raw) != 0 {
+		t.Fatalf("missing Authorization: WWW-Authenticate = %q, body = %s; want a Bearer challenge with no error", got, raw)
+	}
 
 	q := env.server.URL + "/ssf/stream?access_token=" + token
 	req, err = http.NewRequest(http.MethodGet, q, nil)

@@ -149,12 +149,14 @@ describes itself at:
 
     ${siteUrl(`${AGENT_PATHS.protectedResource}/oidc/userinfo`)}
 
-A request without a usable token is rejected with \`401\` and a challenge
-pointing back at that document, as RFC 9728 Section 5.1 recommends:
+A request that carries no access token is answered \`401\` with a challenge
+that points back at that document, as RFC 9728 Section 5.1 recommends, and
+carries no error code (RFC 6750 Section 3.1):
 
-    WWW-Authenticate: Bearer error="invalid_token",
-      error_description="No access token presented (RFC 6750 Section 2)",
-      resource_metadata="${siteUrl(`${AGENT_PATHS.protectedResource}/oidc/userinfo`)}"
+    WWW-Authenticate: Bearer resource_metadata="${siteUrl(`${AGENT_PATHS.protectedResource}/oidc/userinfo`)}"
+
+A token that fails validation is answered \`401\` with \`error="invalid_token"\`
+and an \`error_description\` in the same challenge.
 
 Tokens are accepted in the \`Authorization\` header (RFC 6750 Section 2.1) or as
 an \`access_token\` parameter in a form-encoded body (Section 2.2). The URI query

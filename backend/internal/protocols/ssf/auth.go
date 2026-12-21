@@ -76,9 +76,16 @@ func (p *Plugin) authenticateReceiver(w http.ResponseWriter, r *http.Request, ne
 
 	header := strings.TrimSpace(r.Header.Get("Authorization"))
 	if header != "" {
-		typ, token, ok := strings.Cut(header, " ")
-		if !ok || !strings.EqualFold(typ, "Bearer") || strings.TrimSpace(token) == "" {
-			p.writeBearerError(w, http.StatusUnauthorized, "invalid_token", "Authorization header must use the Bearer scheme")
+		typ, token, _ := strings.Cut(header, " ")
+		if !strings.EqualFold(typ, "Bearer") {
+			// An Authorization header for another scheme is an attempt
+			// "using an unsupported authentication method" (RFC 6750 Section
+			// 3.1): the request carries no access token.
+			p.writeBearerChallenge(w)
+			return receiverIdentity{}, false
+		}
+		if strings.TrimSpace(token) == "" {
+			p.writeBearerError(w, http.StatusUnauthorized, "invalid_token", "the Authorization header names the Bearer scheme and carries no access token")
 			return receiverIdentity{}, false
 		}
 		ident, err := p.validateBearerJWT(strings.TrimSpace(token))
@@ -102,7 +109,7 @@ func (p *Plugin) authenticateReceiver(w http.ResponseWriter, r *http.Request, ne
 	}
 
 	if strings.TrimSpace(p.asJWKSURI) != "" {
-		p.writeBearerError(w, http.StatusUnauthorized, "invalid_token", "authorization is required")
+		p.writeBearerChallenge(w)
 		return receiverIdentity{}, false
 	}
 
@@ -166,6 +173,17 @@ func (p *Plugin) checkAccessTokenRevocation(tokenString string) error {
 	}
 	// The Transmitter authenticates as its own resource server registration.
 	return crypto.IntrospectAccessToken(p.introspectURL, introspectionClientID, p.introspectSecret, tokenString)
+}
+
+// writeBearerChallenge answers a request that carries no access token. RFC
+// 6750 Section 3.1: "If the request lacks any authentication information
+// (e.g., the client was unaware that authentication is necessary or attempted
+// using an unsupported authentication method), the resource server SHOULD NOT
+// include an error code or other error information."
+func (p *Plugin) writeBearerChallenge(w http.ResponseWriter) {
+	w.Header().Set("WWW-Authenticate", `Bearer realm="ssf"`)
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusUnauthorized)
 }
 
 // writeBearerError returns an RFC 6750 Section 3.1 error response.

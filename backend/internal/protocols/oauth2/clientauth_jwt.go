@@ -809,11 +809,19 @@ func isBlockedJWKSAddress(ip net.IP) bool {
 	return false
 }
 
+// handleAuthorizationServerMetadata serves OAuth 2.0 Authorization Server
+// Metadata (RFC 8414) for the issuer {origin}/oauth2.
+//
+// RFC 8414 Section 3 places the document "at a path formed by inserting a
+// well-known URI string into the authorization server's issuer identifier
+// between the host component and the path component, if any", which for this
+// issuer is /.well-known/oauth-authorization-server/oauth2. It is also served
+// under the issuer's own path. The bare well-known path belongs to the origin
+// issuer, whose metadata this is not (Section 3.3).
 func (p *Plugin) handleAuthorizationServerMetadata(w http.ResponseWriter, r *http.Request) {
 	localPath := "/oauth2/.well-known/oauth-authorization-server"
 	canonicalPath := "/.well-known/oauth-authorization-server/oauth2"
-	if r.URL.Path != localPath && r.URL.Path != canonicalPath &&
-		r.URL.Path != "/.well-known/oauth-authorization-server" {
+	if r.URL.Path != localPath && r.URL.Path != canonicalPath {
 		http.NotFound(w, r)
 		return
 	}

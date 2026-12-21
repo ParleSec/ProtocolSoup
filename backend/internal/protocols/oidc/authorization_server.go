@@ -34,7 +34,19 @@ func (p *Plugin) SetAgentAuthProvider(provider AgentAuthMetadataProvider) {
 // Connect location. Protected Resource Metadata names this issuer as an
 // authorization server, so RFC 9728 Section 3 sends clients here and the
 // document has to exist.
+//
+// RFC 8414 Section 3.3: "The "issuer" value returned MUST be identical to the
+// authorization server's issuer identifier value into which the well-known
+// URI string was inserted to create the URL used to retrieve the metadata."
+// The OP issuer has no path component, so the bare well-known path is the one
+// location derived from it. The same path under the plugin's own prefix would
+// belong to an issuer ending in /oidc, which this server is not, so nothing is
+// served there.
 func (p *Plugin) handleAuthorizationServerMetadata(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != authorizationServerWellKnown {
+		http.NotFound(w, r)
+		return
+	}
 	if p.mockIdP == nil {
 		http.Error(w, "authorization server metadata unavailable", http.StatusServiceUnavailable)
 		return

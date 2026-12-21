@@ -22,6 +22,17 @@ const counterpartyConfigurationID = "ConformanceCounterpartySDJWT"
 // issuerScenarios maps each issuer scenario to the change it makes to the
 // common Credential Issuer metadata.
 var issuerScenarios = map[string]func(c *counterparty, metadata map[string]interface{}){
+	// ASM-016: metadata listing an authorization server whose issuer
+	// identifier ends in "/". RFC 8414 Section 3.1 has the wallet remove that
+	// terminating "/" before it inserts the well-known string; the
+	// authorization server metadata names the identifier as listed.
+	"asm-016": func(c *counterparty, metadata map[string]interface{}) {
+		metadata["authorization_servers"] = []string{c.scenarioURL("asm-016") + "/"}
+	},
+	// ASM-017: the Credential Issuer is its own authorization server, and the
+	// authorization server metadata names an issuer that differs from that
+	// identifier by a trailing slash.
+	"asm-017": nil,
 	// CI-010: an otherwise ordinary issuer whose Credential Endpoint answers
 	// with an empty credentials array.
 	"ci-010": nil,
@@ -53,6 +64,9 @@ var issuerScenarios = map[string]func(c *counterparty, metadata map[string]inter
 	// wallet's DPoP proof with use_dpop_nonce but supplies no DPoP-Nonce
 	// header (see handleCWH004Token).
 	"cw-h004": nil,
+	// ISS-014: an authorization server that does not announce the iss
+	// parameter of RFC 9207.
+	"iss-014": nil,
 	// CW-101: a configuration whose key_attestations_required demands ISO/IEC
 	// 18045 levels a software wallet cannot back.
 	"cw-101": func(c *counterparty, metadata map[string]interface{}) {
@@ -73,6 +87,21 @@ var issuerScenarios = map[string]func(c *counterparty, metadata map[string]inter
 // preAuthorizedScenarios run a pre-authorized_code grant whose code the
 // counterparty's Token Endpoint redeems.
 var preAuthorizedScenarios = map[string]bool{"ci-010": true, "cw-072": true, "cw-072-plaintext": true, "cw-h004": true, "cw-101": true}
+
+// authorizationCodeScenarios have an authorization server that uses the
+// authorization_code grant with PKCE S256 and no PAR, and does not announce
+// the iss parameter. Each value is what the issuer of the authorization
+// server metadata adds to the scenario's URL.
+var authorizationCodeScenarios = map[string]string{"asm-016": "/", "asm-017": "/", "iss-014": ""}
+
+// unusedEndpoints are the endpoints a scenario advertises and no capture
+// sends a request to, beside the Token Endpoint.
+var unusedEndpoints = map[string][]string{
+	"cw-h003": {"authorize", "par"},
+	"asm-016": {"authorize"},
+	"asm-017": {"authorize"},
+	"iss-014": {"authorize"},
+}
 
 // requireEncryption advertises Credential Request and Response encryption as
 // required, with ECDH-ES and A256GCM (OpenID4VCI 1.0 Sections 11.2.3 and
@@ -99,13 +128,15 @@ func (c *counterparty) registerIssuerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /scenarios/ci-010/credential", c.handleCI010Credential)
 	mux.HandleFunc("POST /scenarios/cw-072/credential", c.handleCW072Credential)
 	mux.HandleFunc("POST /scenarios/cw-072-plaintext/credential", c.handleCW072PlaintextCredential)
-	for _, endpoint := range []string{"authorize", "par"} {
-		mux.HandleFunc("/scenarios/cw-h003/"+endpoint, func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error":             "invalid_request",
-				"error_description": "conformance counterparty: this endpoint is advertised but not used",
+	for scenario, endpoints := range unusedEndpoints {
+		for _, endpoint := range endpoints {
+			mux.HandleFunc("/scenarios/"+scenario+"/"+endpoint, func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{
+					"error":             "invalid_request",
+					"error_description": "conformance counterparty: this endpoint is advertised but not used",
+				})
 			})
-		})
+		}
 	}
 }
 
@@ -137,7 +168,16 @@ func (c *counterparty) handleIssuerMetadata(w http.ResponseWriter, r *http.Reque
 func (c *counterparty) handleAuthorizationServerMetadata(w http.ResponseWriter, r *http.Request) {
 	scenario := r.PathValue("scenario")
 	issuer := c.scenarioURL(scenario)
+	issuerSuffix, authorizationCode := authorizationCodeScenarios[scenario]
 	switch {
+	case authorizationCode:
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"issuer":                           issuer + issuerSuffix,
+			"authorization_endpoint":           issuer + "/authorize",
+			"token_endpoint":                   issuer + "/token",
+			"response_types_supported":         []string{"code"},
+			"code_challenge_methods_supported": []string{"S256"},
+		})
 	case scenario == "cw-h004":
 		// HAIP 1.0 Section 4: the wallet "MUST support DPoP as defined in
 		// [RFC9449]" and authenticates with attestation-based client

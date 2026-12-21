@@ -193,6 +193,46 @@ func TestHAIPStatusListAllocatesUniqueIndicesAndServesSignedToken(t *testing.T) 
 
 // --- RFC 8414 Authorization Server metadata (B1) -------------------------
 
+// RFC 8414 Section 3.2: "Claims with zero elements MUST be omitted from the
+// response." scopes_supported is built from the scope of each Credential
+// Configuration, so an issuer whose configurations name none publishes no
+// scopes_supported member.
+func TestAuthorizationServerMetadataOmitsClaimsWithZeroElements(t *testing.T) {
+	server, testPlugin, _ := newAttestationTestServer(t)
+	defer server.Close()
+	testPlugin.baseURL = server.URL
+
+	fetch := func() map[string]interface{} {
+		resp, err := http.Get(server.URL + "/oid4vci/.well-known/oauth-authorization-server")
+		if err != nil {
+			t.Fatalf("metadata request failed: %v", err)
+		}
+		assertStatus(t, resp, http.StatusOK)
+		payload := decodeJSONMap(t, resp)
+		for member, value := range payload {
+			if values, isArray := value.([]interface{}); isArray && len(values) == 0 {
+				t.Errorf("%s is an empty array", member)
+			}
+			if value == nil {
+				t.Errorf("%s is null", member)
+			}
+		}
+		return payload
+	}
+
+	if scopes, _ := fetch()["scopes_supported"].([]interface{}); len(scopes) == 0 {
+		t.Fatal("the seeded configurations name scopes, and scopes_supported does not list them")
+	}
+
+	for id, configuration := range testPlugin.credentialConfigurations {
+		configuration.Scope = ""
+		testPlugin.credentialConfigurations[id] = configuration
+	}
+	if _, present := fetch()["scopes_supported"]; present {
+		t.Fatal("scopes_supported is present with no scope to list")
+	}
+}
+
 func TestAuthorizationServerMetadataDiscoverable(t *testing.T) {
 	server, testPlugin, _ := newAttestationTestServer(t)
 	defer server.Close()

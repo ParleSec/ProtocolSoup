@@ -611,7 +611,10 @@ paths:
             9068 Section 4 check, a revoked token or an invalid DPoP proof;
             use_dpop_nonce when resource nonce enforcement is enabled. The
             WWW-Authenticate challenge uses the DPoP scheme for a DPoP-bound
-            token and Bearer otherwise.
+            token and Bearer otherwise. A request that carries no access
+            token, or an Authorization header for another scheme, is answered
+            with the challenge WWW-Authenticate: Bearer alone, with no error
+            code and no body (RFC 6750 Section 3.1).
           content:
             application/json:
               schema:
@@ -1084,10 +1087,13 @@ paths:
                 additionalProperties: true
         "401":
           description: >-
-            invalid_token (RFC 6750 Section 3.1): no token, a revoked token,
-            or a JWT that fails any RFC 9068 Section 4 check, such as an ID
-            Token, a refresh token or an access token issued for another
-            resource.
+            invalid_token (RFC 6750 Section 3.1) for a revoked token or a JWT
+            that fails any RFC 9068 Section 4 check, such as an ID Token, a
+            refresh token or an access token issued for another resource. A
+            request that carries no access token, or an Authorization header
+            for another scheme, is answered with a WWW-Authenticate: Bearer
+            challenge that carries resource_metadata (RFC 9728 Section 5.1),
+            with no error code and no body (RFC 6750 Section 3.1).
           content:
             application/json:
               schema:
@@ -1107,7 +1113,9 @@ paths:
                 type: object
                 additionalProperties: true
         "401":
-          description: Invalid token.
+          description: >-
+            invalid_token, or a challenge with no error code and no body when
+            the request carries no access token, as for GET.
           content:
             application/json:
               schema:

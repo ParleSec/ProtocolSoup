@@ -96,19 +96,19 @@ func TestOfferAuthorizationServerHintMustMatchMetadata(t *testing.T) {
 
 func TestPKCES256ChallengeGeneration(t *testing.T) {
 	t.Parallel()
-	verifier, challenge, method, err := buildPKCES256Pair([]string{"S256"}, true)
-	if err != nil {
-		t.Fatalf("buildPKCES256Pair: %v", err)
+	for _, advertised := range [][]string{nil, {"S256"}, {"plain", "S256"}} {
+		verifier, challenge, err := buildPKCES256Pair(advertised)
+		if err != nil {
+			t.Fatalf("buildPKCES256Pair(%v): %v", advertised, err)
+		}
+		if got := generatePKCES256Challenge(verifier); got != challenge {
+			t.Fatalf("advertised %v: challenge %q is not the S256 transformation %q of the verifier", advertised, challenge, got)
+		}
 	}
-	if method != "S256" {
-		t.Fatalf("method = %q, want S256", method)
-	}
-	if got := generatePKCES256Challenge(verifier); got != challenge {
-		t.Fatalf("challenge mismatch: got %q want %q", got, challenge)
-	}
-	_, _, _, err = buildPKCES256Pair([]string{"plain"}, true)
-	if err == nil {
-		t.Fatal("expected S256 requirement to fail when only plain is advertised")
+	// RFC 7636 Section 4.2: a client that can use S256 MUST use it, so the
+	// wallet never falls back to plain.
+	if _, _, err := buildPKCES256Pair([]string{"plain"}); err == nil {
+		t.Fatal("an authorization server that advertises only plain must be refused")
 	}
 }
 
@@ -207,11 +207,11 @@ func TestPARFormIncludesCodeChallengeMethodS256(t *testing.T) {
 	if form["code_challenge_method"] != "S256" {
 		t.Fatalf("PAR form must include code_challenge_method=S256")
 	}
-	_, challenge, method, err := buildPKCES256Pair(nil, true)
+	_, challenge, err := buildPKCES256Pair(nil)
 	if err != nil {
 		t.Fatalf("buildPKCES256Pair: %v", err)
 	}
-	if method != "S256" || challenge == "" {
+	if challenge == "" {
 		t.Fatalf("expected S256 challenge for PAR")
 	}
 }
@@ -357,13 +357,13 @@ func TestRefuseUnbackedKeyAttestationLevels(t *testing.T) {
 
 func TestRFC9207IssMismatchRejection(t *testing.T) {
 	t.Parallel()
-	if err := validateAuthorizationResponseIss("https://as.example/oid4vci", "https://evil.example", true); err == nil {
+	if err := validateAuthorizationResponseIss("https://as.example/oid4vci", "https://evil.example", true, true); err == nil {
 		t.Fatal("expected iss mismatch rejection")
 	}
-	if err := validateAuthorizationResponseIss("https://as.example/oid4vci", "", true); err == nil {
+	if err := validateAuthorizationResponseIss("https://as.example/oid4vci", "", true, true); err == nil {
 		t.Fatal("expected missing iss rejection when required")
 	}
-	if err := validateAuthorizationResponseIss("https://as.example/oid4vci", "https://as.example/oid4vci", true); err != nil {
+	if err := validateAuthorizationResponseIss("https://as.example/oid4vci", "https://as.example/oid4vci", true, true); err != nil {
 		t.Fatalf("matching iss should pass: %v", err)
 	}
 }

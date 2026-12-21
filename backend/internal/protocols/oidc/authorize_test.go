@@ -82,9 +82,11 @@ func locationError(t *testing.T, location string) url.Values {
 		t.Fatalf("parse Location %q: %v", location, err)
 	}
 	if u.Fragment != "" {
-		v, err := url.ParseQuery(u.Fragment)
+		// The fragment is application/x-www-form-urlencoded: decode it once,
+		// as a client does.
+		v, err := url.ParseQuery(u.EscapedFragment())
 		if err != nil {
-			t.Fatalf("parse fragment %q: %v", u.Fragment, err)
+			t.Fatalf("parse fragment %q: %v", u.EscapedFragment(), err)
 		}
 		return v
 	}
