@@ -171,7 +171,7 @@ func TestDeviceVerificationPageIsNotFramedAndItsFormRefusesCrossSiteSubmission(t
 	issued := postDeviceAuthorize(t, server.server.URL, url.Values{"client_id": {"public-app"}})
 	userCode := issued["user_code"].(string)
 
-	page, err := http.Get(server.server.URL + "/oauth2/device?" + url.Values{"user_code": {userCode}}.Encode())
+	page, err := http.DefaultClient.Do(deviceVerificationRequest(t, server.server.URL, userCode))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,14 +264,21 @@ func postDeviceAuthorizeStatus(t *testing.T, serverURL string, form url.Values) 
 	return resp.StatusCode, body
 }
 
-func getDeviceVerification(t *testing.T, serverURL, userCode string) (int, string) {
+// deviceVerificationRequest is the GET a user agent sends to the verification
+// URI with the user code in its query (RFC 8628 Section 3.3).
+func deviceVerificationRequest(t *testing.T, serverURL, userCode string) *http.Request {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodGet, serverURL+"/oauth2/device", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.URL.RawQuery = url.Values{"user_code": {userCode}}.Encode()
-	resp, err := http.DefaultClient.Do(req)
+	return req
+}
+
+func getDeviceVerification(t *testing.T, serverURL, userCode string) (int, string) {
+	t.Helper()
+	resp, err := http.DefaultClient.Do(deviceVerificationRequest(t, serverURL, userCode))
 	if err != nil {
 		t.Fatal(err)
 	}

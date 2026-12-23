@@ -18,7 +18,7 @@
 //
 // Usage: npm run verify-oidc-client
 
-import { createHash, createHmac, createSign, generateKeyPairSync } from 'node:crypto'
+import { createHash, createHmac, createSign, generateKeyPairSync, randomBytes } from 'node:crypto'
 import {
   IDTokenRejected,
   decodeIDToken,
@@ -73,9 +73,13 @@ function sign(header, payload, privateKey = provider.privateKey) {
 // ASCII token or code, base64url encoded (Sections 3.1.3.6 and 3.3.2.11).
 const leftHalf = (value) => createHash('sha256').update(value).digest().subarray(0, 16).toString('base64url')
 
+// An Access Token or Authorization Code value for one run. Like the provider's
+// keys, these are generated here and no credential is written in this file.
+const opaqueValue = () => randomBytes(24).toString('base64url')
+
 const now = 1_800_000_000
-const accessToken = 'access-token-value'
-const code = 'code-value'
+const accessToken = opaqueValue()
+const code = opaqueValue()
 const header = { alg: 'RS256', typ: 'JWT', kid: 'k1' }
 const claims = {
   iss: 'https://op.example',
@@ -161,10 +165,10 @@ async function verifyRejectedTokens() {
   await rejects('nonce differs from the one sent', sign(header, { ...claims, nonce: 'n-2' }), tokenEndpoint, ['nonce'])
   await rejects('nonce absent when one was sent', sign(header, { ...claims, nonce: undefined }), tokenEndpoint, ['nonce'])
 
-  await rejects('at_hash does not match the Access Token', sign(header, { ...claims, at_hash: leftHalf('another-token') }), { ...tokenEndpoint, accessToken }, ['at_hash'])
+  await rejects('at_hash does not match the Access Token', sign(header, { ...claims, at_hash: leftHalf(opaqueValue()) }), { ...tokenEndpoint, accessToken }, ['at_hash'])
   await rejects('Implicit Flow: no at_hash beside an Access Token', good, { ...implicit, accessToken }, ['at_hash'])
   await rejects('Hybrid Flow: no c_hash beside a code', good, { ...hybrid, code }, ['c_hash'])
-  await rejects('Hybrid Flow: c_hash does not match the code', sign(header, { ...claims, c_hash: leftHalf('another-code') }), { ...hybrid, code }, ['c_hash'])
+  await rejects('Hybrid Flow: c_hash does not match the code', sign(header, { ...claims, c_hash: leftHalf(opaqueValue()) }), { ...hybrid, code }, ['c_hash'])
 
   await rejects('not a JWS', 'not-a-token', tokenEndpoint, [])
   await rejects('five parts (a JWE)', 'a.b.c.d.e', tokenEndpoint, [])
