@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/ParleSec/ProtocolSoup/internal/gel"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 )
 
@@ -88,43 +89,43 @@ func writeThirdPartyInitiatePage(w http.ResponseWriter, status int, clientID, re
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_ = thirdPartyInitiatePageTemplate.Execute(w, struct {
-		ClientID string
-		Error    string
-	}{ClientID: clientID, Error: reason})
+		CSS        template.CSS
+		Wordmark   template.HTML
+		IconDanger template.HTML
+		ClientID   string
+		Error      string
+	}{CSS: gel.PageCSS(), Wordmark: gel.Wordmark, IconDanger: gel.IconDanger, ClientID: clientID, Error: reason})
 }
 
 var thirdPartyInitiatePageTemplate = template.Must(template.New("third_party_initiate").Parse(`<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8"/>
-  <title>ProtocolSoup Third-Party Login Initiator</title>
-  <style>
-    body { font-family: system-ui, sans-serif; background: #0b1220; color: #e2e8f0; padding: 2rem; }
-    .card { max-width: 560px; margin: 0 auto; background: #111827; border-radius: 12px; padding: 1.5rem; }
-    label { display: block; margin-top: 1rem; font-size: 0.9rem; }
-    input { width: 100%; padding: 0.6rem; margin-top: 0.35rem; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #e2e8f0; }
-    button { margin-top: 1.25rem; padding: 0.7rem 1rem; border: 0; border-radius: 8px; background: #2563eb; color: white; font-weight: 600; cursor: pointer; }
-    .error { margin-top: 1rem; padding: 0.75rem; background: rgba(239,68,68,0.15); color: #fecaca; border-radius: 8px; }
-    .note { margin-top: 1rem; color: #94a3b8; font-size: 0.85rem; line-height: 1.4; }
-  </style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Third-Party Login Initiator - ProtocolSoup</title>
+<style>{{.CSS}}</style>
 </head>
-<body>
-  <div class="card">
+<body class="centered">
+<main class="card">
+  <header>
+    <div class="brand">{{.Wordmark}}</div>
     <h1>Third-Party Login Initiator</h1>
-    <p class="note">This ProtocolSoup page demonstrates OIDC Core §4 by redirecting to a registered RP <code>initiate_login_uri</code>. It is not itself a standardized OP endpoint.</p>
-    {{if .Error}}<div class="error">{{.Error}}</div>{{end}}
-    <form method="GET" action="/oidc/third-party/initiate">
-      <label>client_id
-        <input name="client_id" value="{{.ClientID}}" required />
-      </label>
-      <label>login_hint (optional)
-        <input name="login_hint" />
-      </label>
-      <label>target_link_uri (optional)
-        <input name="target_link_uri" />
-      </label>
-      <button type="submit">Initiate login at RP</button>
-    </form>
-  </div>
+    <p class="badge protocol-oidc">OpenID Connect</p>
+  </header>
+
+  <p class="lede">This ProtocolSoup page demonstrates OIDC Core §4 by redirecting to a registered RP <code>initiate_login_uri</code>. It is not itself a standardized OP endpoint.</p>
+
+  {{if .Error}}<div class="notice status-danger" role="alert">{{.IconDanger}}<span>{{.Error}}</span></div>{{end}}
+
+  <form method="GET" action="/oidc/third-party/initiate">
+    <label for="client_id">client_id</label>
+    <input id="client_id" name="client_id" value="{{.ClientID}}" required>
+    <label for="login_hint">login_hint (optional)</label>
+    <input id="login_hint" name="login_hint">
+    <label for="target_link_uri">target_link_uri (optional)</label>
+    <input id="target_link_uri" name="target_link_uri">
+    <button type="submit">Initiate login at RP</button>
+  </form>
+</main>
 </body>
 </html>`))

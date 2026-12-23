@@ -8,7 +8,7 @@
  * 
  * Flow:
  * 1. Device requests device_code and user_code from authorization server
- * 2. Looking Glass opens the verification URI in a Protocol Showcase popup
+ * 2. Looking Glass opens the verification URI in a Mock IdP sign-in popup
  *    (same pattern as authorization code); the person signs in and approves
  * 3. Device polls token endpoint until user completes authorization
  * 4. Token endpoint returns access token once authorized

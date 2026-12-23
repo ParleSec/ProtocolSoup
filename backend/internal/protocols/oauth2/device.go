@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ParleSec/ProtocolSoup/internal/gel"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
 	"github.com/ParleSec/ProtocolSoup/pkg/models"
@@ -335,9 +336,9 @@ func (p *Plugin) handleDeviceCodeGrant(w http.ResponseWriter, r *http.Request, s
 }
 
 func (p *Plugin) writeDeviceVerificationPage(w http.ResponseWriter, userCode, sessionID, errMsg string) {
-	formAction := "/oauth2/device"
+	action := url.URL{Path: "/oauth2/device"}
 	if sessionID != "" {
-		formAction += "?lg_session=" + url.QueryEscape(sessionID)
+		action.RawQuery = url.Values{"lg_session": {sessionID}}.Encode()
 	}
 	type demoUser struct {
 		Name     string
@@ -367,21 +368,27 @@ func (p *Plugin) writeDeviceVerificationPage(w http.ResponseWriter, userCode, se
 
 	p.endUserPages.WriteHeaders(w)
 	_ = deviceVerificationTmpl.Execute(w, struct {
-		CSS        template.CSS
-		UserCode   string
-		FormAction string
-		Error      string
-		ClientName string
-		Scopes     []string
-		Users      []demoUser
+		CSS         template.CSS
+		Wordmark    template.HTML
+		IconDanger  template.HTML
+		IconWarning template.HTML
+		UserCode    string
+		FormAction  string
+		Error       string
+		ClientName  string
+		Scopes      []string
+		Users       []demoUser
 	}{
-		CSS:        template.CSS(oauth2ShowcasePageCSS),
-		UserCode:   userCode,
-		FormAction: formAction,
-		Error:      errMsg,
-		ClientName: clientName,
-		Scopes:     scopes,
-		Users:      users,
+		CSS:         gel.PageCSS(),
+		Wordmark:    gel.Wordmark,
+		IconDanger:  gel.IconDanger,
+		IconWarning: gel.IconWarning,
+		UserCode:    userCode,
+		FormAction:  action.String(),
+		Error:       errMsg,
+		ClientName:  clientName,
+		Scopes:      scopes,
+		Users:       users,
 	})
 }
 
@@ -394,165 +401,118 @@ func (p *Plugin) writeDeviceVerificationResultPage(w http.ResponseWriter, approv
 	}
 	p.endUserPages.WriteHeaders(w)
 	_ = deviceVerificationResultTmpl.Execute(w, struct {
-		CSS      template.CSS
-		Title    string
-		Body     string
-		UserCode string
-		Approved bool
+		CSS         template.CSS
+		Wordmark    template.HTML
+		IconSuccess template.HTML
+		IconDanger  template.HTML
+		Title       string
+		Body        string
+		UserCode    string
+		Approved    bool
 	}{
-		CSS:      template.CSS(oauth2ShowcasePageCSS),
-		Title:    title,
-		Body:     body,
-		UserCode: userCode,
-		Approved: approved,
+		CSS:         gel.PageCSS(),
+		Wordmark:    gel.Wordmark,
+		IconSuccess: gel.IconSuccess,
+		IconDanger:  gel.IconDanger,
+		Title:       title,
+		Body:        body,
+		UserCode:    userCode,
+		Approved:    approved,
 	})
 }
 
+// deviceVerificationTmpl is the verification URI page: the sign-in page with
+// the user_code field and a Deny button.
 var deviceVerificationTmpl = template.Must(template.New("device-verify").Parse(`<!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Login - Protocol Showcase</title>
-    <style>
-{{.CSS}}
-        .warn {
-            background: rgba(251, 191, 36, 0.1);
-            border: 1px solid rgba(251, 191, 36, 0.25);
-            color: #fbbf24;
-            padding: 12px;
-            border-radius: 8px;
-            margin-bottom: 20px;
-            font-size: 13px;
-            line-height: 1.45;
-        }
-        input.user-code {
-            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-            letter-spacing: 0.18em;
-            text-transform: uppercase;
-        }
-        button.secondary {
-            background: transparent;
-            border: 1px solid rgba(255, 255, 255, 0.15);
-            color: #d4d4d8;
-            box-shadow: none;
-            margin-top: 8px;
-        }
-        button.secondary:hover {
-            transform: none;
-            background: rgba(239, 68, 68, 0.12);
-            border-color: rgba(239, 68, 68, 0.35);
-            box-shadow: none;
-        }
-    </style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sign in - ProtocolSoup</title>
+<style>{{.CSS}}</style>
 </head>
-<body>
-    <div class="container">
-        <div class="logo">
-            <h1>Protocol Showcase</h1>
-            <p>OAuth 2.0 Device Authorization</p>
-        </div>
+<body class="centered">
+<main class="card">
+  <header>
+    <div class="brand">{{.Wordmark}}</div>
+    <h1>Sign in</h1>
+    <p class="badge protocol-oauth2">OAuth 2.0 Device Authorization</p>
+  </header>
 
-        <div class="client-info">
-            <span>Signing in to <strong>{{.ClientName}}</strong> to authorize a device</span>
-        </div>
+  <div class="subject">Signing in to <strong>{{.ClientName}}</strong> to authorize a device</div>
 
-        <div class="warn">RFC 8628 §5.4: you are authorizing a device. Confirm it is in your possession before signing in. Do not enter a user_code from email or a stranger.</div>
+  <div class="notice status-warning">{{.IconWarning}}<span>RFC 8628 §5.4: you are authorizing a device. Confirm it is in your possession before signing in. Do not enter a user_code from email or a stranger.</span></div>
 
-        {{if .Error}}<div class="error">{{.Error}}</div>{{end}}
+  {{if .Error}}<div class="notice status-danger" role="alert">{{.IconDanger}}<span>{{.Error}}</span></div>{{end}}
 
-        <form method="POST" action="{{.FormAction}}">
-            <div class="form-group">
-                <label for="user_code">User code</label>
-                <input type="text" id="user_code" name="user_code" class="user-code" value="{{.UserCode}}" autocomplete="off" required>
-            </div>
-            <div class="form-group">
-                <label for="email">Email</label>
-                <input type="email" id="email" name="email" placeholder="alice@example.com" required>
-            </div>
-            <div class="form-group">
-                <label for="password">Password</label>
-                <input type="password" id="password" name="password" placeholder="password" required>
-            </div>
-            <button type="submit" name="decision" value="approve">Sign In</button>
-            <button type="submit" name="decision" value="deny" class="secondary">Deny</button>
-        </form>
+  <form method="POST" action="{{.FormAction}}">
+    <label for="user_code">User code</label>
+    <input type="text" id="user_code" name="user_code" class="user-code" value="{{.UserCode}}" autocomplete="off" required>
+    <label for="email">Email</label>
+    <input type="email" id="email" name="email" placeholder="alice@example.com" required>
+    <label for="password">Password</label>
+    <input type="password" id="password" name="password" placeholder="password" required>
+    <button type="submit" name="decision" value="approve">Sign In</button>
+    <button type="submit" name="decision" value="deny" class="quiet">Deny</button>
+  </form>
 
-        {{if .Users}}
-        <div class="demo-users">
-            <h3>Demo Users (click to autofill)</h3>
-            {{range .Users}}
-            <div class="demo-user" data-email="{{.Email}}" data-password="{{.Password}}" onclick="fillCredentials(this.dataset.email || '', this.dataset.password || '')">
-                <div class="name">{{.Name}}</div>
-                <div class="email">{{.Email}}</div>
-            </div>
-            {{end}}
-        </div>
-        {{end}}
+  {{if .Users}}<div class="demo-users">
+    <h2>Demo Users (click to autofill)</h2>
+    {{range .Users}}<button type="button" class="demo-user" data-email="{{.Email}}" data-password="{{.Password}}"><span class="name">{{.Name}}</span><span class="email">{{.Email}}</span></button>
+    {{end}}
+  </div>{{end}}
 
-        {{if .Scopes}}
-        <div class="scopes">
-            Requested scopes: {{range .Scopes}}<span>{{.}}</span>{{end}}
-        </div>
-        {{end}}
-    </div>
-    <script>
-        function fillCredentials(email, password) {
-            document.getElementById('email').value = email;
-            document.getElementById('password').value = password;
-        }
-    </script>
+  {{if .Scopes}}<p class="scopes">Requested scopes: {{range .Scopes}}<span>{{.}}</span>{{end}}</p>{{end}}
+  <p class="note">Mock IdP: sign in with a demo user and never enter real credentials.</p>
+</main>
+<script>
+document.querySelectorAll('.demo-user').forEach(function (button) {
+  button.addEventListener('click', function () {
+    document.getElementById('email').value = button.dataset.email || '';
+    document.getElementById('password').value = button.dataset.password || '';
+  });
+});
+</script>
 </body>
 </html>`))
 
+// deviceVerificationResultTmpl tells the End-User what they decided and, when
+// Looking Glass opened the page, tells its opener and closes.
 var deviceVerificationResultTmpl = template.Must(template.New("device-result").Parse(`<!DOCTYPE html>
-<html data-approved="{{.Approved}}">
+<html lang="en" data-approved="{{.Approved}}">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>{{.Title}} - Protocol Showcase</title>
-    <style>
-{{.CSS}}
-        .result-body {
-            color: #a1a1aa;
-            font-size: 14px;
-            line-height: 1.5;
-            margin-bottom: 16px;
-        }
-        .result-code {
-            color: #71717a;
-            font-size: 12px;
-        }
-        .result-code code {
-            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-            letter-spacing: 0.15em;
-        }
-    </style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{{.Title}} - ProtocolSoup</title>
+<style>{{.CSS}}</style>
 </head>
-<body>
-    <div class="container">
-        <div class="logo">
-            <h1>Protocol Showcase</h1>
-            <p>OAuth 2.0 Device Authorization</p>
-        </div>
-        <div class="client-info">
-            <span>{{.Title}}</span>
-        </div>
-        <p class="result-body">{{.Body}}</p>
-        <p class="result-code">User code: <code>{{.UserCode}}</code></p>
-    </div>
-    <script>
-        (function () {
-            var approved = document.documentElement.getAttribute('data-approved') === 'true';
-            if (window.opener && window.opener !== window) {
-                window.opener.postMessage(
-                    { type: 'oauth_device_complete', approved: approved },
-                    window.location.origin
-                );
-                window.setTimeout(function () { window.close(); }, 400);
-            }
-        })();
-    </script>
+<body class="centered">
+<main class="card">
+  <header>
+    <div class="brand">{{.Wordmark}}</div>
+    <h1>{{.Title}}</h1>
+    <p class="badge protocol-oauth2">OAuth 2.0 Device Authorization</p>
+  </header>
+
+  <div class="panel">
+    {{if .Approved}}<p class="status status-success">{{.IconSuccess}}<span>Approved</span></p>
+    {{else}}<p class="status status-danger">{{.IconDanger}}<span>Denied</span></p>
+    {{end}}<p class="muted">{{.Body}}</p>
+  </div>
+  <p class="note">User code: <code>{{.UserCode}}</code></p>
+</main>
+<script>
+(function () {
+  var approved = document.documentElement.getAttribute('data-approved') === 'true';
+  if (window.opener && window.opener !== window) {
+    window.opener.postMessage(
+      { type: 'oauth_device_complete', approved: approved },
+      window.location.origin
+    );
+    window.setTimeout(function () { window.close(); }, 400);
+  }
+})();
+</script>
 </body>
 </html>`))
 

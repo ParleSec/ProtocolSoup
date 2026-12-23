@@ -4,10 +4,10 @@ Canonical source for the ProtocolSoup Global Expression Language (GEL). The guid
 
 | File | Consumed by |
 |------|-------------|
-| `tokens.css` | frontend, wallet-ui, docs, and backend `internal/gel` (embedded into server-rendered pages such as the SAML IdP login page) |
+| `tokens.css` | frontend, wallet-ui, docs, and backend `internal/gel` (embedded into server-rendered pages such as the Mock IdP sign-in pages) |
 | `tailwind-theme.css` | frontend, wallet-ui (Tailwind v4 `@theme`, base layer, shared utilities) |
 | `brand/wordmark.generated.ts` | frontend (`Wordmark` / `WordmarkArt` in `components/common/Brand.tsx`, also used by the `next/og` cards) |
-| `brand/wordmark-dark.svg`, `brand/wordmark-light.svg` | frontend and wallet `public/brand/`, docs `src/assets/` (Starlight header, API reference, share cards) |
+| `brand/wordmark-dark.svg`, `brand/wordmark-light.svg` | frontend and wallet `public/brand/`, docs `src/assets/` (Starlight header, API reference, share cards); the dark one also goes to backend `internal/gel` (inlined by server-rendered pages) |
 
 1. Edit the token files here, never the copies under `*/src/styles/design/`.
 2. Run `node design/sync-tokens.mjs` from `ProtocolSoup/` and commit the copies with your change.

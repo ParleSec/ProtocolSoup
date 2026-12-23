@@ -141,7 +141,7 @@ func TestDeviceVerificationPageMatchesAuthorizeChrome(t *testing.T) {
 		t.Fatalf("status = %d body = %s", status, html)
 	}
 	for _, want := range []string{
-		"Login - Protocol Showcase",
+		"Sign in - ProtocolSoup",
 		"OAuth 2.0 Device Authorization",
 		"Public Application (SPA)",
 		">Sign In<",
@@ -227,7 +227,7 @@ func TestDeviceVerificationResultNotifiesOpener(t *testing.T) {
 	for _, want := range []string{
 		`data-approved="true"`,
 		"oauth_device_complete",
-		"Protocol Showcase",
+		"Device approved - ProtocolSoup",
 		"window.location.origin",
 	} {
 		if !strings.Contains(html, want) {

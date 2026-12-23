@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
+	"github.com/ParleSec/ProtocolSoup/internal/gel"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/pkg/models"
 )
@@ -474,23 +475,40 @@ func (p *Plugin) writeAuthorizationErrorPage(w http.ResponseWriter, status int, 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_ = authorizationErrorPageTemplate.Execute(w, struct {
+		CSS         template.CSS
+		Wordmark    template.HTML
+		IconDanger  template.HTML
 		Error       string
 		Description string
-	}{Error: errorCode, Description: description})
+	}{CSS: gel.PageCSS(), Wordmark: gel.Wordmark, IconDanger: gel.IconDanger, Error: errorCode, Description: description})
 }
 
 // authorizationErrorPageTemplate is the page writeAuthorizationErrorPage
 // shows. The error description can repeat a value from the request, and
 // html/template escapes it.
-var authorizationErrorPageTemplate = template.Must(template.New("authorization_error").Parse(
-	`<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">` +
-		`<title>Authorization Error</title></head><body>` +
-		`<h1>Authorization request rejected</h1>` +
-		`<p>The OpenID Provider cannot continue and will not redirect, because the ` +
-		`request did not present a valid client_id and redirect_uri.</p>` +
-		`<p><strong>error:</strong> {{.Error}}</p>` +
-		`<p><strong>error_description:</strong> {{.Description}}</p>` +
-		`</body></html>`))
+var authorizationErrorPageTemplate = template.Must(template.New("authorization_error").Parse(`<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Authorization request rejected - ProtocolSoup</title>
+<style>{{.CSS}}</style>
+</head>
+<body>
+<main>
+<div class="brand">{{.Wordmark}}</div>
+<h1>Authorization request rejected</h1>
+<p class="muted">The OpenID Provider cannot continue and will not redirect, because the request did not present a valid client_id and redirect_uri.</p>
+<div class="panel">
+<p class="status status-danger">{{.IconDanger}}<span>Rejected</span></p>
+<dl>
+<dt>error</dt><dd>{{.Error}}</dd>
+<dt>error_description</dt><dd>{{.Description}}</dd>
+</dl>
+</div>
+</main>
+</body>
+</html>`))
 
 // currentAuthSession returns the authenticated end-user session if the request
 // carries a valid, unexpired session cookie.
@@ -547,15 +565,29 @@ func withoutInternalParameters(params url.Values) url.Values {
 
 // unsupportedResponseModeTemplate is the page for a request whose
 // response_mode the OP does not support. It names no Error Response parameter.
-var unsupportedResponseModeTemplate = template.Must(template.New("unsupported_response_mode").Parse(
-	`<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">` +
-		`<title>Authorization request rejected</title></head><body>` +
-		`<h1>Authorization request rejected</h1>` +
-		`<p>The OpenID Provider does not support the response_mode <code>{{.Requested}}</code> ` +
-		`and will not redirect: without a Response Mode it understands, it cannot tell how to ` +
-		`return a response to the client.</p>` +
-		`<p>Supported response_mode values: {{.Supported}}</p>` +
-		`</body></html>`))
+var unsupportedResponseModeTemplate = template.Must(template.New("unsupported_response_mode").Parse(`<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Authorization request rejected - ProtocolSoup</title>
+<style>{{.CSS}}</style>
+</head>
+<body>
+<main>
+<div class="brand">{{.Wordmark}}</div>
+<h1>Authorization request rejected</h1>
+<p class="muted">The OpenID Provider does not support the response_mode <code>{{.Requested}}</code> and will not redirect: without a Response Mode it understands, it cannot tell how to return a response to the client.</p>
+<div class="panel">
+<p class="status status-danger">{{.IconDanger}}<span>Rejected</span></p>
+<dl>
+<dt>response_mode</dt><dd>{{.Requested}}</dd>
+<dt>response_modes_supported</dt><dd>{{.Supported}}</dd>
+</dl>
+</div>
+</main>
+</body>
+</html>`))
 
 // rejectUnsupportedResponseMode answers a request whose response_mode is not
 // one of response_modes_supported, and reports whether it did. OpenID Connect
@@ -583,9 +615,12 @@ func (p *Plugin) rejectUnsupportedResponseMode(w http.ResponseWriter, sessionID,
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusBadRequest)
 	_ = unsupportedResponseModeTemplate.Execute(w, struct {
-		Requested string
-		Supported string
-	}{Requested: requested, Supported: strings.Join(responseModesSupported, ", ")})
+		CSS        template.CSS
+		Wordmark   template.HTML
+		IconDanger template.HTML
+		Requested  string
+		Supported  string
+	}{CSS: gel.PageCSS(), Wordmark: gel.Wordmark, IconDanger: gel.IconDanger, Requested: requested, Supported: strings.Join(responseModesSupported, ", ")})
 	return true
 }
 
