@@ -54,6 +54,12 @@ func newTestPlugin(t *testing.T) *Plugin {
 	if err != nil {
 		t.Fatalf("NewKeySet: %v", err)
 	}
+	return newTestPluginWithKeySet(ks)
+}
+
+// newTestPluginWithKeySet is newTestPlugin for an OpenID Provider that signs
+// with ks, for a test that needs a key set loaded from a key store.
+func newTestPluginWithKeySet(ks *crypto.KeySet) *Plugin {
 	idp := mockidp.NewMockIdP(ks)
 	idp.SetIssuer("https://op.example.com")
 	return &Plugin{
@@ -748,6 +754,46 @@ func TestIDTokenHintMustBeAnIDTokenTheProviderIssued(t *testing.T) {
 	}
 	if rr := doAuthorize(t, p, authenticationRequest(url.Values{"id_token_hint": {beforeRotation}})); rr.Code != http.StatusOK {
 		t.Fatalf("ID Token signed before a key rotation: status = %d, want the sign-in page; Location=%s", rr.Code, rr.Header().Get("Location"))
+	}
+}
+
+// OpenID Connect Core 1.0 Section 3.1.2.2: "When an id_token_hint is present,
+// the OP MUST validate that it was the issuer of the ID Token. The OP SHOULD
+// accept ID Tokens when the RP identified by the ID Token has a current
+// session or had a recent session at the OP, even when the exp time has
+// passed." The OP validates a hint with the key its kid names. A retired key
+// is held for the lifetime of a refresh token, which is as long as the session
+// that came with the ID Token can last without the Relying Party receiving a
+// newer one. After that the key is gone, the OP can no longer validate that it
+// issued the token, and the hint is refused.
+func TestIDTokenHintIsAcceptedWhileItsSigningKeyIsHeld(t *testing.T) {
+	retention, _ := crypto.RetiredKeyRetention()
+	if retention < mockidp.RefreshTokenLifetime {
+		t.Fatalf("a retired key is held for %s, less than the %s a refresh token lasts", retention, mockidp.RefreshTokenLifetime)
+	}
+
+	dir := t.TempDir()
+	ks, err := crypto.LoadOrCreateKeySet(dir)
+	if err != nil {
+		t.Fatalf("LoadOrCreateKeySet: %v", err)
+	}
+	hint := idTokenFor(t, newTestPluginWithKeySet(ks), testUserID, -time.Hour)
+	if err := ks.Rotate(); err != nil {
+		t.Fatalf("Rotate: %v", err)
+	}
+
+	held := newTestPluginWithKeySet(reloadWithKeysRetired(t, dir, retention-time.Minute))
+	if rr := doAuthorize(t, held, authenticationRequest(url.Values{"id_token_hint": {hint}})); rr.Code != http.StatusOK {
+		t.Fatalf("signing key retired within the retention period: status = %d, want the sign-in page; Location=%s", rr.Code, rr.Header().Get("Location"))
+	}
+
+	dropped := newTestPluginWithKeySet(reloadWithKeysRetired(t, dir, retention+time.Second))
+	rr := doAuthorize(t, dropped, authenticationRequest(url.Values{"id_token_hint": {hint}}))
+	if rr.Code != http.StatusFound {
+		t.Fatalf("signing key retired before the retention period: status = %d, want a redirect carrying the error", rr.Code)
+	}
+	if got := locationError(t, rr.Header().Get("Location")); got.Get("error") != "invalid_request" || got.Get("state") != "st-1" {
+		t.Fatalf("signing key retired before the retention period: error = %q state = %q, want invalid_request with the state", got.Get("error"), got.Get("state"))
 	}
 }
 

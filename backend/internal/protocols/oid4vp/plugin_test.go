@@ -3634,6 +3634,89 @@ func TestSDJWTIssuerRequiresTrustedLeafOnlyX5C(t *testing.T) {
 	}
 }
 
+// TestTrustedW3CIssuerKeysHoldARetiredKeyForItsRetentionPeriod covers a
+// credential the trusted issuer signed before it rotated its keys. The key set
+// holds a retired key for the longest lifetime of anything it signs, which is
+// no shorter than the credential's own validity, so the credential verifies
+// for as long as it can be valid. Once the period has ended the key is not a
+// key of the trusted issuer any more, across a reload of the key store.
+func TestTrustedW3CIssuerKeysHoldARetiredKeyForItsRetentionPeriod(t *testing.T) {
+	const issuer = "https://issuer.example/oid4vci"
+	retention, _ := crypto.RetiredKeyRetention()
+	if retention <= 0 {
+		t.Fatal("no lifetime is declared for anything the key set signs")
+	}
+
+	dir := t.TempDir()
+	keySet, err := crypto.LoadOrCreateKeySet(dir)
+	if err != nil {
+		t.Fatalf("load key set: %v", err)
+	}
+	signingJWK, found := keySet.GetJWKByID(keySet.ECKeyID())
+	if !found {
+		t.Fatal("issuer ec jwk is unavailable")
+	}
+	signingDID, err := vc.DIDJWKFromJSON(signingJWK)
+	if err != nil {
+		t.Fatalf("derive did:jwk: %v", err)
+	}
+	if err := keySet.Rotate(); err != nil {
+		t.Fatalf("rotate: %v", err)
+	}
+
+	// reload loads the key store as a restart finds it when the rotation was
+	// ago ago.
+	reload := func(ago time.Duration) *Plugin {
+		t.Helper()
+		path := filepath.Join(dir, "keyset.json")
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read the key store: %v", err)
+		}
+		var store map[string]interface{}
+		if err := json.Unmarshal(raw, &store); err != nil {
+			t.Fatalf("parse the key store: %v", err)
+		}
+		for _, entry := range store["retired_public_keys"].([]interface{}) {
+			entry.(map[string]interface{})["retired_at"] = time.Now().Add(-ago).Format(time.RFC3339Nano)
+		}
+		if raw, err = json.Marshal(store); err != nil {
+			t.Fatalf("encode the key store: %v", err)
+		}
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatalf("write the key store: %v", err)
+		}
+		loaded, err := crypto.LoadOrCreateKeySet(dir)
+		if err != nil {
+			t.Fatalf("load the key store: %v", err)
+		}
+		return &Plugin{keySet: loaded, trustedW3CIssuerID: issuer}
+	}
+	trusts := func(verifier *Plugin) (byDID, byIssuer bool) {
+		t.Helper()
+		keys, err := verifier.trustedW3CIssuerKeys(&vc.ParsedCredential{Issuer: signingDID})
+		byDID = err == nil && len(keys) == 1 && keys[0].Kid == signingJWK.Kid
+		keys, err = verifier.trustedW3CIssuerKeys(&vc.ParsedCredential{Issuer: issuer})
+		if err != nil {
+			t.Fatalf("trusted issuer: %v", err)
+		}
+		for _, key := range keys {
+			byIssuer = byIssuer || key.Kid == signingJWK.Kid
+		}
+		return byDID, byIssuer
+	}
+
+	if byDID, byIssuer := trusts(&Plugin{keySet: keySet, trustedW3CIssuerID: issuer}); !byDID || !byIssuer {
+		t.Fatalf("after the rotation: retired key trusted by did:jwk = %v, by issuer = %v, want both", byDID, byIssuer)
+	}
+	if byDID, byIssuer := trusts(reload(retention - time.Minute)); !byDID || !byIssuer {
+		t.Fatalf("a minute before the period ends: retired key trusted by did:jwk = %v, by issuer = %v, want both", byDID, byIssuer)
+	}
+	if byDID, byIssuer := trusts(reload(retention + time.Second)); byDID || byIssuer {
+		t.Fatalf("after the period: retired key trusted by did:jwk = %v, by issuer = %v, want neither", byDID, byIssuer)
+	}
+}
+
 // TestTrustedW3CIssuerKeys covers the one issuer the verifier trusts for
 // jwt_vc_json, jwt_vc_json-ld and ldp_vc: the Credential Issuer of this
 // deployment, by the keys it publishes.

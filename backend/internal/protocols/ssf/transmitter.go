@@ -3,7 +3,6 @@ package ssf
 import (
 	"bytes"
 	"context"
-	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/google/uuid"
 )
@@ -71,8 +71,8 @@ const (
 )
 
 // NewTransmitter creates a new SSF transmitter
-func NewTransmitter(storage *Storage, privateKey *rsa.PrivateKey, keyID, baseURL string) *Transmitter {
-	encoder := NewSETEncoder(baseURL, privateKey, keyID)
+func NewTransmitter(storage *Storage, keySet *crypto.KeySet, baseURL string) *Transmitter {
+	encoder := NewSETEncoder(baseURL, keySet)
 	return &Transmitter{
 		storage:    storage,
 		encoder:    encoder,

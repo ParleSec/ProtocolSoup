@@ -97,17 +97,19 @@ type EventPayload struct {
 
 // SETEncoder handles encoding security events into SET tokens
 type SETEncoder struct {
-	issuer     string
-	privateKey *rsa.PrivateKey
-	keyID      string
+	issuer string
+	keySet *crypto.KeySet
 }
 
-// NewSETEncoder creates a new SET encoder
-func NewSETEncoder(issuer string, privateKey *rsa.PrivateKey, keyID string) *SETEncoder {
+// NewSETEncoder creates a new SET encoder. Each SET is signed with the RSA key
+// that is current in keySet when it is encoded, so a SET generated after a key
+// rotation carries the kid of a key the Transmitter's jwks_uri publishes as
+// current (SSF 1.0 Section 4.1.4: "The signature key can be obtained through
+// "jwks_uri", see Section 7.").
+func NewSETEncoder(issuer string, keySet *crypto.KeySet) *SETEncoder {
 	return &SETEncoder{
-		issuer:     issuer,
-		privateKey: privateKey,
-		keyID:      keyID,
+		issuer: issuer,
+		keySet: keySet,
 	}
 }
 
@@ -191,11 +193,15 @@ func (e *SETEncoder) Encode(event SecurityEvent, audience []string, jti string) 
 	}
 
 	// Create and sign token
+	if e.keySet == nil {
+		return "", fmt.Errorf("failed to sign SET: the Transmitter has no signing key set")
+	}
+	privateKey, keyID := e.keySet.RSASigningKey()
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
-	token.Header["kid"] = e.keyID
+	token.Header["kid"] = keyID
 	token.Header["typ"] = "secevent+jwt"
 
-	signedToken, err := token.SignedString(e.privateKey)
+	signedToken, err := token.SignedString(privateKey)
 	if err != nil {
 		return "", fmt.Errorf("failed to sign SET: %w", err)
 	}

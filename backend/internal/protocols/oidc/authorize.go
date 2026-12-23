@@ -653,8 +653,13 @@ type idTokenHint struct {
 // the issuer of the ID Token. The OP SHOULD accept ID Tokens when the RP
 // identified by the ID Token has a current session or had a recent session at
 // the OP, even when the exp time has passed." The signature is verified with
-// the key the kid names among the OP's current and retired keys, and iss is
-// compared with the Issuer Identifier; exp is not checked. Section 3.1.2.1:
+// the key the kid names among the OP's current keys and the retired keys it
+// still holds, and iss is compared with the Issuer Identifier; exp is not
+// checked. A retired key is held for the lifetime of a refresh token
+// (crypto.RetiredKeyRetention), which is as long as the session that came with
+// an ID Token lasts without the Relying Party receiving a newer one; an ID
+// Token signed with a key that has since been dropped cannot be validated and
+// is refused. Section 3.1.2.1:
 // "The Authorization Server need not be listed as an audience of the ID Token
 // when it is used as an id_token_hint value."
 //

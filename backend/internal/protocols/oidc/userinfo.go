@@ -19,6 +19,15 @@ import (
 	"github.com/ParleSec/ProtocolSoup/pkg/models"
 )
 
+// idTokenLifetime is the time from an ID Token's iat to its exp.
+const idTokenLifetime = time.Hour
+
+// The key set keeps a retired signing key published for the longest lifetime
+// declared here and by the other packages that sign with it.
+func init() {
+	crypto.DeclareSignedLifetime("ID Token", idTokenLifetime)
+}
+
 // getSessionFromRequest extracts the session ID from request headers or query params
 func (p *Plugin) getSessionFromRequest(r *http.Request) string {
 	if sessionID := r.Header.Get("X-Looking-Glass-Session"); sessionID != "" {
@@ -946,7 +955,7 @@ func (p *Plugin) issueAuthorizationResponse(w http.ResponseWriter, r *http.Reque
 		}
 
 		idToken, err = jwtService.CreateIDTokenWithOptions(
-			subject, params.ClientID, params.Nonce, authTime, time.Hour, idClaims, idTokenOptions,
+			subject, params.ClientID, params.Nonce, authTime, idTokenLifetime, idClaims, idTokenOptions,
 		)
 		if err != nil {
 			p.redirectAuthError(w, r, params.RedirectURI, params.ResponseType, params.ResponseMode, params.State,
@@ -1353,7 +1362,7 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 	// scope MUST be identical to that of the refresh token included by the
 	// client in the request." The new refresh token carries the scope of the
 	// one it replaces, whatever narrower scope this request asked for.
-	newRefreshToken, err := jwtService.CreateRefreshToken(subject, clientID, rt.Scope, 7*24*time.Hour)
+	newRefreshToken, err := jwtService.CreateRefreshToken(subject, clientID, rt.Scope, mockidp.RefreshTokenLifetime)
 	if err != nil {
 		writeOIDCTokenError(w, http.StatusInternalServerError, "server_error", "Failed to create refresh token", "")
 		return
@@ -1380,7 +1389,7 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 			clientID,
 			"",
 			rt.AuthTime,
-			time.Hour,
+			idTokenLifetime,
 			nil,
 			&crypto.IDTokenOptions{ACR: acrSingleFactorLogin, AMR: amrSingleFactorLogin},
 		)
@@ -1397,7 +1406,7 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 	// the grant's access tokens, which revoking the refresh token invalidates
 	// (RFC 7009 Section 2.1).
 	p.mockIdP.TrackAccessToken(subject, accessToken)
-	p.mockIdP.StoreRefreshToken(newRefreshToken, clientID, rt.UserID, rt.Scope, rt.AuthTime, time.Now().Add(7*24*time.Hour))
+	p.mockIdP.StoreRefreshToken(newRefreshToken, clientID, rt.UserID, rt.Scope, rt.AuthTime, time.Now().Add(mockidp.RefreshTokenLifetime))
 	p.mockIdP.RecordGrantTokens(accessToken, newRefreshToken, rt)
 
 	// Emit token refresh success
@@ -1502,7 +1511,7 @@ func (p *Plugin) issueOIDCTokens(authCode *models.AuthorizationCode) (*models.To
 		subject,
 		authCode.ClientID,
 		authCode.Scope,
-		7*24*time.Hour,
+		mockidp.RefreshTokenLifetime,
 	)
 	if err != nil {
 		return nil, err
@@ -1510,7 +1519,7 @@ func (p *Plugin) issueOIDCTokens(authCode *models.AuthorizationCode) (*models.To
 
 	// Store refresh token, carrying the authentication time so a refreshed ID
 	// Token keeps the same auth_time (OIDC Core 1.0 Section 12.2).
-	p.mockIdP.StoreRefreshToken(refreshToken, authCode.ClientID, authCode.UserID, authCode.Scope, authCode.AuthTime, time.Now().Add(7*24*time.Hour))
+	p.mockIdP.StoreRefreshToken(refreshToken, authCode.ClientID, authCode.UserID, authCode.Scope, authCode.AuthTime, time.Now().Add(mockidp.RefreshTokenLifetime))
 
 	// Bind the issued tokens to the redeemed code so that, if the code is ever
 	// replayed, these exact tokens are revoked (RFC 6749 Section 4.1.2).
@@ -1558,7 +1567,7 @@ func (p *Plugin) issueOIDCTokens(authCode *models.AuthorizationCode) (*models.To
 			authCode.ClientID,
 			authCode.Nonce,
 			authCode.AuthTime,
-			time.Hour,
+			idTokenLifetime,
 			idClaims,
 			&crypto.IDTokenOptions{ACR: acrSingleFactorLogin, AMR: amrSingleFactorLogin},
 		)

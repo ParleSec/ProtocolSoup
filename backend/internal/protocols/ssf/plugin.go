@@ -2,7 +2,6 @@ package ssf
 
 import (
 	"context"
-	"crypto/rsa"
 	"fmt"
 	"log"
 	"net/http"
@@ -131,13 +130,7 @@ func (p *Plugin) Initialize(ctx context.Context, config plugin.PluginConfig) err
 	p.storage = storage
 
 	// Initialize transmitter
-	var privateKey *rsa.PrivateKey
-	var keyID string
-	if p.keySet != nil {
-		privateKey = p.keySet.RSAPrivateKey()
-		keyID = p.keySet.RSAKeyID()
-	}
-	p.transmitter = NewTransmitter(storage, privateKey, keyID, p.baseURL)
+	p.transmitter = NewTransmitter(storage, p.keySet, p.baseURL)
 	glass := newGlassBox(p.lookingGlass)
 	p.transmitter.SetGlass(glass)
 

@@ -42,6 +42,16 @@ const (
 	batchCredentialIssuanceBatchSize = 20
 )
 
+// The key set keeps a retired signing key published for the longest lifetime
+// declared here and by the other packages that sign with it. The SD-JWT VC,
+// mdoc and status list signatures are made with the Document Signer key, not
+// a key of the key set, so they are not declared.
+func init() {
+	crypto.DeclareSignedLifetime("OpenID4VCI access token", tokenTTL)
+	crypto.DeclareSignedLifetime("OpenID4VCI refresh token", refreshTokenTTL)
+	crypto.DeclareSignedLifetime("jwt_vc_json, jwt_vc_json-ld or ldp_vc Credential", jwtCredentialLifetime)
+}
+
 type offerRecord struct {
 	ID             string
 	Offer          models.VCCredentialOffer

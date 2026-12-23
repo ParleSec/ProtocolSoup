@@ -110,7 +110,7 @@ The OIDC plugin extends the OAuth 2.0 plugin, sharing the Mock IdP and key manag
 | `request_uri.go` | Request Object fetch, verification against the client's registered keys, and merge |
 | `outbound.go` | The one fetch for a URL a client supplied (`request_uri`, `sector_identifier_uri`): https only, public addresses only, checked again when the connection is made |
 | `third_party.go` | ProtocolSoup third-party login initiator |
-| `rotate.go` | Operator-only OP signing-key rotation |
+| `rotate.go` | Operator-only OP signing-key rotation. The keys it replaces stay in the JWK Set for the longest lifetime of anything the key set signs (`crypto.RetiredKeyRetention`) and are then removed |
 
 ### OAuth 2.0 Plugin (Shared)
 
@@ -126,7 +126,7 @@ The OIDC plugin extends the OAuth 2.0 plugin, sharing the Mock IdP and key manag
 | Method | Endpoint | Description | Spec Reference |
 |--------|----------|-------------|----------------|
 | GET | `/.well-known/openid-configuration` | OpenID Provider metadata, at the Issuer followed by the well-known path | OIDC Discovery §4 |
-| GET | `/oidc/.well-known/jwks.json` | JSON Web Key Set | OIDC Core §10.1 |
+| GET | `/oidc/.well-known/jwks.json` | JSON Web Key Set: the current keys, and each replaced key until nothing it signed can still be valid | OIDC Core §10.1, §10.1.1 |
 | GET | `/oidc/jwks` | JWKS (alternate path) | OIDC Core §10.1 |
 
 ### Authentication Endpoints
@@ -141,7 +141,7 @@ The OIDC plugin extends the OAuth 2.0 plugin, sharing the Mock IdP and key manag
 | POST | `/oidc/register` | Open Dynamic Client Registration | OIDCR §3 |
 | GET, PUT, DELETE | `/oidc/register/{client_id}` | Client Configuration Endpoint | RFC 7592 §2 |
 | GET/POST | `/oidc/third-party/initiate` | ProtocolSoup RP initiation helper | OIDC Core §4 |
-| POST | `/oidc/admin/rotate-keys` | Operator OP key rotation | OIDC Core §10.1.1 |
+| POST | `/oidc/admin/rotate-keys` | Operator OP key rotation. The response carries `previous_keys_published_until` | OIDC Core §10.1.1 |
 
 ### OAuth 2.0 Endpoints
 
@@ -516,7 +516,7 @@ curl -X POST http://localhost:8080/oauth2/revoke \
 - ✅ Signed UserInfo (`userinfo_signed_response_alg=RS256`)
 - ✅ Pairwise subject identifiers and `sector_identifier_uri` validation
 - ✅ Third-party login initiator (`/oidc/third-party/initiate` → RP `initiate_login_uri`)
-- ✅ Operator-triggered OP signing-key rotation (`/oidc/admin/rotate-keys`)
+- ✅ Operator-triggered OP signing-key rotation (`/oidc/admin/rotate-keys`). A replaced key stays in the JWK Set for the lifetime of a refresh token, the longest-lived thing the key set signs, and is then removed from the JWK Set and the key store
 
 ### Not Implemented
 

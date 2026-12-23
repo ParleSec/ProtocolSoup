@@ -27,6 +27,12 @@ const (
 	requestObjectTTL = 5 * time.Minute
 )
 
+// The key set keeps a retired signing key published for the longest lifetime
+// declared here and by the other packages that sign with it.
+func init() {
+	crypto.DeclareSignedLifetime("OpenID4VP Request Object", requestObjectTTL)
+}
+
 // defaultDCQLQuery is the canonical presentation request used when a verifier
 // creates an authorization request without an explicit dcql_query or scope. As
 // The default targets the ISO/IEC 18013-5 mobile driving licence

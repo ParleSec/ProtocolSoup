@@ -54,6 +54,13 @@ const (
 	accessTokenTTL = time.Hour
 )
 
+// The key set keeps a retired signing key published for the longest lifetime
+// declared here and by the other packages that sign with it.
+func init() {
+	crypto.DeclareSignedLifetime("agent identity assertion", identityAssertionTTL)
+	crypto.DeclareSignedLifetime("agent access token", accessTokenTTL)
+}
+
 // Grant type and assertion identifiers.
 const (
 	// grantTypeJWTBearer is the JWT bearer authorization grant of RFC 7523

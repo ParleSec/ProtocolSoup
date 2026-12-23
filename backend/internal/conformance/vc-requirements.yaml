@@ -6814,6 +6814,9 @@ requirements:
       - package: ./internal/protocols/oidc
         file: backend/internal/protocols/oidc/authorize_test.go
         name: TestIDTokenHintMustBeAnIDTokenTheProviderIssued
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestIDTokenHintIsAcceptedWhileItsSigningKeyIsHeld
 
   - id: OIDC-028
     specification: oidc-core
@@ -6834,10 +6837,16 @@ requirements:
       - package: ./internal/protocols/oidc
         file: backend/internal/protocols/oidc/authorize_test.go
         name: TestIDTokenHintMustBeAnIDTokenTheProviderIssued
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/authorize_test.go
+        name: TestIDTokenHintIsAcceptedWhileItsSigningKeyIsHeld
     notes: >-
       This OpenID Provider keeps no record of Relying Party sessions, so it
-      accepts every ID Token it signed, under a current or a retired key,
-      whatever its exp.
+      accepts every ID Token it can still validate as its own, whatever its
+      exp: one signed with a current key, or with a retired key the JWK Set
+      still holds. A retired key is held for the lifetime of a refresh token
+      (OIDC-078), which is as long as the session that came with an ID Token
+      lasts without the Relying Party receiving a newer one.
 
   - id: OIDC-029
     specification: oidc-core
@@ -7972,14 +7981,38 @@ requirements:
     applicability: applicable
     implementation:
       - backend/internal/crypto/keys.go
+      - backend/internal/crypto/keystore.go
       - backend/internal/protocols/oidc/discovery.go
+      - backend/internal/protocols/oidc/rotate.go
     tests:
       - package: ./internal/crypto
         file: backend/internal/crypto/keys_persistence_test.go
-        name: TestRotateRetainsRetiredKeysAndPersists
+        name: TestRetiredKeyIsPublishedForTheRetentionPeriodAndThenDropped
+      - package: ./internal/crypto
+        file: backend/internal/crypto/keys_persistence_test.go
+        name: TestRetiredKeyLeavesARunningKeySetWhenItsPeriodEnds
+      - package: ./internal/crypto
+        file: backend/internal/crypto/keys_persistence_test.go
+        name: TestRetiredKeyWithNoRecordedTimeCountsFromTheLastRotation
+      - package: ./internal/crypto
+        file: backend/internal/crypto/keys_persistence_test.go
+        name: TestRetiredKeyRetentionIsTheLongestDeclaredLifetime
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestJWKSetHoldsARetiredKeyUntilNothingItSignedCanBeValid
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestKeyRotationSaysUntilWhenTheReplacedKeysArePublished
       - package: ./internal/protocols/oidc
         file: backend/internal/protocols/oidc/core_test.go
         name: TestIDTokenIsSignedWithRS256UnderAKeyTheJWKSetPublishes
+    notes: >-
+      The specification gives the period no length. This OpenID Provider
+      keeps a retired key for the longest lifetime of anything its key set
+      signs, counted from the rotation that retired the key: the lifetime of
+      a refresh token, which is longer than that of an ID Token, an access
+      token or a Credential. After that nothing the key signed can still be
+      valid, and the key is removed from the JWK Set and from the key store.
 
   - id: OIDC-079
     specification: oidc-core

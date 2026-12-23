@@ -46,7 +46,7 @@ the specifications place on a Relying Party have no rows yet.
 | Path | Methods | Purpose |
 |------|---------|---------|
 | `/.well-known/openid-configuration` | GET | Discovery document, at the Issuer followed by `/.well-known/openid-configuration` and at no other path (OIDC Discovery 1.0 Section 4). `HEAD` is answered with the same header fields and no content, and any other method with `405` |
-| `/oidc/.well-known/jwks.json` | GET | JSON Web Key Set (RSA and EC signing keys; OKP/Ed25519 is held in the OP key set but not published here because discovery only advertises RS256 for ID Tokens) |
+| `/oidc/.well-known/jwks.json` | GET | JSON Web Key Set (RSA and EC signing keys; OKP/Ed25519 is held in the OP key set but not published here because discovery only advertises RS256 for ID Tokens). After a rotation it also holds each replaced key until nothing that key signed can still be valid |
 | `/oidc/jwks` | GET | JWKS alias |
 | `/oidc/authorize` | GET, POST | Authorization endpoint |
 | `/oidc/token` | POST | Token endpoint (returns ID token) |
@@ -54,7 +54,7 @@ the specifications place on a Relying Party have no rows yet.
 | `/oidc/register` | POST | Open Dynamic Client Registration (OIDC Dynamic Client Registration 1.0) |
 | `/oidc/register/{client_id}` | GET, PUT, DELETE | RFC 7592 Client Configuration Endpoint (Bearer registration access token) |
 | `/oidc/third-party/initiate` | GET, POST | ProtocolSoup initiator that redirects to an RP `initiate_login_uri` (not a standardized OP endpoint) |
-| `/oidc/admin/rotate-keys` | POST | Operator-only OP signing-key rotation (disabled unless `OIDC_KEY_ROTATION_TOKEN` is set) |
+| `/oidc/admin/rotate-keys` | POST | Operator-only OP signing-key rotation (disabled unless `OIDC_KEY_ROTATION_TOKEN` is set). The response carries `previous_keys_published_until` |
 
 ## What To Validate
 
@@ -256,9 +256,25 @@ the specifications place on a Relying Party have no rows yet.
   RFC 6749 Sections 10.12 and 10.13). An Authentication Request that a
   Client's page posts to the same endpoint is not a form submission and is
   unaffected.
+- Signing key rotation. `POST /oidc/admin/rotate-keys` generates new signing
+  keys and signs with them from then on. Each key it replaces stays in the JWK
+  Set at the `jwks_uri`, so that what the key signed still verifies (OIDC Core
+  1.0 Section 10.1.1). It stays for the longest lifetime of anything the key
+  set signs, counted from the rotation. In the hosted deployment that is the
+  seven days of a refresh token; an ID Token and an access token last an hour,
+  and a `jwt_vc_json`, `jwt_vc_json-ld` or `ldp_vc` Credential a day. After
+  that nothing the key signed can still be valid, and the key is removed from
+  the JWK Set and from the key store. The **OP Signing Keys Rotated** event
+  lists every retired key the JWK Set holds, with the time it was retired and
+  the time it leaves. A key store written by a release that recorded no
+  retirement times keeps its retired keys for the same period, counted from
+  the store's last rotation.
 - `id_token_hint` has to be an ID Token this OP issued. The OP verifies the
-  signature against its current and retired keys and checks `iss`, and
-  accepts the token whatever its `exp`. Any other value is refused with
+  signature with the key the `kid` names, among its current keys and the
+  retired keys its JWK Set still holds, and checks `iss`, and accepts the
+  token whatever its `exp`. A retired key is held for the lifetime of a
+  refresh token, so a Relying Party whose session is still alive can use the
+  ID Token that came with it. Any other value is refused with
   `invalid_request` (OIDC Core 1.0 Section 3.1.2.2). When the End-User of
   the session, or the one who signs in, is not the End-User the hint
   identifies, the response is `login_required` with no code and no tokens,

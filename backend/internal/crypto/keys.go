@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log"
 	"math/big"
 	"sync"
 	"time"
@@ -24,16 +25,79 @@ type KeySet struct {
 	ecKeyID      string
 	ed25519KeyID string
 	createdAt    time.Time
-	// retired holds public JWKs from previous key generations so that tokens
-	// signed before a rotation remain verifiable. Required for OIDC Core 1.0
-	// Section 10.1.1 deployments (signing key rotation keeps old keys published
-	// until dependent tokens have expired).
-	retired []JWK
+	// retired holds the public JWKs of previous key generations, each with the
+	// time Rotate replaced it, so that what a key signed before a rotation
+	// stays verifiable. A retired key is kept for RetiredKeyRetention and then
+	// dropped, from here and from the store.
+	retired []retiredKey
 	// storePath is the directory backing this key set. Empty means ephemeral
 	// (in-memory only), which is acceptable for development but never for the
 	// certified deployment.
 	storePath string
 	mu        sync.RWMutex
+}
+
+// retiredKey is the public JWK of a key Rotate replaced and the time of that
+// rotation. The key store holds it as the JWK's own members plus retired_at;
+// only the JWK is ever published.
+type retiredKey struct {
+	JWK
+	RetiredAt time.Time `json:"retired_at"`
+}
+
+// RetiredKey describes a retired key that is still in the JWK Set.
+type RetiredKey struct {
+	Kid            string    `json:"kid"`
+	Kty            string    `json:"kty"`
+	RetiredAt      time.Time `json:"retired_at"`
+	PublishedUntil time.Time `json:"published_until"`
+}
+
+// signedLifetimes maps each kind of artefact a KeySet key signs to the longest
+// time such an artefact stays valid after it is signed.
+var (
+	signedLifetimesMu sync.RWMutex
+	signedLifetimes   = map[string]time.Duration{}
+)
+
+// DeclareSignedLifetime records that a KeySet key signs the named artefact and
+// that the artefact stays valid for at most lifetime after it is signed. A
+// package that signs with a KeySet key declares each artefact in an init
+// function, from the constant it computes the artefact's expiry with. The
+// declarations are then complete before any key set is loaded, and the
+// retention period cannot drift from the lifetimes in use.
+func DeclareSignedLifetime(artefact string, lifetime time.Duration) {
+	signedLifetimesMu.Lock()
+	defer signedLifetimesMu.Unlock()
+	if lifetime > signedLifetimes[artefact] {
+		signedLifetimes[artefact] = lifetime
+	}
+}
+
+// RetiredKeyRetention is how long a retired key stays in the JWK Set, and the
+// artefact that sets the period: the longest declared lifetime of anything a
+// KeySet key signs. An artefact signed the moment before a rotation is valid
+// for at most that long, so once the period has passed since the rotation
+// nothing the retired key signed can still be valid. That is the reading this
+// package gives the "reasonable period of time" of OpenID Connect Core 1.0
+// Section 10.1.1: "The JWK Set document at the jwks_uri SHOULD retain recently
+// decommissioned signing keys for a reasonable period of time to facilitate a
+// smooth transition."
+func RetiredKeyRetention() (period time.Duration, artefact string) {
+	signedLifetimesMu.RLock()
+	defer signedLifetimesMu.RUnlock()
+	for name, lifetime := range signedLifetimes {
+		if lifetime > period || (lifetime == period && name < artefact) {
+			period, artefact = lifetime, name
+		}
+	}
+	return period, artefact
+}
+
+// publishedUntil is the moment the retired key leaves the JWK Set.
+func (k retiredKey) publishedUntil() time.Time {
+	period, _ := RetiredKeyRetention()
+	return k.RetiredAt.Add(period)
 }
 
 // NewKeySet generates a new key set with RSA, EC, and Ed25519 keys.
@@ -84,6 +148,15 @@ func (ks *KeySet) RSAPrivateKey() *rsa.PrivateKey {
 	ks.mu.RLock()
 	defer ks.mu.RUnlock()
 	return ks.rsaKey
+}
+
+// RSASigningKey returns the current RSA private key with its key ID. The two
+// are read together, so a rotation cannot pair one generation's key with
+// another's kid.
+func (ks *KeySet) RSASigningKey() (*rsa.PrivateKey, string) {
+	ks.mu.RLock()
+	defer ks.mu.RUnlock()
+	return ks.rsaKey, ks.rsaKeyID
 }
 
 // RSAPublicKey returns the RSA public key
@@ -176,11 +249,13 @@ type JWKS struct {
 	Keys []JWK `json:"keys"`
 }
 
-// PublicJWKS returns the public keys in JWKS format. It includes the current
-// active keys plus any retired keys retained for historical token validation,
-// so a Relying Party that cached a token signed before a rotation can still
-// resolve its kid (OpenID Connect Core 1.0 Section 10.1.1).
+// PublicJWKS returns the public keys in JWKS format: the current keys, then
+// each retired key whose retention period has not ended, so a verifier holding
+// something signed before a rotation can still resolve its kid (OpenID Connect
+// Core 1.0 Section 10.1.1).
 func (ks *KeySet) PublicJWKS() JWKS {
+	ks.dropExpiredRetiredKeys(time.Now())
+
 	ks.mu.RLock()
 	defer ks.mu.RUnlock()
 
@@ -189,8 +264,71 @@ func (ks *KeySet) PublicJWKS() JWKS {
 		ks.ecPublicJWK(),
 		ks.ed25519PublicJWK(),
 	}
-	keys = append(keys, ks.retired...)
+	for _, retired := range ks.retired {
+		keys = append(keys, retired.JWK)
+	}
 	return JWKS{Keys: keys}
+}
+
+// RetiredKeys lists the retired keys that are still in the JWK Set, with the
+// time each was retired and the time it leaves.
+func (ks *KeySet) RetiredKeys() []RetiredKey {
+	ks.dropExpiredRetiredKeys(time.Now())
+
+	ks.mu.RLock()
+	defer ks.mu.RUnlock()
+
+	keys := make([]RetiredKey, 0, len(ks.retired))
+	for _, retired := range ks.retired {
+		keys = append(keys, RetiredKey{Kid: retired.Kid, Kty: retired.Kty, RetiredAt: retired.RetiredAt, PublishedUntil: retired.publishedUntil()})
+	}
+	return keys
+}
+
+// dropExpiredRetiredKeys removes every retired key whose retention period has
+// ended by now, from memory and from the store. Every read of the retired keys
+// calls it first, so a key leaves the JWK Set when its period ends, without a
+// restart or another rotation.
+func (ks *KeySet) dropExpiredRetiredKeys(now time.Time) {
+	ks.mu.RLock()
+	due := false
+	for _, retired := range ks.retired {
+		if !now.Before(retired.publishedUntil()) {
+			due = true
+			break
+		}
+	}
+	ks.mu.RUnlock()
+	if !due {
+		return
+	}
+
+	ks.mu.Lock()
+	defer ks.mu.Unlock()
+	if !ks.dropExpiredRetiredKeysLocked(now) {
+		return
+	}
+	// The keys are gone from memory whether or not the write succeeds. After
+	// a failed write they remain in the file, where the next load or rotation
+	// applies the same rule and drops them, so they are not published again.
+	if err := ks.persistLocked(); err != nil {
+		log.Printf("crypto: retired keys left the JWK Set but could not be removed from the key store: %v", err)
+	}
+}
+
+// dropExpiredRetiredKeysLocked removes the retired keys whose retention period
+// has ended by now and reports whether it removed any. The caller MUST hold
+// ks.mu for writing and persist the key set afterwards.
+func (ks *KeySet) dropExpiredRetiredKeysLocked(now time.Time) bool {
+	kept := make([]retiredKey, 0, len(ks.retired))
+	for _, retired := range ks.retired {
+		if now.Before(retired.publishedUntil()) {
+			kept = append(kept, retired)
+		}
+	}
+	dropped := len(kept) != len(ks.retired)
+	ks.retired = kept
+	return dropped
 }
 
 // rsaPublicJWK creates a JWK from the RSA public key
@@ -226,8 +364,11 @@ func (ks *KeySet) ed25519PublicJWK() JWK {
 	}
 }
 
-// GetJWKByID returns a specific JWK by key ID
+// GetJWKByID returns the public JWK with the given key ID: a current key, or a
+// retired key whose retention period has not ended.
 func (ks *KeySet) GetJWKByID(kid string) (JWK, bool) {
+	ks.dropExpiredRetiredKeys(time.Now())
+
 	ks.mu.RLock()
 	defer ks.mu.RUnlock()
 
@@ -239,20 +380,20 @@ func (ks *KeySet) GetJWKByID(kid string) (JWK, bool) {
 	case ks.ed25519KeyID:
 		return ks.ed25519PublicJWK(), true
 	}
-	// Fall back to retired keys so historical tokens remain resolvable.
-	for _, jwk := range ks.retired {
-		if jwk.Kid == kid {
-			return jwk, true
+	for _, retired := range ks.retired {
+		if retired.Kid == kid {
+			return retired.JWK, true
 		}
 	}
 	return JWK{}, false
 }
 
-// Rotate generates new keys. The outgoing public keys are retained in the
-// retired set so tokens already issued under the previous kids remain
-// verifiable until they expire (OpenID Connect Core 1.0 Section 10.1.1). When
-// the key set is backed by a store, the new state is persisted before return so
-// a restart does not lose continuity.
+// Rotate generates new keys. The outgoing public keys join the retired set
+// with the time of the rotation, and stay in the JWK Set for
+// RetiredKeyRetention (OpenID Connect Core 1.0 Section 10.1.1). Retired keys
+// whose period has ended are dropped. When the key set is backed by a store,
+// the new state is persisted before return so a restart does not lose
+// continuity.
 func (ks *KeySet) Rotate() error {
 	ks.mu.Lock()
 	defer ks.mu.Unlock()
@@ -275,8 +416,12 @@ func (ks *KeySet) Rotate() error {
 		return fmt.Errorf("failed to generate Ed25519 key: %w", err)
 	}
 
-	// Retain the outgoing public keys before replacing them.
-	ks.retired = append(ks.retired, ks.rsaPublicJWK(), ks.ecPublicJWK(), ks.ed25519PublicJWK())
+	// Retire the outgoing public keys before replacing them.
+	now := time.Now()
+	for _, outgoing := range []JWK{ks.rsaPublicJWK(), ks.ecPublicJWK(), ks.ed25519PublicJWK()} {
+		ks.retired = append(ks.retired, retiredKey{JWK: outgoing, RetiredAt: now})
+	}
+	ks.dropExpiredRetiredKeysLocked(now)
 
 	ks.rsaKey = rsaKey
 	ks.ecKey = ecKey
@@ -284,7 +429,7 @@ func (ks *KeySet) Rotate() error {
 	ks.rsaKeyID = generateKeyID("rsa")
 	ks.ecKeyID = generateKeyID("ec")
 	ks.ed25519KeyID = generateKeyID("okp")
-	ks.createdAt = time.Now()
+	ks.createdAt = now
 
 	if ks.storePath != "" {
 		if err := ks.persistLocked(); err != nil {

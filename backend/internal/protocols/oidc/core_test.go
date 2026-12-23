@@ -7,11 +7,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
+	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
 )
 
 // These tests hold the OpenID Provider to OpenID Connect Core 1.0
@@ -201,6 +204,170 @@ func TestIDTokenIsSignedWithRS256UnderAKeyTheJWKSetPublishes(t *testing.T) {
 	}
 	if !verified {
 		t.Fatalf("the JWK Set publishes no key with kid %s", kid)
+	}
+}
+
+// reloadWithKeysRetired rewrites the key store under dir so that every retired
+// key in it was retired ago ago, and loads it: the key set a restart finds
+// that long after the rotation.
+func reloadWithKeysRetired(t *testing.T, dir string, ago time.Duration) *crypto.KeySet {
+	t.Helper()
+	path := filepath.Join(dir, "keyset.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the key store: %v", err)
+	}
+	var store map[string]interface{}
+	if err := json.Unmarshal(raw, &store); err != nil {
+		t.Fatalf("parse the key store: %v", err)
+	}
+	retired, _ := store["retired_public_keys"].([]interface{})
+	if len(retired) == 0 {
+		t.Fatal("the key store holds no retired key")
+	}
+	for _, entry := range retired {
+		entry.(map[string]interface{})["retired_at"] = time.Now().Add(-ago).Format(time.RFC3339Nano)
+	}
+	if raw, err = json.Marshal(store); err != nil {
+		t.Fatalf("encode the key store: %v", err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatalf("write the key store: %v", err)
+	}
+	ks, err := crypto.LoadOrCreateKeySet(dir)
+	if err != nil {
+		t.Fatalf("load the key store: %v", err)
+	}
+	return ks
+}
+
+// publishedKey returns the key with the given kid from the JWK Set the OpenID
+// Provider serves at its jwks_uri.
+func publishedKey(t *testing.T, p *Plugin, kid string) (crypto.JWK, bool) {
+	t.Helper()
+	published := httptest.NewRecorder()
+	p.handleJWKS(published, httptest.NewRequest(http.MethodGet, "/oidc/.well-known/jwks.json", nil))
+	var set crypto.JWKS
+	if err := json.Unmarshal(published.Body.Bytes(), &set); err != nil {
+		t.Fatalf("parse the JWK Set: %v", err)
+	}
+	for _, key := range set.Keys {
+		if key.Kid == kid {
+			return key, true
+		}
+	}
+	return crypto.JWK{}, false
+}
+
+// Section 10.1.1: "The JWK Set document at the jwks_uri SHOULD retain recently
+// decommissioned signing keys for a reasonable period of time to facilitate a
+// smooth transition." The period is the longest lifetime of anything the key
+// signs. Until it ends the JWK Set at the jwks_uri holds the retired key, so
+// an ID Token signed before the rotation verifies; after it, when nothing the
+// key signed can still be valid, the JWK Set no longer holds it.
+func TestJWKSetHoldsARetiredKeyUntilNothingItSignedCanBeValid(t *testing.T) {
+	retention, _ := crypto.RetiredKeyRetention()
+	for artefact, lifetime := range map[string]time.Duration{
+		"an ID Token":     idTokenLifetime,
+		"an access token": mockidp.AccessTokenLifetime,
+		"a refresh token": mockidp.RefreshTokenLifetime,
+	} {
+		if lifetime > retention {
+			t.Fatalf("%s is valid for %s, longer than the %s a retired key stays in the JWK Set", artefact, lifetime, retention)
+		}
+	}
+
+	dir := t.TempDir()
+	ks, err := crypto.LoadOrCreateKeySet(dir)
+	if err != nil {
+		t.Fatalf("LoadOrCreateKeySet: %v", err)
+	}
+	p := newTestPluginWithKeySet(ks)
+	_, token := tokenExchange(t, p, nil)
+	idToken := decodeJSONObject(t, token.Body.Bytes())["id_token"].(string)
+	kid, _ := joseHeader(t, idToken)["kid"].(string)
+	if kid == "" || kid != ks.RSAKeyID() {
+		t.Fatalf("the ID Token's kid is %q, want the current signing key %q", kid, ks.RSAKeyID())
+	}
+
+	if err := ks.Rotate(); err != nil {
+		t.Fatalf("Rotate: %v", err)
+	}
+	if ks.RSAKeyID() == kid {
+		t.Fatal("the rotation did not replace the signing key")
+	}
+	verifies := func(when string, p *Plugin) {
+		t.Helper()
+		key, published := publishedKey(t, p, kid)
+		if !published {
+			t.Fatalf("%s: the JWK Set does not hold the retired key %s", when, kid)
+		}
+		public, err := key.ToPublicKey()
+		if err != nil {
+			t.Fatalf("%s: read the published key %s: %v", when, kid, err)
+		}
+		if valid, err := crypto.VerifySignatureWithKey(idToken, public); err != nil || !valid {
+			t.Fatalf("%s: the ID Token signed before the rotation does not verify under the published key %s: %v", when, kid, err)
+		}
+	}
+	verifies("after the rotation", p)
+	verifies("a minute before the period ends, after a restart", newTestPluginWithKeySet(reloadWithKeysRetired(t, dir, retention-time.Minute)))
+
+	afterThePeriod := newTestPluginWithKeySet(reloadWithKeysRetired(t, dir, retention+time.Second))
+	if _, published := publishedKey(t, afterThePeriod, kid); published {
+		t.Fatalf("the JWK Set still holds %s after its retention period", kid)
+	}
+	if _, published := publishedKey(t, afterThePeriod, afterThePeriod.keySet.RSAKeyID()); !published {
+		t.Fatal("the JWK Set does not hold the current signing key")
+	}
+}
+
+// The operator's rotation request replaces the signing keys and says until
+// when the keys it replaced stay in the JWK Set: the retention period of
+// Section 10.1.1, counted from the rotation.
+func TestKeyRotationSaysUntilWhenTheReplacedKeysArePublished(t *testing.T) {
+	p := newTestPlugin(t)
+	rotate := func(authorization string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/oidc/admin/rotate-keys", nil)
+		if authorization != "" {
+			req.Header.Set("Authorization", authorization)
+		}
+		rr := httptest.NewRecorder()
+		p.handleRotateKeys(rr, req)
+		return rr
+	}
+
+	before := p.keySet.RSAKeyID()
+	if rr := rotate("Bearer operator-token"); rr.Code != http.StatusNotFound {
+		t.Fatalf("rotation is not enabled: status = %d, want 404", rr.Code)
+	}
+	p.keyRotationToken = "operator-token"
+	if rr := rotate("Bearer another-token"); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("another bearer token: status = %d, want 401", rr.Code)
+	}
+	if p.keySet.RSAKeyID() != before {
+		t.Fatal("a refused request rotated the signing key")
+	}
+
+	retention, _ := crypto.RetiredKeyRetention()
+	started := time.Now()
+	rr := rotate("Bearer operator-token")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rr.Code, rr.Body.String())
+	}
+	response := decodeJSONObject(t, rr.Body.Bytes())
+	if response["previous_rsa_kid"] != before || response["current_rsa_kid"] != p.keySet.RSAKeyID() || response["current_rsa_kid"] == before {
+		t.Fatalf("previous_rsa_kid = %v, current_rsa_kid = %v, want %s replaced by %s", response["previous_rsa_kid"], response["current_rsa_kid"], before, p.keySet.RSAKeyID())
+	}
+	until, err := time.Parse(time.RFC3339, response["previous_keys_published_until"].(string))
+	if err != nil {
+		t.Fatalf("previous_keys_published_until: %v", err)
+	}
+	if until.Before(started.Add(retention).Truncate(time.Second)) || until.After(time.Now().Add(retention)) {
+		t.Fatalf("previous_keys_published_until = %s, want the rotation plus %s", until, retention)
+	}
+	if _, published := publishedKey(t, p, before); !published {
+		t.Fatalf("the JWK Set does not hold the replaced key %s", before)
 	}
 }
 
