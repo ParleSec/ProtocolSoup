@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"io"
 	"strings"
 	"time"
 )
@@ -75,7 +76,7 @@ func (idp *MockIdP) CreateDeviceAuthorization(clientID, scope, sessionID string,
 	if err != nil {
 		return nil, err
 	}
-	userCode, err := newDeviceUserCode()
+	userCode, err := newDeviceUserCode(rand.Reader)
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +99,7 @@ func (idp *MockIdP) CreateDeviceAuthorization(clientID, scope, sessionID string,
 		if _, exists := idp.deviceAuthByUserCode[normalizeUserCode(auth.UserCode)]; !exists {
 			break
 		}
-		next, genErr := newDeviceUserCode()
+		next, genErr := newDeviceUserCode(rand.Reader)
 		if genErr != nil {
 			return nil, genErr
 		}
@@ -155,6 +156,46 @@ func (idp *MockIdP) RecordUserCodeFailure(userCode string) int {
 	}
 	auth.FailedAttempts++
 	return auth.FailedAttempts
+}
+
+// AdmitUserCodeAttempt applies the rate limit of RFC 8628 Section 5.1 to one
+// attempt at a user_code from source: "it is recommended that the server
+// rate-limit user code attempts". A source has maxUserCodeFailures attempts
+// that name no pending device authorization in any DeviceAuthorizationTTL,
+// the figure the section works out for a code of this size: "the rate-limiting
+// interval and validity period would need to only allow 5 attempts in order to
+// get the same 2^-32 probability of success by random guessing". Once they are
+// spent, every attempt from the source is refused, a correct one included,
+// until the oldest of them is a validity period old; retryAfter is how long
+// that is. An attempt is forgotten when it is a validity period old, so
+// nothing is kept about a source that has stopped guessing.
+func (idp *MockIdP) AdmitUserCodeAttempt(source, userCode string, now time.Time) (retryAfter time.Duration, admitted bool) {
+	idp.mu.Lock()
+	defer idp.mu.Unlock()
+	cutoff := now.Add(-DeviceAuthorizationTTL)
+	for key, misses := range idp.userCodeMisses {
+		kept := misses[:0]
+		for _, at := range misses {
+			if at.After(cutoff) {
+				kept = append(kept, at)
+			}
+		}
+		if len(kept) == 0 {
+			delete(idp.userCodeMisses, key)
+			continue
+		}
+		idp.userCodeMisses[key] = kept
+	}
+
+	misses := idp.userCodeMisses[source]
+	if len(misses) >= maxUserCodeFailures {
+		return misses[0].Add(DeviceAuthorizationTTL).Sub(now), false
+	}
+	auth := idp.deviceAuthByUserCode[normalizeUserCode(userCode)]
+	if auth == nil || auth.Status != DeviceAuthPending || !now.Before(auth.ExpiresAt) {
+		idp.userCodeMisses[source] = append(misses, now)
+	}
+	return 0, true
 }
 
 // UserCodeLocked reports whether a user_code has exceeded the brute-force budget.
@@ -265,17 +306,28 @@ func newDeviceCode() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
-func newDeviceUserCode() (string, error) {
-	buf := make([]byte, 8)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	out := make([]byte, 0, 9)
-	for i, b := range buf {
-		if i == 4 {
+// newDeviceUserCode draws the eight characters of a user_code from random,
+// each character of deviceUserCodeAlphabet with the same probability, which is
+// what gives the code the entropy RFC 8628 Section 5.1 counts on. A byte has
+// 256 values and the alphabet 20 characters, so a byte of 240 or more is
+// discarded and drawn again: reduced modulo 20 it would make the first 16
+// characters more likely than the last four.
+func newDeviceUserCode(random io.Reader) (string, error) {
+	const characters = 8
+	unbiased := 256 - 256%len(deviceUserCodeAlphabet)
+	out := make([]byte, 0, characters+1)
+	draw := make([]byte, 1)
+	for len(out) < characters+1 {
+		if _, err := io.ReadFull(random, draw); err != nil {
+			return "", err
+		}
+		if int(draw[0]) >= unbiased {
+			continue
+		}
+		if len(out) == characters/2 {
 			out = append(out, '-')
 		}
-		out = append(out, deviceUserCodeAlphabet[int(b)%len(deviceUserCodeAlphabet)])
+		out = append(out, deviceUserCodeAlphabet[int(draw[0])%len(deviceUserCodeAlphabet)])
 	}
 	return string(out), nil
 }

@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -159,6 +160,126 @@ func TestDeviceVerificationPageMatchesAuthorizeChrome(t *testing.T) {
 	peek := server.idp.PeekDeviceAuthorizationByUserCode(userCode)
 	if peek == nil || peek.FailedAttempts != 0 {
 		t.Fatalf("GET must not count a user_code failure: %#v", peek)
+	}
+}
+
+// RFC 8628 Section 1, step (D): "The authorization server authenticates the
+// end user (via the user agent), and prompts the user to input the user code
+// provided by the device client. The authorization server validates the user
+// code provided by the user, and prompts the user to accept or decline the
+// request." Declining is the authenticated end user's decision as accepting
+// is: a deny that arrives without a sign-in is refused, it counts as a failed
+// attempt on the user_code (Section 5.1), and the request stays pending.
+func TestDeviceAuthorizationIsNotDeniedWithoutASignIn(t *testing.T) {
+	server := newOAuthAssertionTestServer(t)
+	issued := postDeviceAuthorize(t, server.server.URL, url.Values{"client_id": {"public-app"}})
+	userCode := issued["user_code"].(string)
+	poll := url.Values{
+		"grant_type":  {mockidp.DeviceCodeGrantType},
+		"device_code": {issued["device_code"].(string)},
+		"client_id":   {"public-app"},
+	}
+
+	_, page := getDeviceVerification(t, server.server.URL, userCode)
+	if strings.Contains(page, "formnovalidate") {
+		t.Fatal("the verification page lets a decision be submitted without the sign-in fields")
+	}
+
+	refused := approveDevice(t, server.server.URL, userCode, "", "", "deny")
+	if !strings.Contains(refused, "Invalid email or password") {
+		t.Fatalf("a deny without a sign-in was not refused: %s", refused)
+	}
+	if peek := server.idp.PeekDeviceAuthorizationByUserCode(userCode); peek == nil || peek.FailedAttempts != 1 {
+		t.Fatalf("a deny without a sign-in must count one user_code failure: %#v", peek)
+	}
+	status, body := postTokenRequest(t, server.server.URL, poll, "")
+	if status != http.StatusBadRequest || body["error"] != "authorization_pending" {
+		t.Fatalf("poll after a refused deny = %d %#v, want authorization_pending", status, body)
+	}
+
+	email, password := demoUserCredentials(t, server, "alice")
+	denied := approveDevice(t, server.server.URL, userCode, email, password, "deny")
+	if !strings.Contains(denied, "Device denied - ProtocolSoup") {
+		t.Fatalf("a deny after a sign-in did not show the denied page: %s", denied)
+	}
+	status, body = postTokenRequest(t, server.server.URL, poll, "")
+	if status != http.StatusBadRequest || body["error"] != "access_denied" {
+		t.Fatalf("poll after a signed-in deny = %d %#v, want access_denied", status, body)
+	}
+}
+
+// RFC 8628 Section 5.1: "Therefore, it is recommended that the server
+// rate-limit user code attempts." The verification page names the client a
+// user_code belongs to, so opening it with a user_code is an attempt as much
+// as posting the form is. After five attempts that name no pending user_code,
+// the network they came from is answered 429 (RFC 6585 Section 4) on both,
+// with a Retry-After, and the page no longer says anything about a user_code,
+// a correct one included. A validity period later it is admitted again.
+func TestDeviceVerificationRateLimitsUserCodeAttempts(t *testing.T) {
+	server := newOAuthAssertionTestServer(t)
+	issued := postDeviceAuthorize(t, server.server.URL, url.Values{"client_id": {"public-app"}})
+	userCode := issued["user_code"].(string)
+
+	if status, page := getDeviceVerification(t, server.server.URL, userCode); status != http.StatusOK || !strings.Contains(page, "Public Application (SPA)") {
+		t.Fatalf("the pending user_code opened with %d", status)
+	}
+	if status, _ := getDeviceVerification(t, server.server.URL, ""); status != http.StatusOK {
+		t.Fatalf("the verification_uri without a user_code opened with %d", status)
+	}
+	for i, wrong := range []string{"BBBB-BBBB", "CCCC-CCCC", "DDDD-DDDD"} {
+		if status, _ := getDeviceVerification(t, server.server.URL, wrong); status != http.StatusOK {
+			t.Fatalf("wrong attempt %d by GET answered %d, want 200", i+1, status)
+		}
+	}
+	for i, wrong := range []string{"FFFF-FFFF", "GGGG-GGGG"} {
+		if page := approveDevice(t, server.server.URL, wrong, "", "", "approve"); !strings.Contains(page, "Unknown or expired user_code") {
+			t.Fatalf("wrong attempt %d by POST was not answered as an unknown user_code", i+4)
+		}
+	}
+
+	limited, err := http.DefaultClient.Do(deviceVerificationRequest(t, server.server.URL, userCode))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(limited.Body)
+	_ = limited.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if limited.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("an attempt after five wrong ones answered %d, want 429", limited.StatusCode)
+	}
+	if got := limited.Header.Get("Retry-After"); got != strconv.Itoa(int(mockidp.DeviceAuthorizationTTL/time.Second)) {
+		t.Errorf("Retry-After = %q, want the %d seconds of a validity period", got, int(mockidp.DeviceAuthorizationTTL/time.Second))
+	}
+	if got := limited.Header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q: a 429 response is not stored (RFC 6585 Section 4)", got)
+	}
+	page := string(raw)
+	if !strings.Contains(page, "Too many user_code attempts from this network. Try again in 30 minutes.") {
+		t.Errorf("the 429 page does not explain the condition: %s", page)
+	}
+	if strings.Contains(page, "Public Application (SPA)") || strings.Contains(page, userCode) {
+		t.Error("the 429 page says which client the user_code belongs to")
+	}
+
+	email, password := demoUserCredentials(t, server, "alice")
+	form := url.Values{"user_code": {userCode}, "email": {email}, "password": {password}, "decision": {"approve"}}
+	post, err := http.Post(server.server.URL+"/oauth2/device", "application/x-www-form-urlencoded", strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = post.Body.Close()
+	if post.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("an approval after five wrong attempts answered %d, want 429", post.StatusCode)
+	}
+	if peek := server.idp.PeekDeviceAuthorizationByUserCode(userCode); peek == nil || peek.Status != mockidp.DeviceAuthPending {
+		t.Fatalf("the refused approval changed the device authorization: %#v", peek)
+	}
+
+	*server.now = server.now.Add(mockidp.DeviceAuthorizationTTL)
+	if status, _ := getDeviceVerification(t, server.server.URL, "HHHH-HHHH"); status != http.StatusOK {
+		t.Fatalf("an attempt a validity period later answered %d, want 200", status)
 	}
 }
 

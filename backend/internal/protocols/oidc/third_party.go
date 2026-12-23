@@ -26,18 +26,18 @@ func (p *Plugin) handleThirdPartyInitiate(w http.ResponseWriter, r *http.Request
 	sessionID := p.getSessionFromRequest(r)
 
 	if clientID == "" {
-		writeThirdPartyInitiatePage(w, http.StatusOK, "", "")
+		p.writeThirdPartyInitiatePage(w, http.StatusOK, "", "")
 		return
 	}
 
 	client, exists := p.mockIdP.GetClient(clientID)
 	if !exists {
-		writeThirdPartyInitiatePage(w, http.StatusBadRequest, clientID, "Unknown client_id")
+		p.writeThirdPartyInitiatePage(w, http.StatusBadRequest, clientID, "Unknown client_id")
 		return
 	}
 	initiateURI := strings.TrimSpace(client.InitiateLoginURI)
 	if initiateURI == "" {
-		writeThirdPartyInitiatePage(w, http.StatusBadRequest, clientID, "Client has no registered initiate_login_uri")
+		p.writeThirdPartyInitiatePage(w, http.StatusBadRequest, clientID, "Client has no registered initiate_login_uri")
 		return
 	}
 	if err := validateHTTPSURL(initiateURI, "initiate_login_uri"); err != nil {
@@ -84,9 +84,10 @@ func (p *Plugin) handleThirdPartyInitiate(w http.ResponseWriter, r *http.Request
 }
 
 // writeThirdPartyInitiatePage shows the initiator's form. html/template
-// escapes the client_id it repeats and the reason it gives.
-func writeThirdPartyInitiatePage(w http.ResponseWriter, status int, clientID, reason string) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+// escapes the client_id it repeats and the reason it gives. The page is shown
+// to the End-User, so it takes the headers every such page takes.
+func (p *Plugin) writeThirdPartyInitiatePage(w http.ResponseWriter, status int, clientID, reason string) {
+	p.endUserPages.WriteHeaders(w)
 	w.WriteHeader(status)
 	_ = thirdPartyInitiatePageTemplate.Execute(w, struct {
 		CSS        template.CSS

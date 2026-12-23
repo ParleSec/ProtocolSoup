@@ -1,5 +1,5 @@
 /**
- * API utilities for Protocol Showcase
+ * API utilities for ProtocolSoup
  * 
  * Provides typed API helpers with error handling for
  * communicating with the backend services.

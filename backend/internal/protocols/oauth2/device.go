@@ -4,9 +4,11 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/ParleSec/ProtocolSoup/internal/clientaddr"
 	"github.com/ParleSec/ProtocolSoup/internal/gel"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
@@ -108,6 +110,12 @@ func (p *Plugin) handleDeviceVerification(w http.ResponseWriter, r *http.Request
 	}
 	sessionID := p.getSessionFromRequest(r)
 	userCode := r.URL.Query().Get("user_code")
+	// A verification_uri_complete carries a user_code, and the page it opens
+	// names the client that code belongs to: opening it is an attempt at a
+	// user_code as much as posting the form is.
+	if strings.TrimSpace(userCode) != "" && !p.admitUserCodeAttempt(w, r, sessionID, userCode) {
+		return
+	}
 	p.emitEvent(sessionID, lookingglass.EventTypeFlowStep, "Device Verification Page", map[string]interface{}{
 		"step":      2,
 		"from":      "End User",
@@ -166,6 +174,9 @@ func (p *Plugin) handleDeviceVerificationSubmit(w http.ResponseWriter, r *http.R
 		p.writeDeviceVerificationPage(w, userCode, sessionID, "user_code is required")
 		return
 	}
+	if !p.admitUserCodeAttempt(w, r, sessionID, userCode) {
+		return
+	}
 
 	if p.mockIdP.UserCodeLocked(userCode) {
 		p.writeDeviceVerificationPage(w, userCode, sessionID, "Too many attempts for this user_code")
@@ -193,6 +204,11 @@ func (p *Plugin) handleDeviceVerificationSubmit(w http.ResponseWriter, r *http.R
 		Reference:   "RFC 8628 Section 3.3",
 	})
 
+	// RFC 8628 Section 1, step (D): "The authorization server authenticates
+	// the end user (via the user agent), and prompts the user to input the
+	// user code provided by the device client." The decision that follows is
+	// the authenticated end user's, so a deny is refused without a sign-in
+	// exactly as an approval is.
 	user, err := p.mockIdP.ValidateCredentials(email, password)
 	if err != nil {
 		p.mockIdP.RecordUserCodeFailure(userCode)
@@ -335,7 +351,47 @@ func (p *Plugin) handleDeviceCodeGrant(w http.ResponseWriter, r *http.Request, s
 	writeJSON(w, http.StatusOK, tokenResponse)
 }
 
+// admitUserCodeAttempt applies the user_code rate limit of RFC 8628 Section 5.1
+// before anything is read from, or said about, the user_code in a request. It
+// reports false when the network the request came from has spent its attempts,
+// after answering as RFC 6585 Section 4 describes: 429 with a page that says
+// why ("The response representations SHOULD include details explaining the
+// condition, and MAY include a Retry-After header indicating how long to wait
+// before making a new request."). That page is written without the user_code,
+// so it says nothing about whether the code exists.
+func (p *Plugin) admitUserCodeAttempt(w http.ResponseWriter, r *http.Request, sessionID, userCode string) bool {
+	retryAfter, admitted := p.mockIdP.AdmitUserCodeAttempt(clientaddr.Network(r), userCode, p.now())
+	if admitted {
+		return true
+	}
+	seconds := int((retryAfter + time.Second - 1) / time.Second)
+	p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Device User Code Attempts Rate Limited", map[string]interface{}{
+		"from":        "User Agent",
+		"to":          "Authorization Server",
+		"endpoint":    "/oauth2/device",
+		"status":      http.StatusTooManyRequests,
+		"retry_after": seconds,
+	}, lookingglass.Annotation{
+		Type:        lookingglass.AnnotationTypeSecurityHint,
+		Title:       "User Code Brute Forcing",
+		Description: "The network this request came from has spent its attempts at a user_code that named no pending device authorization. Every attempt from it, a correct one included, is answered 429 until the oldest of them is as old as the lifetime of a user_code.",
+		Reference:   "RFC 8628 Section 5.1",
+		Severity:    "warning",
+	})
+	wait := strconv.Itoa((seconds+59)/60) + " minutes"
+	if seconds <= 60 {
+		wait = "1 minute"
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	p.writeDeviceVerificationPageStatus(w, http.StatusTooManyRequests, "", sessionID, "Too many user_code attempts from this network. Try again in "+wait+".")
+	return false
+}
+
 func (p *Plugin) writeDeviceVerificationPage(w http.ResponseWriter, userCode, sessionID, errMsg string) {
+	p.writeDeviceVerificationPageStatus(w, http.StatusOK, userCode, sessionID, errMsg)
+}
+
+func (p *Plugin) writeDeviceVerificationPageStatus(w http.ResponseWriter, status int, userCode, sessionID, errMsg string) {
 	action := url.URL{Path: "/oauth2/device"}
 	if sessionID != "" {
 		action.RawQuery = url.Values{"lg_session": {sessionID}}.Encode()
@@ -367,6 +423,7 @@ func (p *Plugin) writeDeviceVerificationPage(w http.ResponseWriter, userCode, se
 	}
 
 	p.endUserPages.WriteHeaders(w)
+	w.WriteHeader(status)
 	_ = deviceVerificationTmpl.Execute(w, struct {
 		CSS         template.CSS
 		Wordmark    template.HTML

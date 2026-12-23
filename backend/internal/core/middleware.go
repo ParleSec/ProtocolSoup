@@ -2,12 +2,11 @@ package core
 
 import (
 	"log"
-	"net"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
+	"github.com/ParleSec/ProtocolSoup/internal/clientaddr"
 	"github.com/go-chi/chi/v5/middleware"
 )
 
@@ -24,7 +23,7 @@ func RequestLogger(next http.Handler) http.Handler {
 				r.URL.Path,
 				ww.Status(),
 				time.Since(start),
-				resolveClientIP(r),
+				clientaddr.FromRequest(r),
 			)
 		}()
 
@@ -71,7 +70,7 @@ func NewRateLimiter(limit int, window time.Duration) *RateLimiter {
 // Limit returns middleware that rate limits requests by IP
 func (rl *RateLimiter) Limit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ip := resolveClientIP(r)
+		ip := clientaddr.FromRequest(r)
 		if ip == "" {
 			ip = "unknown"
 		}
@@ -101,63 +100,6 @@ func (rl *RateLimiter) Limit(next http.Handler) http.Handler {
 
 		next.ServeHTTP(w, r)
 	})
-}
-
-func resolveClientIP(r *http.Request) string {
-	if r == nil {
-		return ""
-	}
-
-	remoteIP := normalizeClientIP(r.RemoteAddr)
-	if !isTrustedProxyIP(remoteIP) {
-		return remoteIP
-	}
-
-	// Proxy-supplied headers are authoritative only when the direct peer is on
-	// a private or loopback network. This preserves Fly.io client attribution
-	// without allowing public clients to spoof rate-limit identities.
-	for _, candidate := range []string{
-		r.Header.Get("Fly-Client-IP"),
-		r.Header.Get("X-Forwarded-For"),
-		r.Header.Get("X-Real-IP"),
-	} {
-		clientIP := normalizeClientIP(candidate)
-		if clientIP != "" {
-			return clientIP
-		}
-	}
-
-	return remoteIP
-}
-
-func isTrustedProxyIP(value string) bool {
-	ip := net.ParseIP(value)
-	return ip != nil && (ip.IsPrivate() || ip.IsLoopback())
-}
-
-func normalizeClientIP(value string) string {
-	token := strings.TrimSpace(value)
-	if token == "" {
-		return ""
-	}
-
-	// X-Forwarded-For can be a list; first entry is the original client.
-	if strings.Contains(token, ",") {
-		token = strings.TrimSpace(strings.Split(token, ",")[0])
-	}
-
-	if host, _, err := net.SplitHostPort(token); err == nil {
-		token = host
-	}
-
-	token = strings.TrimPrefix(token, "[")
-	token = strings.TrimSuffix(token, "]")
-
-	parsed := net.ParseIP(token)
-	if parsed == nil {
-		return ""
-	}
-	return parsed.String()
 }
 
 // Recovery middleware recovers from panics

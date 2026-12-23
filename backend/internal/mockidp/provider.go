@@ -65,6 +65,7 @@ type MockIdP struct {
 	accessJTIsByUser     map[string][]string
 	deviceAuthByCode     map[string]*DeviceAuthorization
 	deviceAuthByUserCode map[string]*DeviceAuthorization
+	userCodeMisses       map[string][]time.Time // RFC 8628 Section 5.1: attempts per source that named no pending user_code
 	keySet               *crypto.KeySet
 	jwtService           *crypto.JWTService
 	issuer               string
@@ -151,6 +152,7 @@ func NewMockIdP(keySet *crypto.KeySet) *MockIdP {
 		accessJTIsByUser:     make(map[string][]string),
 		deviceAuthByCode:     make(map[string]*DeviceAuthorization),
 		deviceAuthByUserCode: make(map[string]*DeviceAuthorization),
+		userCodeMisses:       make(map[string][]time.Time),
 		keySet:               keySet,
 		issuer:               "http://localhost:8080",
 		pairwiseSalt:         pairwiseSalt,

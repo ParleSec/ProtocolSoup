@@ -35,6 +35,7 @@ body {
   line-height: 1.6;
 }
 main { max-width: 720px; margin: 0 auto; }
+h1, h2 { overflow-wrap: anywhere; }
 h1 { font-size: var(--ps-text-heading); line-height: 1.3; letter-spacing: var(--ps-tracking-heading); margin: 0 0 4px; }
 h2 { font-size: var(--ps-text-body); color: var(--ps-fg-muted); text-transform: uppercase; letter-spacing: 0.08em; margin: 24px 0 8px; }
 p { margin: 0 0 8px; }

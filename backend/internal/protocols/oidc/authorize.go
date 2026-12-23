@@ -470,9 +470,10 @@ func (p *Plugin) writeFormPost(w http.ResponseWriter, redirectURI string, params
 // writeAuthorizationErrorPage informs the user agent of an authorization error
 // WITHOUT redirecting. It is used only for errors in client_id or redirect_uri,
 // where redirecting would be unsafe (RFC 6749 Section 4.1.2.1: the OP MUST NOT
-// automatically redirect to an unverified URI).
+// automatically redirect to an unverified URI). The page is shown to the
+// End-User, so it takes the headers every such page takes.
 func (p *Plugin) writeAuthorizationErrorPage(w http.ResponseWriter, status int, errorCode, description string) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	p.endUserPages.WriteHeaders(w)
 	w.WriteHeader(status)
 	_ = authorizationErrorPageTemplate.Execute(w, struct {
 		CSS         template.CSS
@@ -611,8 +612,7 @@ func (p *Plugin) rejectUnsupportedResponseMode(w http.ResponseWriter, sessionID,
 		Severity:    "warning",
 		Reference:   "OpenID Connect Core 1.0 Section 3.1.2.6",
 	})
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
+	p.endUserPages.WriteHeaders(w)
 	w.WriteHeader(http.StatusBadRequest)
 	_ = unsupportedResponseModeTemplate.Execute(w, struct {
 		CSS        template.CSS
