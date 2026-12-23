@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ParleSec/ProtocolSoup/internal/clientaddr"
 	"github.com/ParleSec/ProtocolSoup/internal/gel"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
@@ -390,7 +389,7 @@ func (p *Plugin) handleDeviceCodeGrant(w http.ResponseWriter, r *http.Request, s
 // before making a new request."). That page is written without the user_code,
 // so it says nothing about whether the code exists.
 func (p *Plugin) admitUserCodeAttempt(w http.ResponseWriter, r *http.Request, sessionID, userCode string) bool {
-	retryAfter, admitted := p.mockIdP.AdmitUserCodeAttempt(clientaddr.Network(r), userCode, p.now())
+	retryAfter, admitted := p.mockIdP.AdmitUserCodeAttempt(p.clients.Network(r), userCode, p.now())
 	if admitted {
 		return true
 	}

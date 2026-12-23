@@ -243,6 +243,7 @@ func (g *Gateway) handleDecodeToken(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		req.Header = r.Header.Clone()
+		forwardClientAddress(req, r)
 		resp, err := g.client.Do(req)
 		if err != nil {
 			continue
@@ -269,6 +270,7 @@ func (g *Gateway) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
+		forwardClientAddress(req, r)
 		resp, err := g.client.Do(req)
 		if err != nil {
 			continue
@@ -312,11 +314,7 @@ func (g *Gateway) handleGetSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	upstream := g.resolveSession(
-		r.Context(),
-		sessionID,
-		r.Header.Get("X-Looking-Glass-Session-Token"),
-	)
+	upstream := g.resolveSession(r, sessionID, r.Header.Get("X-Looking-Glass-Session-Token"))
 	if upstream == nil {
 		g.writeJSON(w, http.StatusNotFound, map[string]string{"error": "Session not found"})
 		return
@@ -331,7 +329,7 @@ func (g *Gateway) handleLookingGlassWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	upstream := g.resolveSession(r.Context(), sessionID, lookingGlassWebSocketOwnerToken(r))
+	upstream := g.resolveSession(r, sessionID, lookingGlassWebSocketOwnerToken(r))
 	if upstream == nil {
 		g.writeJSON(w, http.StatusNotFound, map[string]string{"error": "Session not found"})
 		return
@@ -392,15 +390,18 @@ func (g *Gateway) findProtocolUpstream(ctx context.Context, protocolID string) *
 	return nil
 }
 
-func (g *Gateway) resolveSession(ctx context.Context, sessionID, ownerToken string) *Upstream {
+// resolveSession finds the upstream that holds the session r asks for, by
+// asking each one for r's client.
+func (g *Gateway) resolveSession(r *http.Request, sessionID, ownerToken string) *Upstream {
 	if sessionID == "" {
 		return nil
 	}
 	for _, upstream := range g.orderedUpstreams() {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, upstream.BaseURL+"/api/lookingglass/sessions/"+sessionID, nil)
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, upstream.BaseURL+"/api/lookingglass/sessions/"+sessionID, nil)
 		if err != nil {
 			continue
 		}
+		forwardClientAddress(req, r)
 		if ownerToken != "" {
 			req.Header.Set("X-Looking-Glass-Session-Token", ownerToken)
 		}

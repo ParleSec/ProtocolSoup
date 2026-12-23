@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/ParleSec/ProtocolSoup/internal/clientaddr"
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
@@ -40,6 +41,13 @@ func Bootstrap(opts BootstrapOptions) (*BootstrapResult, error) {
 	if err := validateProductionKeyStorage(cfg, opts.EnableKeySet); err != nil {
 		return nil, err
 	}
+	clients, err := clientaddr.NewResolver(cfg.ClientAddressHeader, cfg.RateLimitExemptNetworks)
+	if err != nil {
+		return nil, fmt.Errorf("SHOWCASE_RATE_LIMIT_EXEMPT_NETWORKS: %w", err)
+	}
+	cfg.ClientAddress = clients
+	log.Printf("Client addresses are read from %s when a request arrives from a private or loopback address; %d own-service networks are not rate limited",
+		clients.Header(), len(cfg.RateLimitExemptNetworks))
 
 	var keySet *crypto.KeySet
 	if opts.EnableKeySet {
@@ -114,6 +122,7 @@ func Bootstrap(opts BootstrapOptions) (*BootstrapResult, error) {
 		OIDCDynamicRegistrationRateWindow: cfg.OIDCDynamicRegistrationRateWindow,
 		OIDCPairwiseSubjectSalt:           cfg.OIDCPairwiseSubjectSalt,
 		OIDCKeyRotationToken:              cfg.OIDCKeyRotationToken,
+		ClientAddress:                     clients,
 	}
 	// MockIdP is an interface field: a nil *mockidp.MockIdP stored in it would
 	// still satisfy a plugin's type assertion, and the plugin would call

@@ -6,6 +6,14 @@ primary_region = "syd"
 
 [env]
   WALLET_LISTEN_ADDR = ":8080"
+  # Fly Proxy writes the client's address in Fly-Client-IP. The wallet counts
+  # requests per client from this header only; without it every client is
+  # counted as one.
+  WALLET_CLIENT_ADDRESS_HEADER = "Fly-Client-IP"
+  # Optional, once the main app has a static egress address
+  # (fly ips allocate-egress): WALLET_RATE_LIMIT_EXEMPT_NETWORKS, set to those
+  # addresses. Looking Glass reaches the wallet through the main app, which
+  # counts its clients itself; unnamed, they share one client's allowance here.
   WALLET_TARGET_BASE_URL = "https://protocolsoup.com"
   WALLET_ALLOWED_CORS_ORIGINS = "https://protocolsoup.com,https://www.protocolsoup.com,https://protocolsoup.fly.dev"
   WALLET_TRUSTED_VERIFIER_ATTESTATION_ISSUERS = "https://protocolsoup.com/oid4vp/verifier-attestation"

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ParleSec/ProtocolSoup/internal/clientaddr"
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/ParleSec/ProtocolSoup/internal/dpop"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
@@ -22,6 +23,7 @@ type Plugin struct {
 	keySet                *crypto.KeySet
 	lookingGlass          *lookingglass.Engine
 	baseURL               string
+	clients               *clientaddr.Resolver
 	endUserPages          EndUserPageGuard
 	loginRequests         map[string]loginRequestInfo
 	loginRequestsMu       sync.RWMutex
@@ -71,6 +73,7 @@ func NewPlugin() *Plugin {
 func (p *Plugin) Initialize(ctx context.Context, config plugin.PluginConfig) error {
 	p.SetConfig(config)
 	p.baseURL = config.BaseURL
+	p.clients = config.ClientAddress
 	p.endUserPages.ServedFrom(config.BaseURL)
 
 	if idp, ok := config.MockIdP.(*mockidp.MockIdP); ok {

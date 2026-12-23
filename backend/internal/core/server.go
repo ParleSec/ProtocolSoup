@@ -15,6 +15,7 @@ import (
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/palette"
 	"github.com/ParleSec/ProtocolSoup/internal/plugin"
+	"github.com/ParleSec/ProtocolSoup/internal/ratelimit"
 	"github.com/ParleSec/ProtocolSoup/internal/vc"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -79,7 +80,7 @@ func (s *Server) setupRouter() {
 	r.Use(s.redirectWWWToCanonical())
 	r.Use(lookingglass.CaptureMiddleware(s.lookingGlass))
 	r.Use(Recovery)
-	r.Use(RequestLogger)
+	r.Use(RequestLogger(s.config.ClientAddress))
 	r.Use(SecurityHeaders)
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Timeout(60 * time.Second))
@@ -98,7 +99,7 @@ func (s *Server) setupRouter() {
 	r.Get("/health", s.handleHealth)
 
 	// API routes
-	rateLimiter := NewRateLimiter(100, time.Minute)
+	rateLimiter := ratelimit.New(requestsPerMinute, time.Minute, s.config.ClientAddress)
 	r.With(rateLimiter.Limit).Get("/api", s.handleAPIIndex)
 	r.Route("/api", func(r chi.Router) {
 		r.Use(rateLimiter.Limit)
@@ -283,6 +284,10 @@ func (s *Server) redirectWWWToCanonical() func(http.Handler) http.Handler {
 	}
 }
 
+// requestsPerMinute is how many requests each client network may send to the
+// API and protocol routes, and separately to the wallet through this origin.
+const requestsPerMinute = 100
+
 // setupFrontendProxy routes web traffic to an external frontend runtime (Next.js standalone server).
 func (s *Server) setupFrontendProxy(r chi.Router) {
 	targetOrigin := strings.TrimSpace(s.config.FrontendOrigin)
@@ -310,6 +315,14 @@ func (s *Server) setupFrontendProxy(r chi.Router) {
 		}
 		return nil
 	}
+
+	// The frontend runtime forwards /wallet-harness to the hosted wallet, which
+	// receives those requests from this deployment's address and cannot tell
+	// its clients apart. They are counted per client here, where the client is
+	// known, on an allowance of their own.
+	walletLimiter := ratelimit.New(requestsPerMinute, time.Minute, s.config.ClientAddress)
+	r.With(walletLimiter.Limit).Handle("/wallet-harness", proxy)
+	r.With(walletLimiter.Limit).Handle("/wallet-harness/*", proxy)
 
 	r.Handle("/*", proxy)
 }

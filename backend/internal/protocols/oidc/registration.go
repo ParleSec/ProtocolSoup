@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -87,7 +86,9 @@ func (p *Plugin) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	source := registrationSourceKey(r)
+	// Registrations are counted per client network. The request's peer is this
+	// deployment's proxy, which every client would share.
+	source := p.clients.Network(r)
 	if p.registrationLimiter != nil && !p.registrationLimiter.allow(source, time.Now()) {
 		writeRegistrationError(w, http.StatusTooManyRequests, "invalid_client_metadata", "Registration rate limit exceeded")
 		return
@@ -519,12 +520,4 @@ func randomURLString(nbytes int) (string, error) {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(buf), nil
-}
-
-func registrationSourceKey(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
 }

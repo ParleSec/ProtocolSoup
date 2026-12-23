@@ -85,6 +85,17 @@ curl -H "Authorization: Bearer $ACCESS_TOKEN" \
 
 A `403` with `error="insufficient_scope"` means the token lacks the scope the challenge names: `scim.read` to retrieve, `scim.write` to create, modify or delete.
 
+## Requests return 429 Too Many Requests
+
+**Symptom:** API, protocol or Looking Glass WebSocket requests are answered `429 Too Many Requests` with a `Retry-After` header and the body `Rate limit exceeded: this network has sent 100 requests in the last 1m0s, the most this service accepts. Retry in N seconds.`
+
+**Cause:** Each protocol service accepts 100 requests per minute from each client network: one IPv4 address, or the /64 an IPv6 address is in. It applies to `/api`, `/ws/lookingglass` and every protocol route, and not to `/health`. The origin that serves Looking Glass counts `/wallet-harness` the same way on a separate allowance, and the wallet harness counts `/authorize`, `/submit` and `/api/*`. The client is the address the proxy in front of the service writes in the header `SHOWCASE_CLIENT_ADDRESS_HEADER` names (`WALLET_CLIENT_ADDRESS_HEADER` for the wallet), read only when the request arrives from a private or loopback address. Two kinds of request are not counted: one from the service's own host over loopback that names no client, such as the frontend runtime fetching what it renders, and one from a network in `SHOWCASE_RATE_LIMIT_EXEMPT_NETWORKS` (`WALLET_RATE_LIMIT_EXEMPT_NETWORKS`).
+
+**Fix:**
+- One client over the limit: wait the number of seconds `Retry-After` gives.
+- Every client refused at once: the service is not reading the header its proxy writes, so all clients are counted under one address. The startup log says which header is read (`Client addresses are read from ...`). On Fly set `SHOWCASE_CLIENT_ADDRESS_HEADER=Fly-Client-IP`; behind another proxy, have it write `X-Forwarded-For` on every route it forwards, as `docker/nginx.prod.conf` does.
+- Wallet steps refused while other requests pass: the wallet harness and the origin that serves Looking Glass each reach the other from one address, so each has one client's allowance there. Name each one's static egress address in the other's exempt networks; see [Environment Variables](/deploy/environment-variables/#usage-notes).
+
 ## WebSocket connection fails for Looking Glass
 
 **Symptom:** Looking Glass events don't stream; WebSocket connection is refused or drops.

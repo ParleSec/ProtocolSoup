@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -394,7 +395,23 @@ func (g *Gateway) cloneRequest(ctx context.Context, r *http.Request, targetBase 
 	}
 	req.Header = r.Header.Clone()
 	req.Host = ""
+	forwardClientAddress(req, r)
 	return req, body, nil
+}
+
+// forwardClientAddress names the client of in on out, a request the gateway
+// sends an upstream for that client. The upstream counts requests per client
+// address, so a request without it would be counted under the gateway's own
+// address, which every client would then share. It writes X-Forwarded-For as
+// the reverse proxy does for the requests it forwards: the addresses in
+// already names, then the peer the gateway received in from.
+func forwardClientAddress(out, in *http.Request) {
+	peer, _, err := net.SplitHostPort(in.RemoteAddr)
+	if err != nil {
+		return
+	}
+	forwarded := append(in.Header.Values("X-Forwarded-For"), peer)
+	out.Header.Set("X-Forwarded-For", strings.Join(forwarded, ", "))
 }
 
 func (g *Gateway) writeJSON(w http.ResponseWriter, status int, payload interface{}) {

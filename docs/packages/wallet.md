@@ -25,6 +25,8 @@
 | `WALLET_TARGET_BASE_URL` | Yes | `https://protocolsoup.com` | Trusted verifier/issuer base URL |
 | `WALLET_DID_METHOD` | No | `key` | DID method of the wallet's holder DID: `key`, `jwk` or `web`. Each session's wallet derives its DID from its own key (for `web`, from the wallet's own origin and session); no request or setting can give it another identifier |
 | `WALLET_SESSION_TTL` | No | `20m` | In-memory wallet material TTL |
+| `WALLET_CLIENT_ADDRESS_HEADER` | No | `X-Forwarded-For` | Header the proxy in front of the wallet writes the client's address in (`Fly-Client-IP` on Fly); the wallet accepts 100 requests per minute from each client network on `/authorize`, `/submit` and `/api/*` |
+| `WALLET_RATE_LIMIT_EXEMPT_NETWORKS` | No | `(empty)` | Addresses and CIDR prefixes of the deployment's own services that forward clients' requests to the wallet; their requests are not counted |
 | `WALLET_STRICT_SESSION_ISOLATION` | No | `true` | Require request/session scoping key for wallet isolation |
 | `WALLET_ALLOW_EXTERNAL_VERIFIERS` | No | `true` | Allow OID4VP `request_uri` and OID4VCI endpoint fetches outside the configured target/issuer origin. External destinations must be HTTPS; the wallet resolves DNS and refuses private, loopback, link-local, multicast, or shared-address destinations, including redirect hops. Failed `request_uri` fetches report HTTP status without reflecting upstream bodies. |
 | `WALLET_ALLOWED_CORS_ORIGINS` | No | `https://protocolsoup.com,https://www.protocolsoup.com,https://protocolsoup.fly.dev` | CORS allow-list |

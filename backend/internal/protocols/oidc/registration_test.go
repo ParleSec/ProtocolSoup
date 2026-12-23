@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ParleSec/ProtocolSoup/internal/clientaddr"
 	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -30,6 +31,47 @@ func newOIDCTestMux(p *Plugin) http.Handler {
 		p.RegisterRoutes(oidcRouter)
 	})
 	return r
+}
+
+// Every registration reaches the provider from its proxy's address. Counted
+// under that address, all clients would share one allowance and one of them
+// could spend it for the rest.
+func TestRegistrationsAreCountedPerClientAndNotPerProxy(t *testing.T) {
+	p := newRegistrationPlugin(t)
+	p.registrationLimiter = newRegistrationRateLimiter(2, time.Minute)
+	clients, err := clientaddr.NewResolver("Fly-Client-IP", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.clients = clients
+	mux := newOIDCTestMux(p)
+	register := func(client string) int {
+		req := httptest.NewRequest(http.MethodPost, "/oidc/register",
+			strings.NewReader(`{"redirect_uris":["https://rp.example.com/callback"]}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = "172.19.0.2:41000"
+		req.Header.Set("Fly-Client-IP", client)
+		req.Header.Set("X-Forwarded-For", "192.0.2.66")
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, req)
+		return rr.Code
+	}
+
+	for i := 0; i < 6; i++ {
+		client := "198.51.100." + string(rune('1'+i))
+		if got := register(client); got != http.StatusCreated {
+			t.Fatalf("first registration from %s = %d, want 201", client, got)
+		}
+	}
+	if got := register("2001:db8:7:1::1"); got != http.StatusCreated {
+		t.Fatalf("first registration from an IPv6 client = %d, want 201", got)
+	}
+	if got := register("2001:db8:7:1::2"); got != http.StatusCreated {
+		t.Fatalf("second registration from its /64 = %d, want 201", got)
+	}
+	if got := register("2001:db8:7:1::3"); got != http.StatusTooManyRequests {
+		t.Fatalf("third registration from its /64 = %d, want 429", got)
+	}
 }
 
 func TestPairwiseRegistrationRequiresSectorDocumentForMultipleHosts(t *testing.T) {
