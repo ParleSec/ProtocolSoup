@@ -17,6 +17,12 @@ import {
   type IDTokenSource,
   type ProviderKey,
 } from './id-token'
+import {
+  ProviderConfigurationRejected,
+  configuredIssuer,
+  providerConfigurationUrl,
+  validateProviderConfiguration,
+} from './provider-configuration'
 
 // ============================================================================
 // Types
@@ -39,6 +45,12 @@ export interface FlowExecutorConfig {
   captureSessionId?: string
   /** Owner capability for owner-only Looking Glass actions */
   captureSessionToken?: string
+  /**
+   * Issuer Identifier of the OpenID Provider this client is configured with:
+   * the deployment's SHOWCASE_BASE_URL. The provider's configuration is
+   * retrieved from it.
+   */
+  openIDProviderIssuer?: string
 }
 
 export interface FlowExecutorState {
@@ -203,14 +215,6 @@ export interface AuthorizationResponse {
 
 export type FlowStateListener = (state: FlowExecutorState) => void
 
-/**
- * Where the OpenID Provider publishes its configuration. OpenID Connect
- * Discovery 1.0 Section 4 forms the path by appending
- * /.well-known/openid-configuration to the Issuer. This OP's Issuer is the
- * origin, not the /oidc prefix its endpoints sit under.
- */
-export const PROVIDER_CONFIGURATION_URL = '/.well-known/openid-configuration'
-
 // ============================================================================
 // Base Executor Class
 // ============================================================================
@@ -343,6 +347,8 @@ export abstract class FlowExecutorBase {
       body?: Record<string, string> | string
       step: string
       rfcReference?: string
+      /** How the browser's HTTP cache takes part in the request. */
+      cache?: RequestCache
     }
   ): Promise<{ response: Response; data: unknown; exchange: CapturedExchange }> {
     const headers = this.withCaptureHeaders(options.headers)
@@ -388,6 +394,7 @@ export abstract class FlowExecutorBase {
       method,
       headers,
       body: bodyStr,
+      cache: options.cache,
       signal: this.abortController?.signal,
     })
 
@@ -433,23 +440,94 @@ export abstract class FlowExecutorBase {
   }
 
   /**
-   * Reads the metadata of the authorization server at config.baseUrl before
-   * the authorization request is sent, and keeps its issuer and
-   * authorization_response_iss_parameter_supported for
-   * validateAuthorizationResponseIssuer. The OpenID Provider publishes OpenID
-   * Provider Metadata; the OAuth 2.0 authorization server publishes RFC 8414
-   * metadata.
+   * Retrieves the OpenID Provider's configuration from the Issuer this client
+   * is configured with, and validates it. OpenID Connect Discovery 1.0 Section
+   * 4.1: "An OpenID Provider's configuration information MUST be retrieved
+   * using an HTTP GET request at the previously specified path." Section 4.3:
+   * "If any of the validation procedures defined in this specification fail,
+   * any operations requiring the information that failed to correctly validate
+   * MUST be aborted and the information that failed to validate MUST NOT be
+   * used." A configuration that names another issuer is rejected here, before
+   * any endpoint or key location in it is read.
    */
-  protected async loadAuthorizationServerMetadata(): Promise<Record<string, unknown>> {
-    this.authorizationServer = null
-    this.providerKeys = null
-    const openIDProvider = this.config.baseUrl.endsWith('/oidc')
-    const url = openIDProvider
-      ? PROVIDER_CONFIGURATION_URL
-      : `${this.config.baseUrl}/.well-known/oauth-authorization-server`
+  protected async retrieveProviderConfiguration(): Promise<Record<string, unknown> & { issuer: string }> {
+    const issuer = configuredIssuer(this.config.openIDProviderIssuer)
+    const url = providerConfigurationUrl(issuer)
+    let retrieved: { response: Response; data: unknown } | null = null
+    let failure = ''
+    try {
+      retrieved = await this.makeRequest('GET', url, {
+        headers: { Accept: 'application/json' },
+        step: 'OpenID Provider Configuration Request',
+        rfcReference: 'OIDC Discovery 1.0 Section 4.1',
+      })
+    } catch (error) {
+      failure = error instanceof Error ? error.message : String(error)
+    }
+    if (!retrieved) {
+      throw new Error(
+        `OpenID Provider configuration unavailable: GET ${url} did not complete (${failure}). ` +
+        'The URL is formed from the Issuer this client is configured with, SHOWCASE_BASE_URL on the frontend'
+      )
+    }
+    if (!retrieved.response.ok) {
+      throw new Error(
+        `OpenID Provider configuration unavailable: GET ${url} answered ${retrieved.response.status} ` +
+        '(OpenID Connect Discovery 1.0 Section 4.2: a successful response uses 200 OK)'
+      )
+    }
+
+    let configuration: (Record<string, unknown> & { issuer: string }) | null = null
+    let rejection: ProviderConfigurationRejected | null = null
+    try {
+      configuration = validateProviderConfiguration(issuer, retrieved.data)
+    } catch (error) {
+      if (!(error instanceof ProviderConfigurationRejected)) {
+        throw error
+      }
+      rejection = error
+    }
+    if (!configuration) {
+      const returned = typeof retrieved.data === 'object' && retrieved.data !== null
+        ? (retrieved.data as Record<string, unknown>).issuer
+        : undefined
+      this.addEvent({
+        type: 'error',
+        title: 'OpenID Provider Configuration Rejected',
+        description: `${rejection?.message}. Nothing in the configuration is used`,
+        rfcReference: rejection?.reference,
+        data: {
+          issuer_used_for_retrieval: issuer,
+          issuer_returned: returned,
+          configuration_url: url,
+        },
+      })
+      throw new Error(`${rejection?.message} (${rejection?.reference})`)
+    }
+
+    this.addEvent({
+      type: 'security',
+      title: 'OpenID Provider Configuration Validated',
+      description: 'The issuer in the configuration is identical to the Issuer the configuration was retrieved from',
+      rfcReference: 'OIDC Discovery 1.0 Section 4.3',
+      data: {
+        issuer_used_for_retrieval: issuer,
+        issuer_returned: configuration.issuer,
+        configuration_url: url,
+      },
+    })
+    return configuration
+  }
+
+  /**
+   * Retrieves the RFC 8414 metadata of the OAuth 2.0 authorization server at
+   * config.baseUrl.
+   */
+  private async retrieveAuthorizationServerMetadata(): Promise<Record<string, unknown> & { issuer: string }> {
+    const url = `${this.config.baseUrl}/.well-known/oauth-authorization-server`
     const { response, data } = await this.makeRequest('GET', url, {
       step: 'Authorization Server Metadata Request',
-      rfcReference: openIDProvider ? 'OIDC Discovery 1.0 Section 4' : 'RFC 8414 Section 3',
+      rfcReference: 'RFC 8414 Section 3',
     })
 
     const metadata = response.ok && typeof data === 'object' && data !== null
@@ -465,6 +543,23 @@ export abstract class FlowExecutorBase {
         'so there is no issuer identifier to compare the iss parameter of the authorization response with (RFC 9207 Section 2.4)'
       )
     }
+    return { ...metadata, issuer: metadata.issuer }
+  }
+
+  /**
+   * Reads the metadata of the authorization server at config.baseUrl before
+   * the authorization request is sent, and keeps its issuer and
+   * authorization_response_iss_parameter_supported for
+   * validateAuthorizationResponseIssuer. The OpenID Provider publishes OpenID
+   * Provider Metadata; the OAuth 2.0 authorization server publishes RFC 8414
+   * metadata.
+   */
+  protected async loadAuthorizationServerMetadata(): Promise<Record<string, unknown>> {
+    this.authorizationServer = null
+    this.providerKeys = null
+    const metadata = this.config.baseUrl.endsWith('/oidc')
+      ? await this.retrieveProviderConfiguration()
+      : await this.retrieveAuthorizationServerMetadata()
 
     // RFC 9207 Section 3: "If omitted, the default value is false."
     const issParameterSupported = metadata.authorization_response_iss_parameter_supported === true
@@ -605,8 +700,12 @@ export abstract class FlowExecutorBase {
    * names a kid that is not in the kept set. OpenID Connect Core 1.0 Section
    * 10.1.1: "The verifier knows to go back to the jwks_uri location to
    * re-retrieve the keys when it sees an unfamiliar kid value."
+   *
+   * unfamiliarKid is that kid. The provider lets a JWK Set be cached, so the
+   * request for an unfamiliar kid goes to the provider and is not answered
+   * from the browser's HTTP cache, which holds the set that lacks the key.
    */
-  protected async loadProviderSigningKeys(): Promise<ProviderKey[]> {
+  protected async loadProviderSigningKeys(unfamiliarKid?: string): Promise<ProviderKey[]> {
     if (!this.authorizationServer) {
       await this.loadAuthorizationServerMetadata()
     }
@@ -616,8 +715,9 @@ export abstract class FlowExecutorBase {
     }
 
     const { response, data } = await this.makeRequest('GET', jwksUri, {
-      step: 'JWK Set Request',
+      step: unfamiliarKid === undefined ? 'JWK Set Request' : 'JWK Set Request for an unfamiliar kid',
       rfcReference: 'OIDC Core 1.0 Section 10.1.1',
+      cache: unfamiliarKid === undefined ? undefined : 'reload',
     })
     const keys = response.ok && typeof data === 'object' && data !== null
       ? (data as { keys?: unknown }).keys
@@ -633,11 +733,15 @@ export abstract class FlowExecutorBase {
     this.providerKeys = providerKeys
     this.addEvent({
       type: 'crypto',
-      title: 'JWK Set Retrieved',
-      description: `The provider publishes ${providerKeys.length} key(s) at its jwks_uri`,
-      rfcReference: 'RFC 7517 Section 5',
+      title: unfamiliarKid === undefined ? 'JWK Set Retrieved' : 'JWK Set Retrieved Again',
+      description: unfamiliarKid === undefined
+        ? `The provider publishes ${providerKeys.length} key(s) at its jwks_uri`
+        : `The ID Token names the kid ${JSON.stringify(unfamiliarKid)}, which was not in the JWK Set this client held. ` +
+          `The set was requested from the provider again, past the browser's HTTP cache, and holds ${providerKeys.length} key(s)`,
+      rfcReference: unfamiliarKid === undefined ? 'RFC 7517 Section 5' : 'OIDC Core 1.0 Section 10.1.1',
       data: {
         jwks_uri: jwksUri,
+        ...(unfamiliarKid === undefined ? {} : { unfamiliar_kid: unfamiliarKid, http_cache: 'not used' }),
         keys: providerKeys.map(key => ({ kid: key.kid, kty: key.kty, alg: key.alg, use: key.use })),
       },
     })
@@ -671,9 +775,9 @@ export abstract class FlowExecutorBase {
       }
 
       const { header } = decodeIDToken(idToken, references.idToken)
-      let keys = this.providerKeys
-      if (!keys || !signingKeyFor(header, keys)) {
-        keys = await this.loadProviderSigningKeys()
+      let keys = this.providerKeys ?? await this.loadProviderSigningKeys()
+      if (typeof header.kid === 'string' && !signingKeyFor(header, keys)) {
+        keys = await this.loadProviderSigningKeys(header.kid)
       }
 
       const validated = await validateIDToken(idToken, keys, {

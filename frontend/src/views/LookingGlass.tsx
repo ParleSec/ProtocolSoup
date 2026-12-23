@@ -191,7 +191,12 @@ function displayDeviceUserCode(value?: string): string {
   return (value || '').replace(/[^BCDFGHJKLMNPQRSTVWXZ-]/gi, '').toUpperCase()
 }
 
-export function LookingGlass() {
+export interface LookingGlassProps {
+  /** Issuer Identifier of the OpenID Provider the client is configured with */
+  openIDProviderIssuer: string
+}
+
+export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
@@ -528,6 +533,7 @@ export function LookingGlass() {
   const realExecutor = useRealFlowExecutor({
     protocolId: selectedProtocol?.id || null,
     flowId: selectedProtocol?.id === 'ssf' ? 'ssf-lab' : (selectedFlow?.id || null),
+    openIDProviderIssuer,
     clientId: clientConfig.clientId,
     clientSecret: clientConfig.clientSecret,
     clientCredentialsAuthMethod: isClientCredentialsFlow ? clientCredentialsAuthMethod : undefined,

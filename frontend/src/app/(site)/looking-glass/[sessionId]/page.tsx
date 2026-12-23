@@ -1,4 +1,6 @@
+import { connection } from 'next/server'
 import { LookingGlassClient } from '@/views/client/LookingGlassClient'
+import { openIDProviderIssuer } from '@/lib/upstream-proxy'
 import { createPageMetadata } from '@/lib/seo'
 
 export const metadata = createPageMetadata({
@@ -9,7 +11,9 @@ export const metadata = createPageMetadata({
   noIndex: true,
 })
 
-export default function LookingGlassSessionPage() {
-  return <LookingGlassClient />
+export default async function LookingGlassSessionPage() {
+  // The Issuer is read when the page is requested, not when it is built.
+  await connection()
+  return <LookingGlassClient openIDProviderIssuer={openIDProviderIssuer()} />
 }
 

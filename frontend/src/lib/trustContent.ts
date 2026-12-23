@@ -180,11 +180,6 @@ export const TRUST_SECTIONS: TrustSection[] = [
             'The sandbox lets a flow register a temporary client. Registrations expire after two hours and the store is capped at 200 clients.',
             'Expected demo control-plane traffic, not permanent enterprise provisioning.',
           ],
-          [
-            'OIDC discovery succeeds with GET but fails with HEAD',
-            'GET /.well-known/openid-configuration returns the discovery document; HEAD is not implemented consistently on the demo route.',
-            'Use GET for validation. A HEAD-only probe can report a false negative.',
-          ],
         ],
       ),
       p('Browser-visible hosts and when they are used:'),

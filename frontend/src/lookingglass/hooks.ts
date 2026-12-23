@@ -308,6 +308,8 @@ export interface UseRealFlowExecutorOptions {
   protocolId: string | null
   /** Flow ID from the backend */
   flowId: string | null
+  /** Issuer Identifier of the OpenID Provider the client is configured with */
+  openIDProviderIssuer: string
   /** Client ID */
   clientId: string
   /** Client secret (for confidential client flows) */
@@ -615,6 +617,7 @@ export function useRealFlowExecutor(options: UseRealFlowExecutorOptions): RealFl
 
     const config: ExecutorFactoryConfig = {
       protocolBaseUrl,
+      openIDProviderIssuer: options.openIDProviderIssuer,
       clientId: options.clientId,
       clientSecret: options.clientSecret,
       clientCredentialsAuthMethod: options.clientCredentialsAuthMethod,
@@ -668,6 +671,7 @@ export function useRealFlowExecutor(options: UseRealFlowExecutorOptions): RealFl
   }, [
     executorFlowId,
     options.protocolId,
+    options.openIDProviderIssuer,
     options.clientId,
     options.clientSecret,
     options.clientCredentialsAuthMethod,

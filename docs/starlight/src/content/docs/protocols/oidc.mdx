@@ -60,6 +60,16 @@ the specifications place on a Relying Party have no rows yet.
 
 - ID token claims: `iss`, `sub`, `aud`, `exp`, `iat`, `auth_time`, `nonce`, `at_hash`, `c_hash`, `acr`, `amr`
 - Discovery fields: `issuer`, `authorization_endpoint`, `token_endpoint`, `jwks_uri`
+- Provider configuration validation by the Relying Party. The Looking Glass
+  client is configured with the Issuer of its provider (`SHOWCASE_BASE_URL`
+  on the frontend). It sends the **OpenID Provider Configuration Request** to
+  that Issuer followed by `/.well-known/openid-configuration` (OIDC Discovery
+  1.0 Section 4.1) and compares the `issuer` returned with the Issuer it
+  used, as two strings with no normalization (Section 4.3). An **OpenID
+  Provider Configuration Validated** event shows both values. A configuration
+  that names another issuer ends the run with an **OpenID Provider
+  Configuration Rejected** event, and no endpoint or key location in it is
+  used.
 - Client authentication metadata: `token_endpoint_auth_methods_supported` and
   `token_endpoint_auth_signing_alg_values_supported` (OIDC Discovery 1.0
   Section 3), plus the RFC 8414 Section 2 entries for `/oauth2/revoke` and
@@ -88,7 +98,9 @@ the specifications place on a Relying Party have no rows yet.
   Core 1.0 Sections 3.1.3.7, 3.2.2.11 and 3.3.2.12). It retrieves the JWK Set
   from `jwks_uri` and verifies the signature with the key the JOSE Header's
   `kid` names, retrieving the set again for a `kid` it has not seen (Section
-  10.1.1). `alg` has to be `RS256`, the default, because these clients
+  10.1.1). The provider lets the JWK Set be cached for an hour, so that second
+  request goes to the provider and is not answered from the browser's HTTP
+  cache; a **JWK Set Retrieved Again** event records it. `alg` has to be `RS256`, the default, because these clients
   register no `id_token_signed_response_alg`. `iss` has to equal the
   discovery `issuer`, `aud` has to list the client and nothing else, `azp`
   has to be the client when it is present, the current time has to be before

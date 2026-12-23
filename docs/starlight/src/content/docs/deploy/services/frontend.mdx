@@ -37,9 +37,23 @@ WebSocket paths are intentionally **not** rewritten by Next. Route `/ws/*` at yo
 | Variable | Required | Default | Purpose |
 |----------|----------|---------|---------|
 | `BACKEND_ORIGIN` | Yes (outside local defaults) | `http://localhost:8080` | Backend origin for forwarded HTTP paths. Read at runtime |
+| `SHOWCASE_BASE_URL` | Yes (outside local defaults) | `http://localhost:8080` | Issuer Identifier of the OpenID Provider the Looking Glass client uses. Set it to the value the backend services are given, character for character. Read at runtime |
 | `WALLET_BACKEND_ORIGIN` | Yes (for Looking Glass OID4VCI/OID4VP) | `(unset)` | Wallet harness origin for `/wallet-harness/*`. Read at runtime. When unset, `/wallet-harness/*` returns `502` `upstream_not_configured` instead of falling back to a hosted wallet. `WALLET_SITE_URL` is used if this is unset |
 | `NEXT_PUBLIC_SITE_URL` | Yes (production) | `https://protocolsoup.com` | Canonical public base URL for metadata/sitemaps |
 | `DOCS_SITE_URL` | No | `https://docs.protocolsoup.com` | Docs sitemap host for sitemap index |
+
+### The Issuer of the OpenID Provider
+
+In the OpenID Connect flows the Looking Glass client is the Relying Party, and a Relying Party is configured with the Issuer of its provider. The frontend takes that Issuer from `SHOWCASE_BASE_URL`, the variable the backend services identify themselves with.
+
+The browser sends `GET <SHOWCASE_BASE_URL>/.well-known/openid-configuration` (OpenID Connect Discovery 1.0 Section 4.1) and compares the `issuer` in the response with `SHOWCASE_BASE_URL` as two strings, with no normalization (Section 4.3). When they differ, the run ends with an **OpenID Provider Configuration Rejected** event and nothing in the configuration is used. A trailing slash on one side only is a difference.
+
+Two things follow for a deployment:
+
+- Give the frontend and the backend services the same `SHOWCASE_BASE_URL`.
+- The browser has to reach that URL. Where it is not the UI's own origin, as in the local Compose stack (UI on `http://localhost:3000`, Issuer `http://localhost:8080`), the backend's `SHOWCASE_CORS_ORIGINS` includes the UI's origin.
+
+This setting arrived after `v4.1.1`. A frontend that is not given it uses `http://localhost:8080`, so a deployment with any other Issuer sets it when it upgrades.
 
 ## Run
 
@@ -53,6 +67,7 @@ docker run -d --name gateway --network protocolsoup-net \
 
 docker run -d --name frontend --network protocolsoup-net \
   -e BACKEND_ORIGIN=http://gateway:8080 \
+  -e SHOWCASE_BASE_URL=http://localhost:8080 \
   -e NEXT_PUBLIC_SITE_URL=http://localhost:3000 \
   -p 3000:3000 ghcr.io/parlesec/protocolsoup-frontend:latest
 ```

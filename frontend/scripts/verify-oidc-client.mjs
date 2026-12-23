@@ -1,15 +1,22 @@
 #!/usr/bin/env node
-// Verifies the Looking Glass client's ID Token validation
-// (src/lookingglass/flows/id-token.ts) against OpenID Connect Core 1.0
-// Sections 3.1.3.7, 3.2.2.11, 3.3.2.12 and 3.3.3.7: which ID Tokens it accepts,
-// which it rejects, and which check each rejection fails.
+// Verifies what the Looking Glass client validates as an OpenID Connect
+// Relying Party.
+//
+// Provider configuration (src/lookingglass/flows/provider-configuration.ts),
+// against OpenID Connect Discovery 1.0 Sections 4.1 and 4.3: the URL the
+// configuration is retrieved from, and that a configuration naming any other
+// issuer is rejected.
+//
+// ID Tokens (src/lookingglass/flows/id-token.ts), against OpenID Connect Core
+// 1.0 Sections 3.1.3.7, 3.2.2.11, 3.3.2.12 and 3.3.3.7: which ID Tokens it
+// accepts, which it rejects, and which check each rejection fails.
 //
 // Like verify-dpop.mjs, this imports the shipped module through Node's native
 // TypeScript type-stripping. The provider's keys are generated here, and the
 // tokens are signed with node:crypto, not with the Web Crypto call the module
 // verifies with, so the two sides of each signature are independent.
 //
-// Usage: npm run verify-id-token
+// Usage: npm run verify-oidc-client
 
 import { createHash, createHmac, createSign, generateKeyPairSync } from 'node:crypto'
 import {
@@ -19,6 +26,12 @@ import {
   signingKeyFor,
   validateIDToken,
 } from '../src/lookingglass/flows/id-token.ts'
+import {
+  ProviderConfigurationRejected,
+  configuredIssuer,
+  providerConfigurationUrl,
+  validateProviderConfiguration,
+} from '../src/lookingglass/flows/provider-configuration.ts'
 
 const failures = []
 let checksRun = 0
@@ -169,7 +182,64 @@ function verifySectionReferences() {
   check('Hybrid Flow, Token Endpoint cites Sections 3.3.3.7 and 3.3.3.9', /3\.3\.3\.7 \|.*3\.3\.3\.9/.test(sections(hybridToken)), sections(hybridToken))
 }
 
+// reference is the section the rejection cites, or null when fn must not throw.
+function rejectedWith(fn) {
+  try {
+    fn()
+    return null
+  } catch (error) {
+    return error instanceof ProviderConfigurationRejected ? error.reference : String(error)
+  }
+}
+
+function verifyProviderConfiguration() {
+  const wellKnown = '/.well-known/openid-configuration'
+  check('configuration URL: Issuer with no path component', providerConfigurationUrl('https://op.example') === `https://op.example${wellKnown}`)
+  check('configuration URL: Issuer with a path component', providerConfigurationUrl('https://op.example/issuer1') === `https://op.example/issuer1${wellKnown}`)
+  check('configuration URL: a terminating / is removed', providerConfigurationUrl('https://op.example/issuer1/') === `https://op.example/issuer1${wellKnown}`)
+  check('configuration URL: a port is kept', providerConfigurationUrl('http://localhost:8080') === `http://localhost:8080${wellKnown}`)
+
+  for (const issuer of ['https://op.example', 'https://op.example/issuer1', 'http://localhost:8080']) {
+    check(`Issuer accepted: ${issuer}`, rejectedWith(() => configuredIssuer(issuer)) === null && configuredIssuer(issuer) === issuer)
+  }
+  for (const [name, issuer] of [
+    ['undefined', undefined],
+    ['an empty string', ''],
+    ['a path with no scheme or host', '/oidc'],
+    ['a query component', 'https://op.example?tenant=1'],
+    ['a fragment component', 'https://op.example#fragment'],
+    ['a scheme that is not http or https', 'ftp://op.example'],
+  ]) {
+    const reference = rejectedWith(() => configuredIssuer(issuer))
+    check(`Issuer refused: ${name}`, reference === 'OIDC Core 1.0 Section 1.2', `rejectedWith: ${reference}`)
+  }
+
+  const issuer = 'https://op.example'
+  const configuration = { issuer, jwks_uri: 'https://op.example/jwks', token_endpoint: 'https://op.example/token' }
+  const validated = validateProviderConfiguration(issuer, configuration)
+  check('configuration accepted: issuer identical to the Issuer used for retrieval', validated.issuer === issuer && validated.jwks_uri === configuration.jwks_uri)
+
+  for (const [name, returned] of [
+    ['another host', 'https://attacker.example'],
+    ['a terminating / the Issuer does not have', 'https://op.example/'],
+    ['a different case', 'https://OP.example'],
+    ['the default port written out', 'https://op.example:443'],
+    ['a path the Issuer does not have', 'https://op.example/oidc'],
+    ['http where the Issuer is https', 'http://op.example'],
+    ['absent', undefined],
+    ['not a string', ['https://op.example']],
+  ]) {
+    const reference = rejectedWith(() => validateProviderConfiguration(issuer, { ...configuration, issuer: returned }))
+    check(`configuration rejected: issuer is ${name}`, reference === 'OIDC Discovery 1.0 Section 4.3', `rejectedWith: ${reference}`)
+  }
+  for (const [name, response] of [['a JSON array', [configuration]], ['a string', 'not-json'], ['null', null]]) {
+    const reference = rejectedWith(() => validateProviderConfiguration(issuer, response))
+    check(`configuration rejected: the response is ${name}`, reference === 'OIDC Discovery 1.0 Section 4.2', `rejectedWith: ${reference}`)
+  }
+}
+
 async function main() {
+  verifyProviderConfiguration()
   await verifyAcceptedTokens()
   await verifyRejectedTokens()
   verifySectionReferences()

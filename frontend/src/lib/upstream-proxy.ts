@@ -45,6 +45,17 @@ function configured(name: string): string {
   return String(process.env[name] || '').trim()
 }
 
+/**
+ * The Issuer Identifier of the OpenID Provider the Looking Glass client is
+ * configured with. This provider's Issuer is the backend's public URL, so the
+ * frontend reads the variable the backend is given, SHOWCASE_BASE_URL, and has
+ * the same default. The client retrieves the provider's configuration from it
+ * (OpenID Connect Discovery 1.0 Section 4).
+ */
+export function openIDProviderIssuer(): string {
+  return configured('SHOWCASE_BASE_URL') || DEFAULT_BACKEND_ORIGIN
+}
+
 function configurationError(variable: string, description: string): NextResponse {
   return NextResponse.json(
     { error: 'upstream_not_configured', error_description: `${variable} ${description}` },
