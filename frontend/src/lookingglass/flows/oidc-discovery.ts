@@ -7,6 +7,7 @@
  */
 
 import { FlowExecutorBase, type FlowExecutorConfig } from './base'
+import { providerConfigurationUrl } from './provider-configuration'
 
 export class OIDCDiscoveryExecutor extends FlowExecutorBase {
   readonly flowType = 'oidc_discovery'
@@ -28,7 +29,7 @@ export class OIDCDiscoveryExecutor extends FlowExecutorBase {
     this.addEvent({
       type: 'info',
       title: 'Starting OIDC Discovery',
-      description: `GET ${this.config.baseUrl}/.well-known/openid-configuration`,
+      description: `GET ${providerConfigurationUrl(this.config.openIDProviderIssuer ?? '')}`,
       rfcReference: this.rfcReference,
     })
 
@@ -67,24 +68,7 @@ export class OIDCDiscoveryExecutor extends FlowExecutorBase {
       currentStep: 'Fetching discovery document',
     })
 
-    // Make the request
-    const { response, data } = await this.makeRequest(
-      'GET',
-      `${this.config.baseUrl}/.well-known/openid-configuration`,
-      {
-        headers: {
-          'Accept': 'application/json',
-        },
-        step: 'Discovery Document Request',
-        rfcReference: 'OIDC Discovery 1.0 Section 4',
-      }
-    )
-
-    if (!response.ok) {
-      throw new Error(`Discovery document fetch failed with status ${response.status}`)
-    }
-
-    const discovery = data as Record<string, unknown>
+    const discovery = await this.retrieveProviderConfiguration()
 
     // Log the ACTUAL endpoints discovered
     this.addEvent({

@@ -46,6 +46,31 @@ func (p *Plugin) applyRequestURI(query url.Values) (url.Values, string, string) 
 		return nil, "invalid_request_object", err.Error()
 	}
 
+	return mergeRequestObject(query, claims)
+}
+
+// mergeRequestObject applies the claims of a verified Request Object to the
+// parameters passed in the OAuth 2.0 request syntax. OpenID Connect Core 1.0
+// Section 6.2: "the OpenID Connect request parameter values contained in the
+// referenced JWT supersede those passed using the OAuth 2.0 request syntax."
+func mergeRequestObject(query url.Values, claims map[string]interface{}) (url.Values, string, string) {
+	// Section 6.2: "So that the request is a valid OAuth 2.0 Authorization
+	// Request, values for the response_type and client_id parameters MUST be
+	// included using the OAuth 2.0 request syntax, since they are REQUIRED by
+	// OAuth 2.0. The values for these parameters MUST match those in the
+	// Request Object, if present."
+	clientID := query.Get("client_id")
+	if clientID == "" || query.Get("response_type") == "" {
+		return nil, "invalid_request", "response_type and client_id must be included using the OAuth 2.0 request syntax (OpenID Connect Core 1.0 Section 6.2)"
+	}
+	// Section 6.2: "Even if a scope parameter is present in the referenced
+	// Request Object, a scope parameter MUST always be passed using the OAuth
+	// 2.0 request syntax containing the openid scope value to indicate to the
+	// underlying OAuth 2.0 logic that this is an OpenID Connect request."
+	if !containsScope(query.Get("scope"), "openid") {
+		return nil, "invalid_request", "a scope parameter containing openid must be passed using the OAuth 2.0 request syntax (OpenID Connect Core 1.0 Section 6.2)"
+	}
+
 	merged := cloneValues(query)
 	merged.Del("request_uri")
 	for key, value := range claims {
@@ -81,10 +106,8 @@ func (p *Plugin) applyRequestURI(query url.Values) (url.Values, string, string) 
 		}
 	}
 
-	if responseType := merged.Get("response_type"); responseType != "" && query.Get("response_type") != "" {
-		if canonicalizeSet(responseType) != canonicalizeSet(query.Get("response_type")) {
-			return nil, "invalid_request", "response_type in request object must match the OAuth request parameter"
-		}
+	if canonicalizeSet(merged.Get("response_type")) != canonicalizeSet(query.Get("response_type")) {
+		return nil, "invalid_request", "response_type in request object must match the OAuth request parameter"
 	}
 	if objectClientID := merged.Get("client_id"); objectClientID != "" && objectClientID != clientID {
 		return nil, "invalid_request", "client_id in request object must match the OAuth request parameter"

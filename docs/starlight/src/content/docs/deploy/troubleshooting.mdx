@@ -100,6 +100,16 @@ A `403` with `error="insufficient_scope"` means the token lacks the scope the ch
   `protocolsoup-lookingglass-owner.<session_token>` and the backend selects the
   first value after validating the owner capability.
 
+## An OpenID Connect flow ends at the provider configuration
+
+**Symptom:** a Looking Glass OpenID Connect flow ends with `OpenID Provider configuration unavailable` or an **OpenID Provider Configuration Rejected** event.
+
+**Cause:** the frontend's `SHOWCASE_BASE_URL` is not the Issuer of the OpenID Provider, or the browser cannot reach it. The browser retrieves the configuration from `<SHOWCASE_BASE_URL>/.well-known/openid-configuration` and requires the `issuer` in it to be identical to `SHOWCASE_BASE_URL` (OpenID Connect Discovery 1.0 Section 4.3).
+
+**Fix:**
+- Give the frontend the same `SHOWCASE_BASE_URL` as the backend services, character for character. The event shows both values.
+- When the request does not complete, open the URL in the error from the browser. Where the Issuer is not the UI's own origin, add the UI's origin to the backend's `SHOWCASE_CORS_ORIGINS`.
+
 ## Production federation service fails during startup
 
 **Symptom:** Startup reports that `OAUTH2_REPLAY_REDIS_URL` is required, must use

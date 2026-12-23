@@ -162,6 +162,63 @@ func TestDeviceVerificationPageMatchesAuthorizeChrome(t *testing.T) {
 	}
 }
 
+// The verification page of RFC 8628 Section 3.3 is where the resource owner
+// signs in and approves a device, so it carries the protections RFC 6749
+// Sections 10.12 and 10.13 ask of the authorization endpoint: it may not be
+// put in a frame, and its form is accepted only from the page itself.
+func TestDeviceVerificationPageIsNotFramedAndItsFormRefusesCrossSiteSubmission(t *testing.T) {
+	server := newOAuthAssertionTestServer(t)
+	issued := postDeviceAuthorize(t, server.server.URL, url.Values{"client_id": {"public-app"}})
+	userCode := issued["user_code"].(string)
+
+	page, err := http.DefaultClient.Do(deviceVerificationRequest(t, server.server.URL, userCode))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = page.Body.Close()
+	if got := page.Header.Get("X-Frame-Options"); got != "DENY" {
+		t.Errorf("X-Frame-Options = %q, want DENY", got)
+	}
+	if got := page.Header.Get("Content-Security-Policy"); got != "frame-ancestors 'none'" {
+		t.Errorf("Content-Security-Policy = %q, want frame-ancestors 'none'", got)
+	}
+	if got := page.Header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", got)
+	}
+
+	email, password := demoUserCredentials(t, server, "alice")
+	form := url.Values{"user_code": {userCode}, "email": {email}, "password": {password}, "decision": {"approve"}}
+	forged, err := http.NewRequest(http.MethodPost, server.server.URL+"/oauth2/device", strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	forged.Header.Set("Sec-Fetch-Site", "cross-site")
+	forged.Header.Set("Origin", "https://attacker.example")
+	refused, err := http.DefaultClient.Do(forged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = refused.Body.Close()
+	if refused.StatusCode != http.StatusForbidden {
+		t.Fatalf("a form posted from another site was answered %d, want 403", refused.StatusCode)
+	}
+
+	// The refused submission approved nothing: the device is still pending,
+	// and the page's own submission approves it.
+	_, pending := postTokenRequest(t, server.server.URL, url.Values{
+		"grant_type":  {mockidp.DeviceCodeGrantType},
+		"device_code": {issued["device_code"].(string)},
+		"client_id":   {"public-app"},
+	}, "")
+	if pending["error"] != "authorization_pending" {
+		t.Fatalf("after the refused submission the token endpoint answered %v, want authorization_pending", pending)
+	}
+	if result := approveDevice(t, server.server.URL, userCode, email, password, "approve"); !strings.Contains(result, "Device approved") {
+		t.Fatalf("the page's own submission was not approved: %s", result)
+	}
+}
+
 func TestDeviceVerificationResultNotifiesOpener(t *testing.T) {
 	server := newOAuthAssertionTestServer(t)
 	issued := postDeviceAuthorize(t, server.server.URL, url.Values{"client_id": {"public-app"}})
@@ -207,14 +264,21 @@ func postDeviceAuthorizeStatus(t *testing.T, serverURL string, form url.Values) 
 	return resp.StatusCode, body
 }
 
-func getDeviceVerification(t *testing.T, serverURL, userCode string) (int, string) {
+// deviceVerificationRequest is the GET a user agent sends to the verification
+// URI with the user code in its query (RFC 8628 Section 3.3).
+func deviceVerificationRequest(t *testing.T, serverURL, userCode string) *http.Request {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodGet, serverURL+"/oauth2/device", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.URL.RawQuery = url.Values{"user_code": {userCode}}.Encode()
-	resp, err := http.DefaultClient.Do(req)
+	return req
+}
+
+func getDeviceVerification(t *testing.T, serverURL, userCode string) (int, string) {
+	t.Helper()
+	resp, err := http.DefaultClient.Do(deviceVerificationRequest(t, serverURL, userCode))
 	if err != nil {
 		t.Fatal(err)
 	}

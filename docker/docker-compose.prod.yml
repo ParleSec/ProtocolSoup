@@ -76,6 +76,9 @@ services:
       - "3000"
     environment:
       - BACKEND_ORIGIN=http://backend:8080
+      # The Issuer of the OpenID Provider the Looking Glass client uses: the
+      # same value the backend is given.
+      - SHOWCASE_BASE_URL=https://protocolsoup.com
       - WALLET_BACKEND_ORIGIN=https://wallet.protocolsoup.com
       - NEXT_PUBLIC_SITE_URL=https://protocolsoup.com
     networks:

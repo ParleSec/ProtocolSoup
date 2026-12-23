@@ -123,6 +123,10 @@ paths:
     post:
       tags: [OAuth2]
       summary: OAuth2 authorization form submit
+      description: >-
+        The sign-in page's own form. It is accepted only from that page: a
+        submission a browser marks as coming from another origin, by
+        Sec-Fetch-Site or by Origin, is answered 403 (RFC 6749 Section 10.12).
       operationId: oauth2AuthorizePost
       requestBody:
         required: true
@@ -133,15 +137,24 @@ paths:
               properties:
                 login_request_id:
                   type: string
-                username:
+                email:
                   type: string
                 password:
                   type: string
+                user_action:
+                  type: string
+                  description: Set to cancel by the page's Cancel control.
       responses:
         "302":
           description: Redirect to client callback. Authorization code uses the query string. Implicit (response_type=token) uses the fragment and omits refresh_token.
         "400":
           description: Invalid form submission.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The form was submitted from another origin.
           content:
             application/json:
               schema:
@@ -223,6 +236,11 @@ paths:
     post:
       tags: [OAuth2]
       summary: RFC 8628 verification form
+      description: >-
+        The form of the verification page. A submission a browser marks as
+        coming from another origin (Sec-Fetch-Site, or an Origin that is not
+        this server's) is refused with 403 before anything in it is read
+        (RFC 6749 Section 10.12).
       operationId: oauth2DeviceVerificationPost
       requestBody:
         required: true
@@ -251,6 +269,12 @@ paths:
                 type: string
         "400":
           description: Invalid form submission.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The form was posted from another origin.
           content:
             application/json:
               schema:
@@ -891,10 +915,16 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
-  /oidc/.well-known/openid-configuration:
+  /.well-known/openid-configuration:
     get:
       tags: [OIDC]
       summary: OpenID Provider metadata
+      description: >-
+        The OpenID Provider's configuration, at the Issuer followed by
+        /.well-known/openid-configuration (OpenID Connect Discovery 1.0
+        Section 4). It is published at no other path. HEAD is answered with
+        the same header fields and no content, and any other method is
+        answered 405.
       operationId: oidcDiscovery
       responses:
         "200":
@@ -983,6 +1013,12 @@ paths:
     post:
       tags: [OIDC]
       summary: OIDC authorization form submit
+      description: >-
+        The sign-in page's own form. It is accepted only from that page: a
+        submission a browser marks as coming from another origin, by
+        Sec-Fetch-Site or by Origin, is answered 403 (OpenID Connect Core 1.0
+        Section 3.1.2.3). An Authentication Request sent by POST carries no
+        login_request_id and is handled as the GET is.
       operationId: oidcAuthorizePost
       requestBody:
         required: true
@@ -993,15 +1029,24 @@ paths:
               properties:
                 login_request_id:
                   type: string
-                username:
+                email:
                   type: string
                 password:
                   type: string
+                user_action:
+                  type: string
+                  description: Set to cancel by the page's Cancel control.
       responses:
         "302":
           description: Redirect to callback.
         "400":
           description: Invalid form submission.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+        "403":
+          description: The form was submitted from another origin.
           content:
             application/json:
               schema:

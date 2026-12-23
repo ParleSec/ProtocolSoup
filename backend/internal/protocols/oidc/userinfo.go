@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
+	"html/template"
 	"net/http"
 	"net/url"
 	"strings"
@@ -35,11 +35,6 @@ func (p *Plugin) emitEvent(sessionID string, eventType lookingglass.EventType, t
 	broadcaster.Emit(eventType, title, data, annotations...)
 }
 
-// htmlEscape escapes a string for safe inclusion in HTML
-func htmlEscape(s string) string {
-	return html.EscapeString(s)
-}
-
 // handleAuthorize handles OIDC authorization requests.
 //
 // Request validation follows RFC 6749 Section 4.1.2.1 ordering strictly:
@@ -60,8 +55,15 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		p.writeAuthorizationErrorPage(w, http.StatusBadRequest, "invalid_request", "Invalid request encoding")
 		return
 	}
-	query := r.Form
+	query := withoutInternalParameters(r.Form)
 	sessionID := p.getSessionFromRequest(r)
+	if p.rejectUnsupportedResponseMode(w, sessionID, query.Get("response_mode")) {
+		return
+	}
+	// Only a request_uri the pushed authorization request endpoint issued
+	// brings the server's own parameters with it. A Request Object is the
+	// client's, so the same names in it are dropped after the merge.
+	pushed := strings.HasPrefix(strings.TrimSpace(query.Get("request_uri")), pushedRequestURIPrefix)
 
 	// Dynamic OPs MUST support Request Objects by reference (OIDC Core §15.2).
 	if merged, errCode, errDesc := p.applyRequestURI(query); errCode != "" {
@@ -91,6 +93,13 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	} else {
 		query = merged
+		if !pushed {
+			query = withoutInternalParameters(merged)
+		}
+	}
+	// A Request Object can carry response_mode too.
+	if p.rejectUnsupportedResponseMode(w, sessionID, query.Get("response_mode")) {
+		return
 	}
 
 	responseType := query.Get("response_type")
@@ -106,6 +115,7 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	responseModeRaw := query.Get("response_mode")
 	claimsParam := query.Get("claims")
 	loginHint := query.Get("login_hint")
+	idTokenHint := query.Get("id_token_hint")
 	authorizationDetailsParam := query.Get("authorization_details")
 
 	// Emit OIDC authorization request
@@ -256,7 +266,8 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	// The claims request parameter (OIDC Core 1.0 Section 5.5) is supported and
 	// advertised via claims_parameter_supported. Its value MUST be a JSON object;
 	// a malformed value is rejected as invalid_request rather than ignored.
-	if _, err := parseClaimsParameter(claimsParam); err != nil {
+	requestedClaimSet, claimsErr := parseClaimsParameter(claimsParam)
+	if claimsErr != nil {
 		p.redirectAuthError(w, r, redirectURI, responseType, responseMode, state,
 			"invalid_request", "The claims parameter is not a valid JSON object (OIDC Core 1.0 Section 5.5)", responseIss)
 		return
@@ -309,6 +320,74 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	maxAge, maxAgePresent, maxAgeErr := parseMaxAge(maxAgeRaw)
 	if maxAgeErr != "" {
 		p.redirectAuthError(w, r, redirectURI, responseType, responseMode, state, "invalid_request", maxAgeErr, responseIss)
+		return
+	}
+
+	// OpenID Connect Dynamic Client Registration 1.0 Section 2,
+	// default_max_age: "Specifies that the End-User MUST be actively
+	// authenticated if the End-User was authenticated longer ago than the
+	// specified number of seconds. The max_age request parameter overrides
+	// this default value."
+	if !maxAgePresent && client.DefaultMaxAge != nil {
+		maxAge, maxAgePresent = int(*client.DefaultMaxAge), true
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityInfo, "default_max_age Applied", map[string]interface{}{
+			"client_id":       clientID,
+			"default_max_age": *client.DefaultMaxAge,
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeRFCReference,
+			Title:       "Default Maximum Authentication Age",
+			Description: "The request carries no max_age, so the default_max_age the Client registered bounds how long ago the End-User may have been authenticated.",
+			Reference:   "OpenID Connect Dynamic Client Registration 1.0 Section 2",
+		})
+	}
+
+	// id_token_hint (OIDC Core 1.0 Section 3.1.2.2): "When an id_token_hint is
+	// present, the OP MUST validate that it was the issuer of the ID Token."
+	if idTokenHint != "" {
+		if _, hintErr := p.parseIDTokenHint(idTokenHint); hintErr != nil {
+			p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "id_token_hint Refused", map[string]interface{}{
+				"error":         "invalid_request",
+				"reason":        hintErr.Error(),
+				"id_token_hint": idTokenHint,
+				"issuer":        p.mockIdP.GetIssuer(),
+			}, lookingglass.Annotation{
+				Type:        lookingglass.AnnotationTypeSecurityHint,
+				Title:       "The OP Accepts Only Its Own ID Tokens As A Hint",
+				Description: `"When an id_token_hint is present, the OP MUST validate that it was the issuer of the ID Token. The OP SHOULD accept ID Tokens when the RP identified by the ID Token has a current session or had a recent session at the OP, even when the exp time has passed."`,
+				Severity:    "warning",
+				Reference:   "OpenID Connect Core 1.0 Section 3.1.2.2",
+			})
+			p.redirectAuthError(w, r, redirectURI, responseType, responseMode, state,
+				"invalid_request", "id_token_hint is not an ID Token this OpenID Provider issued: "+hintErr.Error(), responseIss)
+			return
+		}
+	}
+
+	// acr requested as an Essential Claim with specific values (OIDC Core 1.0
+	// Section 5.5.1.1): "the Authorization Server MUST return an acr Claim
+	// Value that matches one of the requested values. [...] If this is an
+	// Essential Claim and the requirement cannot be met, then the
+	// Authorization Server MUST treat that outcome as a failed authentication
+	// attempt." The OP performs one Authentication Context Class, so a request
+	// that excludes it cannot be met by any login and is refused before one.
+	// Section 3.1.2.6: "If the End-User denies the request or the End-User
+	// authentication fails, the OP (Authorization Server) informs the RP
+	// (Client) by using the Error Response parameters defined in Section
+	// 4.1.2.1 of OAuth 2.0".
+	if essentialACRUnmet(requestedClaimSet) {
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Essential acr Cannot Be Met", map[string]interface{}{
+			"error":                "access_denied",
+			"claims":               claimsParam,
+			"acr_values_supported": []string{acrSingleFactorLogin},
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeSecurityHint,
+			Title:       "An Essential acr The OP Cannot Satisfy Fails The Authentication",
+			Description: `"If this is an Essential Claim and the requirement cannot be met, then the Authorization Server MUST treat that outcome as a failed authentication attempt."`,
+			Severity:    "warning",
+			Reference:   "OpenID Connect Core 1.0 Section 5.5.1.1",
+		})
+		p.redirectAuthError(w, r, redirectURI, responseType, responseMode, state,
+			"access_denied", "The acr Claim is requested as Essential with values this OpenID Provider cannot satisfy (OIDC Core 1.0 Section 5.5.1.1)", responseIss)
 		return
 	}
 
@@ -375,6 +454,7 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		ResponseType:               responseType,
 		ResponseMode:               responseMode,
 		Claims:                     claimsParam,
+		IDTokenHint:                idTokenHint,
 		LoginHint:                  loginHint,
 		CredentialConfigurationIDs: credentialConfigurationIDs,
 		AuthorizationDetailsUsed:   authorizationDetailsUsed,
@@ -411,6 +491,16 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	session, hasSession := p.currentAuthSession(r)
 	now := time.Now()
 	needReauth := hasSession && reauthRequired(prompts, maxAge, maxAgePresent, session.CreatedAt, now)
+	// A session of an End-User other than the one the request is for (an
+	// id_token_hint, or a requested sub value) cannot answer it. Without
+	// prompt=none the sign-in page is shown, so the End-User the request
+	// names can log in as a result of it (OIDC Core 1.0 Section 3.1.2.2).
+	sessionIsForRequest := hasSession && p.endUserMismatch(clientID, claimsParam, idTokenHint, session.UserID) == ""
+	// prompt=select_account: "The Authorization Server SHOULD prompt the
+	// End-User to select a user account." The sign-in page is where an
+	// End-User chooses the account, so a request carrying it is never
+	// completed from a session alone.
+	selectAccount := containsValue(prompts, "select_account")
 
 	if containsValue(prompts, "none") {
 		// prompt=none MUST NOT display any UI. Without a usable session the OP
@@ -446,7 +536,7 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	// names the client and the requested scopes and can be cancelled, so a
 	// request carrying it is never completed from a session alone.
 	parBacked := params.PARRequestURI != ""
-	if hasSession && !needReauth && maxAgePresent && !parBacked && !containsValue(prompts, "consent") {
+	if hasSession && !needReauth && maxAgePresent && !parBacked && !containsValue(prompts, "consent") && !selectAccount && sessionIsForRequest {
 		p.issueAuthorizationResponse(w, r, sessionID, params, session.UserID, session.CreatedAt)
 		return
 	}
@@ -462,6 +552,7 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		ResponseType:               responseType,
 		ResponseMode:               responseMode,
 		Claims:                     claimsParam,
+		IDTokenHint:                idTokenHint,
 		LoginHint:                  loginHint,
 		CredentialConfigurationIDs: credentialConfigurationIDs,
 		AuthorizationDetailsUsed:   authorizationDetailsUsed,
@@ -470,38 +561,26 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		IssuerState:                query.Get("_ps_issuer_state"),
 	})
 
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
+	p.endUserPages.WriteHeaders(w)
 
 	// PAR + usable session: show a continue confirmation with no password
 	// fields so preload visits and password managers cannot complete auth
 	// without an explicit click (FAPI2 SP Final §5.3.2.2 Note 3).
-	if parBacked && hasSession && !needReauth {
+	if parBacked && hasSession && !needReauth && !selectAccount && sessionIsForRequest {
 		displayName := session.UserID
 		if user, ok := p.mockIdP.GetUser(session.UserID); ok && user.Email != "" {
 			displayName = user.Email
 		}
-		_, _ = fmt.Fprint(w, p.generateOIDCContinuePage(
-			html.EscapeString(client.Name),
-			html.EscapeString(sessionID),
-			html.EscapeString(loginRequestID),
-			html.EscapeString(displayName),
-			html.EscapeString(scope),
-			client,
-		))
+		page := newEndUserPage(clientID, client, sessionID, loginRequestID, scope)
+		page.DisplayName = displayName
+		_ = endUserPageTemplates.ExecuteTemplate(w, "continue", page)
 		return
 	}
 
-	loginPage := p.generateOIDCLoginPage(
-		html.EscapeString(clientID),
-		html.EscapeString(scope),
-		html.EscapeString(sessionID),
-		html.EscapeString(client.Name),
-		html.EscapeString(loginRequestID),
-		html.EscapeString(loginHint),
-		client,
-	)
-	_, _ = fmt.Fprint(w, loginPage)
+	page := newEndUserPage(clientID, client, sessionID, loginRequestID, scope)
+	page.LoginHint = loginHint
+	page.DemoUsers = p.mockIdP.GetDemoUserPresets()
+	_ = endUserPageTemplates.ExecuteTemplate(w, "sign_in", page)
 }
 
 // containsScope reports whether scope (a space-delimited list) contains target
@@ -542,6 +621,31 @@ func (p *Plugin) handleAuthorizeSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessionID := p.getSessionFromRequest(r)
+
+	// OpenID Connect Core 1.0 Section 3.1.2.3: "When interacting with the
+	// End-User, the Authorization Server MUST employ appropriate measures
+	// against Cross-Site Request Forgery and Clickjacking as, described in
+	// Sections 10.12 and 10.13 of OAuth 2.0 [RFC6749]." The sign-in form is
+	// posted by the page this server rendered, so a submission the browser
+	// reports as coming from another origin is refused before anything in it
+	// is read: no credentials are checked, no session is used and the login
+	// request stays unredeemed.
+	if err := p.endUserPages.CheckSubmission(r); err != nil {
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Sign-in Form Submission Refused", map[string]interface{}{
+			"from":           "User Agent",
+			"to":             "OpenID Provider",
+			"status":         http.StatusForbidden,
+			"sec_fetch_site": r.Header.Get("Sec-Fetch-Site"),
+			"origin":         r.Header.Get("Origin"),
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeSecurityHint,
+			Title:       "Cross-Site Request Forgery",
+			Description: "The browser reports that the sign-in form was posted from another origin. The form is posted only by the page this server rendered, so the submission is refused and nothing in it is read.",
+			Reference:   "OpenID Connect Core 1.0 Section 3.1.2.3; RFC 6749 Section 10.12",
+		})
+		writeOIDCError(w, http.StatusForbidden, "invalid_request", "The sign-in form was submitted from another origin")
+		return
+	}
 
 	// Get form values
 	email := r.FormValue("email")
@@ -628,6 +732,7 @@ func (p *Plugin) handleAuthorizeSubmit(w http.ResponseWriter, r *http.Request) {
 			ResponseType:               responseType,
 			ResponseMode:               responseMode,
 			Claims:                     requestInfo.Claims,
+			IDTokenHint:                requestInfo.IDTokenHint,
 			CredentialConfigurationIDs: requestInfo.CredentialConfigurationIDs,
 			AuthorizationDetailsUsed:   requestInfo.AuthorizationDetailsUsed,
 			PARRequestURI:              requestInfo.PARRequestURI,
@@ -641,32 +746,18 @@ func (p *Plugin) handleAuthorizeSubmit(w http.ResponseWriter, r *http.Request) {
 	// Validate user credentials
 	user, err := p.mockIdP.ValidateCredentials(email, password)
 	if err != nil {
-		// Return to login page with error - HTML escape all values to prevent XSS
+		// Show the sign-in page again, with the reason.
 		client, _ := p.mockIdP.GetClient(clientID)
-		clientName := ""
-		if client != nil {
-			clientName = client.Name
-		}
-		loginPage := p.generateOIDCLoginPage(
-			html.EscapeString(clientID),
-			html.EscapeString(scope),
-			html.EscapeString(sessionID),
-			html.EscapeString(clientName),
-			html.EscapeString(requestInfo.ID),
-			html.EscapeString(requestInfo.LoginHint),
-			nil, // omit branding on the error redisplay; values are already escaped above
-		)
-		loginPage = strings.Replace(loginPage, "<!-- ERROR -->", `<div class="error">Invalid email or password</div>`, 1)
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = fmt.Fprint(w, loginPage)
+		page := newEndUserPage(clientID, client, sessionID, requestInfo.ID, scope)
+		page.LoginHint = requestInfo.LoginHint
+		page.DemoUsers = p.mockIdP.GetDemoUserPresets()
+		page.Error = "Invalid email or password"
+		p.endUserPages.WriteHeaders(w)
+		_ = endUserPageTemplates.ExecuteTemplate(w, "sign_in", page)
 		return
 	}
 
 	p.consumeLoginRequest(loginRequestID)
-
-	// Record the fresh end-user authentication so later prompt=none and max_age
-	// requests can be answered correctly (OIDC Core 1.0 Section 3.1.2.1).
-	session := p.establishAuthSession(w, user.ID, clientID)
 
 	params := authParams{
 		ClientID:                   clientID,
@@ -679,12 +770,24 @@ func (p *Plugin) handleAuthorizeSubmit(w http.ResponseWriter, r *http.Request) {
 		ResponseType:               responseType,
 		ResponseMode:               responseMode,
 		Claims:                     requestInfo.Claims,
+		IDTokenHint:                requestInfo.IDTokenHint,
 		CredentialConfigurationIDs: requestInfo.CredentialConfigurationIDs,
 		AuthorizationDetailsUsed:   requestInfo.AuthorizationDetailsUsed,
 		PARRequestURI:              requestInfo.PARRequestURI,
 		DPoPJKT:                    requestInfo.DPoPJKT,
 		IssuerState:                requestInfo.IssuerState,
 	}
+
+	// The End-User who signed in must be the one the request is for. When it
+	// is another, the authentication fails for this request and no session is
+	// established from it (OIDC Core 1.0 Sections 3.1.2.2 and 5.5.1).
+	if p.refuseOtherEndUser(w, r, sessionID, params, user.ID) {
+		return
+	}
+
+	// Record the fresh end-user authentication so later prompt=none and max_age
+	// requests can be answered correctly (OIDC Core 1.0 Section 3.1.2.1).
+	session := p.establishAuthSession(w, user.ID, clientID)
 
 	// auth_time is the moment this session was established, so a later silent
 	// reuse of the same session reports an identical auth_time (OIDC Core 1.0
@@ -706,6 +809,13 @@ func (p *Plugin) issueAuthorizationResponse(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	responseIss := p.authorizationResponseIssuer(params.Scope, params.IssuerState, params.CredentialConfigurationIDs)
+
+	// Every response is issued here, so this is where a response for an
+	// End-User other than the one the request names is stopped: a session
+	// reused under prompt=none, max_age or a pushed request's Continue.
+	if p.refuseOtherEndUser(w, r, sessionID, params, userID) {
+		return
+	}
 
 	hasCode := strings.Contains(params.ResponseType, "code")
 	hasToken := params.ResponseType == "token" ||
@@ -773,7 +883,7 @@ func (p *Plugin) issueAuthorizationResponse(w http.ResponseWriter, r *http.Reque
 		// Requested UserInfo claims (OIDC Core 1.0 Section 5.5) travel with the
 		// access token so the UserInfo endpoint knows which extra claims to
 		// return; identity claim values are not embedded (Section 5.4).
-		accessToken, err = jwtService.CreateAccessToken(p.accessTokenFor(subject, params.ClientID, params.Scope, requestedUserInfoClaimNames(params.Claims)))
+		accessToken, err = jwtService.CreateAccessToken(p.accessTokenFor(subject, params.ClientID, params.Scope, p.requestedUserInfoClaimNames(userID, params.Claims)))
 		if err != nil {
 			p.redirectAuthError(w, r, params.RedirectURI, params.ResponseType, params.ResponseMode, params.State,
 				"server_error", "Failed to create access token", responseIss)
@@ -804,7 +914,7 @@ func (p *Plugin) issueAuthorizationResponse(w http.ResponseWriter, r *http.Reque
 			if idClaims == nil {
 				idClaims = make(map[string]interface{})
 			}
-			for name, value := range p.mockIdP.UserClaimsByNames(userID, rc.idToken) {
+			for name, value := range p.requestedClaimValues(userID, rc.idToken) {
 				idClaims[name] = value
 			}
 		}
@@ -1155,6 +1265,42 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 		Reference:   "OpenID Connect Core 1.0 Section 12",
 	})
 
+	// RFC 6749 Section 6: "The requested scope MUST NOT include any scope not
+	// originally granted by the resource owner, and if omitted is treated as
+	// equal to the scope originally granted by the resource owner." Section
+	// 5.2, invalid_scope: "The requested scope is invalid, unknown,
+	// malformed, or exceeds the scope granted by the resource owner." The
+	// check reads a snapshot of the refresh token, so a refused request does
+	// not cost the client its refresh token.
+	if snapshot, live := p.mockIdP.GetRefreshToken(refreshToken); live && snapshot.ClientID == clientID {
+		granted := strings.Fields(snapshot.Scope)
+		var exceeding []string
+		for _, value := range strings.Fields(scope) {
+			if !containsValue(granted, value) {
+				exceeding = append(exceeding, value)
+			}
+		}
+		if len(exceeding) > 0 {
+			p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Refresh Refused: Scope Exceeds The Grant", map[string]interface{}{
+				"error":            "invalid_scope",
+				"client_id":        clientID,
+				"requested_scope":  scope,
+				"requested_scopes": strings.Fields(scope),
+				"granted_scope":    snapshot.Scope,
+				"granted_scopes":   granted,
+				"not_granted":      exceeding,
+			}, lookingglass.Annotation{
+				Type:        lookingglass.AnnotationTypeSecurityHint,
+				Title:       "A Refresh Cannot Widen The Scope",
+				Description: `"The requested scope MUST NOT include any scope not originally granted by the resource owner, and if omitted is treated as equal to the scope originally granted by the resource owner." The refresh token is not consumed by this refusal.`,
+				Severity:    "warning",
+				Reference:   "RFC 6749 Section 6",
+			})
+			writeOIDCTokenError(w, http.StatusBadRequest, "invalid_scope", "The requested scope exceeds the scope granted by the resource owner", "")
+			return
+		}
+	}
+
 	// Validate refresh token
 	rt, err := p.mockIdP.ValidateRefreshToken(refreshToken, clientID)
 	if err != nil {
@@ -1168,14 +1314,13 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	// Use original scope if not specified
+	// RFC 6749 Section 6: the scope "if omitted is treated as equal to the
+	// scope originally granted by the resource owner."
 	if scope == "" {
 		scope = rt.Scope
 	}
 
-	// Generate new tokens (including new ID token if openid scope)
 	jwtService := p.mockIdP.JWTService()
-	scopes := strings.Split(scope, " ")
 	subject, err := p.outwardSubject(clientID, rt.UserID)
 	if err != nil {
 		writeOIDCTokenError(w, http.StatusInternalServerError, "server_error", "Failed to resolve subject identifier", "")
@@ -1190,26 +1335,16 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 		writeOIDCTokenError(w, http.StatusInternalServerError, "server_error", "Failed to create access token", "")
 		return
 	}
-	p.mockIdP.TrackAccessToken(subject, accessToken)
 
-	// Create new refresh token (rotation)
-	newRefreshToken, err := jwtService.CreateRefreshToken(
-		subject,
-		clientID,
-		scope,
-		7*24*time.Hour,
-	)
+	// RFC 6749 Section 6: "If a new refresh token is issued, the refresh token
+	// scope MUST be identical to that of the refresh token included by the
+	// client in the request." The new refresh token carries the scope of the
+	// one it replaces, whatever narrower scope this request asked for.
+	newRefreshToken, err := jwtService.CreateRefreshToken(subject, clientID, rt.Scope, 7*24*time.Hour)
 	if err != nil {
 		writeOIDCTokenError(w, http.StatusInternalServerError, "server_error", "Failed to create refresh token", "")
 		return
 	}
-
-	// Store new refresh token, preserving the original authentication time so a
-	// rotated chain keeps reporting the same auth_time (OIDC Core 1.0 Section 12.2).
-	p.mockIdP.StoreRefreshToken(newRefreshToken, clientID, rt.UserID, scope, rt.AuthTime, time.Now().Add(7*24*time.Hour))
-	// The new access token joins the grant's access tokens, which revoking
-	// the refresh token invalidates (RFC 7009 Section 2.1).
-	p.mockIdP.RecordGrantTokens(accessToken, newRefreshToken, rt)
 
 	response := models.TokenResponse{
 		AccessToken:  accessToken,
@@ -1219,36 +1354,38 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 		Scope:        scope,
 	}
 
-	// Include new ID token if openid scope is present
-	hasOpenID := false
-	for _, s := range scopes {
-		if s == "openid" {
-			hasOpenID = true
-			break
-		}
-	}
-
-	if hasOpenID {
+	if containsValue(strings.Fields(scope), "openid") {
 		// auth_time MUST be the original authentication time, not now: the
-		// End-User did not re-authenticate to refresh. nonce is omitted, which
-		// is permitted (OIDC Core 1.0 Section 12.2 only constrains nonce when
-		// present). Scope claims are served from UserInfo, so the refreshed ID
-		// Token carries only authentication claims (Section 5.4).
-		// acr/amr describe the original authentication context, which persists
-		// across refresh (the session was established by a password login).
+		// End-User did not re-authenticate to refresh. nonce is omitted: OIDC
+		// Core 1.0 Section 12.2 says the refreshed ID Token "SHOULD NOT have a
+		// nonce Claim". Scope claims are served from UserInfo, so the refreshed
+		// ID Token carries only authentication claims (Section 5.4). acr/amr
+		// describe the original authentication context, which persists across
+		// refresh (the session was established by a password login).
 		idToken, err := jwtService.CreateIDTokenWithOptions(
 			subject,
 			clientID,
-			"", // No nonce for refresh
+			"",
 			rt.AuthTime,
 			time.Hour,
 			nil,
 			&crypto.IDTokenOptions{ACR: acrSingleFactorLogin, AMR: amrSingleFactorLogin},
 		)
-		if err == nil {
-			response.IDToken = idToken
+		if err != nil {
+			writeOIDCTokenError(w, http.StatusInternalServerError, "server_error", "Failed to create ID token", "")
+			return
 		}
+		response.IDToken = idToken
 	}
+
+	// Every token is signed: record them. The new refresh token keeps the
+	// original authentication time, so a rotated chain keeps reporting the
+	// same auth_time (OIDC Core 1.0 Section 12.2). The new access token joins
+	// the grant's access tokens, which revoking the refresh token invalidates
+	// (RFC 7009 Section 2.1).
+	p.mockIdP.TrackAccessToken(subject, accessToken)
+	p.mockIdP.StoreRefreshToken(newRefreshToken, clientID, rt.UserID, rt.Scope, rt.AuthTime, time.Now().Add(7*24*time.Hour))
+	p.mockIdP.RecordGrantTokens(accessToken, newRefreshToken, rt)
 
 	// Emit token refresh success
 	p.emitEvent(sessionID, lookingglass.EventTypeTokenIssued, "OIDC Tokens Refreshed", map[string]interface{}{
@@ -1340,7 +1477,7 @@ func (p *Plugin) issueOIDCTokens(authCode *models.AuthorizationCode) (*models.To
 		subject,
 		authCode.ClientID,
 		authCode.Scope,
-		requestedUserInfoClaimNames(authCode.Claims),
+		p.requestedUserInfoClaimNames(authCode.UserID, authCode.Claims),
 	))
 	if err != nil {
 		return nil, err
@@ -1401,7 +1538,7 @@ func (p *Plugin) issueOIDCTokens(authCode *models.AuthorizationCode) (*models.To
 		// In this flow the ID Token comes from here, so they are added here.
 		var idClaims map[string]interface{}
 		if requested, _ := parseClaimsParameter(authCode.Claims); requested != nil && len(requested.idToken) > 0 {
-			idClaims = p.mockIdP.UserClaimsByNames(authCode.UserID, requested.idToken)
+			idClaims = p.requestedClaimValues(authCode.UserID, requested.idToken)
 		}
 		idToken, err := jwtService.CreateIDTokenWithOptions(
 			subject,
@@ -1421,13 +1558,59 @@ func (p *Plugin) issueOIDCTokens(authCode *models.AuthorizationCode) (*models.To
 	return response, nil
 }
 
-func (p *Plugin) generateOIDCContinuePage(clientName, sessionID, loginRequestID, displayName, scope string, client *models.Client) string {
-	formAction := "/oidc/authorize"
-	if sessionID != "" {
-		formAction += "?lg_session=" + url.QueryEscape(sessionID)
+// endUserPage is what the sign-in and Continue pages show the End-User.
+type endUserPage struct {
+	ClientName     string
+	Client         *models.Client
+	FormAction     string
+	LoginRequestID string
+	LoginHint      string
+	DisplayName    string
+	Scopes         []string
+	DemoUsers      []mockidp.DemoUserPreset
+	Error          string
+}
+
+// newEndUserPage fills in what the sign-in and Continue pages share. The
+// client is named by its registered client_name, or by its client_id when it
+// registered none.
+func newEndUserPage(clientID string, client *models.Client, sessionID, loginRequestID, scope string) endUserPage {
+	page := endUserPage{
+		ClientName:     clientID,
+		Client:         client,
+		FormAction:     "/oidc/authorize",
+		LoginRequestID: loginRequestID,
+		Scopes:         strings.Fields(scope),
 	}
-	metadataHTML := buildClientMetadataHTML(client)
-	return `<!DOCTYPE html>
+	if client != nil && client.Name != "" {
+		page.ClientName = client.Name
+	}
+	if sessionID != "" {
+		action := url.URL{Path: page.FormAction, RawQuery: url.Values{"lg_session": {sessionID}}.Encode()}
+		page.FormAction = action.String()
+	}
+	return page
+}
+
+// endUserPageTemplates holds the "sign_in" and "continue" pages. html/template
+// escapes every value for the place it lands in (element content, attribute
+// value or URL), so callers pass values as they received them. RFC 6749
+// Section 10.14 has the Authorization Server sanitize any value it receives.
+var endUserPageTemplates = template.Must(template.New("oidc_end_user_pages").Parse(
+	`{{define "client_metadata"}}{{with .Client}}` +
+		`{{if .LogoURI}}<div class="client-branding"><img src="{{.LogoURI}}" alt="Client logo"/></div>{{end}}` +
+		`{{if or .PolicyURI .TosURI .ClientURI}}<div class="client-links">` +
+		`{{if .PolicyURI}}<a href="{{.PolicyURI}}" target="_blank" rel="noopener noreferrer">Privacy Policy</a>{{end}}` +
+		`{{if .TosURI}}<a href="{{.TosURI}}" target="_blank" rel="noopener noreferrer">Terms of Service</a>{{end}}` +
+		`{{if .ClientURI}}<a href="{{.ClientURI}}" target="_blank" rel="noopener noreferrer">Client Home</a>{{end}}` +
+		`</div>{{end}}{{end}}{{end}}` +
+		`{{define "scopes"}}{{range .Scopes}}<span{{if eq . "openid"}} class="openid"{{end}}>{{.}}</span>{{else}}<span>none</span>{{end}}{{end}}` +
+		`{{define "demo_users"}}{{if .DemoUsers}}<div class="demo-users"><h3>Demo Users (click to autofill)</h3>` +
+		`{{range .DemoUsers}}{{if and .Credentials.Email .Credentials.Password}}` +
+		`<div class="demo-user" data-email="{{.Credentials.Email}}" data-password="{{.Credentials.Password}}" onclick="fillCredentials(this.dataset.email || '', this.dataset.password || '')">` +
+		`<div class="name">{{.Name}}</div><div class="email">{{.Credentials.Email}}</div></div>` +
+		`{{end}}{{end}}</div>{{end}}{{end}}` +
+		`{{define "continue"}}<!DOCTYPE html>
 <html>
 <head>
     <meta charset="UTF-8">
@@ -1523,48 +1706,23 @@ func (p *Plugin) generateOIDCContinuePage(clientName, sessionID, loginRequestID,
             <div class="oidc-badge">OpenID Connect</div>
         </div>
         <div class="client-info">
-            <span>Continue to <strong>` + clientName + `</strong></span>
+            <span>Continue to <strong>{{.ClientName}}</strong></span>
         </div>
-        ` + metadataHTML + `
-        <div class="session-info">Signed in as <strong>` + displayName + `</strong></div>
-        <form method="POST" action="` + formAction + `" autocomplete="off">
-            <input type="hidden" name="login_request_id" value="` + loginRequestID + `">
+        {{template "client_metadata" .}}
+        <div class="session-info">Signed in as <strong>{{.DisplayName}}</strong></div>
+        <form method="POST" action="{{.FormAction}}" autocomplete="off">
+            <input type="hidden" name="login_request_id" value="{{.LoginRequestID}}">
             <button type="submit" name="user_action" value="continue">Continue</button>
         </form>
-        <form method="POST" action="` + formAction + `" autocomplete="off">
-            <input type="hidden" name="login_request_id" value="` + loginRequestID + `">
+        <form method="POST" action="{{.FormAction}}" autocomplete="off">
+            <input type="hidden" name="login_request_id" value="{{.LoginRequestID}}">
             <button type="submit" name="user_action" value="cancel" formnovalidate class="cancel">Cancel</button>
         </form>
-        <div class="scopes">Requested scopes: ` + formatOIDCScopes(scope) + `</div>
+        <div class="scopes">Requested scopes: {{template "scopes" .}}</div>
     </div>
 </body>
-</html>`
-}
-
-func (p *Plugin) generateOIDCLoginPage(clientID, scope, sessionID, clientName, loginRequestID, loginHint string, client *models.Client) string {
-	// All string arguments except those derived below must already be HTML-escaped.
-	if clientName == "" {
-		if client != nil && client.Name != "" {
-			clientName = html.EscapeString(client.Name)
-		} else if found, exists := p.mockIdP.GetClient(clientID); exists {
-			// clientID is escaped; GetClient may miss. Fall back carefully.
-			clientName = html.EscapeString(found.Name)
-			client = found
-		} else {
-			clientName = clientID
-		}
-	}
-	formAction := "/oidc/authorize"
-	if sessionID != "" {
-		formAction += "?lg_session=" + url.QueryEscape(sessionID)
-	}
-
-	demoUsersHTML := buildDemoUsersHTML(p.mockIdP.GetDemoUserPresets())
-	metadataHTML := buildClientMetadataHTML(client)
-	// Arguments are expected to already be HTML-escaped by the caller.
-	emailValue := loginHint
-
-	return `<!DOCTYPE html>
+</html>{{end}}` +
+		`{{define "sign_in"}}<!DOCTYPE html>
 <html>
 <head>
     <meta charset="UTF-8">
@@ -1749,18 +1907,18 @@ func (p *Plugin) generateOIDCLoginPage(clientID, scope, sessionID, clientName, l
         </div>
         
         <div class="client-info">
-            <span>Signing in to <strong>` + clientName + `</strong></span>
+            <span>Signing in to <strong>{{.ClientName}}</strong></span>
         </div>
-        ` + metadataHTML + `
+        {{template "client_metadata" .}}
 
-        <!-- ERROR -->
+        {{if .Error}}<div class="error">{{.Error}}</div>{{end}}
 
-        <form method="POST" action="` + formAction + `" autocomplete="off">
-            <input type="hidden" name="login_request_id" value="` + loginRequestID + `">
+        <form method="POST" action="{{.FormAction}}" autocomplete="off">
+            <input type="hidden" name="login_request_id" value="{{.LoginRequestID}}">
             
             <div class="form-group">
                 <label for="email">Email</label>
-                <input type="email" id="email" name="email" value="` + emailValue + `" placeholder="alice@example.com" required autocomplete="username">
+                <input type="email" id="email" name="email" value="{{.LoginHint}}" placeholder="alice@example.com" required autocomplete="username">
             </div>
             
             <div class="form-group">
@@ -1772,15 +1930,15 @@ func (p *Plugin) generateOIDCLoginPage(clientID, scope, sessionID, clientName, l
                 <button type="submit" name="user_action" value="login">Sign In with OpenID Connect</button>
             </div>
         </form>
-        <form method="POST" action="` + formAction + `" autocomplete="off">
-            <input type="hidden" name="login_request_id" value="` + loginRequestID + `">
+        <form method="POST" action="{{.FormAction}}" autocomplete="off">
+            <input type="hidden" name="login_request_id" value="{{.LoginRequestID}}">
             <button type="submit" name="user_action" value="cancel" formnovalidate class="cancel">Cancel</button>
         </form>
 
-        ` + demoUsersHTML + `
+        {{template "demo_users" .}}
 
         <div class="scopes">
-            Requested scopes: ` + formatOIDCScopes(scope) + `
+            Requested scopes: {{template "scopes" .}}
         </div>
     </div>
 
@@ -1791,62 +1949,7 @@ func (p *Plugin) generateOIDCLoginPage(clientID, scope, sessionID, clientName, l
         }
     </script>
 </body>
-</html>`
-}
-
-func buildClientMetadataHTML(client *models.Client) string {
-	if client == nil {
-		return ""
-	}
-	var parts []string
-	if client.LogoURI != "" {
-		parts = append(parts, `<div class="client-branding"><img src="`+html.EscapeString(client.LogoURI)+`" alt="Client logo"/></div>`)
-	}
-	var links []string
-	if client.PolicyURI != "" {
-		links = append(links, `<a href="`+html.EscapeString(client.PolicyURI)+`" target="_blank" rel="noopener noreferrer">Privacy Policy</a>`)
-	}
-	if client.TosURI != "" {
-		links = append(links, `<a href="`+html.EscapeString(client.TosURI)+`" target="_blank" rel="noopener noreferrer">Terms of Service</a>`)
-	}
-	if client.ClientURI != "" {
-		links = append(links, `<a href="`+html.EscapeString(client.ClientURI)+`" target="_blank" rel="noopener noreferrer">Client Home</a>`)
-	}
-	if len(links) > 0 {
-		parts = append(parts, `<div class="client-links">`+strings.Join(links, "")+`</div>`)
-	}
-	return strings.Join(parts, "")
-}
-
-func buildDemoUsersHTML(presets []mockidp.DemoUserPreset) string {
-	if len(presets) == 0 {
-		return ""
-	}
-
-	var builder strings.Builder
-	builder.WriteString(`<div class="demo-users">`)
-	builder.WriteString(`<h3>Demo Users (click to autofill)</h3>`)
-	for _, preset := range presets {
-		email := preset.Credentials.Email
-		password := preset.Credentials.Password
-		if email == "" || password == "" {
-			continue
-		}
-		builder.WriteString(`<div class="demo-user" data-email="`)
-		builder.WriteString(html.EscapeString(email))
-		builder.WriteString(`" data-password="`)
-		builder.WriteString(html.EscapeString(password))
-		builder.WriteString(`" onclick="fillCredentials(this.dataset.email || '', this.dataset.password || '')">`)
-		builder.WriteString(`<div class="name">`)
-		builder.WriteString(html.EscapeString(preset.Name))
-		builder.WriteString(`</div>`)
-		builder.WriteString(`<div class="email">`)
-		builder.WriteString(html.EscapeString(email))
-		builder.WriteString(`</div></div>`)
-	}
-	builder.WriteString(`</div>`)
-	return builder.String()
-}
+</html>{{end}}`))
 
 type loginRequestInfo struct {
 	ID                         string
@@ -1860,6 +1963,7 @@ type loginRequestInfo struct {
 	ResponseType               string
 	ResponseMode               string
 	Claims                     string
+	IDTokenHint                string
 	LoginHint                  string
 	CredentialConfigurationIDs []string
 	AuthorizationDetailsUsed   bool
@@ -1934,20 +2038,4 @@ func newLoginRequestID() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
-}
-
-func formatOIDCScopes(scope string) string {
-	if scope == "" {
-		return "<span>none</span>"
-	}
-	scopes := strings.Split(scope, " ")
-	result := ""
-	for _, s := range scopes {
-		if s == "openid" {
-			result += `<span class="openid">` + s + `</span>`
-		} else {
-			result += "<span>" + s + "</span>"
-		}
-	}
-	return result
 }

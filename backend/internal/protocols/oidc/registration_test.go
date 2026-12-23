@@ -483,3 +483,107 @@ func containsStringSlice(raw interface{}, want string) bool {
 	}
 	return false
 }
+
+// OpenID Connect Dynamic Client Registration 1.0 Section 2, application_type:
+// "Web Clients using the OAuth Implicit Grant Type MUST only register URLs
+// using the https scheme as redirect_uris; they MUST NOT use localhost as the
+// hostname. Native Clients MUST only register redirect_uris using custom URI
+// schemes or loopback URLs using the http scheme; loopback URLs use localhost
+// or the IP loopback literals 127.0.0.1 or [::1] as the hostname." And: "The
+// Authorization Server MUST verify that all the registered redirect_uris
+// conform to these constraints."
+func TestRegisteredRedirectURIsConformToTheApplicationType(t *testing.T) {
+	code := []string{"code"}
+	idToken := []string{"id_token"}
+	hybrid := []string{"code id_token"}
+	cases := []struct {
+		name            string
+		applicationType string
+		responseTypes   []string
+		grantTypes      []string
+		redirectURI     string
+		registered      bool
+	}{
+		{"web, implicit, https", "web", idToken, []string{"implicit"}, "https://rp.example.com/callback", true},
+		{"web, implicit, http", "web", idToken, []string{"implicit"}, "http://rp.example.com/callback", false},
+		{"web, implicit, http loopback", "web", idToken, []string{"implicit"}, "http://127.0.0.1:8080/callback", false},
+		{"web, implicit, https localhost", "web", idToken, []string{"implicit"}, "https://localhost/callback", false},
+		{"web, hybrid, http loopback", "web", hybrid, []string{"authorization_code", "implicit"}, "http://localhost:8080/callback", false},
+		{"web, implicit by default from response_types, http loopback", "", idToken, nil, "http://127.0.0.1:8080/callback", false},
+		{"web, code, https", "web", code, []string{"authorization_code"}, "https://rp.example.com/callback", true},
+		{"web, code, http loopback", "web", code, []string{"authorization_code"}, "http://127.0.0.1:8080/callback", true},
+		{"web, code, http elsewhere", "web", code, []string{"authorization_code"}, "http://rp.example.com/callback", false},
+		{"native, custom URI scheme", "native", code, []string{"authorization_code"}, "com.example.app:/callback", true},
+		{"native, http localhost", "native", code, []string{"authorization_code"}, "http://localhost:7000/callback", true},
+		{"native, http 127.0.0.1", "native", code, []string{"authorization_code"}, "http://127.0.0.1:7000/callback", true},
+		{"native, http [::1]", "native", code, []string{"authorization_code"}, "http://[::1]:7000/callback", true},
+		{"native, http another loopback address", "native", code, []string{"authorization_code"}, "http://127.0.0.2:7000/callback", false},
+		{"native, http elsewhere", "native", code, []string{"authorization_code"}, "http://app.example.com/callback", false},
+		{"native, https", "native", code, []string{"authorization_code"}, "https://app.example.com/callback", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateRegistrationRequest(&registrationRequest{
+				RedirectURIs:    []string{tc.redirectURI},
+				ApplicationType: tc.applicationType,
+				ResponseTypes:   tc.responseTypes,
+				GrantTypes:      tc.grantTypes,
+			})
+			if tc.registered {
+				if err != nil {
+					t.Fatalf("refused: %v", err)
+				}
+				return
+			}
+			refusal, ok := err.(*registrationValidationError)
+			if !ok || refusal.Code != "invalid_redirect_uri" {
+				t.Fatalf("err = %v, want invalid_redirect_uri", err)
+			}
+		})
+	}
+}
+
+// OpenID Connect Dynamic Client Registration 1.0 Section 2, default_max_age:
+// "Specifies that the End-User MUST be actively authenticated if the End-User
+// was authenticated longer ago than the specified number of seconds. The
+// max_age request parameter overrides this default value."
+func TestDefaultMaxAgeBoundsTheSessionWhenTheRequestCarriesNoMaxAge(t *testing.T) {
+	p := newTestPlugin(t)
+	cookies := sessionOf(t, p, testUserID)
+	register := func(seconds int64) {
+		t.Helper()
+		client, ok := p.mockIdP.GetClient(testConfClient)
+		if !ok {
+			t.Fatalf("seeded client %q not found", testConfClient)
+		}
+		updated := *client
+		updated.DefaultMaxAge = &seconds
+		p.mockIdP.RegisterClient(&updated)
+	}
+	answeredWithACode := func(rr *httptest.ResponseRecorder) bool {
+		return rr.Code == http.StatusFound && redirectParam(t, rr.Header().Get("Location"), "code") != ""
+	}
+
+	// A session inside the registered default answers the request, as a
+	// max_age of the same value would.
+	register(3600)
+	if rr := authorizeWithSession(t, p, cookies, nil); !answeredWithACode(rr) {
+		t.Fatalf("a session inside default_max_age was answered %d %s, want a code", rr.Code, rr.Header().Get("Location"))
+	}
+
+	// One second is exceeded once the sign-in is more than a second old.
+	for stored, ok := p.mockIdP.GetSession(cookies[0].Value); ok && time.Since(stored.CreatedAt) < 1100*time.Millisecond; {
+		time.Sleep(50 * time.Millisecond)
+	}
+	register(1)
+	rr := authorizeWithSession(t, p, cookies, nil)
+	if rr.Code != http.StatusOK || rr.Header().Get("Location") != "" {
+		t.Fatalf("a session older than default_max_age was answered %d %s, want the sign-in page", rr.Code, rr.Header().Get("Location"))
+	}
+	_ = extractLoginRequestID(t, rr.Body.String())
+
+	// "The max_age request parameter overrides this default value."
+	if rr := authorizeWithSession(t, p, cookies, url.Values{"max_age": {"3600"}}); !answeredWithACode(rr) {
+		t.Fatalf("max_age=3600 over default_max_age=1 was answered %d %s, want a code", rr.Code, rr.Header().Get("Location"))
+	}
+}

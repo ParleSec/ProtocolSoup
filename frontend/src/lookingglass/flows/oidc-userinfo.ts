@@ -11,6 +11,8 @@ import { FlowExecutorBase, type FlowExecutorConfig } from './base'
 export interface OIDCUserInfoConfig extends FlowExecutorConfig {
   /** Access token with openid scope */
   accessToken: string
+  /** The ID Token issued with that access token, when the client holds it */
+  idToken?: string
 }
 
 export class OIDCUserInfoExecutor extends FlowExecutorBase {
@@ -113,8 +115,14 @@ export class OIDCUserInfoExecutor extends FlowExecutorBase {
       )
     }
 
-    // Log the ACTUAL user claims received
     const userInfo = data as Record<string, unknown>
+
+    const idTokenSubject = this.flowConfig.idToken
+      ? this.decodeJwt(this.flowConfig.idToken, 'id_token').payload?.sub
+      : undefined
+    if (this.compareUserInfoSubject(userInfo, idTokenSubject) === 'mismatched') {
+      throw new Error('UserInfo Response rejected: its sub does not exactly match sub in the ID Token (OIDC Core 1.0 Section 5.3.2)')
+    }
 
     this.addEvent({
       type: 'token',

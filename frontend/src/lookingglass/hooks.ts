@@ -308,6 +308,8 @@ export interface UseRealFlowExecutorOptions {
   protocolId: string | null
   /** Flow ID from the backend */
   flowId: string | null
+  /** Issuer Identifier of the OpenID Provider the client is configured with */
+  openIDProviderIssuer: string
   /** Client ID */
   clientId: string
   /** Client secret (for confidential client flows) */
@@ -328,6 +330,8 @@ export interface UseRealFlowExecutorOptions {
   token?: string
   /** Access token (for UserInfo endpoint) */
   accessToken?: string
+  /** ID Token issued with that access token (for UserInfo endpoint) */
+  idToken?: string
   /** OID4VCI credential configuration override */
   oid4vciCredentialConfigurationID?: string
   /** OID4VCI credential format override */
@@ -613,6 +617,7 @@ export function useRealFlowExecutor(options: UseRealFlowExecutorOptions): RealFl
 
     const config: ExecutorFactoryConfig = {
       protocolBaseUrl,
+      openIDProviderIssuer: options.openIDProviderIssuer,
       clientId: options.clientId,
       clientSecret: options.clientSecret,
       clientCredentialsAuthMethod: options.clientCredentialsAuthMethod,
@@ -623,6 +628,7 @@ export function useRealFlowExecutor(options: UseRealFlowExecutorOptions): RealFl
       refreshToken: options.refreshToken,
       token: options.token,
       accessToken: options.accessToken,
+      idToken: options.idToken,
       oid4vciCredentialConfigurationID: options.oid4vciCredentialConfigurationID,
       oid4vciCredentialFormat: options.oid4vciCredentialFormat,
       oid4vciWalletOfferEndpoint: options.oid4vciWalletOfferEndpoint,
@@ -665,6 +671,7 @@ export function useRealFlowExecutor(options: UseRealFlowExecutorOptions): RealFl
   }, [
     executorFlowId,
     options.protocolId,
+    options.openIDProviderIssuer,
     options.clientId,
     options.clientSecret,
     options.clientCredentialsAuthMethod,
@@ -677,6 +684,7 @@ export function useRealFlowExecutor(options: UseRealFlowExecutorOptions): RealFl
     options.flowId,
     options.token,
     options.accessToken,
+    options.idToken,
     options.oid4vciCredentialConfigurationID,
     options.oid4vciCredentialFormat,
     options.oid4vciWalletOfferEndpoint,

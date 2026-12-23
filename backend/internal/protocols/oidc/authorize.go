@@ -3,6 +3,7 @@ package oidc
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"net/http"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ParleSec/ProtocolSoup/internal/crypto"
+	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/pkg/models"
 )
 
@@ -51,7 +54,11 @@ type authParams struct {
 	// Claims is the raw OIDC claims request parameter (OpenID Connect Core 1.0
 	// Section 5.5), carried through issuance so individually requested claims are
 	// honoured.
-	Claims                     string
+	Claims string
+	// IDTokenHint is the raw id_token_hint request parameter (Section
+	// 3.1.2.1), validated when the request arrived. With Claims it says which
+	// End-User the request is for, and issuance checks it.
+	IDTokenHint                string
 	LoginHint                  string
 	CredentialConfigurationIDs []string
 	// AuthorizationDetailsUsed is true when the wallet supplied RFC 9396
@@ -466,16 +473,24 @@ func (p *Plugin) writeFormPost(w http.ResponseWriter, redirectURI string, params
 func (p *Plugin) writeAuthorizationErrorPage(w http.ResponseWriter, status int, errorCode, description string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	body := `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">` +
+	_ = authorizationErrorPageTemplate.Execute(w, struct {
+		Error       string
+		Description string
+	}{Error: errorCode, Description: description})
+}
+
+// authorizationErrorPageTemplate is the page writeAuthorizationErrorPage
+// shows. The error description can repeat a value from the request, and
+// html/template escapes it.
+var authorizationErrorPageTemplate = template.Must(template.New("authorization_error").Parse(
+	`<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">` +
 		`<title>Authorization Error</title></head><body>` +
 		`<h1>Authorization request rejected</h1>` +
 		`<p>The OpenID Provider cannot continue and will not redirect, because the ` +
 		`request did not present a valid client_id and redirect_uri.</p>` +
-		`<p><strong>error:</strong> ` + htmlEscape(errorCode) + `</p>` +
-		`<p><strong>error_description:</strong> ` + htmlEscape(description) + `</p>` +
-		`</body></html>`
-	_, _ = w.Write([]byte(body))
-}
+		`<p><strong>error:</strong> {{.Error}}</p>` +
+		`<p><strong>error_description:</strong> {{.Description}}</p>` +
+		`</body></html>`))
 
 // currentAuthSession returns the authenticated end-user session if the request
 // carries a valid, unexpired session cookie.
@@ -502,4 +517,218 @@ func (p *Plugin) establishAuthSession(w http.ResponseWriter, userID, clientID st
 		SameSite: http.SameSiteNoneMode,
 	})
 	return session
+}
+
+// internalParameterPrefix marks the parameters applyPushedAuthorizationRequest
+// adds to carry the state of a pushed authorization request to
+// handleAuthorize.
+const internalParameterPrefix = "_ps_"
+
+// pushedRequestURIPrefix starts every request_uri the pushed authorization
+// request endpoint issues (RFC 9126 Section 2.2).
+const pushedRequestURIPrefix = "urn:ietf:params:oauth:request_uri:"
+
+// withoutInternalParameters returns params without the members whose name
+// carries internalParameterPrefix. Only the server sets those, from a pushed
+// authorization request it stored. Sent by a client, in the request or in a
+// Request Object, such a name is a parameter this server does not define, and
+// RFC 6749 Section 3.1 applies: "The authorization server MUST ignore
+// unrecognized request parameters."
+func withoutInternalParameters(params url.Values) url.Values {
+	out := make(url.Values, len(params))
+	for name, values := range params {
+		if strings.HasPrefix(name, internalParameterPrefix) {
+			continue
+		}
+		out[name] = append([]string(nil), values...)
+	}
+	return out
+}
+
+// unsupportedResponseModeTemplate is the page for a request whose
+// response_mode the OP does not support. It names no Error Response parameter.
+var unsupportedResponseModeTemplate = template.Must(template.New("unsupported_response_mode").Parse(
+	`<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">` +
+		`<title>Authorization request rejected</title></head><body>` +
+		`<h1>Authorization request rejected</h1>` +
+		`<p>The OpenID Provider does not support the response_mode <code>{{.Requested}}</code> ` +
+		`and will not redirect: without a Response Mode it understands, it cannot tell how to ` +
+		`return a response to the client.</p>` +
+		`<p>Supported response_mode values: {{.Supported}}</p>` +
+		`</body></html>`))
+
+// rejectUnsupportedResponseMode answers a request whose response_mode is not
+// one of response_modes_supported, and reports whether it did. OpenID Connect
+// Core 1.0 Section 3.1.2.6: "If the Response Mode value is not supported, the
+// Authorization Server returns an HTTP response code of 400 (Bad Request)
+// without Error Response parameters, since understanding the Response Mode is
+// necessary to know how to return those parameters."
+func (p *Plugin) rejectUnsupportedResponseMode(w http.ResponseWriter, sessionID, requested string) bool {
+	if requested == "" || containsValue(responseModesSupported, requested) {
+		return false
+	}
+	p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Unsupported response_mode", map[string]interface{}{
+		"response_mode":            requested,
+		"response_modes_supported": responseModesSupported,
+		"status":                   http.StatusBadRequest,
+		"redirected":               false,
+	}, lookingglass.Annotation{
+		Type:        lookingglass.AnnotationTypeRFCReference,
+		Title:       "No Redirect For An Unsupported Response Mode",
+		Description: `"If the Response Mode value is not supported, the Authorization Server returns an HTTP response code of 400 (Bad Request) without Error Response parameters, since understanding the Response Mode is necessary to know how to return those parameters."`,
+		Severity:    "warning",
+		Reference:   "OpenID Connect Core 1.0 Section 3.1.2.6",
+	})
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusBadRequest)
+	_ = unsupportedResponseModeTemplate.Execute(w, struct {
+		Requested string
+		Supported string
+	}{Requested: requested, Supported: strings.Join(responseModesSupported, ", ")})
+	return true
+}
+
+// idTokenHint is what the OP reads from an id_token_hint: the End-User the ID
+// Token identifies, and the Clients it was issued to.
+type idTokenHint struct {
+	subject  string
+	audience []string
+}
+
+// parseIDTokenHint validates an id_token_hint. OpenID Connect Core 1.0 Section
+// 3.1.2.2: "When an id_token_hint is present, the OP MUST validate that it was
+// the issuer of the ID Token. The OP SHOULD accept ID Tokens when the RP
+// identified by the ID Token has a current session or had a recent session at
+// the OP, even when the exp time has passed." The signature is verified with
+// the key the kid names among the OP's current and retired keys, and iss is
+// compared with the Issuer Identifier; exp is not checked. Section 3.1.2.1:
+// "The Authorization Server need not be listed as an audience of the ID Token
+// when it is used as an id_token_hint value."
+//
+// The OP signs its JWT access tokens and refresh tokens with the same key. An
+// access token says so in its typ header (RFC 9068 Section 2.1) and a refresh
+// token has no aud, so neither is taken for an ID Token.
+func (p *Plugin) parseIDTokenHint(raw string) (*idTokenHint, error) {
+	decoded, err := crypto.DecodeTokenWithoutValidation(raw)
+	if err != nil {
+		return nil, errors.New("it is not a signed JWT")
+	}
+	if typ, _ := decoded.Header["typ"].(string); strings.EqualFold(strings.TrimPrefix(strings.ToLower(typ), "application/"), "at+jwt") {
+		return nil, errors.New("it is an access token, not an ID Token")
+	}
+	if alg, _ := decoded.Header["alg"].(string); !containsValue(idTokenSigningAlgValuesSupported, alg) {
+		return nil, errors.New("its alg is not one this OpenID Provider signs ID Tokens with")
+	}
+	kid, _ := decoded.Header["kid"].(string)
+	jwk, known := p.keySet.GetJWKByID(kid)
+	if !known {
+		return nil, errors.New("its kid names no key of this OpenID Provider")
+	}
+	key, err := jwk.ToPublicKey()
+	if err != nil {
+		return nil, errors.New("its signing key cannot be read")
+	}
+	if valid, err := crypto.VerifySignatureWithKey(raw, key); err != nil || !valid {
+		return nil, errors.New("its signature does not verify with this OpenID Provider's key")
+	}
+	if iss, _ := decoded.Payload["iss"].(string); iss != p.mockIdP.GetIssuer() {
+		return nil, errors.New("its iss is not this OpenID Provider")
+	}
+	hint := &idTokenHint{}
+	hint.subject, _ = decoded.Payload["sub"].(string)
+	switch audience := decoded.Payload["aud"].(type) {
+	case string:
+		hint.audience = []string{audience}
+	case []interface{}:
+		for _, member := range audience {
+			if value, ok := member.(string); ok {
+				hint.audience = append(hint.audience, value)
+			}
+		}
+	}
+	if hint.subject == "" || len(hint.audience) == 0 {
+		return nil, errors.New("it has no sub or no aud")
+	}
+	return hint, nil
+}
+
+// endUserMismatch says why userID is not the End-User an Authentication
+// Request is for, or returns "" when the request names no End-User or names
+// this one. OpenID Connect Core 1.0 Section 3.1.2.2: "If the sub (subject)
+// Claim is requested with a specific value for the ID Token, the Authorization
+// Server MUST only send a positive response if the End-User identified by that
+// sub value has an active session with the Authorization Server or has been
+// Authenticated as a result of the request. [...] Such a request can be made
+// either using an id_token_hint parameter or by requesting a specific Claim
+// Value as described in Section 5.5.1, if the claims parameter is supported by
+// the implementation." Section 5.5.1: "If the Claim was sub, a mismatch MUST
+// cause the authentication to fail, as described in Section 3.1.2.2."
+//
+// A sub is the Subject Identifier the End-User has at one Client: with
+// pairwise identifiers it differs per sector. The hint's sub is therefore
+// compared with the identifier userID has at the Clients the hint was issued
+// to, and a requested sub with the identifier userID has at this Client.
+func (p *Plugin) endUserMismatch(clientID, rawClaims, rawIDTokenHint, userID string) string {
+	if rawIDTokenHint != "" {
+		hint, err := p.parseIDTokenHint(rawIDTokenHint)
+		if err != nil {
+			return "the id_token_hint is not an ID Token this OpenID Provider issued"
+		}
+		identified := false
+		for _, audience := range hint.audience {
+			if subject, err := p.outwardSubject(audience, userID); err == nil && subject == hint.subject {
+				identified = true
+				break
+			}
+		}
+		if !identified {
+			return "the End-User is not the one the id_token_hint identifies"
+		}
+	}
+	requested, err := parseClaimsParameter(rawClaims)
+	if err != nil || requested == nil {
+		return ""
+	}
+	for _, request := range []claimRequest{requested.idToken["sub"], requested.userInfo["sub"]} {
+		if len(request.values) == 0 {
+			continue
+		}
+		if subject, err := p.outwardSubject(clientID, userID); err != nil || !request.accepts(subject) {
+			return "the End-User is not the one whose sub the claims parameter requests"
+		}
+	}
+	return ""
+}
+
+// refuseOtherEndUser returns login_required to the Client when userID is not
+// the End-User the request is for, and reports whether it did. Section
+// 3.1.2.1, id_token_hint: "If the End-User identified by the ID Token is
+// already logged in or is logged in as a result of the request (with the OP
+// possibly evaluating other information beyond the ID Token in this
+// decision), then the Authorization Server returns a positive response;
+// otherwise, it MUST return an error, such as login_required."
+func (p *Plugin) refuseOtherEndUser(w http.ResponseWriter, r *http.Request, sessionID string, params authParams, userID string) bool {
+	reason := p.endUserMismatch(params.ClientID, params.Claims, params.IDTokenHint, userID)
+	if reason == "" {
+		return false
+	}
+	p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Request Is For Another End-User", map[string]interface{}{
+		"error":                 "login_required",
+		"reason":                reason,
+		"client_id":             params.ClientID,
+		"id_token_hint":         params.IDTokenHint,
+		"id_token_hint_present": params.IDTokenHint != "",
+		"claims":                params.Claims,
+	}, lookingglass.Annotation{
+		Type:        lookingglass.AnnotationTypeSecurityHint,
+		Title:       "No Tokens For A Different User",
+		Description: `"The Authorization Server MUST NOT reply with an ID Token or Access Token for a different user, even if they have an active session with the Authorization Server."`,
+		Severity:    "warning",
+		Reference:   "OpenID Connect Core 1.0 Section 3.1.2.2",
+	})
+	p.redirectAuthError(w, r, params.RedirectURI, params.ResponseType, params.ResponseMode, params.State,
+		"login_required", "The End-User this request identifies is not logged in: "+reason,
+		p.authorizationResponseIssuer(params.Scope, params.IssuerState, params.CredentialConfigurationIDs))
+	return true
 }

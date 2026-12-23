@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ParleSec/ProtocolSoup/internal/conformance"
+	"github.com/ParleSec/ProtocolSoup/internal/corspolicy"
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/palette"
@@ -84,14 +85,14 @@ func (s *Server) setupRouter() {
 	r.Use(middleware.Timeout(60 * time.Second))
 
 	// CORS configuration
-	r.Use(cors.Handler(cors.Options{
+	r.Use(corspolicy.ExceptAuthorizationEndpoint(cors.Handler(cors.Options{
 		AllowedOrigins:   s.config.CORSOrigins,
 		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "DPoP", "X-Request-ID", "X-Looking-Glass-Session", lookingglass.OwnerTokenHeader, "If-Match", "If-None-Match", "MCP-Protocol-Version", "Mcp-Method", "Mcp-Name"},
 		ExposedHeaders:   []string{"Link", "X-Request-ID", "ETag", "Location", "DPoP-Nonce", "WWW-Authenticate"},
 		AllowCredentials: true,
 		MaxAge:           300,
-	}))
+	})))
 
 	// Health check
 	r.Get("/health", s.handleHealth)
@@ -209,10 +210,13 @@ func (s *Server) setupRouter() {
 		// configuration URL as {issuer}/.well-known/openid-configuration. The
 		// OP issuer is the site root, so the discovery document MUST be served
 		// at the root well-known path (Section 4.3 also requires the issuer in
-		// the document to equal that prefix). The /oidc-prefixed route is kept
-		// for backward compatibility; both delegate to the same handler.
+		// the document to equal that prefix). The handler serves nothing at
+		// the /oidc-prefixed path the plugin mount would otherwise expose.
+		// Every method is routed to the plugin, so a request that is not a
+		// GET is answered 405 here and is never handed to the frontend
+		// runtime, which forwards this path back to this server.
 		if info.ID == "oidc" {
-			r.Method(http.MethodGet, "/.well-known/openid-configuration", protocolRouter)
+			r.Handle("/.well-known/openid-configuration", protocolRouter)
 
 			// RFC 8414 Section 3: the OP issuer is the pathless origin, so
 			// its Authorization Server metadata belongs at the bare

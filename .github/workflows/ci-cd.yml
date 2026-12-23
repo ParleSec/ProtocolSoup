@@ -329,6 +329,10 @@ jobs:
         working-directory: frontend
         run: npm run verify-dpop
 
+      - name: Verify OpenID Connect client validation (Core 1.0, Discovery 1.0)
+        working-directory: frontend
+        run: npm run verify-oidc-client
+
       - name: Install wallet-ui dependencies
         working-directory: wallet-ui
         run: npm ci

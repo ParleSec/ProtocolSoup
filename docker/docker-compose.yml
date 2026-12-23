@@ -319,6 +319,10 @@ services:
       - "3000:3000"
     environment:
       - BACKEND_ORIGIN=http://gateway:8080
+      # The Issuer of the OpenID Provider the Looking Glass client uses: the
+      # same value the backend services are given. The browser retrieves the
+      # provider's configuration from it (OpenID Connect Discovery 1.0 Section 4).
+      - SHOWCASE_BASE_URL=http://localhost:8080
       - WALLET_BACKEND_ORIGIN=${WALLET_BACKEND_ORIGIN:-http://gateway:8090} # read at runtime; set it in .env to your own wallet harness origin and skip the local one with --scale wallet=0 --scale mdoc-trust-anchor=0 --scale verifier-trust-anchor=0
       - NEXT_PUBLIC_SITE_URL=http://localhost:3000
       - NEXT_PUBLIC_WS_BASE_URL=ws://localhost:8080

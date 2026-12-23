@@ -13,6 +13,17 @@ description: "Identity layer on OAuth 2.0 with ID tokens, discovery, and UserInf
 - RFC 7591 / RFC 6750 / RFC 7523 (as used by registration and `private_key_jwt`)
 - RFC 9068 (JWT access tokens) / RFC 8707 (the `resource` parameter)
 
+### Normative requirements
+
+Every OpenID Connect Core 1.0 and OpenID Connect Discovery 1.0 requirement
+ProtocolSoup tracks has its own page at
+[protocolsoup.com/spec/oidc-core](https://protocolsoup.com/spec/oidc-core) and
+[protocolsoup.com/spec/oidc-discovery](https://protocolsoup.com/spec/oidc-discovery).
+Each page quotes the requirement, links the section, and shows ProtocolSoup's
+self-test verdict for the build serving the page with links to the tests
+behind it. The rows cover the OpenID Provider at `/oidc`. The requirements
+the specifications place on a Relying Party have no rows yet.
+
 ## Available Flows
 
 | Flow ID | Name | Description |
@@ -34,8 +45,7 @@ description: "Identity layer on OAuth 2.0 with ID tokens, discovery, and UserInf
 
 | Path | Methods | Purpose |
 |------|---------|---------|
-| `/.well-known/openid-configuration` | GET | Discovery document at the issuer root (canonical path a Relying Party derives from the issuer, OIDC Discovery 1.0 Section 4) |
-| `/oidc/.well-known/openid-configuration` | GET | Discovery document (prefixed alias, same content) |
+| `/.well-known/openid-configuration` | GET | Discovery document, at the Issuer followed by `/.well-known/openid-configuration` and at no other path (OIDC Discovery 1.0 Section 4). `HEAD` is answered with the same header fields and no content, and any other method with `405` |
 | `/oidc/.well-known/jwks.json` | GET | JSON Web Key Set (RSA and EC signing keys; OKP/Ed25519 is held in the OP key set but not published here because discovery only advertises RS256 for ID Tokens) |
 | `/oidc/jwks` | GET | JWKS alias |
 | `/oidc/authorize` | GET, POST | Authorization endpoint |
@@ -50,6 +60,16 @@ description: "Identity layer on OAuth 2.0 with ID tokens, discovery, and UserInf
 
 - ID token claims: `iss`, `sub`, `aud`, `exp`, `iat`, `auth_time`, `nonce`, `at_hash`, `c_hash`, `acr`, `amr`
 - Discovery fields: `issuer`, `authorization_endpoint`, `token_endpoint`, `jwks_uri`
+- Provider configuration validation by the Relying Party. The Looking Glass
+  client is configured with the Issuer of its provider (`SHOWCASE_BASE_URL`
+  on the frontend). It sends the **OpenID Provider Configuration Request** to
+  that Issuer followed by `/.well-known/openid-configuration` (OIDC Discovery
+  1.0 Section 4.1) and compares the `issuer` returned with the Issuer it
+  used, as two strings with no normalization (Section 4.3). An **OpenID
+  Provider Configuration Validated** event shows both values. A configuration
+  that names another issuer ends the run with an **OpenID Provider
+  Configuration Rejected** event, and no endpoint or key location in it is
+  used.
 - Client authentication metadata: `token_endpoint_auth_methods_supported` and
   `token_endpoint_auth_signing_alg_values_supported` (OIDC Discovery 1.0
   Section 3), plus the RFC 8414 Section 2 entries for `/oauth2/revoke` and
@@ -73,6 +93,33 @@ description: "Identity layer on OAuth 2.0 with ID tokens, discovery, and UserInf
   the run with an **Authorization Response Rejected** event that shows the
   received and expected values and the response as it arrived, and no Token
   Request is sent.
+- ID Token validation by the Relying Party. The same Looking Glass client
+  validates every ID Token before it keeps any token that came with it (OIDC
+  Core 1.0 Sections 3.1.3.7, 3.2.2.11 and 3.3.2.12). It retrieves the JWK Set
+  from `jwks_uri` and verifies the signature with the key the JOSE Header's
+  `kid` names, retrieving the set again for a `kid` it has not seen (Section
+  10.1.1). The provider lets the JWK Set be cached for an hour, so that second
+  request goes to the provider and is not answered from the browser's HTTP
+  cache; a **JWK Set Retrieved Again** event records it. `alg` has to be `RS256`, the default, because these clients
+  register no `id_token_signed_response_alg`. `iss` has to equal the
+  discovery `issuer`, `aud` has to list the client and nothing else, `azp`
+  has to be the client when it is present, the current time has to be before
+  `exp`, and `nonce` has to be the value the client sent. An ID Token from the
+  Authorization Endpoint also has to carry an `at_hash` that matches the
+  Access Token returned with it and a `c_hash` that matches the `code`
+  (Sections 3.2.2.9 and 3.3.2.10); one from the Token Endpoint is checked
+  against its `at_hash` when it has one. In the Hybrid Flow `iss` and `sub`
+  have to be identical in both ID Tokens (Section 3.3.3.6). Every step's
+  result is in the **ID Token Validated** event. A token that fails any step
+  ends the run with an **ID Token Rejected** event that lists each step, and
+  the rejected token stays on show, marked invalid.
+- UserInfo `sub`. After a UserInfo Request the client compares `sub` in the
+  response with `sub` in the ID Token and uses the response only when they
+  match exactly (OIDC Core 1.0 Section 5.3.2). The UserInfo flow makes the
+  same comparison when it runs with the Access Token a flow captured. For an
+  Access Token that was pasted in, the client holds no ID Token, so it
+  reports **UserInfo sub Not Verified** and shows the response as the
+  endpoint returned it.
 
 ## Request Handling Notes
 
@@ -154,7 +201,11 @@ description: "Identity layer on OAuth 2.0 with ID tokens, discovery, and UserInf
   advertises `request_parameter_supported` as `false`. HTTPS `request_uri`
   Request Objects (OIDC Core §6.2) are available only when Dynamic Client
   Registration is enabled (`request_uri_parameter_supported`); otherwise they
-  are rejected with `request_uri_not_supported`. Separately, RFC 9126 PAR
+  are rejected with `request_uri_not_supported`. With `request_uri`,
+  `response_type`, `client_id` and a `scope` containing `openid` are still
+  passed as OAuth 2.0 parameters, and a `response_type` or `client_id` inside
+  the Request Object has to match them; a request that does neither is
+  refused with `invalid_request` (OIDC Core 1.0 Section 6.2). Separately, RFC 9126 PAR
   `request_uri` values (`urn:ietf:params:oauth:request_uri:…`) are always
   accepted and merged at `/oidc/authorize`. Authorization error responses for
   unsupported or invalid request objects are delivered to the validated
@@ -187,14 +238,53 @@ description: "Identity layer on OAuth 2.0 with ID tokens, discovery, and UserInf
 - A request with `prompt=consent` always shows the sign-in page, which names
   the client and the requested scopes and can be cancelled. It is never
   completed from an existing session alone (OIDC Core 1.0 Section 3.1.2.1).
+- A request with `prompt=select_account` always shows the sign-in page too,
+  which is where the End-User chooses the account (Section 3.1.2.1).
+- The sign-in and Continue pages are sent with `X-Frame-Options: DENY` and
+  `Content-Security-Policy: frame-ancestors 'none'`, so no other page can put
+  them in a frame. Their form is accepted only from the page itself: a
+  submission that a browser marks as coming from another origin (by
+  `Sec-Fetch-Site`, or by `Origin` where a browser sends no `Sec-Fetch-Site`)
+  is answered `403` and nothing in it is read (OIDC Core 1.0 Section 3.1.2.3;
+  RFC 6749 Sections 10.12 and 10.13). An Authentication Request that a
+  Client's page posts to the same endpoint is not a form submission and is
+  unaffected.
+- `id_token_hint` has to be an ID Token this OP issued. The OP verifies the
+  signature against its current and retired keys and checks `iss`, and
+  accepts the token whatever its `exp`. Any other value is refused with
+  `invalid_request` (OIDC Core 1.0 Section 3.1.2.2). When the End-User of
+  the session, or the one who signs in, is not the End-User the hint
+  identifies, the response is `login_required` with no code and no tokens,
+  and that sign-in creates no session (Section 3.1.2.1).
+- A `response_mode` that is not in `response_modes_supported` is answered
+  `400` with a page and no redirect, because the OP cannot tell how to
+  return Error Response parameters without a Response Mode it understands
+  (OIDC Core 1.0 Section 3.1.2.6).
+- A Refresh Request may ask for the scope originally granted or for less.
+  Asking for more is refused with `invalid_scope` and returns no tokens
+  (RFC 6749 Section 6). The new refresh token keeps the scope of the one it
+  replaces, so a narrower request does not shrink what a later refresh may
+  ask for.
+- The authorization endpoint sends no CORS headers and answers no preflight
+  (OIDC Discovery 1.0 Section 3). The discovery document, the JWKS, and the
+  token, UserInfo and registration endpoints support CORS for the origins in
+  `SHOWCASE_CORS_ORIGINS`.
 - The `claims` request parameter is supported (OIDC Core 1.0 Section 5.5), and
   discovery advertises `claims_parameter_supported` as `true`. Claims requested
   under the `userinfo` member are returned from the UserInfo endpoint; claims
   requested under the `id_token` member are returned in the ID token, whether
   it comes from the authorization endpoint or the token endpoint. Every
-  returned value is real data from the user record, and a value the user does
-  not have is omitted rather than erroring (Section 5.5.1). A `claims` value that
-  is not a valid JSON object is rejected with `invalid_request`.
+  returned value comes from the demo user's record, and a claim the user does
+  not have is omitted without an error, whether it was requested as Essential
+  or Voluntary (Section 5.5.1). A claim requested with `value` or `values` is
+  returned only when the user's value matches. Two claims are stricter. A
+  requested `sub` value that is not the End-User of the session or of the
+  sign-in is answered with `login_required` (Section 3.1.2.2). An Essential
+  `acr` request the OP cannot meet is answered with `access_denied`, and a
+  Voluntary one returns the `acr` of the sign-in (Section 5.5.1.1). Members
+  the OP does not understand are ignored. A `claims` value that is not a
+  JSON object, or a claim whose request is neither `null` nor a JSON object,
+  is rejected with `invalid_request`.
 - The `profile` scope returns the full profile standard-claim set from UserInfo
   (`name`, `given_name`, `family_name`, `middle_name`, `nickname`,
   `preferred_username`, `profile`, `picture`, `website`, `gender`, `birthdate`,
@@ -256,6 +346,15 @@ the client and returns `204 No Content`; its client ID, secret, and registration
 access token are no longer usable. These management operations follow RFC 7592
 Section 2.
 
+Redirect URIs are held to the client's `application_type` (OIDC Registration
+§2). A `web` client that uses the implicit grant type registers `https` URLs
+only, and none with `localhost` as the hostname. A `native` client registers
+custom URI schemes, or `http` URLs whose hostname is `localhost`, `127.0.0.1`
+or `[::1]`, and nothing else. Any other value is refused with
+`invalid_redirect_uri`. A registered `default_max_age` applies to every
+Authentication Request from that client that carries no `max_age`: an End-User
+who signed in longer ago than that is asked to sign in again.
+
 Supported token authentication methods include `client_secret_basic`,
 `client_secret_post`, `private_key_jwt`, and `none`. Dynamically registered
 clients may request signed UserInfo (`userinfo_signed_response_alg=RS256`) and
@@ -267,7 +366,9 @@ redirect URI hosts, a pairwise client must supply an HTTPS
 `sector_identifier_uri`. At registration time the OP fetches its JSON array
 without following redirects, rejects private-network addresses, and requires it
 to contain every registered redirect URI (OIDC Core §8.1; OIDC Registration
-§5). A client that registers `request_object_signing_alg: "none"` may pass an
+§5). Every URL a client supplies that the OP fetches (`sector_identifier_uri`,
+`request_uri`, `jwks_uri`) is fetched the same way: `https` only, public
+addresses only, and checked again when the connection is made. A client that registers `request_object_signing_alg: "none"` may pass an
 unsigned Request Object by reference (OIDC Core §6.1), and discovery lists
 `none` and `RS256` in `request_object_signing_alg_values_supported`. An
 unsigned Request Object from any other client is refused, including one that

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -1659,4 +1660,119 @@ func TestHTTPBasicClientAuthenticationUsesFormEncodedCredentials(t *testing.T) {
 		internalcrypto.SetClientBasicAuth(request, clientID, strings.ReplaceAll(clientSecret, "+", " "))
 	})
 	wantOAuthError(t, "a space where the password has a plus sign", status, body, http.StatusUnauthorized, "invalid_client")
+}
+
+// Section 10.12: "The authorization server MUST implement CSRF protection for
+// its authorization endpoint and ensure that a malicious client cannot obtain
+// authorization without the awareness and explicit consent of the resource
+// owner." Section 10.13: "For most newer browsers, avoidance of iframes can be
+// enforced by the authorization server using the (non-standard)
+// "x-frame-options" header." The sign-in page may not be put in a frame, and
+// its form is accepted only from the page itself.
+func TestSignInPageIsNotFramedAndItsFormRefusesCrossSiteSubmission(t *testing.T) {
+	server := newOAuthAssertionTestServer(t)
+	registerConfidentialCodeClient(t, server)
+
+	response, err := noRedirectClient().Get(server.server.URL + "/oauth2/authorize?" + codeRequest(rfc6749ConfidentialClient, nil).Encode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("authorize status = %d, err = %v", response.StatusCode, err)
+	}
+	wantUnframed := func(grant string, header http.Header) {
+		t.Helper()
+		if got := header.Get("X-Frame-Options"); got != "DENY" {
+			t.Errorf("%s: X-Frame-Options = %q, want DENY", grant, got)
+		}
+		if got := header.Get("Content-Security-Policy"); got != "frame-ancestors 'none'" {
+			t.Errorf("%s: Content-Security-Policy = %q, want frame-ancestors 'none'", grant, got)
+		}
+		if got := header.Get("Cache-Control"); got != "no-store" {
+			t.Errorf("%s: Cache-Control = %q, want no-store", grant, got)
+		}
+	}
+	wantUnframed("authorization code", response.Header)
+
+	// The implicit grant shows the same sign-in page.
+	server.idp.RegisterClient(&models.Client{
+		ID:           "implicit-page-client",
+		Name:         "Implicit Page Client",
+		Public:       true,
+		RedirectURIs: []string{rfc6749RedirectURI},
+		GrantTypes:   []string{"implicit"},
+		Scopes:       []string{"profile"},
+	})
+	implicit, err := noRedirectClient().Get(server.server.URL + "/oauth2/authorize?" + codeRequest("implicit-page-client", url.Values{"response_type": {"token"}}).Encode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	implicitPage, err := io.ReadAll(implicit.Body)
+	_ = implicit.Body.Close()
+	if err != nil || implicit.StatusCode != http.StatusOK || !strings.Contains(string(implicitPage), `name="login_request_id"`) {
+		t.Fatalf("implicit authorize status = %d, err = %v, want the sign-in page", implicit.StatusCode, err)
+	}
+	wantUnframed("implicit", implicit.Header)
+
+	email, password := demoUserCredentials(t, server, "alice")
+	form := url.Values{"login_request_id": {signInPageRequestID(t, string(page))}, "email": {email}, "password": {password}}
+	post := func(headers map[string]string) *http.Response {
+		request, err := http.NewRequest(http.MethodPost, server.server.URL+"/oauth2/authorize", strings.NewReader(form.Encode()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		for name, value := range headers {
+			request.Header.Set(name, value)
+		}
+		response, err := noRedirectClient().Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		return response
+	}
+
+	for name, headers := range map[string]map[string]string{
+		"another site":                    {"Sec-Fetch-Site": "cross-site", "Origin": "https://attacker.example"},
+		"another origin of the same site": {"Sec-Fetch-Site": "same-site", "Origin": "https://login.example.com"},
+		"an Origin that is not the server's, from a browser that sends no Sec-Fetch-Site": {"Origin": "https://attacker.example"},
+	} {
+		if got := post(headers); got.StatusCode != http.StatusForbidden || got.Header.Get("Location") != "" {
+			t.Errorf("posted from %s: answered %d Location=%q, want 403 and no redirect", name, got.StatusCode, got.Header.Get("Location"))
+		}
+	}
+
+	// The refused submissions redeemed nothing.
+	accepted := post(map[string]string{"Sec-Fetch-Site": "same-origin", "Origin": server.server.URL})
+	redirect, err := url.Parse(accepted.Header.Get("Location"))
+	if err != nil || accepted.StatusCode != http.StatusFound || redirect.Query().Get("code") == "" {
+		t.Fatalf("the page's own submission was answered %d %s, want a code", accepted.StatusCode, accepted.Header.Get("Location"))
+	}
+}
+
+// A browser that sends no Sec-Fetch-Site header is judged by its Origin header.
+// Behind a reverse proxy the Host header is the upstream's, so the origin the
+// pages are served from is the one that is accepted.
+func TestEndUserPageGuardAcceptsItsOwnOriginBehindAProxy(t *testing.T) {
+	var guard EndUserPageGuard
+	guard.ServedFrom("https://as.example.com")
+
+	submission := func(origin string) *http.Request {
+		request := httptest.NewRequest(http.MethodPost, "http://upstream.internal:8080/oauth2/authorize", nil)
+		request.Header.Set("Origin", origin)
+		return request
+	}
+	if err := guard.CheckSubmission(submission("https://as.example.com")); err != nil {
+		t.Errorf("the pages' own origin was refused: %v", err)
+	}
+	if err := guard.CheckSubmission(submission("https://attacker.example")); err == nil {
+		t.Error("another origin was accepted")
+	}
+	// Neither header: not a browser form on another site.
+	if err := guard.CheckSubmission(httptest.NewRequest(http.MethodPost, "http://upstream.internal:8080/oauth2/authorize", nil)); err != nil {
+		t.Errorf("a request with neither Sec-Fetch-Site nor Origin was refused: %v", err)
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -24,6 +25,43 @@ func newFakeUpstream(t *testing.T, name string, protocolIDs ...string) *httptest
 	}))
 	t.Cleanup(server.Close)
 	return server
+}
+
+// OpenID Connect Discovery 1.0 Section 3: "The use of CORS at the
+// Authorization Endpoint is NOT RECOMMENDED as it is redirected to by the
+// client and not directly accessed." The gateway adds CORS to what it proxies,
+// except the OpenID Provider's Authorization Endpoint.
+func TestGatewayDoesNotUseCORSAtTheAuthorizationEndpoint(t *testing.T) {
+	federation := newFakeUpstream(t, "federation", "oauth2", "oidc")
+	const origin = "https://client.example"
+	gw, err := NewGateway(Config{
+		Upstreams:   []UpstreamConfig{{Name: "federation", BaseURL: federation.URL}},
+		CORSOrigins: []string{origin},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := gw.Router()
+	get := func(path string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.Header.Set("Origin", origin)
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		if response.Header().Get("X-Upstream") != "federation" {
+			t.Fatalf("GET %s did not reach the federation upstream (status %d)", path, response.Code)
+		}
+		return response
+	}
+
+	if got := get("/oidc/userinfo").Header().Get("Access-Control-Allow-Origin"); got != origin {
+		t.Errorf("GET /oidc/userinfo: Access-Control-Allow-Origin = %q, want %q", got, origin)
+	}
+	headers := get("/oidc/authorize").Header()
+	for name := range headers {
+		if strings.HasPrefix(name, "Access-Control-") {
+			t.Errorf("GET /oidc/authorize: the gateway answered with %s: %s", name, headers.Get(name))
+		}
+	}
 }
 
 func TestWellKnownRoutesReachOwningUpstream(t *testing.T) {
@@ -75,5 +113,15 @@ func TestWellKnownRoutesReachOwningUpstream(t *testing.T) {
 				t.Fatalf("upstream path = %q; want %q unchanged", gotPath, tc.path)
 			}
 		})
+	}
+
+	// The OpenID Provider answers every method on its configuration path, so
+	// the gateway forwards them all and answers none itself.
+	for _, method := range []string{http.MethodHead, http.MethodPost} {
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, httptest.NewRequest(method, "/.well-known/openid-configuration", nil))
+		if got := response.Header().Get("X-Upstream"); got != "federation" {
+			t.Errorf("%s /.well-known/openid-configuration: status = %d, upstream = %q; want federation", method, response.Code, got)
+		}
 	}
 }

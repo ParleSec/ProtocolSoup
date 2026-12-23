@@ -385,6 +385,8 @@ export const FLOW_EXECUTOR_MAP: Record<string, {
 export interface ExecutorFactoryConfig {
   /** Protocol base URL (e.g., /oauth2, /oidc) */
   protocolBaseUrl: string
+  /** Issuer Identifier of the OpenID Provider the client is configured with */
+  openIDProviderIssuer?: string
   /** Client ID */
   clientId: string
   /** Client secret (for confidential clients) */
@@ -403,6 +405,8 @@ export interface ExecutorFactoryConfig {
   refreshToken?: string
   /** Access token (for introspection, revocation, userinfo) */
   accessToken?: string
+  /** ID Token issued with that access token (for userinfo) */
+  idToken?: string
   /** Token to introspect or revoke */
   token?: string
   /** Token type hint (access_token or refresh_token) */
@@ -452,6 +456,7 @@ export function createFlowExecutor(
 
   const baseConfig: FlowExecutorConfig = {
     baseUrl: config.protocolBaseUrl,
+    openIDProviderIssuer: config.openIDProviderIssuer,
     clientId: config.clientId,
     clientSecret: config.clientSecret,
     redirectUri: config.redirectUri,
@@ -613,6 +618,7 @@ export function createFlowExecutor(
   // Handle OIDC UserInfo flow
   if ((flowId === 'oidc-userinfo' || flowId === 'oidc_userinfo') && config.accessToken) {
     (fullConfig as OIDCUserInfoConfig).accessToken = config.accessToken
+    ;(fullConfig as OIDCUserInfoConfig).idToken = config.idToken
   }
 
   try {

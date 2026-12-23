@@ -17,12 +17,14 @@
 - Requires a reachable backend/gateway upstream (for example `gateway:8080` on the same Docker network).
 - HTTP protocol/API traffic is forwarded by `src/proxy.ts`, which reads `BACKEND_ORIGIN` and `WALLET_BACKEND_ORIGIN` at runtime so the published image can be pointed at any backend and wallet without a rebuild.
 - WebSocket routes are **not** forwarded by Next and must be routed by the edge proxy (Nginx/Fly ingress) to backend.
+- The Looking Glass pages read `SHOWCASE_BASE_URL` on each request and hand it to the browser as the Issuer of the OpenID Provider. The browser has to reach that URL: on a deployment where it is not the UI's own origin, the backend's `SHOWCASE_CORS_ORIGINS` includes the UI's origin.
 
 ### Environment Variables
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `BACKEND_ORIGIN` | Yes (outside local defaults) | `http://localhost:8080` | Upstream backend base URL for forwarded HTTP paths (`/api`, `/agentauth`, `/mcp`, `/oauth2`, `/oidc`, `/oid4vci`, `/oid4vp`, `/saml`, `/spiffe`, `/scim`, `/ssf`). Read at runtime |
+| `SHOWCASE_BASE_URL` | Yes (outside local defaults) | `http://localhost:8080` | Issuer Identifier of the OpenID Provider the Looking Glass client uses: the value the backend services are given as `SHOWCASE_BASE_URL`, character for character. The browser retrieves the provider's configuration from `<SHOWCASE_BASE_URL>/.well-known/openid-configuration` and rejects a configuration whose `issuer` is not identical to this value (OpenID Connect Discovery 1.0 Section 4.3). Read at runtime |
 | `WALLET_BACKEND_ORIGIN` | Yes (for Looking Glass OID4VCI/OID4VP) | `(unset)` | Upstream wallet harness origin for the same-origin `/wallet-harness/*` path used by Looking Glass. Read at runtime. When unset, `/wallet-harness/*` returns `502` `upstream_not_configured`; there is no hosted-wallet fallback. `WALLET_SITE_URL` is used if this is unset |
 | `NEXT_PUBLIC_SITE_URL` | Yes (production) | `https://protocolsoup.com` | Canonical public origin used in metadata and sitemap generation |
 | `DOCS_SITE_URL` | No | `https://docs.protocolsoup.com` | Docs host used in sitemap-index output |
@@ -82,6 +84,7 @@ docker run -d --name gateway --network protocolsoup-net \
 
 docker run -d --name frontend --network protocolsoup-net \
   -e BACKEND_ORIGIN=http://gateway:8080 \
+  -e SHOWCASE_BASE_URL=http://localhost:8080 \
   -e NEXT_PUBLIC_SITE_URL=http://localhost:3000 \
   -p 3000:3000 ghcr.io/parlesec/protocolsoup-frontend:latest
 ```
@@ -96,6 +99,7 @@ services:
       - "3000:3000"
     environment:
       - BACKEND_ORIGIN=http://gateway:8080
+      - SHOWCASE_BASE_URL=http://localhost:8080
       - NEXT_PUBLIC_SITE_URL=http://localhost:3000
     depends_on:
       gateway:
@@ -117,6 +121,7 @@ services:
 ## Troubleshooting
 
 - **UI loads but protocol/API calls fail:** backend is missing, unhealthy, or `BACKEND_ORIGIN` is incorrect.
+- **An OpenID Connect flow ends with `OpenID Provider configuration unavailable` or an OpenID Provider Configuration Rejected event:** `SHOWCASE_BASE_URL` on the frontend is not the Issuer the backend services use, or the browser cannot reach it.
 - **Looking Glass WebSocket is disconnected:** verify edge proxy `/ws/*` upgrade routing to backend (not Next).
 - **Discovery routes return unexpected 404/500:** verify Next service is healthy and proxy points web routes to frontend service.
 

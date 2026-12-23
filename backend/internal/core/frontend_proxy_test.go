@@ -92,6 +92,51 @@ func TestBackendRetainsProtocolWellKnownPaths(t *testing.T) {
 	}
 }
 
+// The frontend runtime forwards the OpenID Provider's configuration path back
+// to this server, so every request for it must be answered here: handed to
+// the frontend it would be sent round again. GET and HEAD are served (RFC
+// 9110 Section 9.1: "All general-purpose servers MUST support the methods GET
+// and HEAD."), and every other method is answered 405 with the two in Allow.
+func TestProviderConfigurationRequestsAreNeverHandedToTheFrontend(t *testing.T) {
+	frontend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Served-By", "frontend")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer frontend.Close()
+
+	server := newProxyTestServer(t, frontend.URL)
+
+	send := func(method string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(method, "https://as.example/.well-known/openid-configuration", nil)
+		response := httptest.NewRecorder()
+		server.Router().ServeHTTP(response, request)
+		if got := response.Header().Get("X-Served-By"); got == "frontend" {
+			t.Errorf("%s was proxied to the frontend", method)
+		}
+		return response
+	}
+
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+		response := send(method)
+		if response.Code != http.StatusMethodNotAllowed {
+			t.Errorf("%s = %d, want 405", method, response.Code)
+		}
+		allowed := strings.Join(response.Header().Values("Allow"), ", ")
+		if !strings.Contains(allowed, http.MethodGet) || !strings.Contains(allowed, http.MethodHead) {
+			t.Errorf("%s: Allow = %q, want GET and HEAD", method, allowed)
+		}
+	}
+
+	// HEAD carries the header fields of the GET response and no content.
+	get, head := send(http.MethodGet), send(http.MethodHead)
+	if head.Code != http.StatusOK || get.Code != http.StatusOK {
+		t.Fatalf("GET = %d, HEAD = %d, want 200 for both", get.Code, head.Code)
+	}
+	if got, want := head.Header().Get("Content-Type"), get.Header().Get("Content-Type"); got != want || want == "" {
+		t.Errorf("HEAD Content-Type = %q, GET Content-Type = %q", got, want)
+	}
+}
+
 // A page can answer with HTML or markdown depending on Accept, so the proxied
 // HTML response must tell caches to key on that header.
 func TestFrontendProxyMarksHTMLResponsesVaryingOnAccept(t *testing.T) {

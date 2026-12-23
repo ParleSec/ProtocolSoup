@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"html"
+	"html/template"
 	"net/http"
 	"net/url"
 	"os"
@@ -324,10 +325,7 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		Reference:   "RFC 6749 Section 3.1",
 	})
 
-	// For demo purposes, return a login page
-	loginPage := p.generateLoginPage(clientID, scope, sessionID, client.Name, loginRequestID, "")
-	w.Header().Set("Content-Type", "text/html")
-	w.Write([]byte(loginPage))
+	p.writeSignInPage(w, clientID, scope, sessionID, loginRequestID, "", "")
 }
 
 // Authorization endpoint - POST (login form submission)
@@ -336,6 +334,29 @@ func (p *Plugin) handleAuthorizeSubmit(w http.ResponseWriter, r *http.Request) {
 
 	if err := r.ParseForm(); err != nil {
 		writeOAuth2Error(w, "invalid_request", "Invalid form data", "")
+		return
+	}
+
+	// RFC 6749 Section 10.12: "The authorization server MUST implement CSRF
+	// protection for its authorization endpoint and ensure that a malicious
+	// client cannot obtain authorization without the awareness and explicit
+	// consent of the resource owner." The sign-in form is posted by the page
+	// this server rendered, so a submission the browser reports as coming
+	// from another origin is refused before anything in it is read.
+	if err := p.endUserPages.CheckSubmission(r); err != nil {
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Sign-in Form Submission Refused", map[string]interface{}{
+			"from":           "User Agent",
+			"to":             "Authorization Server",
+			"status":         http.StatusForbidden,
+			"sec_fetch_site": r.Header.Get("Sec-Fetch-Site"),
+			"origin":         r.Header.Get("Origin"),
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeSecurityHint,
+			Title:       "Cross-Site Request Forgery",
+			Description: "The browser reports that the sign-in form was posted from another origin. The form is posted only by the page this server rendered, so the submission is refused and nothing in it is read.",
+			Reference:   "RFC 6749 Section 10.12",
+		})
+		writeOAuth2ErrorStatus(w, http.StatusForbidden, "invalid_request", "The sign-in form was submitted from another origin", "")
 		return
 	}
 
@@ -386,10 +407,7 @@ func (p *Plugin) handleAuthorizeSubmit(w http.ResponseWriter, r *http.Request) {
 		if requestInfo.ResponseType == "token" {
 			pageSubtitle = implicitLoginSubtitle
 		}
-		loginPage := p.generateLoginPage(clientID, scope, sessionID, "", loginRequestID, pageSubtitle)
-		loginPage = strings.Replace(loginPage, "<!-- ERROR -->", `<div class="error">Invalid email or password</div>`, 1)
-		w.Header().Set("Content-Type", "text/html")
-		w.Write([]byte(loginPage))
+		p.writeSignInPage(w, clientID, scope, sessionID, loginRequestID, pageSubtitle, "Invalid email or password")
 		return
 	}
 
@@ -2324,9 +2342,7 @@ func (p *Plugin) beginImplicitAuthorization(
 		Reference:   "RFC 6749 Section 4.2.2",
 	})
 
-	loginPage := p.generateLoginPage(client.ID, granted, sessionID, client.Name, loginRequestID, implicitLoginSubtitle)
-	w.Header().Set("Content-Type", "text/html")
-	_, _ = w.Write([]byte(loginPage))
+	p.writeSignInPage(w, client.ID, granted, sessionID, loginRequestID, implicitLoginSubtitle, "")
 }
 
 // completeImplicitGrant issues a bearer access token and redirects to the
@@ -2982,49 +2998,70 @@ const oauth2ShowcasePageCSS = `
         }
 `
 
-func (p *Plugin) generateLoginPage(clientID, scope, sessionID, clientName, loginRequestID, pageSubtitle string) string {
-	if clientName == "" {
-		if client, exists := p.mockIdP.GetClient(clientID); exists {
-			clientName = client.Name
-		} else {
-			clientName = clientID
-		}
+// writeSignInPage shows the sign-in form for a stored authorization request.
+// A reason is given when the End-User's last attempt failed.
+func (p *Plugin) writeSignInPage(w http.ResponseWriter, clientID, scope, sessionID, loginRequestID, subtitle, reason string) {
+	clientName := clientID
+	if client, exists := p.mockIdP.GetClient(clientID); exists && client.Name != "" {
+		clientName = client.Name
 	}
-	if pageSubtitle == "" {
-		pageSubtitle = "OAuth 2.0 Authorization"
+	if subtitle == "" {
+		subtitle = "OAuth 2.0 Authorization"
 	}
-	formAction := "/oauth2/authorize"
+	action := url.URL{Path: "/oauth2/authorize"}
 	if sessionID != "" {
-		formAction += "?lg_session=" + url.QueryEscape(sessionID)
+		action.RawQuery = url.Values{"lg_session": {sessionID}}.Encode()
 	}
+	p.endUserPages.WriteHeaders(w)
+	_ = signInPageTmpl.Execute(w, struct {
+		CSS            template.CSS
+		Subtitle       string
+		ClientName     string
+		FormAction     string
+		LoginRequestID string
+		Error          string
+		Scopes         []string
+		DemoUsers      []mockidp.DemoUserPreset
+	}{
+		CSS:            template.CSS(oauth2ShowcasePageCSS),
+		Subtitle:       subtitle,
+		ClientName:     clientName,
+		FormAction:     action.String(),
+		LoginRequestID: loginRequestID,
+		Error:          reason,
+		Scopes:         strings.Fields(scope),
+		DemoUsers:      p.mockIdP.GetDemoUserPresets(),
+	})
+}
 
-	demoUsersHTML := buildDemoUsersHTML(p.mockIdP.GetDemoUserPresets())
-
-	return `<!DOCTYPE html>
+// signInPageTmpl is the sign-in page. html/template escapes every value for
+// the place it lands in. RFC 6749 Section 10.14 has the authorization server
+// sanitize any value it receives.
+var signInPageTmpl = template.Must(template.New("sign-in").Parse(`<!DOCTYPE html>
 <html>
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>Login - Protocol Showcase</title>
     <style>
-` + oauth2ShowcasePageCSS + `
+{{.CSS}}
     </style>
 </head>
 <body>
     <div class="container">
         <div class="logo">
             <h1>Protocol Showcase</h1>
-            <p>` + html.EscapeString(pageSubtitle) + `</p>
+            <p>{{.Subtitle}}</p>
         </div>
         
         <div class="client-info">
-            <span>Signing in to <strong>` + html.EscapeString(clientName) + `</strong></span>
+            <span>Signing in to <strong>{{.ClientName}}</strong></span>
         </div>
 
-        <!-- ERROR -->
+        {{if .Error}}<div class="error">{{.Error}}</div>{{end}}
 
-        <form method="POST" action="` + html.EscapeString(formAction) + `">
-            <input type="hidden" name="login_request_id" value="` + html.EscapeString(loginRequestID) + `">
+        <form method="POST" action="{{.FormAction}}">
+            <input type="hidden" name="login_request_id" value="{{.LoginRequestID}}">
             
             <div class="form-group">
                 <label for="email">Email</label>
@@ -3039,10 +3076,10 @@ func (p *Plugin) generateLoginPage(clientID, scope, sessionID, clientName, login
             <button type="submit">Sign In</button>
         </form>
 
-        ` + demoUsersHTML + `
+        {{if .DemoUsers}}<div class="demo-users"><h3>Demo Users (click to autofill)</h3>{{range .DemoUsers}}{{if and .Credentials.Email .Credentials.Password}}<div class="demo-user" data-email="{{.Credentials.Email}}" data-password="{{.Credentials.Password}}" onclick="fillCredentials(this.dataset.email || '', this.dataset.password || '')"><div class="name">{{.Name}}</div><div class="email">{{.Credentials.Email}}</div></div>{{end}}{{end}}</div>{{end}}
 
         <div class="scopes">
-            Requested scopes: ` + formatScopes(scope) + `
+            Requested scopes: {{range .Scopes}}<span>{{.}}</span>{{else}}<span>none</span>{{end}}
         </div>
     </div>
 
@@ -3053,38 +3090,7 @@ func (p *Plugin) generateLoginPage(clientID, scope, sessionID, clientName, login
         }
     </script>
 </body>
-</html>`
-}
-
-func buildDemoUsersHTML(presets []mockidp.DemoUserPreset) string {
-	if len(presets) == 0 {
-		return ""
-	}
-
-	var builder strings.Builder
-	builder.WriteString(`<div class="demo-users">`)
-	builder.WriteString(`<h3>Demo Users (click to autofill)</h3>`)
-	for _, preset := range presets {
-		email := preset.Credentials.Email
-		password := preset.Credentials.Password
-		if email == "" || password == "" {
-			continue
-		}
-		builder.WriteString(`<div class="demo-user" data-email="`)
-		builder.WriteString(html.EscapeString(email))
-		builder.WriteString(`" data-password="`)
-		builder.WriteString(html.EscapeString(password))
-		builder.WriteString(`" onclick="fillCredentials(this.dataset.email || '', this.dataset.password || '')">`)
-		builder.WriteString(`<div class="name">`)
-		builder.WriteString(html.EscapeString(preset.Name))
-		builder.WriteString(`</div>`)
-		builder.WriteString(`<div class="email">`)
-		builder.WriteString(html.EscapeString(email))
-		builder.WriteString(`</div></div>`)
-	}
-	builder.WriteString(`</div>`)
-	return builder.String()
-}
+</html>`))
 
 type loginRequestInfo struct {
 	ClientID            string
@@ -3143,21 +3149,6 @@ func newLoginRequestID() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
-}
-
-// formatScopes renders scope values for the sign-in page. Every value is
-// escaped: RFC 6749 Section 10.14, "The authorization server and client MUST
-// sanitize (and validate when possible) any value received".
-func formatScopes(scope string) string {
-	scopes := strings.Fields(scope)
-	if len(scopes) == 0 {
-		return "<span>none</span>"
-	}
-	result := ""
-	for _, s := range scopes {
-		result += "<span>" + html.EscapeString(s) + "</span>"
-	}
-	return result
 }
 
 // min returns the smaller of two integers

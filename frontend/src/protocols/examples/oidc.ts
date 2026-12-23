@@ -194,17 +194,25 @@ const userInfo = await fetch('/oidc/userinfo', {
     code: `// OpenID Connect Discovery (OIDC Discovery 1.0 §4)
 // Auto-configure your client by fetching the provider's metadata document.
 
-// Step 1: Fetch the OpenID Provider Configuration
-const config = await fetch('/.well-known/openid-configuration')
+// Step 1: Fetch the OpenID Provider Configuration from the Issuer the
+// client is configured with (§4.1).
+const issuer = 'https://auth.example.com';
+const config = await fetch(issuer + '/.well-known/openid-configuration')
   .then(r => r.json());
+
+// The issuer returned MUST be identical to the Issuer used for retrieval.
+// If it is not, nothing in the document may be used (§4.3).
+if (config.issuer !== issuer) {
+  throw new Error('issuer mismatch: ' + config.issuer);
+}
 
 // The discovery document contains all endpoints and capabilities:
 // {
 //   "issuer":                  "https://auth.example.com",
-//   "authorization_endpoint":  "/oidc/authorize",
-//   "token_endpoint":          "/oidc/token",
-//   "userinfo_endpoint":       "/oidc/userinfo",
-//   "jwks_uri":                "/oidc/jwks",
+//   "authorization_endpoint":  "https://auth.example.com/oidc/authorize",
+//   "token_endpoint":          "https://auth.example.com/oidc/token",
+//   "userinfo_endpoint":       "https://auth.example.com/oidc/userinfo",
+//   "jwks_uri":                "https://auth.example.com/oidc/jwks",
 //   "scopes_supported":        ["openid", "profile", "email"],
 //   "response_types_supported":["code", "id_token", "id_token token",
 //                               "code id_token", "code token",

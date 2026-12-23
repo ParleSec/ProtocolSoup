@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -179,5 +180,122 @@ func TestOIDCJWKSOmitsOKP(t *testing.T) {
 		if key.Kty != "RSA" && key.Kty != "EC" {
 			t.Fatalf("unexpected kty %q for kid %s", key.Kty, key.Kid)
 		}
+	}
+}
+
+// OpenID Connect Discovery 1.0 Section 3 defines the OpenID Provider
+// Metadata. Of the members it requires: "issuer REQUIRED. URL using the https
+// scheme with no query or fragment components that the OP asserts as its
+// Issuer Identifier.", "authorization_endpoint REQUIRED. URL of the OP's
+// OAuth 2.0 Authorization Endpoint [OpenID.Core]. This URL MUST use the https
+// scheme and MAY contain port, path, and query parameter components.",
+// "token_endpoint URL of the OP's OAuth 2.0 Token Endpoint [OpenID.Core]. This
+// is REQUIRED unless only the Implicit Flow is used.", "jwks_uri REQUIRED. URL
+// of the OP's JWK Set [JWK] document, which MUST use the https scheme.",
+// "response_types_supported REQUIRED. JSON array containing a list of the
+// OAuth 2.0 response_type values that this OP supports. Dynamic OpenID
+// Providers MUST support the code, id_token, and the id_token token Response
+// Type values.", "subject_types_supported REQUIRED. JSON array containing a
+// list of the Subject Identifier types that this OP supports. Valid types
+// include pairwise and public." and "id_token_signing_alg_values_supported
+// REQUIRED. JSON array containing a list of the JWS signing algorithms (alg
+// values) supported by the OP for the ID Token to encode the Claims in a JWT
+// [JWT]. The algorithm RS256 MUST be included." Of the members it recommends:
+// "userinfo_endpoint RECOMMENDED. URL of the OP's UserInfo Endpoint
+// [OpenID.Core]. This URL MUST use the https scheme and MAY contain port,
+// path, and query parameter components.", "scopes_supported RECOMMENDED. JSON
+// array containing a list of the OAuth 2.0 [RFC6749] scope values that this
+// server supports. The server MUST support the openid scope value." and
+// "claims_supported RECOMMENDED. JSON array containing a list of the Claim
+// Names of the Claims that the OpenID Provider MAY be able to supply values
+// for." For grant_types_supported: "Dynamic OpenID Providers MUST support the
+// authorization_code and implicit Grant Type values and MAY support other
+// Grant Types." For token_endpoint_auth_signing_alg_values_supported:
+// "Servers SHOULD support RS256. The value none MUST NOT be used."
+func TestProviderConfigurationCarriesTheMetadataSection3Defines(t *testing.T) {
+	p := newTestPlugin(t)
+	document := metadataDocument(t, p.handleDiscovery, providerConfigurationWellKnown)
+	issuer := p.mockIdP.GetIssuer()
+
+	if document["issuer"] != issuer {
+		t.Errorf("issuer = %v, want %s", document["issuer"], issuer)
+	}
+	if parsed, err := url.Parse(issuer); err != nil || parsed.Scheme != "https" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		t.Errorf("issuer %s is not an https URL without query or fragment components", issuer)
+	}
+	for _, member := range []string{"authorization_endpoint", "token_endpoint", "userinfo_endpoint", "jwks_uri"} {
+		value, _ := document[member].(string)
+		parsed, err := url.Parse(value)
+		if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.Fragment != "" {
+			t.Errorf("%s = %q, want an https URL", member, value)
+		}
+	}
+	list := func(member string) []string {
+		raw, _ := document[member].([]interface{})
+		values := make([]string, 0, len(raw))
+		for _, value := range raw {
+			text, ok := value.(string)
+			if !ok {
+				t.Errorf("%s holds %v, not a string", member, value)
+			}
+			values = append(values, text)
+		}
+		if len(values) == 0 {
+			t.Errorf("%s is absent or empty", member)
+		}
+		return values
+	}
+	for member, required := range map[string][]string{
+		"response_types_supported":                         {"code", "id_token", "id_token token"},
+		"grant_types_supported":                            {"authorization_code", "implicit"},
+		"id_token_signing_alg_values_supported":            {"RS256"},
+		"scopes_supported":                                 {"openid"},
+		"claims_supported":                                 {"sub"},
+		"token_endpoint_auth_signing_alg_values_supported": {"RS256"},
+	} {
+		values := list(member)
+		for _, want := range required {
+			if !contains(values, want) {
+				t.Errorf("%s = %v does not list %s", member, values, want)
+			}
+		}
+	}
+	for _, subjectType := range list("subject_types_supported") {
+		if subjectType != "public" && subjectType != "pairwise" {
+			t.Errorf("subject_types_supported lists %q, which is neither public nor pairwise", subjectType)
+		}
+	}
+	for _, member := range []string{"id_token_signing_alg_values_supported", "token_endpoint_auth_signing_alg_values_supported"} {
+		if contains(list(member), "none") {
+			t.Errorf("%s lists none", member)
+		}
+	}
+}
+
+// OpenID Connect Discovery 1.0 Section 4: "openid-configuration MUST point to
+// a JSON document compliant with this specification and MUST be returned
+// using the application/json content type." Section 4.2: "A successful
+// response MUST use the 200 OK HTTP status code and return a JSON object
+// using the application/json content type that contains a set of Claims as
+// its members that are a subset of the Metadata values defined in Section 3."
+// Section 4.3: "This MUST also be identical to the iss Claim value in ID
+// Tokens issued from this Issuer."
+func TestProviderConfigurationResponseIsAJSONObjectNamingTheIDTokenIssuer(t *testing.T) {
+	p := newTestPlugin(t)
+	rr := httptest.NewRecorder()
+	p.handleDiscovery(rr, httptest.NewRequest(http.MethodGet, providerConfigurationWellKnown, nil))
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rr.Code)
+	}
+	if got := rr.Header().Get("Content-Type"); got != "application/json" {
+		t.Fatalf("Content-Type = %q, want application/json", got)
+	}
+	document := decodeJSONObject(t, rr.Body.Bytes())
+
+	_, token := tokenExchange(t, p, nil)
+	claims := decodeJWTClaims(t, decodeJSONObject(t, token.Body.Bytes())["id_token"].(string))
+	if document["issuer"] != claims["iss"] {
+		t.Fatalf("issuer = %v, the ID Token's iss = %v", document["issuer"], claims["iss"])
 	}
 }

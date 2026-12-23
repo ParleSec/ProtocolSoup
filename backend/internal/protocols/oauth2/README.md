@@ -102,6 +102,7 @@ The OAuth 2.0 plugin serves as the foundation for the OIDC plugin. See the [OIDC
 | `plugin.go` | Main plugin implementing `ProtocolPlugin` interface, route registration, flow definitions |
 | `handlers.go` | HTTP handlers for authorization, token, introspection, revocation, login request management |
 | `clientauth_jwt.go` | RFC 7523 assertion validation, replay protection, and client JWKS resolution |
+| `enduser_pages.go` | Headers that keep the sign-in pages out of a frame, and the check that their form was posted by the page itself (RFC 6749 Sections 10.12 and 10.13). The OpenID Provider uses it too |
 
 ## API Endpoints
 

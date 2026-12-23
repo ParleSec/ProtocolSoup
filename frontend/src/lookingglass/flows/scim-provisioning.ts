@@ -172,7 +172,7 @@ abstract class SCIMExecutorBase extends FlowExecutorBase {
       const error = typeof tokenResponse.error === 'string' ? tokenResponse.error : response.statusText
       throw new Error(`The token request was refused: ${response.status} ${error}`)
     }
-    this.processTokenResponse(tokenResponse)
+    await this.processTokenResponse(tokenResponse)
     this.accessToken = tokenResponse.access_token
   }
 

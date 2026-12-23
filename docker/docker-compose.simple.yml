@@ -58,6 +58,9 @@ services:
       - "3000:3000"
     environment:
       - BACKEND_ORIGIN=http://backend:8080
+      # The Issuer of the OpenID Provider the Looking Glass client uses: the
+      # same value the backend is given.
+      - SHOWCASE_BASE_URL=http://localhost:8080
     depends_on:
       backend:
         condition: service_healthy

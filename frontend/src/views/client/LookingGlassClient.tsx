@@ -17,6 +17,6 @@ const LookingGlass = dynamic(
   },
 )
 
-export function LookingGlassClient() {
-  return <LookingGlass />
+export function LookingGlassClient({ openIDProviderIssuer }: { openIDProviderIssuer: string }) {
+  return <LookingGlass openIDProviderIssuer={openIDProviderIssuer} />
 }

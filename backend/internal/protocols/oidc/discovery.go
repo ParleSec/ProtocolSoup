@@ -27,6 +27,10 @@ var (
 	// form_post delivers the response in an HTTP POST body for every response
 	// type (OAuth 2.0 Form Post Response Mode).
 	responseModesSupported = []string{"query", "fragment", "form_post"}
+	// idTokenSigningAlgValuesSupported: the OP signs every ID Token with
+	// RS256, which OpenID Connect Discovery 1.0 Section 3 requires the list
+	// to include.
+	idTokenSigningAlgValuesSupported = []string{"RS256"}
 	// grantTypesSupported are the grants this issuer's token endpoint
 	// accepts, with implicit for the flows the authorization endpoint
 	// completes alone. client_credentials is served by the OAuth 2.0 issuer
@@ -61,8 +65,27 @@ var (
 	introspectionEndpointAuthMethods = []string{"client_secret_basic", "client_secret_post"}
 )
 
-// handleDiscovery returns the OpenID Connect discovery document
+// providerConfigurationWellKnown is the path OpenID Connect Discovery 1.0
+// Section 4 appends to the Issuer. The OP's Issuer Identifier is the pathless
+// site origin, so the document lives at this path on the origin.
+const providerConfigurationWellKnown = "/.well-known/openid-configuration"
+
+// handleDiscovery returns the OpenID Provider configuration. OpenID Connect
+// Discovery 1.0 Section 4: "OpenID Providers supporting Discovery MUST make a
+// JSON document available at the path formed by concatenating the string
+// /.well-known/openid-configuration to the Issuer." Section 4.3: "The issuer
+// value returned MUST be identical to the Issuer URL that was used as the
+// prefix to /.well-known/openid-configuration to retrieve the configuration
+// information."
+//
+// The plugin's routes are also mounted under /oidc. A document at
+// /oidc/.well-known/openid-configuration would belong to an Issuer ending in
+// /oidc, which this server is not, so nothing is served there.
 func (p *Plugin) handleDiscovery(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != providerConfigurationWellKnown {
+		http.NotFound(w, r)
+		return
+	}
 	issuer := p.mockIdP.GetIssuer()
 
 	discovery := models.DiscoveryDocument{
@@ -81,7 +104,7 @@ func (p *Plugin) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 		// ID Tokens are signed with RS256 only (crypto/jwt.go). ES256 keys are
 		// published in JWKS but never used to sign ID Tokens, so RS256 is the
 		// only honest advertisement here (OIDC Core 1.0 Section 3.1.3.7).
-		IDTokenSigningAlgValuesSupported: []string{"RS256"},
+		IDTokenSigningAlgValuesSupported: idTokenSigningAlgValuesSupported,
 		// Signed UserInfo is available when a client registers
 		// userinfo_signed_response_alg=RS256 (OIDC Core 1.0 Section 5.3.2).
 		UserinfoSigningAlgValuesSupported: []string{"RS256"},
@@ -220,7 +243,7 @@ func (p *Plugin) GetEndpointInfo() []DiscoveryEndpointInfo {
 		},
 		{
 			Name:        "Discovery Endpoint",
-			URL:         issuer + "/oidc/.well-known/openid-configuration",
+			URL:         issuer + providerConfigurationWellKnown,
 			Method:      "GET",
 			Description: "Returns OpenID Provider metadata. Starting point for OIDC client configuration.",
 			RFCSection:  "OpenID Connect Discovery 1.0",

@@ -11,7 +11,7 @@ All ProtocolSoup backend services share a common set of core variables. Individu
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `SHOWCASE_BASE_URL` | `http://localhost:8080` | Public URL used in endpoint URLs, redirect URIs, and token issuer claims. In production this must be a pathless HTTPS origin with no trailing slash, query, or fragment. |
+| `SHOWCASE_BASE_URL` | `http://localhost:8080` | Public URL used in endpoint URLs, redirect URIs, and token issuer claims. In production this must be a pathless HTTPS origin with no trailing slash, query, or fragment. The [frontend](/deploy/services/frontend/#the-issuer-of-the-openid-provider) is given the same value: it is the Issuer the Looking Glass client retrieves the OpenID Provider's configuration from. |
 | `SHOWCASE_LISTEN_ADDR` | `:8080` | Address and port the service binds to. |
 | `SHOWCASE_CORS_ORIGINS` | `http://localhost:3000,http://localhost:5173` | Comma-separated list of allowed CORS origins for browser clients. |
 | `SHOWCASE_ENV` | `demo` | Runtime environment. |

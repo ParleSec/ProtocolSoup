@@ -107,7 +107,7 @@ accepted proof algorithms under `dpop_signing_alg_values_supported`.
 
 ### OpenID Connect
 
-- `GET /oidc/.well-known/openid-configuration`
+- `GET /.well-known/openid-configuration` (the Issuer followed by the well-known path; OIDC Discovery 1.0 Section 4)
 - `GET /oidc/.well-known/jwks.json`
 - `GET /oidc/authorize`
 - `POST /oidc/token`

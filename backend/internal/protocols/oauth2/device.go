@@ -124,12 +124,32 @@ func (p *Plugin) handleDeviceVerification(w http.ResponseWriter, r *http.Request
 		Reference:   "RFC 8628 Section 5.4",
 		Severity:    "warning",
 	})
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	p.writeDeviceVerificationPage(w, userCode, sessionID, "")
 }
 
 func (p *Plugin) handleDeviceVerificationSubmit(w http.ResponseWriter, r *http.Request) {
 	sessionID := p.getSessionFromRequest(r)
+	// The verification page is where the resource owner signs in and decides,
+	// so it is protected as the authorization endpoint's sign-in page is
+	// (RFC 6749 Sections 10.12 and 10.13): its form is posted only by the page
+	// this server rendered.
+	if err := p.endUserPages.CheckSubmission(r); err != nil {
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Device Verification Form Submission Refused", map[string]interface{}{
+			"from":           "User Agent",
+			"to":             "Authorization Server",
+			"status":         http.StatusForbidden,
+			"sec_fetch_site": r.Header.Get("Sec-Fetch-Site"),
+			"origin":         r.Header.Get("Origin"),
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeSecurityHint,
+			Title:       "Cross-Site Request Forgery",
+			Description: "The browser reports that the device verification form was posted from another origin. The form is posted only by the page this server rendered, so the submission is refused before anything in it is read.",
+			Reference:   "RFC 6749 Section 10.12",
+			Severity:    "warning",
+		})
+		writeOAuth2ErrorStatus(w, http.StatusForbidden, "invalid_request", "The device verification form was submitted from another origin", "")
+		return
+	}
 	if err := r.ParseForm(); err != nil {
 		writeOAuth2Error(w, "invalid_request", "Invalid form data", "")
 		return
@@ -198,7 +218,7 @@ func (p *Plugin) handleDeviceVerificationSubmit(w http.ResponseWriter, r *http.R
 			Description: "The authorization request was denied. Subsequent token polls return access_denied and the client MUST stop polling.",
 			Reference:   "RFC 8628 Section 3.5",
 		})
-		writeDeviceVerificationResultPage(w, false, auth.UserCode)
+		p.writeDeviceVerificationResultPage(w, false, auth.UserCode)
 		return
 	}
 
@@ -219,7 +239,7 @@ func (p *Plugin) handleDeviceVerificationSubmit(w http.ResponseWriter, r *http.R
 		Description: "Once the user interaction is complete, the server instructs the user to return to their device. The device obtains tokens by polling, not by a return channel.",
 		Reference:   "RFC 8628 Section 3.3",
 	})
-	writeDeviceVerificationResultPage(w, true, auth.UserCode)
+	p.writeDeviceVerificationResultPage(w, true, auth.UserCode)
 }
 
 func (p *Plugin) handleDeviceCodeGrant(w http.ResponseWriter, r *http.Request, sessionID string, dpopJKT string) {
@@ -345,7 +365,7 @@ func (p *Plugin) writeDeviceVerificationPage(w http.ResponseWriter, userCode, se
 		scopes = strings.Fields(peek.Scope)
 	}
 
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	p.endUserPages.WriteHeaders(w)
 	_ = deviceVerificationTmpl.Execute(w, struct {
 		CSS        template.CSS
 		UserCode   string
@@ -365,14 +385,14 @@ func (p *Plugin) writeDeviceVerificationPage(w http.ResponseWriter, userCode, se
 	})
 }
 
-func writeDeviceVerificationResultPage(w http.ResponseWriter, approved bool, userCode string) {
+func (p *Plugin) writeDeviceVerificationResultPage(w http.ResponseWriter, approved bool, userCode string) {
 	title := "Device denied"
 	body := "You denied authorization. Return to the device; it will stop polling with access_denied."
 	if approved {
 		title = "Device approved"
 		body = "Return to your device. It will finish polling the token endpoint and receive access tokens."
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	p.endUserPages.WriteHeaders(w)
 	_ = deviceVerificationResultTmpl.Execute(w, struct {
 		CSS      template.CSS
 		Title    string
