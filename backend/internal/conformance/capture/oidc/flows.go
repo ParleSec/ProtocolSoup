@@ -1262,25 +1262,3 @@ func publishedKey(ctx context.Context, env *capture.Env, got *issued) error {
 	}
 	return fmt.Errorf("the JWK Set has no key with the ID Token's kid %q", kid)
 }
-
-// registrationRefusedScenario records a Client Registration Request and
-// expects invalid_client_metadata. Nothing is registered.
-func registrationRefusedScenario(name, description string, metadata map[string]any) *capture.Scenario {
-	return scenario(name, description, rejected, func(ctx context.Context, env *capture.Env) (outcome, error) {
-		req, err := capture.NewJSON(env.BaseURL+registrationPath, metadata)
-		if err != nil {
-			return "", err
-		}
-		resp, err := env.Do(ctx, req)
-		if err != nil {
-			return "", err
-		}
-		if resp.Status == http.StatusCreated {
-			return "", fmt.Errorf("the registration was accepted with %d; the Client it created expires with the registration lifetime", resp.Status)
-		}
-		if resp.Status != http.StatusBadRequest || resp.Error() != "invalid_client_metadata" {
-			return "", fmt.Errorf("the Registration Endpoint answered %d %s, want 400 invalid_client_metadata", resp.Status, capture.Truncate(resp.Body))
-		}
-		return rejected, nil
-	})
-}

@@ -78,8 +78,8 @@ func TestRequestURIAndSectorIdentifierAreNeverFetchedFromALoopbackAddress(t *tes
 	if _, err := p.fetchRequestObject(origin + "/request.jwt#hash"); !errors.Is(err, errBlockedOutboundAddress) {
 		t.Errorf("fetchRequestObject: err = %v, want the blocked address error", err)
 	}
-	if _, err := fetchSectorRedirectURIs(origin + "/sector.json"); !errors.Is(err, errBlockedOutboundAddress) {
-		t.Errorf("fetchSectorRedirectURIs: err = %v, want the blocked address error", err)
+	if _, err := fetchSectorIdentifierDocument(origin + "/sector.json"); !errors.Is(err, errBlockedOutboundAddress) {
+		t.Errorf("fetchSectorIdentifierDocument: err = %v, want the blocked address error", err)
 	}
 	// The dial is guarded as well as the lookup before it, for a name that
 	// resolves to a public address first and a private one afterwards.

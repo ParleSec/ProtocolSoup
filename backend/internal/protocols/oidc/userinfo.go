@@ -190,6 +190,18 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// OAuth 2.0 Form Post Response Mode Section 2: "The action attribute of
+	// the form MUST be the Client's Redirection URI." A user agent sends an
+	// HTTP POST only to an http or https URI, so the response cannot be
+	// posted to a native Client's private-use URI scheme. That request is
+	// refused in the channel its response type defaults to, never rendered
+	// as a form.
+	if responseModeRaw == "form_post" && !isHTTPRedirectionURI(redirectURI) {
+		p.redirectAuthError(w, r, redirectURI, responseType, defaultResponseMode(responseType), state,
+			"invalid_request", "response_mode=form_post needs an http or https redirect_uri", responseIss)
+		return
+	}
+
 	// Step 2: response_type must be recognised before a channel can be chosen.
 	validResponseTypes := map[string]bool{
 		"code":                true,
@@ -1442,7 +1454,7 @@ func (p *Plugin) accessTokenFor(subject, clientID, scope string, claims map[stri
 		Audience: p.userInfoResource(),
 		ClientID: clientID,
 		Scope:    scope,
-		Lifetime: time.Hour,
+		Lifetime: mockidp.AccessTokenLifetime,
 		Claims:   claims,
 	}
 }

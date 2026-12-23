@@ -530,10 +530,11 @@ func init() {
 	capture.Register("OIDC-074", failingOnly(registeredClient, registrationRefusedScenario("pairwise-hosts-without-sector-identifier",
 		"The conformance client sends a Client Registration Request with subject_type pairwise and two redirect_uris on different hosts, and no sector_identifier_uri. "+
 			"The Registration Endpoint answers 400 invalid_client_metadata and registers nothing.",
-		map[string]any{
+		"invalid_client_metadata",
+		fixed(map[string]any{
 			"redirect_uris": []string{"https://one.example/callback", "https://two.example/callback"},
 			"subject_type":  "pairwise",
-		})))
+		}))))
 	capture.Register("OIDC-075", neither(registeredKey))
 	capture.Register("OIDC-076", neither(registeredKey))
 	capture.Register("OIDC-077", passingOnly(signed("id-token-key-in-jwk-set"), providerSends))

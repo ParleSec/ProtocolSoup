@@ -101,6 +101,62 @@ func TestPairwiseSubjectIsDeterministicAndSectorBound(t *testing.T) {
 	}
 }
 
+// OpenID Connect Dynamic Client Registration 1.0 Section 2,
+// sector_identifier_uri: "Providers that use pairwise sub (subject) values
+// SHOULD utilize the sector_identifier_uri value provided in the Subject
+// Identifier calculation for pairwise identifiers."
+func TestPairwiseSubjectIsCalculatedFromTheRegisteredSectorIdentifierURI(t *testing.T) {
+	keySet, err := crypto.NewKeySet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	idp := NewMockIdP(keySet)
+	idp.SetPairwiseSubjectSalt("test-stable-pairwise-salt")
+
+	const sectorIdentifierURI = "https://sector.example/redirect_uris.json"
+	subject := func(client *models.Client) string {
+		t.Helper()
+		sub, err := idp.SubjectForClient(client, "alice")
+		if err != nil {
+			t.Fatalf("SubjectForClient: %v", err)
+		}
+		return sub
+	}
+	pairwise := func(sectorIdentifierURI string, redirectURIs ...string) *models.Client {
+		return &models.Client{SubjectType: "pairwise", SectorIdentifierURI: sectorIdentifierURI, RedirectURIs: redirectURIs}
+	}
+
+	// Two Clients on different hosts that registered the same
+	// sector_identifier_uri are given the same sub for the same End-User.
+	first := subject(pairwise(sectorIdentifierURI, "https://first.example/callback"))
+	second := subject(pairwise(sectorIdentifierURI, "https://second.example/callback"))
+	if first != second {
+		t.Fatal("two Clients with one sector_identifier_uri were given different pairwise subjects")
+	}
+	// The value comes from the sector_identifier_uri, not from the
+	// redirect_uris: the same redirect_uri without it gives another sub, and
+	// a Client whose redirect_uri is on the sector's own host gives this one.
+	if withoutSector := subject(pairwise("", "https://first.example/callback")); withoutSector == first {
+		t.Fatal("the sector_identifier_uri did not enter the Subject Identifier calculation")
+	}
+	if onSectorHost := subject(pairwise("", "https://sector.example/callback")); onSectorHost != first {
+		t.Fatal("the pairwise subject is not calculated from the host of the sector_identifier_uri")
+	}
+	// It lets one Client use redirect_uris on several hosts, which is
+	// refused without it.
+	several := []string{"https://first.example/callback", "https://second.example/callback"}
+	if got := subject(pairwise(sectorIdentifierURI, several...)); got != first {
+		t.Fatal("a Client with several redirect_uri hosts was given another pairwise subject")
+	}
+	if _, err := idp.SubjectForClient(pairwise("", several...), "alice"); err == nil {
+		t.Fatal("several redirect_uri hosts without a sector_identifier_uri produced a pairwise subject")
+	}
+	// Another sector gives another sub.
+	if other := subject(pairwise("https://other-sector.example/redirect_uris.json", "https://first.example/callback")); other == first {
+		t.Fatal("two sectors were given the same pairwise subject")
+	}
+}
+
 func TestAuthorizationCodeLifetimeIsAtMostSixtySeconds(t *testing.T) {
 	keySet, err := crypto.NewKeySet()
 	if err != nil {

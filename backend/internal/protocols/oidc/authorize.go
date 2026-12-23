@@ -191,6 +191,17 @@ func resolveResponseMode(responseType, requested string) (mode, errCode, errDesc
 	}
 }
 
+// isHTTPRedirectionURI reports whether a registered redirect_uri is one a user
+// agent can send an HTTP POST to.
+func isHTTPRedirectionURI(redirectURI string) bool {
+	parsed, err := url.Parse(redirectURI)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	return scheme == "http" || scheme == "https"
+}
+
 // errorResponseModeForMissingType selects the channel for delivering an error
 // when response_type is missing or unrecognised, so no per-response-type default
 // applies. An explicitly requested form_post or fragment is honoured (both are
@@ -388,6 +399,12 @@ func fragmentResponseLocation(redirectURI *url.URL, params url.Values) string {
 func (p *Plugin) redirectAuthError(w http.ResponseWriter, r *http.Request, redirectURI, responseType, responseMode, state, errorCode, errorDescription, iss string) {
 	mode := responseMode
 	if mode == "" {
+		mode = defaultResponseMode(responseType)
+	}
+	// A form is posted only to an http or https URI, so an error for a
+	// redirect_uri with another scheme (a native Client's private-use URI
+	// scheme) goes in the channel the response type defaults to.
+	if mode == "form_post" && !isHTTPRedirectionURI(redirectURI) {
 		mode = defaultResponseMode(responseType)
 	}
 	// form_post errors are delivered in an HTTP POST body, not a redirect, so

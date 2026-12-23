@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"reflect"
 	"strings"
 
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
@@ -12,8 +13,9 @@ import (
 )
 
 // registrationRequest is the subset of OIDC Dynamic Client Registration metadata
-// this OP understands. Unknown fields are ignored by decoding into this typed
-// struct (OIDC Dynamic Client Registration 1.0 Section 3.2 / RFC 7591 Section 2).
+// this OP understands. decodeRegistrationRequest reads these members and
+// ignores every other (OIDC Dynamic Client Registration 1.0 Section 3.2 /
+// RFC 7591 Section 2).
 type registrationRequest struct {
 	ClientID                    string       `json:"client_id"`
 	ClientSecret                string       `json:"client_secret"`
@@ -170,6 +172,10 @@ func validateRegistrationRequest(req *registrationRequest) error {
 		if err := validateHTTPSURL(field.value, field.name); err != nil {
 			return err
 		}
+	}
+
+	if err := validateDisplayedURIHosts(req); err != nil {
+		return err
 	}
 
 	if uri := strings.TrimSpace(req.InitiateLoginURI); uri != "" {
@@ -334,10 +340,15 @@ func canonicalizeResponseType(raw string) (string, bool) {
 // literals 127.0.0.1 or [::1] as the hostname." And: "The Authorization
 // Server MUST verify that all the registered redirect_uris conform to these
 // constraints."
+//
+// The value is checked as the Client sent it, because that is the string an
+// Authorization Request's redirect_uri is compared with.
 func validateRedirectURI(raw, applicationType string, usesImplicit bool) error {
-	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return invalidRedirectURI("redirect_uris entries must not be empty")
+	}
+	if strings.ContainsAny(raw, " \t\r\n") {
+		return invalidRedirectURI("redirect_uris must be valid absolute URIs: white space is not a URI character (RFC 3986 Section 2)")
 	}
 	if strings.Contains(raw, "#") {
 		return invalidRedirectURI("redirect_uris must not include a fragment (RFC 6749 Section 3.1.2)")
@@ -372,24 +383,95 @@ func validateRedirectURI(raw, applicationType string, usesImplicit bool) error {
 		}
 	case "native":
 		switch {
-		case isCustomScheme(scheme):
-			return nil
 		case scheme == "http" && isLoopbackLiteral(host):
 			return nil
-		default:
+		case scheme == "http" || scheme == "https":
 			return invalidRedirectURI("native clients must register redirect_uris using custom URI schemes or loopback http URLs (OpenID Connect Dynamic Client Registration 1.0 Section 2)")
+		case !isPrivateUseScheme(scheme):
+			return invalidRedirectURI("a native client's custom URI scheme must be a reverse domain name, such as com.example.app; a scheme without a period is refused (RFC 8252 Section 8.4)")
 		}
 	}
 	return nil
 }
 
-func isCustomScheme(scheme string) bool {
-	switch scheme {
-	case "http", "https":
+// isPrivateUseScheme reports whether scheme is a custom URI scheme a native
+// app can claim as its own. RFC 8252 Section 7.1: "When choosing a URI scheme
+// to associate with the app, apps MUST use a URI scheme based on a domain
+// name under their control, expressed in reverse order, as recommended by
+// Section 3.8 of [RFC7595] for private-use URI schemes." Section 8.4: "For
+// private-use URI scheme-based redirects, authorization servers SHOULD
+// enforce the requirement in Section 7.1 that clients use schemes that are
+// reverse domain name based. At a minimum, any private-use URI scheme that
+// doesn't contain a period character (".") SHOULD be rejected."
+//
+// A reverse domain name has at least two labels and no empty one. No scheme
+// that a user agent executes or renders as a document (javascript, data,
+// vbscript, blob, file, about) has a period, so none of them registers.
+func isPrivateUseScheme(scheme string) bool {
+	labels := strings.Split(scheme, ".")
+	if len(labels) < 2 {
 		return false
-	default:
-		return scheme != ""
 	}
+	for _, label := range labels {
+		if label == "" {
+			return false
+		}
+	}
+	return true
+}
+
+// privateUseSchemeHost is the domain name a private-use URI scheme is built
+// from: com.example.app names app.example.com (RFC 8252 Section 7.1).
+func privateUseSchemeHost(scheme string) string {
+	labels := strings.Split(scheme, ".")
+	for i, j := 0, len(labels)-1; i < j; i, j = i+1, j-1 {
+		labels[i], labels[j] = labels[j], labels[i]
+	}
+	return strings.Join(labels, ".")
+}
+
+// validateDisplayedURIHosts applies OpenID Connect Dynamic Client
+// Registration 1.0 Section 9.1: "The Authorization Server SHOULD check to see
+// if the logo_uri and policy_uri have the same host as the hosts defined in
+// the array of redirect_uris." Both are shown to the End-User on the sign-in
+// page, so a registration whose logo_uri or policy_uri is on a host none of
+// its redirect_uris uses is refused. The host of a private-use URI scheme
+// redirect_uri is the domain name the scheme is built from.
+func validateDisplayedURIHosts(req *registrationRequest) error {
+	hosts := make(map[string]struct{}, len(req.RedirectURIs))
+	for _, raw := range req.RedirectURIs {
+		parsed, err := url.Parse(raw)
+		if err != nil {
+			continue
+		}
+		scheme := strings.ToLower(parsed.Scheme)
+		if isPrivateUseScheme(scheme) {
+			hosts[privateUseSchemeHost(scheme)] = struct{}{}
+			continue
+		}
+		if host := strings.ToLower(parsed.Hostname()); host != "" {
+			hosts[host] = struct{}{}
+		}
+	}
+	for _, field := range []struct {
+		name  string
+		value string
+	}{
+		{"logo_uri", req.LogoURI},
+		{"policy_uri", req.PolicyURI},
+	} {
+		if strings.TrimSpace(field.value) == "" {
+			continue
+		}
+		parsed, err := url.Parse(strings.TrimSpace(field.value))
+		if err != nil {
+			return invalidClientMetadata(field.name + " must be a valid absolute URI")
+		}
+		if _, same := hosts[strings.ToLower(parsed.Hostname())]; !same {
+			return invalidClientMetadata(field.name + " must have the same host as one of the redirect_uris (OpenID Connect Dynamic Client Registration 1.0 Section 9.1)")
+		}
+	}
+	return nil
 }
 
 // isLoopbackLiteral reports whether host is one of the three loopback
@@ -417,7 +499,7 @@ func validatePublicJWKS(jwks *crypto.JWKS) error {
 		return invalidClientMetadata("jwks must contain at least one key")
 	}
 	for _, key := range jwks.Keys {
-		if key.D != "" || key.P != "" || key.Q != "" || key.DP != "" || key.DQ != "" || key.QI != "" || key.K != "" {
+		if crypto.JWKContainsPrivateMaterial(key) {
 			return invalidClientMetadata("jwks must not contain private or symmetric key values")
 		}
 		if key.Kty == "" {
@@ -427,10 +509,45 @@ func validatePublicJWKS(jwks *crypto.JWKS) error {
 	return nil
 }
 
+// registrationMemberNames are the member names of registrationRequest, as
+// they are written in a registration request.
+var registrationMemberNames = func() map[string]bool {
+	names := map[string]bool{}
+	fields := reflect.TypeOf(registrationRequest{})
+	for i := 0; i < fields.NumField(); i++ {
+		name, _, _ := strings.Cut(fields.Field(i).Tag.Get("json"), ",")
+		names[name] = true
+	}
+	return names
+}()
+
+// decodeRegistrationRequest reads the Client Metadata this OpenID Provider
+// understands from the body of a registration request. OpenID Connect Dynamic
+// Client Registration 1.0 Section 3.2: "An Authorization Server MAY ignore
+// values provided by the client and MUST ignore any fields sent by the Client
+// that it does not understand."
+//
+// A member is understood when its name is a Client Metadata name code point
+// for code point (Section 6). encoding/json also matches a struct field to a
+// name that differs from it in letter case, which would let Redirect_Uris
+// stand for redirect_uris, so every other member is dropped before the
+// object is decoded.
 func decodeRegistrationRequest(body []byte) (*registrationRequest, error) {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(body, &members); err != nil || members == nil {
+		return nil, invalidClientMetadata("registration request must be a JSON object")
+	}
+	for name := range members {
+		if !registrationMemberNames[name] {
+			delete(members, name)
+		}
+	}
+	understood, err := json.Marshal(members)
+	if err != nil {
+		return nil, invalidClientMetadata("registration request must be a JSON object")
+	}
 	var req registrationRequest
-	// Unknown fields MUST be ignored (OIDCR §3.2 / RFC 7591 §2).
-	if err := json.Unmarshal(body, &req); err != nil {
+	if err := json.Unmarshal(understood, &req); err != nil {
 		return nil, invalidClientMetadata("registration request must be a JSON object")
 	}
 	return &req, nil
@@ -456,21 +573,35 @@ func validatePairwiseSectorRequest(req *registrationRequest) error {
 	return validateHTTPSURL(req.SectorIdentifierURI, "sector_identifier_uri")
 }
 
-// validateSectorIdentifierDocument validates the sector_identifier_uri at
-// registration time as required by OIDC Registration Section 5.
+// validateSectorIdentifierDocument fetches the sector_identifier_uri document
+// and holds it to OpenID Connect Dynamic Client Registration 1.0 Section 5,
+// which says of the check: "This MUST be validated at registration time".
 func (p *Plugin) validateSectorIdentifierDocument(req *registrationRequest) error {
 	if req.SubjectType != "pairwise" || strings.TrimSpace(req.SectorIdentifierURI) == "" {
 		return nil
 	}
-	redirectURIs, err := fetchSectorRedirectURIs(req.SectorIdentifierURI)
+	document, err := fetchSectorIdentifierDocument(req.SectorIdentifierURI)
 	if err != nil {
 		return invalidClientMetadata("sector_identifier_uri validation failed: " + err.Error())
 	}
-	allowed := make(map[string]struct{}, len(redirectURIs))
-	for _, redirectURI := range redirectURIs {
+	return sectorDocumentListsRedirectURIs(document, req.RedirectURIs)
+}
+
+// sectorDocumentListsRedirectURIs applies Section 5 to a fetched document:
+// "The value of the sector_identifier_uri MUST be a URL using the https
+// scheme that references a JSON file containing an array of redirect_uri
+// values. The values registered in redirect_uris MUST be included in the
+// elements of the array, or registration MUST fail."
+func sectorDocumentListsRedirectURIs(document []byte, registered []string) error {
+	var listed []string
+	if err := json.Unmarshal(document, &listed); err != nil {
+		return invalidClientMetadata("sector_identifier_uri validation failed: sector_identifier_uri must contain a JSON array of redirect_uri values")
+	}
+	allowed := make(map[string]struct{}, len(listed))
+	for _, redirectURI := range listed {
 		allowed[redirectURI] = struct{}{}
 	}
-	for _, redirectURI := range req.RedirectURIs {
+	for _, redirectURI := range registered {
 		if _, found := allowed[redirectURI]; !found {
 			return invalidClientMetadata("sector_identifier_uri does not list every registered redirect_uri")
 		}
@@ -480,21 +611,12 @@ func (p *Plugin) validateSectorIdentifierDocument(req *registrationRequest) erro
 
 const maxSectorIdentifierDocumentBytes = 64 * 1024
 
-func fetchSectorRedirectURIs(rawURL string) ([]string, error) {
+// fetchSectorIdentifierDocument reads the document through the guarded
+// outbound client, which refuses non-public destinations.
+func fetchSectorIdentifierDocument(rawURL string) ([]byte, error) {
 	parsed, err := url.Parse(rawURL)
 	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" {
 		return nil, errors.New("sector_identifier_uri must be an HTTPS URL without userinfo or fragment")
 	}
-	body, err := guardedHTTPSGet("sector_identifier_uri", parsed, "application/json", maxSectorIdentifierDocumentBytes, 0)
-	if err != nil {
-		return nil, err
-	}
-	var redirectURIs []string
-	if err := json.Unmarshal(body, &redirectURIs); err != nil {
-		return nil, errors.New("sector_identifier_uri must contain a JSON array of redirect_uri values")
-	}
-	if len(redirectURIs) == 0 {
-		return nil, errors.New("sector_identifier_uri document is empty")
-	}
-	return redirectURIs, nil
+	return guardedHTTPSGet("sector_identifier_uri", parsed, "application/json", maxSectorIdentifierDocumentBytes, 0)
 }

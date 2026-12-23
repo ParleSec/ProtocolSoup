@@ -278,6 +278,46 @@ func TestPrivateKeyJWTRoundTripForEverySupportedAlgorithm(t *testing.T) {
 	}
 }
 
+// OpenID Connect Dynamic Client Registration 1.0 Section 2,
+// token_endpoint_auth_signing_alg: "All Token Requests using these
+// authentication methods from this Client MUST be rejected, if the JWT is not
+// signed with this algorithm."
+func TestClientAssertionIsRefusedWhenNotSignedWithTheRegisteredAlgorithm(t *testing.T) {
+	testServer := newOAuthAssertionTestServer(t)
+	rsaSigner := newAssertionSigner(t, "RS256", "registered-rs256")
+	ecSigner := newAssertionSigner(t, "ES256", "registered-es256")
+	testServer.idp.RegisterClient(&models.Client{
+		ID:                          "machine-client-pkjwt",
+		Name:                        "JWT Test Client",
+		GrantTypes:                  []string{"client_credentials"},
+		Scopes:                      []string{"api:read", "api:write"},
+		TokenEndpointAuthMethod:     "private_key_jwt",
+		TokenEndpointAuthSigningAlg: "RS256",
+		// Both keys are the Client's own, so only the registered algorithm
+		// separates the two assertions.
+		JWKS: &internalcrypto.JWKS{Keys: []internalcrypto.JWK{rsaSigner.jwk, ecSigner.jwk}},
+	})
+	audience := testServer.server.URL + "/oauth2/token"
+
+	// RFC 6749 Section 5.2: the 401 form of invalid_client is for a client
+	// that authenticated with the Authorization header; an assertion in the
+	// body is answered 400.
+	refused := ecSigner.sign(t, validAssertionClaims(*testServer.now, "machine-client-pkjwt", audience, "other-alg-jti"), "")
+	status, response := postClientAssertion(t, testServer.server.URL, assertionForm("machine-client-pkjwt", refused), "", "", "")
+	if status != http.StatusBadRequest || response["error"] != "invalid_client" {
+		t.Fatalf("ES256 assertion from a Client registered for RS256: status = %d, response = %#v, want 400 invalid_client", status, response)
+	}
+	if _, issued := response["access_token"]; issued {
+		t.Fatalf("an access token was issued: %#v", response)
+	}
+
+	accepted := rsaSigner.sign(t, validAssertionClaims(*testServer.now, "machine-client-pkjwt", audience, "registered-alg-jti"), "")
+	status, response = postClientAssertion(t, testServer.server.URL, assertionForm("machine-client-pkjwt", accepted), "", "", "")
+	if status != http.StatusOK || response["access_token"] == "" {
+		t.Fatalf("RS256 assertion from a Client registered for RS256: status = %d, response = %#v, want 200 with an access token", status, response)
+	}
+}
+
 // TestPrivateKeyJWTAllowsOmittedRequestClientID pins RFC 7523 / OIDC Core
 // Section 9 behaviour: the token request may omit client_id when the
 // client_assertion carries matching iss and sub values.

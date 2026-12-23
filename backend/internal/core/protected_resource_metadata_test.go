@@ -205,6 +205,9 @@ func newMetadataTestServer(t *testing.T) *core.Server {
 		KeySet:       keySet,
 		MockIdP:      idp,
 		LookingGlass: engine,
+		// Dynamic Client Registration is on in the server's default
+		// configuration.
+		OIDCDynamicRegistrationEnabled: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
