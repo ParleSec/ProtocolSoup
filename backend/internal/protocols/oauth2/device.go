@@ -308,12 +308,8 @@ func (p *Plugin) handleDeviceCodeGrant(w http.ResponseWriter, r *http.Request, s
 		writeOAuth2Error(w, "expired_token", "The device_code has expired, and the device authorization session has concluded", "")
 		return
 	case mockidp.DevicePollUnknown:
-		writeOAuth2Error(w, "invalid_grant", "The provided device_code is invalid", "")
-		return
-	case mockidp.DevicePollConsumed:
-		writeOAuth2Error(w, "invalid_grant", "The provided device_code is invalid", "")
-		return
-	case mockidp.DevicePollMismatch:
+		// A device_code this authorization server did not issue, one issued
+		// to another client, or one whose tokens were already issued.
 		writeOAuth2Error(w, "invalid_grant", "The provided device_code is invalid", "")
 		return
 	case mockidp.DevicePollAuthorized:

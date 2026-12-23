@@ -77,6 +77,19 @@ func TestDeviceAuthorizationSlowDownThenApprove(t *testing.T) {
 	if body["token_type"] != "Bearer" {
 		t.Fatalf("token_type = %#v", body["token_type"])
 	}
+
+	// The device_code is spent: its session ended when the tokens were issued.
+	status, body = postTokenRequest(t, server.server.URL, url.Values{
+		"grant_type":  {mockidp.DeviceCodeGrantType},
+		"device_code": {deviceCode},
+		"client_id":   {"public-app"},
+	}, "")
+	if status != http.StatusBadRequest || body["error"] != "invalid_grant" {
+		t.Fatalf("poll with a spent device_code = %d %#v, want invalid_grant", status, body)
+	}
+	if server.idp.PeekDeviceAuthorizationByUserCode(userCode) != nil {
+		t.Fatal("the device authorization is still held after its tokens were issued")
+	}
 }
 
 func TestDeviceAuthorizationDeniedAndExpired(t *testing.T) {
@@ -94,15 +107,21 @@ func TestDeviceAuthorizationDeniedAndExpired(t *testing.T) {
 		t.Fatalf("denied poll = %d %#v", status, body)
 	}
 
+	// expires_in later the device_code has expired. Another device
+	// authorization request in between removes the session, and the answer is
+	// still expired_token (RFC 8628 Section 3.5), for the denied code too.
 	expired := postDeviceAuthorize(t, server.server.URL, url.Values{"client_id": {"public-app"}})
-	server.idp.ExpireDeviceAuthorization(expired["device_code"].(string), *server.now)
-	status, body = postTokenRequest(t, server.server.URL, url.Values{
-		"grant_type":  {mockidp.DeviceCodeGrantType},
-		"device_code": {expired["device_code"].(string)},
-		"client_id":   {"public-app"},
-	}, "")
-	if status != http.StatusBadRequest || body["error"] != "expired_token" {
-		t.Fatalf("expired poll = %d %#v", status, body)
+	*server.now = server.now.Add(time.Duration(expired["expires_in"].(float64)) * time.Second)
+	postDeviceAuthorize(t, server.server.URL, url.Values{"client_id": {"public-app"}})
+	for _, code := range []string{expired["device_code"].(string), issued["device_code"].(string)} {
+		status, body = postTokenRequest(t, server.server.URL, url.Values{
+			"grant_type":  {mockidp.DeviceCodeGrantType},
+			"device_code": {code},
+			"client_id":   {"public-app"},
+		}, "")
+		if status != http.StatusBadRequest || body["error"] != "expired_token" {
+			t.Fatalf("expired poll = %d %#v", status, body)
+		}
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -121,5 +122,141 @@ func TestUserCodeAttemptsAreLimitedPerSourceOverTheValidityPeriod(t *testing.T) 
 	}
 	if len(idp.userCodeMisses) != 1 {
 		t.Errorf("%d sources are held, want only the one that just made a wrong attempt", len(idp.userCodeMisses))
+	}
+}
+
+// RFC 8628 Section 3.2: the codes "are valid for a limited time", and
+// expires_in is "The lifetime in seconds of the "device_code" and
+// "user_code"". Section 3.5, expired_token: "The "device_code" has expired,
+// and the device authorization session has concluded." A session is held
+// until its tokens are issued or its lifetime passes, and no longer. The
+// device_code carries its own expiry, so expired_token is still the answer
+// when nothing is held about the session, and only for the client it was
+// issued to.
+func TestDeviceAuthorizationIsHeldOnlyWhileItsSessionLasts(t *testing.T) {
+	keySet, err := crypto.NewKeySet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	idp := NewMockIdP(keySet)
+	start := time.Unix(1_700_000_000, 0).UTC()
+	held := func() int {
+		if len(idp.deviceAuthByCode) != len(idp.deviceAuthByUserCode) {
+			t.Fatalf("%d sessions are held by device_code and %d by user_code", len(idp.deviceAuthByCode), len(idp.deviceAuthByUserCode))
+		}
+		return len(idp.deviceAuthByCode)
+	}
+	issue := func(at time.Time) *DeviceAuthorization {
+		auth, err := idp.CreateDeviceAuthorization("public-app", "openid", "", at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return auth
+	}
+
+	// Approved and polled: the tokens are issued once and the session is gone.
+	approved := issue(start)
+	if err := idp.AuthorizeDeviceAuthorization(approved.UserCode, "alice", start); err != nil {
+		t.Fatal(err)
+	}
+	if outcome, auth := idp.PollDeviceAuthorization(approved.DeviceCode, "public-app", start); outcome != DevicePollAuthorized || auth == nil || auth.UserID != "alice" {
+		t.Fatalf("poll of an approved request = %s %#v", outcome, auth)
+	}
+	if held() != 0 {
+		t.Fatalf("%d sessions are held after the tokens were issued, want 0", held())
+	}
+	if outcome, _ := idp.PollDeviceAuthorization(approved.DeviceCode, "public-app", start); outcome != DevicePollUnknown {
+		t.Fatalf("a spent device_code polled again = %s, want %s", outcome, DevicePollUnknown)
+	}
+
+	// Denied: access_denied for the rest of the lifetime, expired_token after.
+	denied := issue(start)
+	if err := idp.DenyDeviceAuthorization(denied.UserCode, start); err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []time.Time{start, start.Add(DeviceAuthorizationTTL - time.Second)} {
+		if outcome, _ := idp.PollDeviceAuthorization(denied.DeviceCode, "public-app", at); outcome != DevicePollDenied {
+			t.Fatalf("poll of a denied request = %s, want %s", outcome, DevicePollDenied)
+		}
+	}
+
+	// Never polled again: issuing another request after the lifetime removes
+	// both, and the abandoned code is still answered expired_token.
+	abandoned := issue(start)
+	if held() != 2 {
+		t.Fatalf("%d sessions are held within their lifetime, want 2", held())
+	}
+	afterLifetime := start.Add(DeviceAuthorizationTTL)
+	fresh := issue(afterLifetime)
+	if held() != 1 {
+		t.Fatalf("%d sessions are held after the lifetime of two passed, want only the new one", held())
+	}
+	muchLater := afterLifetime.Add(24 * time.Hour)
+	for name, code := range map[string]string{"abandoned": abandoned.DeviceCode, "denied": denied.DeviceCode, "spent": approved.DeviceCode} {
+		if outcome, _ := idp.PollDeviceAuthorization(code, "public-app", muchLater); outcome != DevicePollExpired {
+			t.Errorf("%s device_code polled after its lifetime = %s, want %s", name, outcome, DevicePollExpired)
+		}
+	}
+	if outcome, _ := idp.PollDeviceAuthorization(abandoned.DeviceCode, "demo-app", muchLater); outcome != DevicePollUnknown {
+		t.Errorf("an expired device_code presented by another client = %s, want %s", outcome, DevicePollUnknown)
+	}
+
+	// A poll after the lifetime removes the session it finds.
+	if outcome, _ := idp.PollDeviceAuthorization(fresh.DeviceCode, "public-app", muchLater); outcome != DevicePollExpired {
+		t.Fatalf("poll after the lifetime = %s, want %s", outcome, DevicePollExpired)
+	}
+	if held() != 0 {
+		t.Fatalf("%d sessions are held after an expired_token answer, want 0", held())
+	}
+}
+
+// The expiry and the client a device_code carries are authenticated: a code
+// with either changed, or one this authorization server did not issue, names
+// no session and is never answered expired_token.
+func TestDeviceCodeExpiryCannotBeChanged(t *testing.T) {
+	keySet, err := crypto.NewKeySet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	idp := NewMockIdP(keySet)
+	start := time.Unix(1_700_000_000, 0).UTC()
+	auth, err := idp.CreateDeviceAuthorization("public-app", "openid", "", start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := strings.Split(auth.DeviceCode, ".")
+	if len(parts) != 3 {
+		t.Fatalf("device_code has %d parts, want the code, its expiry and a MAC", len(parts))
+	}
+	later := strconv.FormatInt(start.Add(2*DeviceAuthorizationTTL).Unix(), 10)
+	earlier := strconv.FormatInt(start.Add(-time.Hour).Unix(), 10)
+	forged := map[string]string{
+		"a later expiry":    parts[0] + "." + later + "." + parts[2],
+		"an earlier expiry": parts[0] + "." + earlier + "." + parts[2],
+		"no MAC":            parts[0] + "." + parts[1],
+		"an empty MAC":      parts[0] + "." + parts[1] + ".",
+		"another code":      "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA." + parts[1] + "." + parts[2],
+		"not a device_code": "GmRhmhcxhwAzkoEqiMEg_DnyEysNkuNhszIySk9eS",
+	}
+	for name, code := range forged {
+		for _, at := range []time.Time{start, start.Add(DeviceAuthorizationTTL)} {
+			if outcome, _ := idp.PollDeviceAuthorization(code, "public-app", at); outcome != DevicePollUnknown {
+				t.Errorf("device_code with %s = %s, want %s", name, outcome, DevicePollUnknown)
+			}
+		}
+	}
+	if outcome, _ := idp.PollDeviceAuthorization(auth.DeviceCode, "public-app", start); outcome != DevicePollPending {
+		t.Fatalf("the issued device_code = %s, want %s", outcome, DevicePollPending)
+	}
+
+	// expires_in has passed in full before the session ends, whatever fraction
+	// of a second it was issued on.
+	offSecond := start.Add(700 * time.Millisecond)
+	fractional, err := idp.CreateDeviceAuthorization("public-app", "openid", "", offSecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome, _ := idp.PollDeviceAuthorization(fractional.DeviceCode, "public-app", offSecond.Add(DeviceAuthorizationTTL-time.Millisecond)); outcome != DevicePollPending {
+		t.Errorf("poll a millisecond before expires_in has passed = %s, want %s", outcome, DevicePollPending)
 	}
 }

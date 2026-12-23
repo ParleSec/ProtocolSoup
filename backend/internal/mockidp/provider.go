@@ -65,6 +65,7 @@ type MockIdP struct {
 	accessJTIsByUser     map[string][]string
 	deviceAuthByCode     map[string]*DeviceAuthorization
 	deviceAuthByUserCode map[string]*DeviceAuthorization
+	deviceCodeKey        []byte                 // authenticates the expiry and client a device_code carries
 	userCodeMisses       map[string][]time.Time // RFC 8628 Section 5.1: attempts per source that named no pending user_code
 	keySet               *crypto.KeySet
 	jwtService           *crypto.JWTService
