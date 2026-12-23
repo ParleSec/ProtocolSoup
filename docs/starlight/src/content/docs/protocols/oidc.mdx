@@ -243,9 +243,13 @@ the specifications place on a Relying Party have no rows yet.
   completed from an existing session alone (OIDC Core 1.0 Section 3.1.2.1).
 - A request with `prompt=select_account` always shows the sign-in page too,
   which is where the End-User chooses the account (Section 3.1.2.1).
-- The sign-in and Continue pages are sent with `X-Frame-Options: DENY` and
-  `Content-Security-Policy: frame-ancestors 'none'`, so no other page can put
-  them in a frame. Their form is accepted only from the page itself: a
+- Every page the OpenID Provider shows the End-User (the sign-in and Continue
+  pages, the pages that refuse an Authentication Request without a redirect,
+  and the third-party login initiator) is sent with `Cache-Control: no-store`,
+  `X-Frame-Options: DENY` and
+  `Content-Security-Policy: frame-ancestors 'none'`, so it is not stored and
+  no other page can put it in a frame. The form of the sign-in and Continue
+  pages is accepted only from the page itself: a
   submission that a browser marks as coming from another origin (by
   `Sec-Fetch-Site`, or by `Origin` where a browser sends no `Sec-Fetch-Site`)
   is answered `403` and nothing in it is read (OIDC Core 1.0 Section 3.1.2.3;

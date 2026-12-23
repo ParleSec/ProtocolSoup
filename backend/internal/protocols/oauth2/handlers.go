@@ -17,6 +17,7 @@ import (
 
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/ParleSec/ProtocolSoup/internal/dpop"
+	"github.com/ParleSec/ProtocolSoup/internal/gel"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
 	"github.com/ParleSec/ProtocolSoup/pkg/models"
@@ -2848,156 +2849,6 @@ func presentedClientPassword(r *http.Request) (clientID, clientSecret, method st
 	}
 }
 
-const oauth2ShowcasePageCSS = `
-        * { box-sizing: border-box; margin: 0; padding: 0; }
-        body {
-            font-family: 'Segoe UI', system-ui, sans-serif;
-            background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
-            min-height: 100vh;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            color: #e4e4e7;
-            padding: 16px;
-        }
-        .container {
-            background: rgba(255, 255, 255, 0.05);
-            backdrop-filter: blur(10px);
-            border: 1px solid rgba(255, 255, 255, 0.1);
-            border-radius: 16px;
-            padding: 28px;
-            width: 100%;
-            max-width: 420px;
-            box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
-        }
-        @media (min-width: 480px) {
-            body { padding: 0; }
-            .container { padding: 40px; }
-        }
-        .logo {
-            text-align: center;
-            margin-bottom: 30px;
-        }
-        .logo h1 {
-            font-size: 24px;
-            font-weight: 600;
-            color: #fff;
-        }
-        .logo p {
-            color: #a1a1aa;
-            font-size: 14px;
-            margin-top: 8px;
-        }
-        .client-info {
-            background: rgba(99, 102, 241, 0.1);
-            border: 1px solid rgba(99, 102, 241, 0.2);
-            border-radius: 8px;
-            padding: 16px;
-            margin-bottom: 24px;
-            text-align: center;
-        }
-        .client-info span {
-            color: #a5b4fc;
-            font-size: 14px;
-        }
-        .client-info strong {
-            color: #fff;
-        }
-        .form-group {
-            margin-bottom: 20px;
-        }
-        label {
-            display: block;
-            font-size: 14px;
-            font-weight: 500;
-            margin-bottom: 8px;
-            color: #d4d4d8;
-        }
-        input[type="email"], input[type="password"], input[type="text"] {
-            width: 100%;
-            padding: 12px 16px;
-            border: 1px solid rgba(255, 255, 255, 0.1);
-            border-radius: 8px;
-            background: rgba(0, 0, 0, 0.2);
-            color: #fff;
-            font-size: 16px;
-            transition: all 0.2s;
-        }
-        input:focus {
-            outline: none;
-            border-color: #6366f1;
-            box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.2);
-        }
-        button {
-            width: 100%;
-            padding: 14px;
-            background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
-            border: none;
-            border-radius: 8px;
-            color: #fff;
-            font-size: 16px;
-            font-weight: 600;
-            cursor: pointer;
-            transition: transform 0.2s, box-shadow 0.2s;
-        }
-        button:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 10px 20px -10px rgba(99, 102, 241, 0.5);
-        }
-        .error {
-            background: rgba(239, 68, 68, 0.1);
-            border: 1px solid rgba(239, 68, 68, 0.2);
-            color: #fca5a5;
-            padding: 12px;
-            border-radius: 8px;
-            margin-bottom: 20px;
-            font-size: 14px;
-        }
-        .demo-users {
-            margin-top: 24px;
-            padding-top: 24px;
-            border-top: 1px solid rgba(255, 255, 255, 0.1);
-        }
-        .demo-users h3 {
-            font-size: 14px;
-            color: #a1a1aa;
-            margin-bottom: 12px;
-        }
-        .demo-user {
-            background: rgba(0, 0, 0, 0.2);
-            border: 1px solid rgba(255, 255, 255, 0.05);
-            border-radius: 8px;
-            padding: 12px;
-            margin-bottom: 8px;
-            cursor: pointer;
-            transition: all 0.2s;
-        }
-        .demo-user:hover {
-            background: rgba(99, 102, 241, 0.1);
-            border-color: rgba(99, 102, 241, 0.2);
-        }
-        .demo-user .name {
-            font-weight: 500;
-            color: #fff;
-        }
-        .demo-user .email {
-            font-size: 12px;
-            color: #71717a;
-        }
-        .scopes {
-            margin-top: 16px;
-            font-size: 12px;
-            color: #71717a;
-        }
-        .scopes span {
-            display: inline-block;
-            background: rgba(99, 102, 241, 0.1);
-            padding: 4px 8px;
-            border-radius: 4px;
-            margin: 2px;
-        }
-`
-
 // writeSignInPage shows the sign-in form for a stored authorization request.
 // A reason is given when the End-User's last attempt failed.
 func (p *Plugin) writeSignInPage(w http.ResponseWriter, clientID, scope, sessionID, loginRequestID, subtitle, reason string) {
@@ -3015,6 +2866,8 @@ func (p *Plugin) writeSignInPage(w http.ResponseWriter, clientID, scope, session
 	p.endUserPages.WriteHeaders(w)
 	_ = signInPageTmpl.Execute(w, struct {
 		CSS            template.CSS
+		Wordmark       template.HTML
+		IconDanger     template.HTML
 		Subtitle       string
 		ClientName     string
 		FormAction     string
@@ -3023,7 +2876,9 @@ func (p *Plugin) writeSignInPage(w http.ResponseWriter, clientID, scope, session
 		Scopes         []string
 		DemoUsers      []mockidp.DemoUserPreset
 	}{
-		CSS:            template.CSS(oauth2ShowcasePageCSS),
+		CSS:            gel.PageCSS(),
+		Wordmark:       gel.Wordmark,
+		IconDanger:     gel.IconDanger,
 		Subtitle:       subtitle,
 		ClientName:     clientName,
 		FormAction:     action.String(),
@@ -3034,61 +2889,55 @@ func (p *Plugin) writeSignInPage(w http.ResponseWriter, clientID, scope, session
 	})
 }
 
-// signInPageTmpl is the sign-in page. html/template escapes every value for
-// the place it lands in. RFC 6749 Section 10.14 has the authorization server
-// sanitize any value it receives.
+// signInPageTmpl is the sign-in page, styled by the GEL stylesheet.
+// html/template escapes every value for the place it lands in. RFC 6749
+// Section 10.14 has the authorization server sanitize any value it receives.
 var signInPageTmpl = template.Must(template.New("sign-in").Parse(`<!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Login - Protocol Showcase</title>
-    <style>
-{{.CSS}}
-    </style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sign in - ProtocolSoup</title>
+<style>{{.CSS}}</style>
 </head>
-<body>
-    <div class="container">
-        <div class="logo">
-            <h1>Protocol Showcase</h1>
-            <p>{{.Subtitle}}</p>
-        </div>
-        
-        <div class="client-info">
-            <span>Signing in to <strong>{{.ClientName}}</strong></span>
-        </div>
+<body class="centered">
+<main class="card">
+  <header>
+    <div class="brand">{{.Wordmark}}</div>
+    <h1>Sign in</h1>
+    <p class="badge protocol-oauth2">{{.Subtitle}}</p>
+  </header>
 
-        {{if .Error}}<div class="error">{{.Error}}</div>{{end}}
+  <div class="subject">Signing in to <strong>{{.ClientName}}</strong></div>
 
-        <form method="POST" action="{{.FormAction}}">
-            <input type="hidden" name="login_request_id" value="{{.LoginRequestID}}">
-            
-            <div class="form-group">
-                <label for="email">Email</label>
-                <input type="email" id="email" name="email" placeholder="alice@example.com" required>
-            </div>
-            
-            <div class="form-group">
-                <label for="password">Password</label>
-                <input type="password" id="password" name="password" placeholder="password" required>
-            </div>
-            
-            <button type="submit">Sign In</button>
-        </form>
+  {{if .Error}}<div class="notice status-danger" role="alert">{{.IconDanger}}<span>{{.Error}}</span></div>{{end}}
 
-        {{if .DemoUsers}}<div class="demo-users"><h3>Demo Users (click to autofill)</h3>{{range .DemoUsers}}{{if and .Credentials.Email .Credentials.Password}}<div class="demo-user" data-email="{{.Credentials.Email}}" data-password="{{.Credentials.Password}}" onclick="fillCredentials(this.dataset.email || '', this.dataset.password || '')"><div class="name">{{.Name}}</div><div class="email">{{.Credentials.Email}}</div></div>{{end}}{{end}}</div>{{end}}
+  <form method="POST" action="{{.FormAction}}">
+    <input type="hidden" name="login_request_id" value="{{.LoginRequestID}}">
+    <label for="email">Email</label>
+    <input type="email" id="email" name="email" placeholder="alice@example.com" required>
+    <label for="password">Password</label>
+    <input type="password" id="password" name="password" placeholder="password" required>
+    <button type="submit">Sign In</button>
+  </form>
 
-        <div class="scopes">
-            Requested scopes: {{range .Scopes}}<span>{{.}}</span>{{else}}<span>none</span>{{end}}
-        </div>
-    </div>
+  {{if .DemoUsers}}<div class="demo-users">
+    <h2>Demo Users (click to autofill)</h2>
+    {{range .DemoUsers}}{{if and .Credentials.Email .Credentials.Password}}<button type="button" class="demo-user" data-email="{{.Credentials.Email}}" data-password="{{.Credentials.Password}}"><span class="name">{{.Name}}</span><span class="email">{{.Credentials.Email}}</span></button>
+    {{end}}{{end}}
+  </div>{{end}}
 
-    <script>
-        function fillCredentials(email, password) {
-            document.getElementById('email').value = email;
-            document.getElementById('password').value = password;
-        }
-    </script>
+  <p class="scopes">Requested scopes: {{range .Scopes}}<span>{{.}}</span>{{else}}<span>none</span>{{end}}</p>
+  <p class="note">Mock IdP: sign in with a demo user and never enter real credentials.</p>
+</main>
+<script>
+document.querySelectorAll('.demo-user').forEach(function (button) {
+  button.addEventListener('click', function () {
+    document.getElementById('email').value = button.dataset.email || '';
+    document.getElementById('password').value = button.dataset.password || '';
+  });
+});
+</script>
 </body>
 </html>`))
 

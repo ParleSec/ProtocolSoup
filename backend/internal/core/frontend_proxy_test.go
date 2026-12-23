@@ -197,6 +197,48 @@ func TestFrontendProxyMarksHTMLResponsesVaryingOnAccept(t *testing.T) {
 	}
 }
 
+// The frontend runtime forwards /wallet-harness to the hosted wallet, which
+// sees every such request arrive from this deployment and cannot tell its
+// clients apart. This server knows the client, so it counts them here, on an
+// allowance separate from the client's API requests.
+func TestWalletRequestsThroughThisOriginAreCountedPerClient(t *testing.T) {
+	frontend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer frontend.Close()
+	router := newProxyTestServer(t, frontend.URL).Router()
+	get := func(path, client string) int {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.RemoteAddr = client + ":51000"
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, request)
+		return recorder.Code
+	}
+
+	for i := 0; i < 100; i++ {
+		path := "/wallet-harness/api/session"
+		if i%2 == 1 {
+			path = "/wallet-harness"
+		}
+		if got := get(path, "203.0.113.9"); got != http.StatusOK {
+			t.Fatalf("wallet request %d = %d, want 200", i+1, got)
+		}
+	}
+	for _, path := range []string{"/wallet-harness", "/wallet-harness/api/issue"} {
+		if got := get(path, "203.0.113.9"); got != http.StatusTooManyRequests {
+			t.Errorf("%s over the limit = %d, want 429", path, got)
+		}
+	}
+	if got := get("/wallet-harness/api/session", "203.0.113.10"); got != http.StatusOK {
+		t.Errorf("another client's wallet request = %d, want 200", got)
+	}
+	for _, path := range []string{"/robots.txt", "/api/protocols"} {
+		if got := get(path, "203.0.113.9"); got != http.StatusOK {
+			t.Errorf("%s for the client over its wallet allowance = %d, want 200", path, got)
+		}
+	}
+}
+
 func newProxyTestServer(t *testing.T, frontendOrigin string) *core.Server {
 	t.Helper()
 

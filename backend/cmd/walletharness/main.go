@@ -27,14 +27,17 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ParleSec/ProtocolSoup/internal/clientaddr"
 	intcrypto "github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/ParleSec/ProtocolSoup/internal/dpop"
 	"github.com/ParleSec/ProtocolSoup/internal/mdoc"
+	"github.com/ParleSec/ProtocolSoup/internal/ratelimit"
 	"github.com/ParleSec/ProtocolSoup/internal/vc"
 	"github.com/golang-jwt/jwt/v5"
 )
 
 type walletHarnessServer struct {
+	requests    *ratelimit.Limiter // per client network, on the routes the wallet acts on
 	httpClient  *http.Client
 	lookupIPs   func(context.Context, string) ([]net.IP, error)
 	dialContext func(context.Context, string, string) (net.Conn, error)
@@ -320,6 +323,10 @@ type credentialSummary struct {
 //go:embed all:static
 var walletStaticFS embed.FS
 
+// walletRequestsPerMinute is how many requests each client network may send
+// to the routes the wallet acts on.
+const walletRequestsPerMinute = 100
+
 func main() {
 	listenAddr := envOrDefault("WALLET_LISTEN_ADDR", ":8080")
 	targetBaseURL := strings.TrimRight(strings.TrimSpace(envOrDefault("WALLET_TARGET_BASE_URL", "https://protocolsoup.com")), "/")
@@ -404,7 +411,20 @@ func main() {
 		log.Fatalf("load wallet mdoc IACA trust anchors: %v", err)
 	}
 
+	// The wallet tells its clients apart by the address its proxy writes in
+	// WALLET_CLIENT_ADDRESS_HEADER. WALLET_RATE_LIMIT_EXEMPT_NETWORKS names the
+	// deployment's own services that forward clients' requests to it, such as
+	// the Looking Glass origin, which counts those clients itself.
+	clients, err := clientaddr.NewResolver(
+		os.Getenv("WALLET_CLIENT_ADDRESS_HEADER"),
+		strings.Split(os.Getenv("WALLET_RATE_LIMIT_EXEMPT_NETWORKS"), ","),
+	)
+	if err != nil {
+		log.Fatalf("invalid WALLET_RATE_LIMIT_EXEMPT_NETWORKS: %v", err)
+	}
+
 	server := &walletHarnessServer{
+		requests:                          ratelimit.New(walletRequestsPerMinute, time.Minute, clients),
 		jwksFetcher:                       intcrypto.NewJWKSFetcher(5 * time.Minute),
 		targetBaseURL:                     targetBaseURL,
 		targetHost:                        targetHost,
@@ -451,6 +471,7 @@ func main() {
 	log.Printf("wallet harness strict session isolation: %t", strictIsolation)
 	log.Printf("wallet harness wallet session ttl: %s", walletSessionTTL)
 	log.Printf("wallet harness CORS origins: %d configured", len(allowedCORSOrigins))
+	log.Printf("wallet harness client addresses: read from %s when a request arrives from a private or loopback address", clients.Header())
 	if deviceKeyPath == "" {
 		log.Printf("wallet harness mdoc device key: ephemeral (set WALLET_DEVICE_KEY_PATH to persist)")
 	} else {

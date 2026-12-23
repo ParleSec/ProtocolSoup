@@ -1751,7 +1751,7 @@ export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
               <span className="text-xs sm:text-sm font-medium text-surface-300">Device Authorization (RFC 8628)</span>
             </div>
             <p className="text-[10px] sm:text-xs text-surface-400 mb-2 sm:mb-3 leading-relaxed">
-              Execute opens a Protocol Showcase sign-in window (same pattern as authorization code). Confirm the <code className="text-cyan-300">user_code</code>, sign in as a demo user, and approve. The device client polls until tokens arrive. Native apps that have a browser should still use authorization code + PKCE (RFC 8252).
+              Execute opens a Mock IdP sign-in window (same pattern as authorization code). Confirm the <code className="text-cyan-300">user_code</code>, sign in as a demo user, and approve. The device client polls until tokens arrive. Native apps that have a browser should still use authorization code + PKCE (RFC 8252).
             </p>
             {status === 'awaiting_user' && displayDeviceUserCode(mergedExecutorState?.securityParams?.userCode) && (
               <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/5 p-3 space-y-2">

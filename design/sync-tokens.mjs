@@ -16,7 +16,7 @@ const TARGETS = [
   { file: 'tokens.css', to: ['frontend/src/styles/design', 'wallet-ui/src/styles/design', 'docs/starlight/src/styles/design', 'backend/internal/gel'] },
   { file: 'tailwind-theme.css', to: ['frontend/src/styles/design', 'wallet-ui/src/styles/design'] },
   { file: 'brand/wordmark.generated.ts', to: ['frontend/src/components/common'] },
-  { file: 'brand/wordmark-dark.svg', to: ['frontend/public/brand', 'wallet-ui/public/brand', 'docs/starlight/src/assets'] },
+  { file: 'brand/wordmark-dark.svg', to: ['frontend/public/brand', 'wallet-ui/public/brand', 'docs/starlight/src/assets', 'backend/internal/gel'] },
   { file: 'brand/wordmark-light.svg', to: ['frontend/public/brand', 'docs/starlight/src/assets'] },
 ]
 

@@ -7,6 +7,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/ParleSec/ProtocolSoup/internal/clientaddr"
+	"github.com/ParleSec/ProtocolSoup/internal/ratelimit"
 )
 
 func newDiscoveryTestServer(t *testing.T) *httptest.Server {
@@ -166,4 +170,62 @@ func getDiscovery(t *testing.T, ts *httptest.Server, path string) (*http.Respons
 		t.Fatalf("%s status = %d body %s", path, resp.StatusCode, body)
 	}
 	return resp, string(body)
+}
+
+// The wallet sends an issuer or a verifier requests of its own for whoever
+// calls the routes it acts on, so it counts those calls per client network.
+// What it serves without acting is not counted.
+func TestWalletCountsTheRoutesItActsOnPerClient(t *testing.T) {
+	clients, err := clientaddr.NewResolver("Fly-Client-IP", []string{"198.51.100.20"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &walletHarnessServer{
+		targetBaseURL: "https://protocolsoup.com",
+		requests:      ratelimit.New(walletRequestsPerMinute, time.Minute, clients),
+	}
+	mux := http.NewServeMux()
+	server.registerRoutes(mux)
+	// A TRACE request is one no route of the wallet acts on, so a call here
+	// measures the counting alone.
+	call := func(path, client string) int {
+		method := http.MethodTrace
+		if !strings.HasPrefix(path, "/api/") && path != "/authorize" && path != "/submit" {
+			method = http.MethodGet
+		}
+		request := httptest.NewRequest(method, path, nil)
+		request.RemoteAddr = "172.19.0.2:41000"
+		request.Header.Set("Fly-Client-IP", client)
+		recorder := httptest.NewRecorder()
+		mux.ServeHTTP(recorder, request)
+		return recorder.Code
+	}
+
+	acting := []string{"/authorize", "/submit", "/api/resolve", "/api/session", "/api/issue", "/api/import", "/api/refresh", "/api/oid4vci/callback", "/api/preview", "/api/present"}
+	for i := 0; i < walletRequestsPerMinute; i++ {
+		if got := call(acting[i%len(acting)], "203.0.113.9"); got == http.StatusTooManyRequests {
+			t.Fatalf("request %d = 429, want it admitted", i+1)
+		}
+	}
+	for _, path := range acting {
+		if got := call(path, "203.0.113.9"); got != http.StatusTooManyRequests {
+			t.Errorf("%s over the limit = %d, want 429", path, got)
+		}
+	}
+	if got := call("/api/session", "203.0.113.10"); got == http.StatusTooManyRequests {
+		t.Error("another client was refused with the first client's allowance spent")
+	}
+	for _, path := range []string{"/health", "/llms.txt", "/.well-known/api-catalog"} {
+		if got := call(path, "203.0.113.9"); got != http.StatusOK {
+			t.Errorf("%s for the client over the limit = %d, want 200", path, got)
+		}
+	}
+
+	// The Looking Glass origin forwards its clients' calls from one address
+	// and counts them itself.
+	for i := 0; i < 3*walletRequestsPerMinute; i++ {
+		if got := call("/api/session", "198.51.100.20"); got == http.StatusTooManyRequests {
+			t.Fatalf("request %d from the deployment's own origin = 429", i+1)
+		}
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ParleSec/ProtocolSoup/internal/clientaddr"
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
@@ -31,6 +32,7 @@ type Plugin struct {
 	dynamicRegistrationTTL     time.Duration
 	maxDynamicClients          int
 	registrationLimiter        *registrationRateLimiter
+	clients                    *clientaddr.Resolver
 	keyRotationToken           string
 }
 
@@ -55,6 +57,7 @@ func NewPlugin(oauth2Plugin *oauth2.Plugin) *Plugin {
 func (p *Plugin) Initialize(ctx context.Context, config plugin.PluginConfig) error {
 	p.SetConfig(config)
 	p.baseURL = config.BaseURL
+	p.clients = config.ClientAddress
 	p.endUserPages.ServedFrom(config.BaseURL)
 
 	if idp, ok := config.MockIdP.(*mockidp.MockIdP); ok {

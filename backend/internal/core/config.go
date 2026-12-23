@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ParleSec/ProtocolSoup/internal/clientaddr"
 )
 
 // Config holds the application configuration
@@ -88,6 +90,17 @@ type Config struct {
 	OIDCPairwiseSubjectSalt string
 	// OIDCKeyRotationToken enables bearer-protected OP signing-key rotation.
 	OIDCKeyRotationToken string
+
+	// ClientAddressHeader names the header the proxy in front of this service
+	// writes the client's address in. Empty means X-Forwarded-For.
+	ClientAddressHeader string
+	// RateLimitExemptNetworks are the addresses and CIDR prefixes the
+	// deployment's own services send their requests from. Requests from them
+	// are not counted against a client's allowance.
+	RateLimitExemptNetworks []string
+	// ClientAddress tells clients apart as the two settings above say.
+	// Bootstrap builds it; nil reads X-Forwarded-For and exempts no network.
+	ClientAddress *clientaddr.Resolver
 }
 
 // LoadConfig loads configuration from environment variables with sensible defaults
@@ -119,6 +132,9 @@ func LoadConfig() *Config {
 		OIDCDynamicRegistrationRateWindow: getEnvDuration("OIDC_DYNAMIC_REGISTRATION_RATE_WINDOW", time.Minute),
 		OIDCPairwiseSubjectSalt:           getEnv("OIDC_PAIRWISE_SUBJECT_SALT", ""),
 		OIDCKeyRotationToken:              getEnv("OIDC_KEY_ROTATION_TOKEN", ""),
+
+		ClientAddressHeader:     getEnv("SHOWCASE_CLIENT_ADDRESS_HEADER", ""),
+		RateLimitExemptNetworks: getEnvList("SHOWCASE_RATE_LIMIT_EXEMPT_NETWORKS", nil),
 	}
 
 	return cfg
