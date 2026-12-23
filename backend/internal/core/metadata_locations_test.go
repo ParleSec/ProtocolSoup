@@ -144,6 +144,92 @@ func TestAuthorizationEndpointDoesNotUseCORS(t *testing.T) {
 	}
 }
 
+// OpenID Connect Dynamic Client Registration 1.0 Section 3: "The Client
+// Registration Endpoint SHOULD support the use of Cross-Origin Resource
+// Sharing (CORS) [CORS] and/or other methods as appropriate to enable
+// JavaScript Clients and other Browser-Based Clients to access it." Section 4
+// says the same of the Client Configuration Endpoint. A browser sends a
+// preflight before a JSON POST and before any request that carries an
+// Authorization header, so both the preflight and the request are answered
+// for the Client's origin.
+func TestClientRegistrationAndConfigurationEndpointsSupportCORS(t *testing.T) {
+	server := newMetadataTestServer(t)
+	const origin = "https://client.example" // an allowed origin of the test server
+
+	send := func(method, path, body string, headers map[string]string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(method, "https://as.example"+path, strings.NewReader(body))
+		request.Header.Set("Origin", origin)
+		for name, value := range headers {
+			request.Header.Set(name, value)
+		}
+		response := httptest.NewRecorder()
+		server.Router().ServeHTTP(response, request)
+		return response
+	}
+	wantPreflight := func(path, method, requestHeader string) {
+		t.Helper()
+		headers := send(http.MethodOptions, path, "", map[string]string{
+			"Access-Control-Request-Method":  method,
+			"Access-Control-Request-Headers": requestHeader,
+		}).Header()
+		if got := headers.Get("Access-Control-Allow-Origin"); got != origin {
+			t.Fatalf("preflight for %s %s: Access-Control-Allow-Origin = %q, want %q", method, path, got, origin)
+		}
+		if got := headers.Get("Access-Control-Allow-Methods"); !strings.Contains(got, method) {
+			t.Fatalf("preflight for %s %s: Access-Control-Allow-Methods = %q", method, path, got)
+		}
+		if got := strings.ToLower(headers.Get("Access-Control-Allow-Headers")); !strings.Contains(got, requestHeader) {
+			t.Fatalf("preflight for %s %s: Access-Control-Allow-Headers = %q, want %s", method, path, got, requestHeader)
+		}
+	}
+
+	// The Client Registration Endpoint.
+	wantPreflight("/oidc/register", http.MethodPost, "content-type")
+	registration := send(http.MethodPost, "/oidc/register", `{"redirect_uris":["https://client.example/callback"]}`,
+		map[string]string{"Content-Type": "application/json"})
+	if registration.Code != http.StatusCreated {
+		t.Fatalf("cross-origin registration = %d %s, want 201", registration.Code, registration.Body.String())
+	}
+	if got := registration.Header().Get("Access-Control-Allow-Origin"); got != origin {
+		t.Fatalf("registration response: Access-Control-Allow-Origin = %q, want %q", got, origin)
+	}
+	var registered struct {
+		ClientID                string `json:"client_id"`
+		RegistrationAccessToken string `json:"registration_access_token"`
+		RegistrationClientURI   string `json:"registration_client_uri"`
+	}
+	if err := json.Unmarshal(registration.Body.Bytes(), &registered); err != nil {
+		t.Fatal(err)
+	}
+	configuration, err := url.Parse(registered.RegistrationClientURI)
+	if err != nil || configuration.Path == "" {
+		t.Fatalf("registration_client_uri = %q", registered.RegistrationClientURI)
+	}
+
+	// The Client Configuration Endpoint, at the URL the server gave.
+	wantPreflight(configuration.Path, http.MethodGet, "authorization")
+	read := send(http.MethodGet, configuration.Path, "", map[string]string{"Authorization": "Bearer " + registered.RegistrationAccessToken})
+	if read.Code != http.StatusOK {
+		t.Fatalf("cross-origin read = %d %s, want 200", read.Code, read.Body.String())
+	}
+	if got := read.Header().Get("Access-Control-Allow-Origin"); got != origin {
+		t.Fatalf("read response: Access-Control-Allow-Origin = %q, want %q", got, origin)
+	}
+
+	// A script reads the challenge of a refused read only when the header
+	// is exposed to it.
+	refused := send(http.MethodGet, configuration.Path, "", map[string]string{"Authorization": "Bearer not-the-token"})
+	if refused.Code != http.StatusUnauthorized {
+		t.Fatalf("read with another token = %d, want 401", refused.Code)
+	}
+	if got := refused.Header().Get("Access-Control-Allow-Origin"); got != origin {
+		t.Fatalf("refused read: Access-Control-Allow-Origin = %q, want %q", got, origin)
+	}
+	if got := refused.Header().Get("Access-Control-Expose-Headers"); !strings.Contains(strings.ToLower(got), "www-authenticate") {
+		t.Fatalf("refused read: Access-Control-Expose-Headers = %q, want WWW-Authenticate among them", got)
+	}
+}
+
 // RFC 9068 Section 4: "Authorization servers SHOULD use OAuth 2.0
 // Authorization Server Metadata [RFC8414] to advertise to resource servers
 // their signing keys via "jwks_uri" and what "iss" claim value to expect via

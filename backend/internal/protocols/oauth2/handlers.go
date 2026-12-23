@@ -1444,7 +1444,7 @@ func (p *Plugin) handleClientCredentialsGrant(w http.ResponseWriter, r *http.Req
 	if !audienceOK {
 		return
 	}
-	ttl := time.Hour
+	ttl := mockidp.AccessTokenLifetime
 	expiresIn := 3600
 	if audience == p.ssfResourceAudience() {
 		ttl = 15 * time.Minute
@@ -2423,7 +2423,7 @@ func (p *Plugin) issueImplicitAccessToken(userID, clientID, scope, audience stri
 		Audience: audience,
 		ClientID: clientID,
 		Scope:    scope,
-		Lifetime: time.Hour,
+		Lifetime: mockidp.AccessTokenLifetime,
 		Claims:   userClaims,
 	})
 	if err != nil {
@@ -2433,7 +2433,7 @@ func (p *Plugin) issueImplicitAccessToken(userID, clientID, scope, audience stri
 	return &models.TokenResponse{
 		AccessToken: accessToken,
 		TokenType:   dpop.TokenType(""),
-		ExpiresIn:   int(time.Hour / time.Second),
+		ExpiresIn:   int(mockidp.AccessTokenLifetime / time.Second),
 		Scope:       scope,
 	}, nil
 }
@@ -2579,7 +2579,7 @@ func (p *Plugin) issueTokens(userID, clientID, scope, audience, dpopJKT string, 
 		Audience: audience,
 		ClientID: clientID,
 		Scope:    scope,
-		Lifetime: time.Hour,
+		Lifetime: mockidp.AccessTokenLifetime,
 		Claims:   userClaims,
 	})
 	if err != nil {

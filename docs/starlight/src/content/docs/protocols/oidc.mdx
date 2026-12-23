@@ -221,7 +221,10 @@ the specifications place on a Relying Party have no rows yet.
   tokens in the front channel. For `form_post` the OP returns a self-submitting
   HTML form that `POST`s the response parameters (success or error) to the
   redirect URI, so nothing is placed in a URL (OAuth 2.0 Form Post Response
-  Mode). This enables the Form Post OP profiles.
+  Mode). This enables the Form Post OP profiles. A form is posted over HTTP,
+  so `response_mode=form_post` with a redirect URI that is not an `http` or
+  `https` URL, such as a native client's custom URI scheme, is refused with
+  `invalid_request` in the response type's default mode.
 - `S256` is the only PKCE transformation the authorization endpoint supports,
   and both metadata documents list it alone in
   `code_challenge_methods_supported`. A `code_challenge` sent with
@@ -337,8 +340,12 @@ Content-Type: application/json
 Successful responses are `201 application/json` with `Cache-Control: no-store`,
 the registered/defaulted metadata, a unique `client_id`, credentials when
 required, HTTPS `registration_client_uri`, and an opaque
-`registration_access_token`. Unknown metadata is ignored. Invalid understood
-metadata returns `400` with `invalid_client_metadata` or `invalid_redirect_uri`.
+`registration_access_token`. A response that carries a `client_secret` also
+carries `client_secret_expires_at` (OIDC Registration §3.2). Metadata the OP
+does not understand is ignored, and a member name is matched exactly:
+`Redirect_Uris` is not `redirect_uris`. Invalid understood metadata returns
+`400` with `invalid_client_metadata` or `invalid_redirect_uri`, and nothing is
+registered.
 
 `GET /oidc/register/{client_id}` with `Authorization: Bearer
 <registration_access_token>` returns the current registration (`200`).
@@ -347,20 +354,47 @@ metadata returns `400` with `invalid_client_metadata` or `invalid_redirect_uri`.
 the current `client_secret` for confidential clients. A successful update
 returns `200` and rotates the registration access token. `DELETE` deprovisions
 the client and returns `204 No Content`; its client ID, secret, and registration
-access token are no longer usable. These management operations follow RFC 7592
-Section 2.
+access token are no longer usable, and the authorization codes, refresh tokens
+and access tokens issued to it are invalidated with it. These management
+operations follow RFC 7592 Section 2.
+
+A request whose token is not the one issued to that client, or that names a
+client that does not exist or was deleted, is answered `401` with
+`WWW-Authenticate: Bearer error="invalid_token"`, never `404` (OIDC
+Registration §4.4). A request with no Bearer token is answered `401` with a
+`WWW-Authenticate: Bearer` challenge that carries a realm and no error code
+(RFC 6750 §3.1).
 
 Redirect URIs are held to the client's `application_type` (OIDC Registration
 §2). A `web` client that uses the implicit grant type registers `https` URLs
 only, and none with `localhost` as the hostname. A `native` client registers
-custom URI schemes, or `http` URLs whose hostname is `localhost`, `127.0.0.1`
-or `[::1]`, and nothing else. Any other value is refused with
-`invalid_redirect_uri`. A registered `default_max_age` applies to every
+`http` URLs whose hostname is `localhost`, `127.0.0.1` or `[::1]`, or a custom
+URI scheme built from a domain name in reverse order, such as
+`com.example.app:/oauth2redirect` (RFC 8252 §7.1). A custom scheme with no
+period in it is refused (RFC 8252 §8.4), which also keeps out `javascript`,
+`data`, `file` and every other scheme a browser interprets itself. Any other
+value is refused with `invalid_redirect_uri`.
+
+Each redirect URI is registered exactly as it was sent and compared with the
+`redirect_uri` of an Authentication Request as a string, with no trimming, case
+folding or Unicode normalization (OIDC Registration §2 and §6). A value with
+white space or a fragment is refused. A `logo_uri` or `policy_uri` has to be on
+the host of one of the `redirect_uris`; for a native client's custom scheme the
+host is the domain the scheme is built from. A registration that names another
+host is refused with `invalid_client_metadata` (OIDC Registration §9.1). The
+sign-in page shows the registered logo and links to `client_uri`, `policy_uri`
+and `tos_uri`.
+
+A registered `default_max_age` applies to every
 Authentication Request from that client that carries no `max_age`: an End-User
 who signed in longer ago than that is asked to sign in again.
 
 Supported token authentication methods include `client_secret_basic`,
-`client_secret_post`, `private_key_jwt`, and `none`. Dynamically registered
+`client_secret_post`, `private_key_jwt`, and `none`. A client that registers
+`token_endpoint_auth_signing_alg` is held to it: a `private_key_jwt` assertion
+signed with another algorithm is refused with `invalid_client`, and `none`
+cannot be registered (OIDC Registration §2). A `jwks` that carries a private or
+symmetric key value is refused. Dynamically registered
 clients may request signed UserInfo (`userinfo_signed_response_alg=RS256`) and
 signed Request Objects by reference (`request_uri`) verified against
 `jwks`/`jwks_uri`. They may request `subject_type: "pairwise"`; the OP derives

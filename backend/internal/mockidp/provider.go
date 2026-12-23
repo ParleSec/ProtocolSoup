@@ -60,6 +60,7 @@ type MockIdP struct {
 	sessions             map[string]*models.Session
 	refreshTokens        map[string]*models.RefreshToken
 	revokedTokens        map[string]time.Time              // RFC 7009: Track revoked access tokens by JTI
+	deprovisionedClients map[string]time.Time              // RFC 7592 Section 2.3: client_id of each deleted client whose access tokens may be unexpired
 	usedCodes            map[string]*usedAuthorizationCode // RFC 6749 Section 4.1.2: replayed-code detection and token revocation
 	pushedRequests       map[string]*PushedAuthorizationRequest
 	accessJTIsByUser     map[string][]string
@@ -148,6 +149,7 @@ func NewMockIdP(keySet *crypto.KeySet) *MockIdP {
 		sessions:             make(map[string]*models.Session),
 		refreshTokens:        make(map[string]*models.RefreshToken),
 		revokedTokens:        make(map[string]time.Time),              // RFC 7009: Revoked token tracking
+		deprovisionedClients: make(map[string]time.Time),              // RFC 7592 Section 2.3: deleted clients
 		usedCodes:            make(map[string]*usedAuthorizationCode), // RFC 6749 Section 4.1.2: replayed-code detection
 		pushedRequests:       make(map[string]*PushedAuthorizationRequest),
 		accessJTIsByUser:     make(map[string][]string),
@@ -571,8 +573,19 @@ func (idp *MockIdP) RegisterClient(client *models.Client) {
 	idp.clients[client.ID] = client
 }
 
-// DeleteClient removes a client registration. It is used by dynamic-registration
-// cleanup and does not affect other stores.
+// AccessTokenLifetime is the longest lifetime of an access token this
+// authorization server issues. A deleted client's client_id is remembered for
+// this long, and no longer: after it, no access token issued to that client
+// can be unexpired.
+const AccessTokenLifetime = time.Hour
+
+// DeleteClient deprovisions a client. RFC 7592 Section 2.3: "If possible, the
+// authorization server SHOULD immediately invalidate all existing
+// authorization grants and currently active access tokens, all refresh
+// tokens, and all other tokens associated with this client." The client's
+// authorization codes, pushed authorization requests and refresh tokens are
+// deleted with it, and IsTokenRevoked refuses every access token that names
+// it in client_id.
 func (idp *MockIdP) DeleteClient(id string) bool {
 	if id == "" {
 		return false
@@ -583,6 +596,28 @@ func (idp *MockIdP) DeleteClient(id string) bool {
 		return false
 	}
 	delete(idp.clients, id)
+	for code, authCode := range idp.authCodes {
+		if authCode.ClientID == id {
+			delete(idp.authCodes, code)
+		}
+	}
+	for requestURI, pushed := range idp.pushedRequests {
+		if pushed.ClientID == id {
+			delete(idp.pushedRequests, requestURI)
+		}
+	}
+	for token, rt := range idp.refreshTokens {
+		if rt.ClientID == id {
+			delete(idp.refreshTokens, token)
+		}
+	}
+	now := time.Now()
+	for clientID, deletedAt := range idp.deprovisionedClients {
+		if now.Sub(deletedAt) > AccessTokenLifetime {
+			delete(idp.deprovisionedClients, clientID)
+		}
+	}
+	idp.deprovisionedClients[id] = now
 	return true
 }
 
@@ -1249,21 +1284,27 @@ func (idp *MockIdP) RevokeAccessToken(token string) {
 	idp.revokedTokens[jti] = time.Now()
 }
 
-// IsTokenRevoked checks if an access token has been revoked per RFC 7009
+// IsTokenRevoked checks if an access token has been revoked per RFC 7009, or
+// was issued to a client that has since been deleted (RFC 7592 Section 2.3).
 func (idp *MockIdP) IsTokenRevoked(token string) bool {
 	// Try to extract JTI from JWT token
 	jti := token
+	clientID := ""
 	claims, err := idp.jwtService.ValidateToken(token)
 	if err == nil {
 		if jtiClaim, ok := claims["jti"].(string); ok {
 			jti = jtiClaim
 		}
+		clientID, _ = claims["client_id"].(string)
 	}
 
 	idp.mu.RLock()
 	defer idp.mu.RUnlock()
-	_, revoked := idp.revokedTokens[jti]
-	return revoked
+	if _, revoked := idp.revokedTokens[jti]; revoked {
+		return true
+	}
+	_, deprovisioned := idp.deprovisionedClients[clientID]
+	return deprovisioned
 }
 
 // CleanupRevokedTokens removes expired entries from the revoked tokens list
