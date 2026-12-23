@@ -302,14 +302,48 @@ func (p *Plugin) handleDeviceCodeGrant(w http.ResponseWriter, r *http.Request, s
 		writeOAuth2Error(w, "slow_down", "The authorization request is still pending; increase the polling interval by 5 seconds", "")
 		return
 	case mockidp.DevicePollDenied:
+		p.emitEvent(sessionID, lookingglass.EventTypeFlowStep, "Device Poll Access Denied", map[string]interface{}{
+			"error":       "access_denied",
+			"status":      http.StatusBadRequest,
+			"client_id":   client.ID,
+			"device_code": deviceCode,
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeRFCReference,
+			Title:       "access_denied",
+			Description: "The authorization request was denied. A client that receives an error code other than authorization_pending or slow_down \"MUST stop polling and SHOULD react accordingly, for example, by displaying an error to the user\".",
+			Reference:   "RFC 8628 Section 3.5",
+		})
 		writeOAuth2Error(w, "access_denied", "The authorization request was denied", "")
 		return
 	case mockidp.DevicePollExpired:
+		p.emitEvent(sessionID, lookingglass.EventTypeFlowStep, "Device Code Expired", map[string]interface{}{
+			"error":       "expired_token",
+			"status":      http.StatusBadRequest,
+			"client_id":   client.ID,
+			"device_code": deviceCode,
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeRFCReference,
+			Title:       "expired_token",
+			Description: "The device_code has expired and the device authorization session has concluded. \"The client MAY commence a new device authorization request but SHOULD wait for user interaction before restarting to avoid unnecessary polling.\" The authorization server reads the expiry from the device_code itself, so this is the answer after it has stopped holding the session.",
+			Reference:   "RFC 8628 Section 3.5",
+		})
 		writeOAuth2Error(w, "expired_token", "The device_code has expired, and the device authorization session has concluded", "")
 		return
 	case mockidp.DevicePollUnknown:
 		// A device_code this authorization server did not issue, one issued
 		// to another client, or one whose tokens were already issued.
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Device Code Invalid", map[string]interface{}{
+			"error":       "invalid_grant",
+			"status":      http.StatusBadRequest,
+			"client_id":   client.ID,
+			"device_code": deviceCode,
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeRFCReference,
+			Title:       "invalid_grant",
+			Description: "\"The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client.\" The device_code was not issued by this authorization server, was issued to another client, or its tokens were already issued. The response does not say which.",
+			Reference:   "RFC 6749 Section 5.2",
+			Severity:    "warning",
+		})
 		writeOAuth2Error(w, "invalid_grant", "The provided device_code is invalid", "")
 		return
 	case mockidp.DevicePollAuthorized:

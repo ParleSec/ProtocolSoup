@@ -349,7 +349,9 @@ whose scope does not cover the resource answers `403` with
   access and refresh tokens obtained since by refreshing (RFC 6749 §4.1.2).
   The `Authorization Code Replayed: Tokens Revoked` event lists the revoked
   access token `jti` values.
-- Device code: polling interval, `authorization_pending` vs `slow_down`
+- Device code: polling interval, `authorization_pending` vs `slow_down`, and
+  the answer that ends the polling: `access_denied`, `expired_token`
+  (RFC 8628 §3.5) or `invalid_grant` (RFC 6749 §5.2), each as its own event
 - private_key_jwt: assertion claims, signature algorithm/key binding, and the
   replay-protection event
 - DPoP: proof claims (`htm`, `htu`, `iat`, `jti`), bound token's `cnf.jkt`,

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
 )
 
@@ -121,6 +122,93 @@ func TestDeviceAuthorizationDeniedAndExpired(t *testing.T) {
 		}, "")
 		if status != http.StatusBadRequest || body["error"] != "expired_token" {
 			t.Fatalf("expired poll = %d %#v", status, body)
+		}
+	}
+}
+
+// Each answer that ends the polling is shown in Looking Glass with the section
+// that defines its error code: access_denied and expired_token in RFC 8628
+// Section 3.5, invalid_grant in RFC 6749 Section 5.2.
+func TestDevicePollErrorsAreShownInLookingGlass(t *testing.T) {
+	server := newOAuthAssertionTestServer(t)
+	email, password := demoUserCredentials(t, server, "alice")
+	poll := func(sessionID, deviceCode string) (int, string) {
+		t.Helper()
+		form := url.Values{
+			"grant_type":  {mockidp.DeviceCodeGrantType},
+			"device_code": {deviceCode},
+			"client_id":   {"public-app"},
+		}
+		request, err := http.NewRequest(http.MethodPost, server.server.URL+"/oauth2/token", strings.NewReader(form.Encode()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		request.Header.Set("X-Looking-Glass-Session", sessionID)
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		var body map[string]interface{}
+		if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		code, _ := body["error"].(string)
+		return response.StatusCode, code
+	}
+
+	denied := postDeviceAuthorize(t, server.server.URL, url.Values{"client_id": {"public-app"}})
+	approveDevice(t, server.server.URL, denied["user_code"].(string), email, password, "deny")
+	spent := postDeviceAuthorize(t, server.server.URL, url.Values{"client_id": {"public-app"}})
+	approveDevice(t, server.server.URL, spent["user_code"].(string), email, password, "approve")
+	if status, body := postTokenRequest(t, server.server.URL, url.Values{
+		"grant_type":  {mockidp.DeviceCodeGrantType},
+		"device_code": {spent["device_code"].(string)},
+		"client_id":   {"public-app"},
+	}, ""); status != http.StatusOK {
+		t.Fatalf("approved poll = %d %#v", status, body)
+	}
+
+	for _, want := range []struct {
+		deviceCode string
+		advance    time.Duration
+		errorCode  string
+		eventType  lookingglass.EventType
+		title      string
+		reference  string
+	}{
+		{denied["device_code"].(string), 0, "access_denied", lookingglass.EventTypeFlowStep, "Device Poll Access Denied", "RFC 8628 Section 3.5"},
+		{spent["device_code"].(string), 0, "invalid_grant", lookingglass.EventTypeSecurityWarning, "Device Code Invalid", "RFC 6749 Section 5.2"},
+		{denied["device_code"].(string), mockidp.DeviceAuthorizationTTL, "expired_token", lookingglass.EventTypeFlowStep, "Device Code Expired", "RFC 8628 Section 3.5"},
+	} {
+		*server.now = server.now.Add(want.advance)
+		session, _ := createOwnedOAuthSession(t, server.engine)
+		if status, code := poll(session.ID, want.deviceCode); status != http.StatusBadRequest || code != want.errorCode {
+			t.Fatalf("poll = %d %s, want 400 %s", status, code, want.errorCode)
+		}
+		stored, ok := server.engine.GetSession(session.ID)
+		if !ok {
+			t.Fatal("Looking Glass session not found")
+		}
+		shown := false
+		for _, event := range stored.Events {
+			if event.Title != want.title {
+				continue
+			}
+			shown = true
+			if event.Type != want.eventType {
+				t.Errorf("%s: event type = %s, want %s", want.title, event.Type, want.eventType)
+			}
+			if event.Data["error"] != want.errorCode || event.Data["device_code"] != want.deviceCode || event.Data["client_id"] != "public-app" {
+				t.Errorf("%s: event data = %#v", want.title, event.Data)
+			}
+			if len(event.Annotations) != 1 || event.Annotations[0].Reference != want.reference || event.Annotations[0].Title != want.errorCode {
+				t.Errorf("%s: annotations = %#v, want one for %s citing %s", want.title, event.Annotations, want.errorCode, want.reference)
+			}
+		}
+		if !shown {
+			t.Errorf("no %q event for a poll answered %s", want.title, want.errorCode)
 		}
 	}
 }
