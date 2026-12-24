@@ -361,10 +361,13 @@ jobs:
   # exchanges only exist once the build is live, so this job captures them
   # against production and redeploys the same commit with them baked in.
   # Each Fly machine then serves them from its image; no volume or ssh write.
+  # The capture paces its requests to stay inside the apps' request limits,
+  # so it takes longer with every scenario the registry gains. The limit
+  # leaves room for that and for the redeploy and its check afterwards.
   capture-artefacts:
     name: Capture Conformance Artefacts
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     needs: [deploy, deploy-wallet, deploy-counterparty]
     permissions:
       contents: read

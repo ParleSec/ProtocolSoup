@@ -95,7 +95,7 @@ func counterpartyWithoutS256(ctx context.Context, env *capture.Env) (conformance
 	if result.Hop(stepPAR) != nil {
 		return "", fmt.Errorf("the wallet pushed an Authorization Request to a server that advertises no S256")
 	}
-	return refused(result, "does not advertise PKCE S256")
+	return refused(result, "code_challenge_methods_supported does not include S256")
 }
 
 // clientAuthentication is what one request presented as HAIP client
