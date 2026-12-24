@@ -17,6 +17,8 @@ export interface KeyRequest {
   url: string
   /** What came back, or why nothing did. */
   outcome: string
+  /** The issuer the document names, when it is not the one asked for. */
+  otherIssuer?: string
 }
 
 export interface IssuerKeys {
@@ -98,6 +100,7 @@ async function readMetadata(url: string, iss: string, requests: KeyRequest[]): P
   requests.push({
     url,
     outcome: foreign ? `not used, issuer is ${JSON.stringify(value.issuer)}` : outcome,
+    otherIssuer: foreign && typeof value.issuer === 'string' ? value.issuer : undefined,
   })
   return foreign ? undefined : value
 }

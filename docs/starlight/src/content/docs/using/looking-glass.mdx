@@ -173,11 +173,13 @@ To decode a JWT from code, use `POST /api/lookingglass/decode`.
 
 **Get token** runs Auth Code + PKCE against your own authorization server. Provide the URIs and client details and a token can be generated using a valid account. Use it to test validation logic when the app isn't live. No signing key required.
 
-1. Enter the issuer and click **Get endpoints**, or enter the endpoints manually. Add the client ID, a registered redirect URI, scope, and client authentication. Put anything else your server needs, such as `audience` or `resource`, in **Extra parameters**.
-2. Generate the sign-in URL and sign in. Copy the full URL from the address bar, even if the page fails to load, and paste it back. It's rejected if `state` or `iss` doesn't match.
+1. Enter the issuer and click **Get endpoints**, or enter the endpoints manually. Use your tenant's own issuer, not a shared one such as `/common` or `/organizations`. Add the client ID, a registered redirect URI, scope, and client authentication. Include your API's scope, or the access token may be for another API. Put anything else your server needs, such as `audience` or `resource`, in **Extra parameters**.
+2. Generate the sign-in URL and sign in. Copy the full URL from the address bar, even if the page fails to load, and paste it back. It's rejected if `state` or `iss` doesn't match. The address bar doesn't show app redirects such as `myapp://callback`. Copy the `Location` header from the Network tab in the browser's dev tools.
 3. Exchange the code:
-   - **Browser**: send the request from the page. Requires CORS on the token endpoint, checked before the code is sent.
-   - **Terminal**: run the PowerShell or Bash command if CORS blocks the browser, then paste the response.
+   - **Terminal**: shown for clients with a secret. The command sends the code and client secret to your token endpoint, as your app would. Run it in PowerShell or Bash, enter the secret when prompted, then paste the response. The secret isn't sent to ProtocolSoup.
+   - **Browser**: shown for public clients. Requires CORS on the token endpoint, checked before the code is sent. Some servers, such as Microsoft Entra, only accept this from single-page apps. For mobile and desktop apps, click **Use terminal instead**.
+
+If a JWT access token isn't typed `at+jwt` and names a different issuer than the server's metadata, the expected issuer is left blank. Enter the issuer your API expects.
 
 Exchange the code straight away. Codes are single use and expire quickly, and a live app may use the code first. Keep the page open until you're done, the PKCE verifier isn't stored.
 

@@ -219,8 +219,8 @@ export function TokenInspector({ captured = NONE, runKeys, ownIssuer, besideFlow
       {!besideFlow && (
         <div hidden={!showInput || wayIn !== 'acquire'}>
           <AcquirePanel
-            onTokens={({ tokens: issued, note }) => {
-              setNotes([note])
+            onTokens={({ tokens: issued, notes: received }) => {
+              setNotes(received)
               add(issued)
             }}
           />

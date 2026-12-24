@@ -28,6 +28,7 @@ export const SPECIFICATIONS = {
   rfc7523: rfc(7523),
   rfc7797: rfc(7797),
   rfc7800: rfc(7800),
+  rfc8414: rfc(8414),
   rfc8417: rfc(8417),
   rfc8725: rfc(8725),
   rfc9068: rfc(9068),
@@ -86,6 +87,10 @@ const sdjwt = (section: string, id: string, text: string): Quote =>
 
 export const QUOTES = {
   // Getting a token
+  metadataIssuer: {
+    spec: 'rfc8414', section: '3.3',
+    text: 'If these values are not identical, the data contained in the response MUST NOT be used.',
+  },
   authorizationEndpointTls: {
     spec: 'rfc6749', section: '3.1',
     text: 'the authorization server MUST require the use of TLS as described in Section 1.6 when sending requests to the authorization endpoint.',

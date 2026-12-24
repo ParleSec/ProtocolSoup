@@ -17,6 +17,8 @@ export interface KeySource {
   caveat?: string
   /** Whoever made the token could have chosen this key, so a good signature says nothing about who that was. */
   forgeable?: boolean
+  /** The keys were read from the metadata of the issuer the token names. */
+  ofIssuer?: boolean
   /** The keys may belong to something else, so only a signature that verifies counts. */
   tentative?: boolean
 }
@@ -55,7 +57,7 @@ function keySources(token: JwsToken, profile: Profile, available: AvailableKeys)
       caveat: 'Proves possession only. Check against the bound token.',
     })
   }
-  if (available.issuer?.source) sources.push({ origin: available.issuer.source, keys: asKeys(available.issuer.keys) })
+  if (available.issuer?.source) sources.push({ origin: available.issuer.source, keys: asKeys(available.issuer.keys), ofIssuer: true })
   if (available.run && available.run.length > 0) sources.push({ origin: 'this flow', keys: asKeys(available.run), tentative: true })
   if (header.x5c !== undefined) {
     try {

@@ -1,7 +1,8 @@
 import { useId, useMemo, useState } from 'react'
 import { ArrowUpRight, Download, Link2, Loader2, Send } from 'lucide-react'
 import {
-  AcquireError, exchangeInBrowser, issuerFrom, prepareRequest, readAuthorizationResponse, readTokenResponse, tokenCommand,
+  AcquireError, exchangeInBrowser, issuerFrom, metadataProblem, namesApi, prepareRequest, readAuthorizationResponse, readTokenResponse,
+  redirectsToApp, tokenCommand,
   type AuthorizationRequest, type ClientAuthentication, type ClientDetails, type IssParameterSupport, type Shell, type TokenResponse,
 } from '../../token/acquire'
 import { fetchServerMetadata, type KeyRequest } from '../../token/issuer-keys'
@@ -25,6 +26,8 @@ const SHELLS: Array<{ id: Shell; label: string }> = [
   { id: 'powershell', label: 'PowerShell' },
   { id: 'bash', label: 'Bash' },
 ]
+
+const LINK_BUTTON = 'inline-flex min-h-11 items-center text-cyan-400 hover:text-cyan-300 disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-0'
 
 function toFinding(problem: unknown): Finding {
   return {
@@ -69,6 +72,8 @@ export function AcquirePanel({ onTokens }: { onTokens: (response: TokenResponse)
   const [request, setRequest] = useState<AuthorizationRequest>()
   const [address, setAddress] = useState('')
   const [secret, setSecret] = useState('')
+  /** Set when the reader chose how to exchange the code. */
+  const [method, setMethod] = useState<'page' | 'terminal'>()
   const [shell, setShell] = useState<Shell>('powershell')
   const [response, setResponse] = useState('')
   const [busy, setBusy] = useState<'metadata' | 'exchange'>()
@@ -76,6 +81,7 @@ export function AcquirePanel({ onTokens }: { onTokens: (response: TokenResponse)
 
   const forgetRequest = (): void => {
     setRequest(undefined)
+    setMethod(undefined)
     setAddress('')
     setResponse('')
     setProblem(undefined)
@@ -95,14 +101,15 @@ export function AcquirePanel({ onTokens }: { onTokens: (response: TokenResponse)
     if (!metadata) {
       change({ issuer })
       setIssSupport(undefined)
-      setProblem({
-        at: 'details',
-        finding: { status: 'warning', title: requests.length === 0 ? 'Enter an https issuer URL' : 'No metadata found. Enter the endpoints manually.' },
-      })
+      setProblem({ at: 'details', finding: metadataProblem(requests) })
       return
     }
     change({ issuer, authorizationEndpoint: String(metadata.authorization_endpoint), tokenEndpoint: String(metadata.token_endpoint) })
     setIssSupport(metadata.authorization_response_iss_parameter_supported === true)
+    // RFC 9126 Section 5: the server takes authorization requests through PAR only.
+    if (metadata.require_pushed_authorization_requests === true) {
+      setProblem({ at: 'details', finding: { status: 'warning', title: 'This server requires PAR, which Get token doesn\'t support.' } })
+    }
   }
 
   const prepare = async (): Promise<void> => {
@@ -151,9 +158,14 @@ export function AcquirePanel({ onTokens }: { onTokens: (response: TokenResponse)
   const problemAt = (at: 'details' | 'page' | 'terminal') =>
     problem?.at === at && <div role="alert"><FindingList findings={[problem.finding]} /></div>
   const spinner = <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+  const hasSecret = request !== undefined && request.authentication !== 'none'
+  // A client with a secret is not a single-page app, and its secret is better kept out of a page.
+  const inTerminal = (method ?? (hasSecret ? 'terminal' : 'page')) === 'terminal'
+  const sends = hasSecret ? 'Sends the code and client secret' : 'Sends the code'
   return (
     <div className="space-y-5 text-xs text-surface-300">
       <p>Auth Code + PKCE. Provide the URIs and client details and a token can be generated using a valid account.</p>
+      <p className="text-surface-400">Not supported: private_key_jwt, mTLS, PAR and DPoP.</p>
 
       <fieldset disabled={busy !== undefined} className="space-y-3">
         <legend className="mb-2 text-surface-100">1. Client details</legend>
@@ -187,7 +199,13 @@ export function AcquirePanel({ onTokens }: { onTokens: (response: TokenResponse)
           <TextField label="Client ID" value={details.clientId} onChange={(clientId) => change({ clientId })} />
           <TextField label="Redirect URI" value={details.redirectUri} placeholder="https://app.example.com/callback" onChange={(redirectUri) => change({ redirectUri })} />
         </div>
-        <TextField label="Scope" value={details.scope} onChange={(scope) => change({ scope })} />
+        <TextField
+          label="Scope"
+          value={details.scope}
+          placeholder="openid api://example/read"
+          onChange={(scope) => change({ scope })}
+          note={!namesApi(details) && <p className="mt-1.5 text-surface-400">Add your API&apos;s scope. Without it, the access token may be for another API.</p>}
+        />
         <div>
           <span className={FIELD_LABEL}>Client authentication</span>
           <SegmentedChoice aria-label="Client authentication" columns={3} value={details.authentication} options={AUTHENTICATION} onChange={(authentication) => change({ authentication })} />
@@ -207,6 +225,9 @@ export function AcquirePanel({ onTokens }: { onTokens: (response: TokenResponse)
             Open sign-in <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
           </a>
           <p>Sign in, then paste the full URL from the address bar below, even if the page fails to load. Keep this page open.</p>
+          {redirectsToApp(request.redirectUri)
+            ? <p>The address bar won&apos;t show {new URL(request.redirectUri).protocol} redirects. Copy the Location header from the Network tab in the browser&apos;s dev tools.</p>
+            : <p>If the app at the redirect URI is live, it may use the code first.</p>}
           <PasteField label="Callback URL" rows={3} value={address} placeholder={`${request.redirectUri}?code=...&state=...`} onChange={setAddress} />
           {received.finding && <div role="alert"><FindingList findings={[received.finding]} /></div>}
         </section>
@@ -215,26 +236,33 @@ export function AcquirePanel({ onTokens }: { onTokens: (response: TokenResponse)
       {request && received.code && (
         <section className="space-y-3">
           <h4 className="text-surface-100">3. Exchange code</h4>
-          <div className="space-y-3 rounded-lg border border-white/10 p-3">
-            <h5 className="text-surface-200">Browser</h5>
-            <p className="break-words">Send the request from this browser. Requires CORS on {request.tokenEndpoint}, checked before the code is sent.</p>
-            {request.authentication !== 'none' && <TextField label="Client secret" type="password" value={secret} onChange={setSecret} />}
-            <button type="button" className={PRIMARY_BUTTON} disabled={busy !== undefined} onClick={() => void exchange()}>
-              {busy === 'exchange' ? spinner : <Send className="h-4 w-4" aria-hidden="true" />} Get token
+          {inTerminal ? (
+            <>
+              <p>{sends} to your token endpoint, as your app would.{hasSecret && ' The secret isn\'t sent to ProtocolSoup.'}</p>
+              <p>Run the command{hasSecret && ', enter the client secret when prompted'}, then paste the response.</p>
+              <div className="sm:max-w-xs"><SegmentedChoice aria-label="Shell" value={shell} options={SHELLS} onChange={setShell} /></div>
+              <CopyableText text={tokenCommand(request, received.code, shell)} title="Copy command" />
+              {request.authentication === 'client_secret_basic' && shell === 'bash' && (
+                <p>Enter %25 for % and %2B for + in the secret.</p>
+              )}
+              <PasteField label="Token response" rows={4} value={response} placeholder={'{ "access_token": "..." }'} onChange={setResponse} />
+              <button type="button" className={PRIMARY_BUTTON} disabled={response.trim() === ''} onClick={() => finish(response, 'terminal')}>Inspect</button>
+              {problemAt('terminal')}
+            </>
+          ) : (
+            <>
+              <p className="break-words">{sends} from this browser to {request.tokenEndpoint}. Requires CORS, checked before the code is sent. Some servers only accept this from single-page apps.</p>
+              {hasSecret && <TextField label="Client secret" type="password" value={secret} onChange={setSecret} />}
+              <button type="button" className={PRIMARY_BUTTON} disabled={busy !== undefined} onClick={() => void exchange()}>
+                {busy === 'exchange' ? spinner : <Send className="h-4 w-4" aria-hidden="true" />} Get token
+              </button>
+              {problemAt('page')}
+            </>
+          )}
+          <div>
+            <button type="button" className={LINK_BUTTON} disabled={busy !== undefined} onClick={() => setMethod(inTerminal ? 'page' : 'terminal')}>
+              {inTerminal ? 'Use browser instead' : 'Use terminal instead'}
             </button>
-            {problemAt('page')}
-          </div>
-          <div className="space-y-3 rounded-lg border border-white/10 p-3">
-            <h5 className="text-surface-200">Terminal</h5>
-            <p>Run this command if CORS blocks the browser, then paste the response.{request.authentication !== 'none' && ' Enter the client secret when prompted.'}</p>
-            <div className="sm:max-w-xs"><SegmentedChoice aria-label="Shell" value={shell} options={SHELLS} onChange={setShell} /></div>
-            <CopyableText text={tokenCommand(request, received.code, shell)} title="Copy command" />
-            {request.authentication === 'client_secret_basic' && shell === 'bash' && (
-              <p>Enter %25 for % and %2B for + in the secret.</p>
-            )}
-            <PasteField label="Token response" rows={4} value={response} placeholder={'{ "access_token": "..." }'} onChange={setResponse} />
-            <button type="button" className={PRIMARY_BUTTON} disabled={response.trim() === ''} onClick={() => finish(response, 'terminal')}>Inspect</button>
-            {problemAt('terminal')}
           </div>
         </section>
       )}

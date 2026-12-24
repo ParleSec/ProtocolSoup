@@ -10,8 +10,9 @@
 
 import { generateNonce, generatePKCE, generateState } from '../../utils/crypto'
 import type { CapturedToken } from './captured'
-import { isJsonObject, type JsonObject } from './decode'
-import { isLocalhost } from './issuer-keys'
+import { decodeToken, isJsonObject, type JsonObject } from './decode'
+import { isLocalhost, type KeyRequest } from './issuer-keys'
+import { identifyProfile, type Finding } from './profiles'
 import type { QuoteId } from './quotes'
 
 /** How the client authenticates at the token endpoint. A request uses one method only (RFC 6749 Section 2.3). */
@@ -63,6 +64,34 @@ export function issuerFrom(text: string): string {
   if (at < 0) return entered
   const [, path = ''] = /^\/\.well-known\/[^/?#]+([^?#]*)/.exec(entered.slice(at)) ?? []
   return entered.slice(0, at) + path
+}
+
+/** What to do when no metadata of the issuer could be used. */
+export function metadataProblem(requests: KeyRequest[]): Finding {
+  if (requests.length === 0) return { status: 'warning', title: 'Enter an https issuer URL' }
+  const other = requests.find(({ otherIssuer }) => otherIssuer !== undefined)?.otherIssuer
+  if (other === undefined) return { status: 'warning', title: 'No metadata found. Enter the endpoints manually.' }
+  // A server for many tenants names its issuer with a placeholder, as in https://login.example/{tenant}/v2.0.
+  const placeholder = /\{[^{}]+\}/.exec(other)?.[0]
+  return {
+    status: 'warning',
+    title: `Metadata is for another issuer: ${other}`,
+    detail: `${placeholder ? `Enter that issuer with your own ${placeholder}` : 'Enter that issuer'}, or enter the endpoints manually.`,
+    quote: 'metadataIssuer',
+  }
+}
+
+/** Scopes OpenID Connect Core 1.0 defines. None of them asks for access to an API of the client's own. */
+const OPENID_SCOPES = ['openid', 'profile', 'email', 'address', 'phone', 'offline_access']
+
+/** Whether the request names an API, by a scope of its own or by a parameter. */
+export function namesApi({ scope, extra }: ClientDetails): boolean {
+  return scope.split(/\s+/).some((value) => value !== '' && !OPENID_SCOPES.includes(value)) || /^\s*(?:audience|resource)\s*=\s*\S/m.test(extra)
+}
+
+/** Whether the redirect goes to an app instead of a page, so the browser shows no address for it. */
+export function redirectsToApp(redirectUri: string): boolean {
+  return URL.canParse(redirectUri) && !/^https?:$/.test(new URL(redirectUri).protocol)
 }
 
 /** Parameters this page sets itself. Another value for one would break the check of the response. */
@@ -239,7 +268,7 @@ export async function exchangeInBrowser(request: AuthorizationRequest, code: str
   try {
     await post(request, new URLSearchParams({ grant_type: 'authorization_code', client_id: request.clientId }))
   } catch {
-    throw new AcquireError('Blocked by CORS or unreachable. The code wasn\'t sent. Run the terminal command.')
+    throw new AcquireError('Blocked by CORS or unreachable. The code wasn\'t sent. Use the terminal instead.')
   }
   const body = tokenParameters(request, code)
   if (request.authentication === 'client_secret_post') body.set('client_secret', secret)
@@ -250,7 +279,7 @@ export async function exchangeInBrowser(request: AuthorizationRequest, code: str
   try {
     response = await post(request, body, headers)
   } catch {
-    throw new AcquireError('No readable response. Sign in again and run the terminal command, the code may be used.', 'codeOnce')
+    throw new AcquireError('No readable response. Sign in again and use the terminal, the code may be used.', 'codeOnce')
   }
   return response.text()
 }
@@ -259,26 +288,72 @@ const TOKENS = [['access_token', 'access token'], ['id_token', 'ID Token'], ['re
 
 export interface TokenResponse {
   tokens: CapturedToken[]
-  /** Where the response came from, and what it says besides the tokens. */
-  note: string
+  /** Where the response came from, what it says besides the tokens, and what the reader has to fill in. */
+  notes: string[]
+}
+
+/** The end of the JSON object that starts at a position, or -1 when it isn't closed. */
+function objectEnd(text: string, start: number): number {
+  let depth = 0
+  let quoted = false
+  for (let at = start; at < text.length; at += 1) {
+    const character = text[at]
+    if (quoted) {
+      if (character === '\\') at += 1
+      else if (character === '"') quoted = false
+    } else if (character === '"') quoted = true
+    else if (character === '{') depth += 1
+    else if (character === '}' && (depth -= 1) === 0) return at + 1
+  }
+  return -1
+}
+
+/**
+ * The token endpoint's JSON object in what was pasted, and its text. A terminal
+ * prints it between other lines: PowerShell reports an error response as an
+ * exception, with colour codes and the command around it.
+ */
+function findResponse(text: string): { response: JsonObject; text: string } | undefined {
+  // A terminal can also break a long token over lines. JSON has no line break
+  // inside a string, so none of them is part of a value.
+  // eslint-disable-next-line no-control-regex
+  const line = text.replace(/\u001b\[[\d;]*m/g, '').replace(/[\r\n]+/g, '')
+  for (let start = line.indexOf('{'); start >= 0; start = line.indexOf('{', start + 1)) {
+    const end = objectEnd(line, start)
+    if (end < 0) continue
+    const found = line.slice(start, end)
+    try {
+      const response: unknown = JSON.parse(found)
+      if (isJsonObject(response)) return { response, text: found }
+    } catch {
+      // A brace of the command, not of the response.
+    }
+  }
+  return undefined
+}
+
+/** The issuer an access token names, when it is a JWT that isn't bound to RFC 9068. */
+function untypedIssuer(raw: string): string | undefined {
+  const token = decodeToken(raw)
+  if (token.format !== 'jws' || identifyProfile(token, 'access_token').id !== 'untyped-access-token') return undefined
+  const iss = token.payload.value?.iss
+  return typeof iss === 'string' ? iss : undefined
 }
 
 /** The tokens of a token response, with what this client expects of them. */
 export function readTokenResponse(text: string, request: AuthorizationRequest): TokenResponse {
-  let response: JsonObject | undefined
-  try {
-    // A terminal can break a long token over lines. JSON has no line break
-    // inside a string, so none of them is part of a value.
-    const value: unknown = JSON.parse(text.replace(/[\r\n]+/g, ''))
-    if (isJsonObject(value)) response = value
-  } catch {
-    // Reported below, with what came back.
-  }
-  if (!response) throw new AcquireError(`Token response isn't a JSON object: ${text.trim() || '(empty)'}`)
-  if (typeof response.error === 'string') throw new AcquireError(`Token endpoint error: ${text.trim()}`)
+  const found = findResponse(text)
+  if (!found) throw new AcquireError(`Token response isn't a JSON object: ${text.trim() || '(empty)'}`)
+  const { response } = found
+  if (typeof response.error === 'string') throw new AcquireError(`Token endpoint error: ${found.text}`)
   const { token_type: tokenType } = response
   const resource = new URL(request.url).searchParams.get('resource') ?? undefined
-  const found = TOKENS.flatMap(([name, label]): CapturedToken[] => {
+  const accessToken = response.access_token
+  // Only RFC 9068 Section 4 makes iss the issuer from discovery. A server can
+  // name another one in its other access tokens, so that is left to the reader.
+  const named = typeof accessToken === 'string' ? untypedIssuer(accessToken) : undefined
+  const differs = request.issuer !== '' && named !== undefined && named !== request.issuer
+  const tokens = TOKENS.flatMap(([name, label]): CapturedToken[] => {
     const raw = response[name]
     if (typeof raw !== 'string' || raw === '') return []
     return [{
@@ -287,13 +362,18 @@ export function readTokenResponse(text: string, request: AuthorizationRequest): 
       expectations: name === 'id_token'
         ? { issuer: request.issuer || undefined, audience: request.clientId, nonce: request.nonce }
         : name === 'access_token'
-          // RFC 9068 Section 4 compares iss with the issuer from discovery, and
-          // Section 3 makes aud the resource that was asked for.
-          ? { issuer: request.issuer || undefined, audience: resource }
+          // RFC 9068 Section 3 makes aud the resource that was asked for.
+          ? { issuer: differs ? undefined : request.issuer || undefined, audience: resource }
           : undefined,
     }]
   })
-  if (found.length === 0) throw new AcquireError(`No token in the response: ${text.trim()}`)
+  if (tokens.length === 0) throw new AcquireError(`No token in the response: ${found.text}`)
   const rest = Object.fromEntries(Object.entries(response).filter(([name]) => !TOKENS.some(([token]) => token === name)))
-  return { tokens: found, note: `Token response from ${request.tokenEndpoint}: ${JSON.stringify(rest)}` }
+  return {
+    tokens,
+    notes: [
+      `Token response from ${request.tokenEndpoint}: ${JSON.stringify(rest)}`,
+      ...(differs ? [`Access token issuer is ${named}, server issuer is ${request.issuer}. Enter the issuer your API expects in Expected values.`] : []),
+    ],
+  }
 }

@@ -49,10 +49,13 @@ export interface Expectations {
   htu?: string
 }
 
+/** A signature check, and whether its key is known to be the issuer's. */
+type CheckedSignature = Verification & { source?: { origin: string; ofIssuer?: boolean } }
+
 export interface CheckContext {
   now: number
   expectations: Expectations
-  verification?: Verification
+  verification?: CheckedSignature
 }
 
 const PROFILE_NAMES: Record<ProfileId, string> = {
@@ -350,7 +353,7 @@ function checkTimes(claims: JsonObject, now: number): Finding[] {
   return findings
 }
 
-function checkVerification(token: JwsToken, claims: JsonObject, verification: Verification | undefined): Finding[] {
+function checkVerification(token: JwsToken, claims: JsonObject, verification: CheckedSignature | undefined): Finding[] {
   if (!verification) return []
   const alg = token.header.value?.alg
   const findings: Finding[] = []
@@ -370,10 +373,11 @@ function checkVerification(token: JwsToken, claims: JsonObject, verification: Ve
     }
   }
   if (verification.status === 'verified' && claims.iss !== undefined) {
+    const { source } = verification
     findings.push({
-      status: 'info',
-      title: 'Check the key belongs to the issuer',
-      detail: `iss is ${show(claims.iss)}`,
+      status: source?.ofIssuer ? 'pass' : 'info',
+      title: source?.ofIssuer ? 'Key belongs to the issuer' : 'Check the key belongs to the issuer',
+      detail: source?.ofIssuer ? `Fetched from ${source.origin}` : `iss is ${show(claims.iss)}`,
       quote: 'issuerKeys',
       target: { part: 'payload', name: 'iss' },
     })

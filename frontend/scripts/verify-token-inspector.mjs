@@ -30,14 +30,16 @@ registerHooks({
 })
 
 const source = (name) => import(`../src/lookingglass/token/${name}.ts`)
-const { exchangeInBrowser, issuerFrom, prepareRequest, readAuthorizationResponse, readTokenResponse, tokenCommand } = await source('acquire')
+const {
+  exchangeInBrowser, issuerFrom, metadataProblem, namesApi, prepareRequest, readAuthorizationResponse, readTokenResponse, redirectsToApp, tokenCommand,
+} = await source('acquire')
 const { analyzeToken } = await source('analyze')
 const { authorizationServersOf, capturedKeys, capturedTokens, readPublishedServers } = await source('captured')
 const { decodeToken, readInput } = await source('decode')
 const { decryptToken, readDecryptionKey } = await source('decrypt')
 const { encodeBytes, encodedRange } = await source('encoding')
 const { findInexactNumbers, indentJson, parseJson, setMembers } = await source('json')
-const { metadataLocations, issuerUrl } = await source('issuer-keys')
+const { fetchServerMetadata, metadataLocations, issuerUrl } = await source('issuer-keys')
 const { readCertificate } = await source('certificate')
 const { readPublicKeys, readSecret } = await source('keys')
 const { checkJwe, checkJws, checkSdJwt, identifyProfile } = await source('profiles')
@@ -771,17 +773,100 @@ tests['exchanges the code, and never puts a secret in the command'] = async () =
 tests['reads a token response with what the client expects of it'] = async () => {
   const request = await prepareRequest(CLIENT, true)
   const text = '{"access_token":"ab\r\ncd","id_token":"x.y.z","token_type":"DPoP","expires_in":60}'
-  const { tokens, note } = readTokenResponse(text, request)
+  const { tokens, notes } = readTokenResponse(text, request)
   assert.deepEqual(tokens.map(({ name, raw }) => [name, raw]), [['access_token', 'abcd'], ['id_token', 'x.y.z']])
   assert.equal(tokens[0].tokenType, 'DPoP')
   assert.deepEqual(tokens[0].expectations, { issuer: CLIENT.issuer, audience: undefined })
   assert.deepEqual(tokens[1].expectations, { issuer: CLIENT.issuer, audience: CLIENT.clientId, nonce: request.nonce })
   const forApi = await prepareRequest({ ...CLIENT, extra: 'resource=https://api.example' }, true)
   assert.equal(readTokenResponse(text, forApi).tokens[0].expectations.audience, 'https://api.example')
-  assert.ok(note.endsWith('{"token_type":"DPoP","expires_in":60}'))
+  assert.equal(notes.length, 1)
+  assert.ok(notes[0].endsWith('{"token_type":"DPoP","expires_in":60}'))
   assert.throws(() => readTokenResponse('{"error":"invalid_grant","error_uri":"u"}', request), /"error_uri":"u"/)
   assert.throws(() => readTokenResponse('<html>', request), { name: 'AcquireError' })
   assert.throws(() => readTokenResponse('{}', request), { name: 'AcquireError' })
+}
+
+tests['reads a token response out of what a terminal prints'] = async () => {
+  const request = await prepareRequest(CLIENT, true)
+  const error = '{"error":"invalid_grant","error_description":"a } and a \\" in it"}'
+  for (const printed of [
+    `Invoke-RestMethod : ${error}\r\nAt line:1 char:1\r\n+ & { $secret = [uri]::EscapeDataString(...`,
+    `PS C:\\> & { $secret = 'x' }\r\n${error}\r\nPS C:\\>`,
+    `\u001b[31;1mInvoke-RestMethod: \u001b[0m\r\n\u001b[31;1m${error}\u001b[0m\r\n`,
+  ]) assert.throws(() => readTokenResponse(printed, request), { name: 'AcquireError', message: `Token endpoint error: ${error}` }, printed)
+  assert.equal(readTokenResponse('$ curl ...\n{"access_token":"ab\ncd"}\n$', request).tokens[0].raw, 'abcd')
+  assert.throws(() => readTokenResponse('{"access_token":"ab', request), /isn't a JSON object/)
+}
+
+tests['holds only an RFC 9068 access token to the issuer from discovery'] = async () => {
+  const request = await prepareRequest(CLIENT, true)
+  const read = (typ, iss) => {
+    const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
+    return readTokenResponse(JSON.stringify({ access_token: `${encode({ alg: 'RS256', typ })}.${encode({ iss })}.AA` }), request)
+  }
+  const other = 'https://sts.example/t/'
+  assert.equal(read('JWT', CLIENT.issuer).tokens[0].expectations.issuer, CLIENT.issuer)
+  assert.equal(read('at+jwt', other).tokens[0].expectations.issuer, CLIENT.issuer)
+  assert.equal(read('at+jwt', other).notes.length, 1)
+  const { tokens, notes } = read('JWT', other)
+  assert.equal(tokens[0].expectations.issuer, undefined)
+  assert.ok(notes[1].includes(other) && notes[1].includes(CLIENT.issuer))
+}
+
+tests['says what to do when metadata is for another issuer, and what a request leaves out'] = async () => {
+  let named
+  const server = createServer((_, outgoing) => outgoing.end(JSON.stringify({
+    issuer: named, authorization_endpoint: 'https://as.example/authorize', token_endpoint: 'https://as.example/token',
+  })))
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const asked = `http://127.0.0.1:${server.address().port}/organizations`
+    named = asked
+    assert.equal((await fetchServerMetadata(asked)).metadata?.issuer, asked)
+    named = 'https://as.example/{tenantid}/v2.0'
+    const { metadata, requests } = await fetchServerMetadata(asked)
+    assert.equal(metadata, undefined)
+    const problem = metadataProblem(requests)
+    assert.ok(problem.title.includes(named))
+    assert.match(problem.detail, /your own \{tenantid\}/)
+    named = 'https://as.example/1/v2.0'
+    assert.doesNotMatch(metadataProblem((await fetchServerMetadata(asked)).requests).detail, /your own/)
+  } finally {
+    server.closeAllConnections()
+    await new Promise((resolve) => server.close(resolve))
+  }
+  assert.match(metadataProblem([{ url: 'https://as.example', outcome: 'HTTP 404' }]).title, /^No metadata found/)
+  assert.match(metadataProblem([]).title, /https issuer/)
+
+  const plain = { ...CLIENT, scope: 'openid  profile offline_access', extra: 'prompt=login' }
+  assert.equal(namesApi(plain), false)
+  assert.equal(namesApi({ ...plain, scope: 'openid api://a/read' }), true)
+  assert.equal(namesApi({ ...plain, extra: 'prompt=login\nresource=https://api.example' }), true)
+  assert.equal(redirectsToApp('myapp://callback'), true)
+  assert.equal(redirectsToApp('https://dead.example/cb'), false)
+  assert.equal(redirectsToApp('http://localhost:1/cb'), false)
+}
+
+tests['knows a key from the metadata of the issuer belongs to it'] = async () => {
+  const { publicKey, privateKey } = nodeCrypto.generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
+  const signed = `${encode({ alg: 'RS256' })}.${encode({ iss: CLIENT.issuer })}`
+  const token = decodeToken(`${signed}.${nodeCrypto.sign('sha256', Buffer.from(signed), privateKey).toString('base64url')}`)
+  const profile = identifyProfile(token, 'access_token')
+  const jwk = publicKey.export({ format: 'jwk' })
+  const read = async (available) => {
+    const { signature } = await analyzeToken({ id: 'a', label: 'a', token, profile }, [], available)
+    assert.equal(signature.status, 'verified')
+    return checkJws(token, profile, { now: 0, expectations: {}, verification: signature }).filter(({ quote }) => quote === 'issuerKeys').map(({ status, title }) => [status, title])
+  }
+  const issuer = { keys: [jwk], source: `${CLIENT.issuer}/keys`, requests: [] }
+  const supplied = { origin: 'the key you gave', keys: [{ kind: 'jwk', jwk }] }
+  assert.deepEqual(await read({ issuer }), [['pass', 'Key belongs to the issuer']])
+  const unknown = [['info', 'Check the key belongs to the issuer']]
+  assert.deepEqual(await read({ supplied }), unknown)
+  assert.deepEqual(await read({ supplied, issuer }), unknown)
+  assert.deepEqual(await read({ run: [jwk] }), unknown)
 }
 
 async function checkQuotes() {
