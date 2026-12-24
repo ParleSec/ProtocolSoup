@@ -79,7 +79,7 @@ func startSSFTestEnv(t *testing.T) *ssfTestEnv {
 	ssfRouter := chi.NewRouter()
 	p.RegisterRoutes(ssfRouter)
 	router.Mount("/ssf", ssfRouter)
-	router.Method(http.MethodGet, "/.well-known/ssf-configuration", ssfRouter)
+	router.Handle("/.well-known/ssf-configuration", ssfRouter)
 	handler = router
 
 	deadline := time.Now().Add(2 * time.Second)
@@ -498,6 +498,99 @@ func TestJTIReplayRejected(t *testing.T) {
 	replayBody, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode == http.StatusAccepted {
 		t.Fatalf("replayed SET was accepted: %s", replayBody)
+	}
+}
+
+// pushSignedSET signs a SET with the Transmitter's key, naming issuer and
+// audience, and pushes it to the built-in receiver. It returns the status and
+// the err member of the response.
+func pushSignedSET(t *testing.T, env *ssfTestEnv, sessionID, issuer string, audience []string, jti string) (int, string) {
+	t.Helper()
+	set, err := NewSETEncoder(issuer, env.plugin.keySet).Encode(SecurityEvent{
+		EventType:      EventTypeSessionRevoked,
+		Subject:        SubjectIdentifier{Format: SubjectFormatEmail, Email: "alice@example.com"},
+		EventTimestamp: time.Now(),
+	}, audience, jti)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, env.server.URL+"/ssf/receiver/push", strings.NewReader(set))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/secevent+jwt")
+	req.Header.Set("Authorization", "Bearer "+env.plugin.receiverToken)
+	req.Header.Set(lookingGlassSessionHeader, sessionID)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var refused struct {
+		Err string `json:"err"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&refused)
+	return resp.StatusCode, refused.Err
+}
+
+// The built-in receiver takes a SET only from its Transmitter. OpenID SSF 1.0
+// Section 7.2.4 has the issuer in the Transmitter Configuration Metadata
+// identical to the iss of that Transmitter's SETs, so a SET the Transmitter's
+// key signed that names any other issuer is refused with invalid_issuer (RFC
+// 8935 Section 2.4), and one that names the Transmitter is accepted.
+func TestPushedSETNamingAnotherIssuerIsRefused(t *testing.T) {
+	env := startSSFTestEnv(t)
+	sessionID, _ := env.session(t)
+	audience := []string{env.plugin.baseURL + "/receiver"}
+
+	for i, issuer := range []string{
+		"https://other.example.com",
+		env.plugin.baseURL + "/",
+		env.plugin.baseURL + "/ssf",
+		strings.ToUpper(env.plugin.baseURL),
+	} {
+		status, code := pushSignedSET(t, env, sessionID, issuer, audience, fmt.Sprintf("another-issuer-%d", i))
+		if status != http.StatusBadRequest || code != "invalid_issuer" {
+			t.Errorf("SET with iss %q: status %d, err %q; want 400 invalid_issuer", issuer, status, code)
+		}
+	}
+
+	if status, code := pushSignedSET(t, env, sessionID, env.plugin.baseURL, audience, "the-transmitters-issuer"); status != http.StatusAccepted {
+		t.Errorf("SET with the Transmitter's iss: status %d, err %q; want 202", status, code)
+	}
+}
+
+// RFC 8935 Section 2 has the SET Recipient validate that "The SET Recipient
+// is identified as an intended audience of the SET." The built-in receiver is
+// identified by the Transmitter's Issuer followed by /receiver, so a SET for
+// any other audience is refused with invalid_audience (RFC 8935 Section 2.4),
+// and one whose aud holds the identifier among others is accepted.
+func TestPushedSETForAnotherAudienceIsRefused(t *testing.T) {
+	env := startSSFTestEnv(t)
+	sessionID, _ := env.session(t)
+	receiver := env.plugin.baseURL + "/receiver"
+
+	for i, audience := range [][]string{
+		{"https://other.example.com/receiver"},
+		{env.plugin.baseURL},
+		{receiver + "/"},
+		{strings.ToUpper(receiver)},
+		{"https://one.example.com", "https://two.example.com"},
+	} {
+		status, code := pushSignedSET(t, env, sessionID, env.plugin.baseURL, audience, fmt.Sprintf("another-audience-%d", i))
+		if status != http.StatusBadRequest || code != "invalid_audience" {
+			t.Errorf("SET with aud %q: status %d, err %q; want 400 invalid_audience", audience, status, code)
+		}
+	}
+
+	for i, audience := range [][]string{
+		{receiver},
+		{"https://other.example.com/receiver", receiver},
+	} {
+		status, code := pushSignedSET(t, env, sessionID, env.plugin.baseURL, audience, fmt.Sprintf("this-audience-%d", i))
+		if status != http.StatusAccepted {
+			t.Errorf("SET with aud %q: status %d, err %q; want 202", audience, status, code)
+		}
 	}
 }
 

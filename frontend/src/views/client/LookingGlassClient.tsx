@@ -17,6 +17,6 @@ const LookingGlass = dynamic(
   },
 )
 
-export function LookingGlassClient({ openIDProviderIssuer }: { openIDProviderIssuer: string }) {
-  return <LookingGlass openIDProviderIssuer={openIDProviderIssuer} />
+export function LookingGlassClient(props: { openIDProviderIssuer: string; ssfTransmitterIssuer: string }) {
+  return <LookingGlass {...props} />
 }

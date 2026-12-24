@@ -8,17 +8,26 @@ export const SSF_EXAMPLES: Record<string, CodeExample> = {
     code: `// SSF Stream Configuration (OpenID SSF 1.0 Final §7.2 / §8.1.1)
 // Configure a stream between a Transmitter (IdP) and Receiver (your app).
 
-// Step 1: Discover SSF capabilities via the well-known endpoint
-const config = await fetch('/.well-known/ssf-configuration')
+// Step 1: Retrieve the Transmitter Configuration Metadata from the
+// Transmitter's Issuer (SSF §7.2.1). This Issuer has no path, so the
+// well-known string follows the host.
+const ISSUER = 'https://idp.example.com';
+const config = await fetch(ISSUER + '/.well-known/ssf-configuration')
   .then(r => r.json());
 
-// Discovery response:
+// The issuer returned must be identical to the Issuer used (SSF §7.2.4).
+// Use nothing from metadata that names another issuer.
+if (config.issuer !== ISSUER) {
+  throw new Error('Transmitter Configuration Metadata names another issuer');
+}
+
+// Transmitter Configuration Response:
 // {
 //   "spec_version": "1_0",
 //   "issuer": "https://idp.example.com",
-//   "jwks_uri": "/ssf/jwks",
-//   "configuration_endpoint": "/ssf/stream",
-//   "status_endpoint": "/ssf/status",
+//   "jwks_uri": "https://idp.example.com/ssf/jwks",
+//   "configuration_endpoint": "https://idp.example.com/ssf/stream",
+//   "status_endpoint": "https://idp.example.com/ssf/status",
 //   "delivery_methods_supported": [
 //     "urn:ietf:rfc:8935",     ← Push Delivery
 //     "urn:ietf:rfc:8936"      ← Poll Delivery

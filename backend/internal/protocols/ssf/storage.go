@@ -426,7 +426,7 @@ func (s *Storage) GetDefaultStream(ctx context.Context, issuer string) (*Stream,
 	defaultStream := Stream{
 		ID:               defaultStreamID,
 		Issuer:           issuer,
-		Audience:         []string{issuer + "/receiver"},
+		Audience:         []string{builtInReceiverAudience(issuer)},
 		EventsSupported:  GetSupportedEventURIs(),
 		EventsRequested:  GetSupportedEventURIs(),
 		DeliveryMethod:   DeliveryMethodPush,
@@ -988,7 +988,7 @@ func (s *Storage) GetSessionStream(ctx context.Context, sessionID, issuer, deliv
 	sessionStream := Stream{
 		ID:               generateStreamID(),
 		Issuer:           issuer,
-		Audience:         []string{issuer + "/receiver"},
+		Audience:         []string{builtInReceiverAudience(issuer)},
 		EventsSupported:  GetSupportedEventURIs(),
 		EventsRequested:  GetSupportedEventURIs(),
 		DeliveryMethod:   DeliveryMethodPush,

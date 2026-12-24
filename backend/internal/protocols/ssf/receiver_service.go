@@ -15,9 +15,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
-	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/golang-jwt/jwt/v5"
 )
 
@@ -25,7 +25,9 @@ import (
 type ReceiverService struct {
 	port           int
 	transmitterURL string
-	bearerToken    string
+	// audience identifies this receiver in the aud of the SETs meant for it.
+	audience    string
+	bearerToken string
 
 	// JWKS cache
 	jwksCache *JWKSCache
@@ -250,6 +252,7 @@ func NewReceiverService(port int, transmitterURL, bearerToken string, executor A
 	return &ReceiverService{
 		port:            port,
 		transmitterURL:  transmitterURL,
+		audience:        builtInReceiverAudience(transmitterURL),
 		bearerToken:     bearerToken,
 		jwksCache:       NewJWKSCache(jwksURL, 5*time.Minute),
 		seenJTIs:        make(map[string]time.Time),
@@ -516,6 +519,9 @@ func (rs *ReceiverService) processSET(ctx context.Context, setToken, sessionID s
 	}
 
 	// ── RFC 7519 §4.1.1: Validate issuer ──────────────────────────────
+	// OpenID SSF 1.0 Section 7.2.4 has the issuer in the Transmitter
+	// Configuration Metadata identical to the iss of the Transmitter's SETs,
+	// so the comparison is of the two strings.
 	if iss, ok := claims["iss"].(string); ok {
 		if iss != rs.transmitterURL {
 			log.Printf("[SSF Receiver] Issuer mismatch: got %q, expected %q", iss, rs.transmitterURL)
@@ -526,19 +532,23 @@ func (rs *ReceiverService) processSET(ctx context.Context, setToken, sessionID s
 	}
 
 	// ── RFC 7519 §4.1.3: Validate audience ─────────────────────────────
+	// RFC 8935 Section 2 has the recipient validate that "The SET Recipient
+	// is identified as an intended audience of the SET." A SET whose aud does
+	// not hold this receiver's identifier is for another recipient.
 	audValid := false
-	if aud, ok := claims["aud"].([]interface{}); ok {
+	switch aud := claims["aud"].(type) {
+	case []interface{}:
 		for _, a := range aud {
-			if s, _ := a.(string); s != "" {
+			if s, _ := a.(string); s == rs.audience {
 				audValid = true
 				break
 			}
 		}
-	} else if _, ok := claims["aud"].(string); ok {
-		audValid = true
+	case string:
+		audValid = aud == rs.audience
 	}
 	if !audValid {
-		return failedSET("invalid_audience", "Missing or empty 'aud' claim")
+		return failedSET("invalid_audience", fmt.Sprintf("The SET's aud does not identify this SET Recipient, %q", rs.audience))
 	}
 
 	// ── RFC 7519 §4.1.6: Validate issued-at (reject tokens > 5 min old) ──

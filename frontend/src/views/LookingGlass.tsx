@@ -194,9 +194,11 @@ function displayDeviceUserCode(value?: string): string {
 export interface LookingGlassProps {
   /** Issuer Identifier of the OpenID Provider the client is configured with */
   openIDProviderIssuer: string
+  /** Issuer of the SSF Transmitter the stream lab is configured with */
+  ssfTransmitterIssuer: string
 }
 
-export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
+export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: LookingGlassProps) {
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
@@ -534,6 +536,7 @@ export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
     protocolId: selectedProtocol?.id || null,
     flowId: selectedProtocol?.id === 'ssf' ? 'ssf-lab' : (selectedFlow?.id || null),
     openIDProviderIssuer,
+    ssfTransmitterIssuer,
     clientId: clientConfig.clientId,
     clientSecret: clientConfig.clientSecret,
     clientCredentialsAuthMethod: isClientCredentialsFlow ? clientCredentialsAuthMethod : undefined,
@@ -561,11 +564,14 @@ export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
     if (!realExecutor.state) return null
     if (!surface) return realExecutor.state
     // SSF Flow/Tokens are Looking Glass bus only — never executor-local makeRequest steps.
+    // What the lab checks itself as the Receiver is not on the bus, so those
+    // events join the bus events here, in the order they happened.
     const sessionEvents = mapLookingGlassEventsToFlowEvents(lookingGlassEvents)
     const sessionTokens = setsFromLookingGlassEvents(lookingGlassEvents)
+    const receiverChecks = realExecutor.state.events.filter((event) => event.type === 'security' || event.type === 'error')
     return {
       ...realExecutor.state,
-      events: sessionEvents,
+      events: [...sessionEvents, ...receiverChecks].sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime()),
       decodedTokens: sessionTokens,
     }
   }, [lookingGlassEvents, realExecutor.state, surface])

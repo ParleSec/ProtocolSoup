@@ -18,6 +18,7 @@
     "verify-jwk-thumbprint": "node --experimental-strip-types scripts/verify-jwk-thumbprint.mjs",
     "verify-dpop": "node --experimental-strip-types scripts/verify-dpop.mjs",
     "verify-oidc-client": "node --experimental-strip-types scripts/verify-oidc-client.mjs",
+    "verify-ssf-receiver": "node --experimental-strip-types scripts/verify-ssf-receiver.mjs",
     "generate-og-image": "node scripts/generate-og-image.mjs"
   },
   "dependencies": {

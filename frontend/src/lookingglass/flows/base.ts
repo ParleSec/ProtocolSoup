@@ -51,6 +51,12 @@ export interface FlowExecutorConfig {
    * retrieved from it.
    */
   openIDProviderIssuer?: string
+  /**
+   * Issuer of the SSF Transmitter the stream lab is configured with: the
+   * deployment's SHOWCASE_BASE_URL. The Transmitter Configuration Metadata is
+   * retrieved from it.
+   */
+  ssfTransmitterIssuer?: string
 }
 
 export interface FlowExecutorState {

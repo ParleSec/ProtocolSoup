@@ -387,6 +387,8 @@ export interface ExecutorFactoryConfig {
   protocolBaseUrl: string
   /** Issuer Identifier of the OpenID Provider the client is configured with */
   openIDProviderIssuer?: string
+  /** Issuer of the SSF Transmitter the stream lab is configured with */
+  ssfTransmitterIssuer?: string
   /** Client ID */
   clientId: string
   /** Client secret (for confidential clients) */
@@ -457,6 +459,7 @@ export function createFlowExecutor(
   const baseConfig: FlowExecutorConfig = {
     baseUrl: config.protocolBaseUrl,
     openIDProviderIssuer: config.openIDProviderIssuer,
+    ssfTransmitterIssuer: config.ssfTransmitterIssuer,
     clientId: config.clientId,
     clientSecret: config.clientSecret,
     redirectUri: config.redirectUri,

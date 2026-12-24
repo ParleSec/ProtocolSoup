@@ -283,6 +283,11 @@ Validates and processes incoming SETs:
 // Process push delivery (session ID passed via X-Looking-Glass-Session header)
 response, err := receiver.ProcessPushDelivery(ctx, setToken, sessionID)
 
+// RFC 8935 §2 validation, each failure answered with its registered error code:
+// signature by the Transmitter's key named by kid (invalid_key), iss equal to
+// the Transmitter's Issuer (invalid_issuer), aud holding this receiver's
+// identifier {baseURL}/receiver (invalid_audience)
+
 // JTI replay detection per RFC 8935 §2 / RFC 8417 §2.2
 // Duplicate SETs are rejected automatically
 
@@ -317,7 +322,7 @@ RFC 8417 compliant Security Event Token:
 ```json
 {
   "iss": "https://protocolsoup.com",
-  "aud": ["https://protocolsoup.com/ssf/push"],
+  "aud": ["https://protocolsoup.com/receiver"],
   "iat": 1704825600,
   "jti": "unique-event-id",
   "sub_id": {
@@ -366,7 +371,7 @@ curl -H "X-Looking-Glass-Session: $SESSION_ID" \
 1. **Event Trigger** → Transmitter creates SecurityEvent with sessionID stored in DB
 2. **SET Generation** → Encoder creates a spec-compliant SET (no custom claims)
 3. **Push Delivery** → HTTP POST to `/ssf/receiver/push` with `X-Looking-Glass-Session` header
-4. **SET Verification** → Receiver validates signature via JWKS
+4. **SET Verification** → Receiver validates signature via JWKS, then `iss` and `aud`
 5. **Replay Detection** → Receiver checks JTI against seen-set to reject duplicates
 6. **Session Extraction** → Session ID extracted from `X-Looking-Glass-Session` delivery header
 7. **Action Execution** → ActionExecutor updates session-scoped state

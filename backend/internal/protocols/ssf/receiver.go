@@ -72,6 +72,14 @@ type SetStatus struct {
 	Err         string `json:"err,omitempty"` // RFC 8935 §2.4 / RFC 8936 §2.4 err keyword
 }
 
+// builtInReceiverAudience is the identifier of the receiver that runs beside
+// the Transmitter whose Issuer is issuer. A stream that delivers to it carries
+// the identifier as its aud, and the receiver takes only SETs whose aud holds
+// it.
+func builtInReceiverAudience(issuer string) string {
+	return issuer + "/receiver"
+}
+
 func failedSET(errCode, description string) SetStatus {
 	return SetStatus{Status: "failed", Description: description, Err: errCode}
 }
@@ -79,10 +87,10 @@ func failedSET(errCode, description string) SetStatus {
 // PollRequest represents an SSF poll request (RFC 8936 §2).
 // maxEvents 0 is acknowledge-only. Omitted maxEvents defaults at the handler.
 type PollRequest struct {
-	Ack               []string           `json:"ack,omitempty"`
+	Ack               []string            `json:"ack,omitempty"`
 	SetErrs           map[string]SETError `json:"setErrs,omitempty"`
-	MaxEvents         *int               `json:"maxEvents,omitempty"`
-	ReturnImmediately *bool              `json:"returnImmediately,omitempty"`
+	MaxEvents         *int                `json:"maxEvents,omitempty"`
+	ReturnImmediately *bool               `json:"returnImmediately,omitempty"`
 }
 
 // SETError is an RFC 8936 §2.4 setErrs entry.

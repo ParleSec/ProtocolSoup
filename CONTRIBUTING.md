@@ -203,6 +203,8 @@ Run the smallest set that covers your change. CI may run additional checks, but 
 | Frontend protocol references | `cd frontend && npm run verify-refs` |
 | `cnf.jkt` / JWK thumbprint helper (`src/utils/crypto.ts`) | `cd frontend && npm run verify-jwk-thumbprint` |
 | DPoP proof generation / Looking Glass deep-links (`src/utils/crypto.ts`, `src/components/palette/runDispatch.ts`) | `cd frontend && npm run verify-dpop` |
+| Looking Glass OpenID Connect client validation (`src/lookingglass/flows/id-token.ts`, `src/lookingglass/flows/provider-configuration.ts`) | `cd frontend && npm run verify-oidc-client` |
+| Looking Glass SSF Receiver validation (`src/lookingglass/ssf/receiver.ts`) | `cd frontend && npm run verify-ssf-receiver` |
 | Wallet UI | `cd wallet-ui && npm ci && npx tsc --noEmit && npm run build` |
 | Docs site | `cd docs/starlight && npm ci && npm run build` |
 | OpenAPI contracts | `npx @redocly/cli lint --config redocly.yaml gateway@v1 scim@v1 federation@v1 vc@v1` |

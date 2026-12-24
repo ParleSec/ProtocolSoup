@@ -432,7 +432,7 @@ func (p *Plugin) handleCreateStream(w http.ResponseWriter, r *http.Request) {
 
 	audience := []string{ident.ID}
 	if strings.HasPrefix(ident.ID, "session:") || ident.ID == "anonymous" {
-		audience = []string{p.baseURL + "/receiver"}
+		audience = []string{builtInReceiverAudience(p.baseURL)}
 	}
 
 	bearer := ""
