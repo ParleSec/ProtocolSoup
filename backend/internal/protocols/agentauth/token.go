@@ -1,7 +1,6 @@
 package agentauth
 
 import (
-	"crypto/rsa"
 	"errors"
 	"fmt"
 	"net/http"
@@ -227,14 +226,11 @@ func (p *Plugin) validateIdentityAssertion(assertion string) (jwt.MapClaims, err
 		return nil, errors.New("no verification key is available")
 	}
 
-	publicKey, ok := p.keySet.RSAPrivateKey().Public().(*rsa.PublicKey)
-	if !ok {
-		return nil, errors.New("no verification key is available")
-	}
-
 	// The assertion MUST be digitally signed and the server MUST reject one
 	// whose signature does not verify. Pinning the algorithm prevents an
-	// attacker choosing "none" or substituting a symmetric algorithm.
+	// attacker choosing "none" or substituting a symmetric algorithm. The
+	// key is the one of the service's JWK Set that the kid names, so an
+	// assertion signed before a key rotation verifies until it expires.
 	parsed, err := jwt.Parse(assertion, func(token *jwt.Token) (interface{}, error) {
 		if err := crypto.RejectCriticalHeader(token.Header); err != nil {
 			return nil, err
@@ -242,7 +238,7 @@ func (p *Plugin) validateIdentityAssertion(assertion string) (jwt.MapClaims, err
 		if token.Method != jwt.SigningMethodRS256 {
 			return nil, fmt.Errorf("unexpected signing algorithm %v", token.Header["alg"])
 		}
-		return publicKey, nil
+		return p.keySet.VerificationKey(token.Header)
 	},
 		jwt.WithValidMethods([]string{jwt.SigningMethodRS256.Alg()}),
 		// exp is REQUIRED and an expired assertion MUST be rejected; nbf is

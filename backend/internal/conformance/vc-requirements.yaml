@@ -5731,6 +5731,9 @@ requirements:
       - package: ./internal/crypto
         file: backend/internal/crypto/jwt_test.go
         name: TestValidateAccessTokenRunsEachRFC9068Check
+      - package: ./internal/crypto
+        file: backend/internal/crypto/jwt_test.go
+        name: TestJWTIsVerifiedWithTheKeyItsKidNames
 
   - id: ATJWT-030
     specification: rfc9068
@@ -5771,6 +5774,7 @@ requirements:
     implementation:
       - backend/internal/protocols/oauth2/resource.go
       - backend/internal/crypto/jwt.go
+      - backend/internal/crypto/keys.go
     tests:
       - package: ./internal/protocols/oauth2
         file: backend/internal/protocols/oauth2/rfc9068_test.go
@@ -5781,6 +5785,22 @@ requirements:
       - package: ./internal/core
         file: backend/internal/core/metadata_locations_test.go
         name: TestAccessTokenValidatesWithThePublishedMetadataAlone
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/rfc9068_test.go
+        name: TestAccessTokenSignedBeforeAKeyRotationIsVerifiedWithTheKeyItsKidNames
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/core_test.go
+        name: TestUserInfoVerifiesAnAccessTokenWithTheKeyItsKidNames
+      - package: ./internal/crypto
+        file: backend/internal/crypto/jwt_test.go
+        name: TestJWTIsVerifiedWithTheKeyItsKidNames
+    notes: >-
+      The keys the authorization server provides are its JWK Set: the current
+      keys and each key a rotation retired that the set still holds. The
+      protected resource, the introspection endpoint and UserInfo verify a
+      token with the key of that set its kid names. A token signed before a
+      key rotation is accepted until it expires, and a token with no kid, or
+      with one that names no key of the set, is refused.
 
   - id: ATJWT-032
     specification: rfc9068

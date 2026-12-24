@@ -347,6 +347,7 @@ func TestIssuedAccessTokenKnowsHowATokenWasMinted(t *testing.T) {
 		"iss": "https://as.example", "sub": "alice", "aud": "https://rs.example", "client_id": "client-1", "scope": "api:read",
 		"exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(), "nbf": time.Now().Unix(), "jti": "jti-lookalike",
 	})
+	lookalike.Header["kid"] = keySet.RSAKeyID()
 	lookalikeToken := must(lookalike.SignedString(keySet.RSAPrivateKey()))
 
 	for name, token := range map[string]struct {
@@ -390,5 +391,135 @@ func TestIssuedAccessTokenKnowsHowATokenWasMinted(t *testing.T) {
 	}
 	if _, _, err := service.IssuedAccessToken("not-a-jwt"); err == nil {
 		t.Fatal("a string that is no JWT was accepted")
+	}
+}
+
+// TestJWTIsVerifiedWithTheKeyItsKidNames covers how the service picks the key
+// a JWT is verified with. RFC 7515 Section 4.1.4: "When used with a JWK, the
+// "kid" value is used to match a JWK "kid" parameter value." RFC 9068 Section
+// 4: "The resource server MUST use the keys provided by the authorization
+// server." and "An authorization server can sign JWT access tokens with any of
+// the keys advertised via authorization server (AS) metadata or OpenID Connect
+// discovery." A JWT signed before a key rotation is verified with the retired
+// key for as long as the JWK Set holds it, and refused once the key has left
+// the set. RFC 7515 Section 6: "Validation of the signature or MAC fails when
+// the algorithm used requires a key (which is true of all algorithms except
+// for "none") and the key used cannot be determined."
+func TestJWTIsVerifiedWithTheKeyItsKidNames(t *testing.T) {
+	const issuer, resource = "https://as.example", "https://rs.example/api"
+	retention, _ := RetiredKeyRetention()
+	ks, err := NewKeySet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewJWTService(ks, issuer)
+	must := func(token string, err error) string {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	kidOf := func(token string) string {
+		t.Helper()
+		decoded, err := DecodeTokenWithoutValidation(token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kid, _ := decoded.Header["kid"].(string)
+		return kid
+	}
+	base := AccessToken{Subject: "alice", Audience: resource, ClientID: "client-abc", Scope: "read", Lifetime: time.Hour}
+	if base.Lifetime > retention {
+		t.Fatalf("the access token lasts %s, longer than the %s a retired key is held", base.Lifetime, retention)
+	}
+
+	before := must(svc.CreateAccessToken(base))
+	idToken := must(svc.CreateIDToken("alice", "client-abc", "", time.Now(), time.Hour, nil))
+	retiredKid := ks.RSAKeyID()
+	if kidOf(before) != retiredKid || kidOf(idToken) != retiredKid {
+		t.Fatalf("kid = %q and %q, want the signing key %q", kidOf(before), kidOf(idToken), retiredKid)
+	}
+	if err := ks.Rotate(); err != nil {
+		t.Fatalf("Rotate: %v", err)
+	}
+	after := must(svc.CreateAccessToken(base))
+	if kidOf(after) != ks.RSAKeyID() || kidOf(after) == retiredKid {
+		t.Fatalf("a token issued after the rotation has kid %q, want the new signing key %q", kidOf(after), ks.RSAKeyID())
+	}
+
+	// Signed before the rotation, verified with the retired key the JWK Set
+	// still holds.
+	if _, err := svc.ValidateAccessToken(before, issuer, resource); err != nil {
+		t.Fatalf("an access token signed before the rotation was refused: %v", err)
+	}
+	if _, isAccessToken, err := svc.IssuedAccessToken(before); err != nil || !isAccessToken {
+		t.Fatalf("an access token signed before the rotation: isAccessToken = %v, err = %v", isAccessToken, err)
+	}
+	if _, err := svc.ValidateToken(idToken); err != nil {
+		t.Fatalf("an ID Token signed before the rotation was refused: %v", err)
+	}
+	if _, err := svc.ValidateAccessToken(after, issuer, resource); err != nil {
+		t.Fatalf("an access token signed after the rotation was refused: %v", err)
+	}
+
+	// Each JWT below carries the claims and typ of a token the service
+	// issued. None names, with its algorithm, the key that signed it.
+	parsed, _, err := jwt.NewParser().ParseUnverified(after, jwt.MapClaims{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherKeys, err := NewKeySet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed := func(method jwt.SigningMethod, kid string, key interface{}) string {
+		t.Helper()
+		token := jwt.NewWithClaims(method, parsed.Claims)
+		token.Header["typ"] = AccessTokenType
+		if kid != "" {
+			token.Header["kid"] = kid
+		}
+		return must(token.SignedString(key))
+	}
+	currentJWK, _ := ks.GetJWKByID(ks.RSAKeyID())
+	for name, token := range map[string]string{
+		"no kid, signed by the current key":              signed(jwt.SigningMethodRS256, "", ks.RSAPrivateKey()),
+		"a kid that names no key of the JWK Set":         must(NewJWTService(otherKeys, issuer).CreateAccessToken(base)),
+		"the current kid on another key's signature":     signed(jwt.SigningMethodRS256, ks.RSAKeyID(), otherKeys.RSAPrivateKey()),
+		"the retired kid on the current key's signature": signed(jwt.SigningMethodRS256, retiredKid, ks.RSAPrivateKey()),
+		"the EC key's kid on an RS256 signature":         signed(jwt.SigningMethodRS256, ks.ECKeyID(), ks.RSAPrivateKey()),
+		"HS256 keyed with the published RSA modulus":     signed(jwt.SigningMethodHS256, ks.RSAKeyID(), []byte(currentJWK.N)),
+		"alg none under the current kid":                 signed(jwt.SigningMethodNone, ks.RSAKeyID(), jwt.UnsafeAllowNoneSignatureType),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := svc.ValidateAccessToken(token, issuer, resource)
+			var tokenErr *AccessTokenError
+			if !errors.As(err, &tokenErr) || tokenErr.Check != "signature" {
+				t.Fatalf("err = %v, want the signature check to refuse the token", err)
+			}
+			if _, err := svc.ValidateToken(token); err == nil {
+				t.Fatal("ValidateToken accepted the token")
+			}
+		})
+	}
+
+	// The retention period of the retired key ends: the JWK Set drops it,
+	// and nothing it signed has a key to be verified with.
+	ks.mu.Lock()
+	for i := range ks.retired {
+		ks.retired[i].RetiredAt = time.Now().Add(-retention)
+	}
+	ks.mu.Unlock()
+	_, err = svc.ValidateAccessToken(before, issuer, resource)
+	var tokenErr *AccessTokenError
+	if !errors.As(err, &tokenErr) || tokenErr.Check != "signature" {
+		t.Fatalf("after the retention period: err = %v, want the signature check to refuse the token", err)
+	}
+	if _, err := svc.ValidateToken(idToken); err == nil {
+		t.Fatal("after the retention period an ID Token signed with the dropped key was accepted")
+	}
+	if _, err := svc.ValidateAccessToken(after, issuer, resource); err != nil {
+		t.Fatalf("after the retention period a token of the current key was refused: %v", err)
 	}
 }

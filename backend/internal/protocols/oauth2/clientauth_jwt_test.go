@@ -159,6 +159,13 @@ func newOAuthAssertionTestServer(t *testing.T) *oauthAssertionTestServer {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return newOAuthAssertionTestServerWithKeySet(t, keySet)
+}
+
+// newOAuthAssertionTestServerWithKeySet starts the authorization server on
+// keySet, for tests that rotate its keys or load them from a key store.
+func newOAuthAssertionTestServerWithKeySet(t *testing.T, keySet *internalcrypto.KeySet) *oauthAssertionTestServer {
+	t.Helper()
 	idp := mockidp.NewMockIdP(keySet)
 	engine := lookingglass.NewEngine()
 	plugin := NewPlugin()

@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math/big"
@@ -178,6 +179,14 @@ func (ks *KeySet) ECPrivateKey() *ecdsa.PrivateKey {
 	ks.mu.RLock()
 	defer ks.mu.RUnlock()
 	return ks.ecKey
+}
+
+// ECSigningKey returns the current EC private key with its key ID, read
+// together like RSASigningKey.
+func (ks *KeySet) ECSigningKey() (*ecdsa.PrivateKey, string) {
+	ks.mu.RLock()
+	defer ks.mu.RUnlock()
+	return ks.ecKey, ks.ecKeyID
 }
 
 // ECPublicKey returns the EC public key
@@ -386,6 +395,48 @@ func (ks *KeySet) GetJWKByID(kid string) (JWK, bool) {
 		}
 	}
 	return JWK{}, false
+}
+
+// VerificationKey returns the public key that verifies a JWS this key set
+// signed: the key of its JWK Set that the "kid" Header Parameter names,
+// whether that is a current key or a retired key whose retention period has
+// not ended. RFC 7515 Section 4.1.4: "When used with a JWK, the "kid" value is
+// used to match a JWK "kid" parameter value." OpenID Connect Core 1.0 Section
+// 10.1.1 has the signer include "the kid of the signing key in the JOSE Header
+// of each message to indicate to the verifier which key is to be used to
+// validate the signature", so a JWS signed before a rotation verifies for as
+// long as its key is in the JWK Set.
+//
+// The JWK Set always holds more than one key, and Section 10.1 says of the
+// signer: "If there are multiple keys in the referenced JWK Set document, a
+// kid value MUST be provided in the JOSE Header." Everything this key set
+// signs therefore carries a kid. A JWS with none, or with one that names no
+// key of the set, has no key to be verified with. RFC 7515 Section 6:
+// "Validation of the signature or MAC fails when the algorithm used requires a
+// key (which is true of all algorithms except for "none") and the key used
+// cannot be determined."
+//
+// Each JWK of the set declares the one algorithm it signs with, and the key is
+// returned only for a JWS whose "alg" is that algorithm. RFC 7515 Appendix D:
+// "If the application uses the JWK "alg" (algorithm), "use" (public key use),
+// or "key_ops" (key operations) parameters, keys with inappropriate values of
+// those parameters would be excluded."
+//
+// The errors do not repeat the kid or the alg: both are read before the
+// signature is checked, so they are whatever the sender chose to write.
+func (ks *KeySet) VerificationKey(header map[string]interface{}) (interface{}, error) {
+	kid, _ := header["kid"].(string)
+	if kid == "" {
+		return nil, errors.New("the JWS has no \"kid\" Header Parameter to say which key of the JWK Set signed it")
+	}
+	jwk, known := ks.GetJWKByID(kid)
+	if !known {
+		return nil, errors.New("the \"kid\" Header Parameter names no key in the JWK Set")
+	}
+	if alg, _ := header["alg"].(string); alg == "" || alg != jwk.Alg {
+		return nil, fmt.Errorf("the key the \"kid\" Header Parameter names signs with %s, which is not the \"alg\" of the JWS", jwk.Alg)
+	}
+	return jwk.ToPublicKey()
 }
 
 // Rotate generates new keys. The outgoing public keys join the retired set

@@ -87,8 +87,9 @@ func (p *Plugin) handleUserInfo(w http.ResponseWriter, r *http.Request) {
 	// Validate the access token. UserInfo is an OAuth 2.0 Protected Resource
 	// (OpenID Connect Core 1.0 Section 5.3), so it runs the resource server
 	// validation of RFC 9068 Section 4: the typ header is at+jwt, iss is the
-	// OP issuer, aud names UserInfo, the signature verifies and the token has
-	// not expired. "In particular, in case of any failure in the validation
+	// OP issuer, aud names UserInfo, the signature verifies with the key of
+	// the OP's JWK Set that the kid names and the token has not expired. "In
+	// particular, in case of any failure in the validation
 	// checks listed above, the authorization server response MUST include
 	// the error code "invalid_token"."
 	jwtService := p.mockIdP.JWTService()
@@ -111,7 +112,7 @@ func (p *Plugin) handleUserInfo(w http.ResponseWriter, r *http.Request) {
 		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Token Validation Failed", eventData, lookingglass.Annotation{
 			Type:        lookingglass.AnnotationTypeSecurityHint,
 			Title:       "JWT Access Token Validation",
-			Description: "UserInfo accepts a JWT only when its typ header says at+jwt, its iss is the OpenID Provider, its aud names UserInfo, its signature verifies and it has not expired. An ID Token, a refresh token or an access token issued for another resource fails one of these checks.",
+			Description: "UserInfo accepts a JWT only when its typ header says at+jwt, its iss is the OpenID Provider, its aud names UserInfo, its signature verifies with the key of the OpenID Provider's JWK Set that its kid names and it has not expired. An ID Token, a refresh token or an access token issued for another resource fails one of these checks.",
 			Severity:    "warning",
 			Reference:   "RFC 9068 Section 4",
 		})

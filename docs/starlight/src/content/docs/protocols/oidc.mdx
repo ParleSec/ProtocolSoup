@@ -264,7 +264,11 @@ the specifications place on a Relying Party have no rows yet.
   seven days of a refresh token; an ID Token and an access token last an hour,
   and a `jwt_vc_json`, `jwt_vc_json-ld` or `ldp_vc` Credential a day. After
   that nothing the key signed can still be valid, and the key is removed from
-  the JWK Set and from the key store. The **OP Signing Keys Rotated** event
+  the JWK Set and from the key store. UserInfo verifies an access token with
+  the key of the JWK Set that the token's `kid` names, so a token signed
+  before a rotation is accepted until it expires; a token with no `kid`, or
+  with one that names no key of the set, is answered `invalid_token` (RFC 9068
+  Section 4; RFC 7515 Section 4.1.4). The **OP Signing Keys Rotated** event
   lists every retired key the JWK Set holds, with the time it was retired and
   the time it leaves. A key store written by a release that recorded no
   retirement times keeps its retired keys for the same period, counted from

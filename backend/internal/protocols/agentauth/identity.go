@@ -170,10 +170,13 @@ func (p *Plugin) mintIdentityAssertion(identity *agentIdentity) (string, time.Ti
 		claims["owner_email"] = identity.Email
 	}
 
+	// The key and its kid are read together, so a key rotation between the
+	// two cannot put one key's kid on an assertion another key signed.
+	signingKey, kid := p.keySet.RSASigningKey()
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
-	token.Header["kid"] = p.keySet.RSAKeyID()
+	token.Header["kid"] = kid
 
-	signed, err := token.SignedString(p.keySet.RSAPrivateKey())
+	signed, err := token.SignedString(signingKey)
 	if err != nil {
 		return "", time.Time{}, err
 	}

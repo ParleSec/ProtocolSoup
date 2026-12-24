@@ -352,6 +352,8 @@ This prevents:
 An OP access token follows RFC 9068: its `aud` is the UserInfo endpoint, the
 one resource the OP issues tokens for, and `client_id` names the Relying Party.
 UserInfo refuses a JWT that fails any RFC 9068 §4 check with `invalid_token`.
+It verifies the signature with the key of the JWK Set that the token's `kid`
+names, so a token signed before a key rotation is accepted until it expires.
 
 ## Looking Glass Flows
 

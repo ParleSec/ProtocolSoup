@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
+	"github.com/ParleSec/ProtocolSoup/internal/crypto/keystoretest"
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
 	"github.com/ParleSec/ProtocolSoup/pkg/models"
 )
@@ -782,12 +783,12 @@ func TestIDTokenHintIsAcceptedWhileItsSigningKeyIsHeld(t *testing.T) {
 		t.Fatalf("Rotate: %v", err)
 	}
 
-	held := newTestPluginWithKeySet(reloadWithKeysRetired(t, dir, retention-time.Minute))
+	held := newTestPluginWithKeySet(keystoretest.ReloadWithKeysRetired(t, dir, retention-time.Minute))
 	if rr := doAuthorize(t, held, authenticationRequest(url.Values{"id_token_hint": {hint}})); rr.Code != http.StatusOK {
 		t.Fatalf("signing key retired within the retention period: status = %d, want the sign-in page; Location=%s", rr.Code, rr.Header().Get("Location"))
 	}
 
-	dropped := newTestPluginWithKeySet(reloadWithKeysRetired(t, dir, retention+time.Second))
+	dropped := newTestPluginWithKeySet(keystoretest.ReloadWithKeysRetired(t, dir, retention+time.Second))
 	rr := doAuthorize(t, dropped, authenticationRequest(url.Values{"id_token_hint": {hint}}))
 	if rr.Code != http.StatusFound {
 		t.Fatalf("signing key retired before the retention period: status = %d, want a redirect carrying the error", rr.Code)

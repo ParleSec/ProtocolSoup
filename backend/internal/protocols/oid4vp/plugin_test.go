@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
+	"github.com/ParleSec/ProtocolSoup/internal/crypto/keystoretest"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
 	"github.com/ParleSec/ProtocolSoup/internal/plugin"
@@ -3668,29 +3669,7 @@ func TestTrustedW3CIssuerKeysHoldARetiredKeyForItsRetentionPeriod(t *testing.T) 
 	// ago ago.
 	reload := func(ago time.Duration) *Plugin {
 		t.Helper()
-		path := filepath.Join(dir, "keyset.json")
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read the key store: %v", err)
-		}
-		var store map[string]interface{}
-		if err := json.Unmarshal(raw, &store); err != nil {
-			t.Fatalf("parse the key store: %v", err)
-		}
-		for _, entry := range store["retired_public_keys"].([]interface{}) {
-			entry.(map[string]interface{})["retired_at"] = time.Now().Add(-ago).Format(time.RFC3339Nano)
-		}
-		if raw, err = json.Marshal(store); err != nil {
-			t.Fatalf("encode the key store: %v", err)
-		}
-		if err := os.WriteFile(path, raw, 0o600); err != nil {
-			t.Fatalf("write the key store: %v", err)
-		}
-		loaded, err := crypto.LoadOrCreateKeySet(dir)
-		if err != nil {
-			t.Fatalf("load the key store: %v", err)
-		}
-		return &Plugin{keySet: loaded, trustedW3CIssuerID: issuer}
+		return &Plugin{keySet: keystoretest.ReloadWithKeysRetired(t, dir, ago), trustedW3CIssuerID: issuer}
 	}
 	trusts := func(verifier *Plugin) (byDID, byIssuer bool) {
 		t.Helper()

@@ -59,9 +59,19 @@ func (s *JWTService) SignClaimsRS256(claims map[string]interface{}) (string, err
 	for k, v := range claims {
 		copied[k] = v
 	}
-	token := jwt.NewWithClaims(jwt.SigningMethodRS256, copied)
-	token.Header["kid"] = s.keySet.RSAKeyID()
-	return token.SignedString(s.keySet.RSAPrivateKey())
+	return s.signRS256(jwt.NewWithClaims(jwt.SigningMethodRS256, copied))
+}
+
+// signRS256 signs token with the key set's current RSA key and names that key
+// in the "kid" Header Parameter. OpenID Connect Core 1.0 Section 10.1: "If
+// there are multiple keys in the referenced JWK Set document, a kid value MUST
+// be provided in the JOSE Header." The key and its kid are read together, so a
+// key rotation between the two cannot put one key's kid on a JWS another key
+// signed.
+func (s *JWTService) signRS256(token *jwt.Token) (string, error) {
+	key, kid := s.keySet.RSASigningKey()
+	token.Header["kid"] = kid
+	return token.SignedString(key)
 }
 
 // AccessTokenType is the "typ" header value of a JWT access token. RFC 9068
@@ -198,9 +208,8 @@ func (s *JWTService) signAccessToken(token AccessToken, typ string) (signedToken
 
 	signed := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 	signed.Header["typ"] = typ
-	signed.Header["kid"] = s.keySet.RSAKeyID()
 
-	signedToken, err = signed.SignedString(s.keySet.RSAPrivateKey())
+	signedToken, err = s.signRS256(signed)
 	return signedToken, jti, expiresAt, err
 }
 
@@ -291,10 +300,7 @@ func (s *JWTService) CreateIDTokenWithOptions(subject string, audience string, n
 		claims[k] = v
 	}
 
-	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
-	token.Header["kid"] = s.keySet.RSAKeyID()
-
-	return token.SignedString(s.keySet.RSAPrivateKey())
+	return s.signRS256(jwt.NewWithClaims(jwt.SigningMethodRS256, claims))
 }
 
 // computeHashClaim computes at_hash or c_hash per OIDC Core 1.0 Section 3.3.2.11
@@ -350,10 +356,7 @@ func (s *JWTService) CreateRefreshToken(subject string, clientID string, scope s
 		"type":      "refresh",
 	}
 
-	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
-	token.Header["kid"] = s.keySet.RSAKeyID()
-
-	return token.SignedString(s.keySet.RSAPrivateKey())
+	return s.signRS256(jwt.NewWithClaims(jwt.SigningMethodRS256, claims))
 }
 
 // AccessTokenError reports which RFC 9068 Section 4 validation step refused a
@@ -380,8 +383,13 @@ func (s *JWTService) ValidateAccessToken(tokenString, issuer, audience string) (
 	// "The resource server MUST validate the signature of all incoming JWT
 	// access tokens according to [RFC7515] using the algorithm specified in
 	// the JWT "alg" Header Parameter. The resource server MUST reject any JWT
-	// in which the value of "alg" is "none"." and "The current time MUST be
-	// before the time represented by the "exp" claim."
+	// in which the value of "alg" is "none". The resource server MUST use the
+	// keys provided by the authorization server." and "The current time MUST
+	// be before the time represented by the "exp" claim." The keys the
+	// authorization server provides are its JWK Set, and "An authorization
+	// server can sign JWT access tokens with any of the keys advertised via
+	// authorization server (AS) metadata or OpenID Connect discovery.", so
+	// the token is verified with the key of that set its kid names.
 	token, err := s.parse(tokenString, jwt.WithExpirationRequired())
 	if err != nil {
 		return nil, &AccessTokenError{Check: "signature", Reason: err.Error()}
@@ -501,24 +509,17 @@ func (s *JWTService) ValidateToken(tokenString string) (jwt.MapClaims, error) {
 	return claims, nil
 }
 
-// parse verifies a JWT's signature against this service's key set and checks
-// its time claims.
+// parse verifies a JWT's signature with the key of this service's JWK Set that
+// its kid names (KeySet.VerificationKey) and checks its time claims. A JWT
+// signed before a key rotation is verified with the retired key for as long
+// as the JWK Set holds it, which is at least as long as the JWT can be valid
+// (RetiredKeyRetention).
 func (s *JWTService) parse(tokenString string, options ...jwt.ParserOption) (*jwt.Token, error) {
 	token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
 		if err := RejectCriticalHeader(token.Header); err != nil {
 			return nil, err
 		}
-		// Check signing method
-		switch token.Method.(type) {
-		case *jwt.SigningMethodRSA:
-			return s.keySet.RSAPublicKey(), nil
-		case *jwt.SigningMethodECDSA:
-			return s.keySet.ECPublicKey(), nil
-		case *jwt.SigningMethodEd25519:
-			return s.keySet.Ed25519PublicKey(), nil
-		default:
-			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
-		}
+		return s.keySet.VerificationKey(token.Header)
 	}, options...)
 
 	if err != nil {
@@ -650,40 +651,6 @@ func VerifySignatureWithKey(tokenString string, key interface{}) (bool, error) {
 
 	err = method.Verify(signingInput, signature, key)
 	return err == nil, nil
-}
-
-// GetPublicKeyForToken returns the appropriate public key for verifying a token
-func (s *JWTService) GetPublicKeyForToken(tokenString string) (interface{}, string, error) {
-	decoded, err := DecodeTokenWithoutValidation(tokenString)
-	if err != nil {
-		return nil, "", err
-	}
-
-	kid, _ := decoded.Header["kid"].(string)
-	alg, _ := decoded.Header["alg"].(string)
-
-	if kid == s.keySet.RSAKeyID() {
-		return s.keySet.RSAPublicKey(), alg, nil
-	}
-	if kid == s.keySet.ECKeyID() {
-		return s.keySet.ECPublicKey(), alg, nil
-	}
-	if kid == s.keySet.Ed25519KeyID() {
-		return s.keySet.Ed25519PublicKey(), alg, nil
-	}
-
-	// Fallback based on algorithm
-	if strings.HasPrefix(alg, "RS") {
-		return s.keySet.RSAPublicKey(), alg, nil
-	}
-	if strings.HasPrefix(alg, "ES") {
-		return s.keySet.ECPublicKey(), alg, nil
-	}
-	if alg == "EdDSA" {
-		return s.keySet.Ed25519PublicKey(), alg, nil
-	}
-
-	return nil, alg, errors.New("unable to determine key for token")
 }
 
 // ParseRSAPublicKeyFromJWK parses an RSA public key from JWK

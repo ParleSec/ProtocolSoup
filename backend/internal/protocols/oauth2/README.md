@@ -337,6 +337,9 @@ token=ACCESS_TOKEN&token_type_hint=access_token
 
 `aud` is the protected resource the token is for and `client_id` is the client
 that requested it (RFC 7662 §2.2); access tokens follow RFC 9068.
+`/oauth2/resource` and `/oauth2/introspect` verify an access token with the
+key of the JWK Set that its `kid` names: a current key, or a key that a
+rotation retired and the set still holds.
 
 The endpoint requires authorization (RFC 7662 §2.1). The caller authenticates
 with a client password, over HTTP Basic or as `client_id` and `client_secret`

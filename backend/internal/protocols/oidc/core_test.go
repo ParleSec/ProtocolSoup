@@ -7,13 +7,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
+	"github.com/ParleSec/ProtocolSoup/internal/crypto/keystoretest"
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
 )
 
@@ -207,40 +206,6 @@ func TestIDTokenIsSignedWithRS256UnderAKeyTheJWKSetPublishes(t *testing.T) {
 	}
 }
 
-// reloadWithKeysRetired rewrites the key store under dir so that every retired
-// key in it was retired ago ago, and loads it: the key set a restart finds
-// that long after the rotation.
-func reloadWithKeysRetired(t *testing.T, dir string, ago time.Duration) *crypto.KeySet {
-	t.Helper()
-	path := filepath.Join(dir, "keyset.json")
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read the key store: %v", err)
-	}
-	var store map[string]interface{}
-	if err := json.Unmarshal(raw, &store); err != nil {
-		t.Fatalf("parse the key store: %v", err)
-	}
-	retired, _ := store["retired_public_keys"].([]interface{})
-	if len(retired) == 0 {
-		t.Fatal("the key store holds no retired key")
-	}
-	for _, entry := range retired {
-		entry.(map[string]interface{})["retired_at"] = time.Now().Add(-ago).Format(time.RFC3339Nano)
-	}
-	if raw, err = json.Marshal(store); err != nil {
-		t.Fatalf("encode the key store: %v", err)
-	}
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatalf("write the key store: %v", err)
-	}
-	ks, err := crypto.LoadOrCreateKeySet(dir)
-	if err != nil {
-		t.Fatalf("load the key store: %v", err)
-	}
-	return ks
-}
-
 // publishedKey returns the key with the given kid from the JWK Set the OpenID
 // Provider serves at its jwks_uri.
 func publishedKey(t *testing.T, p *Plugin, kid string) (crypto.JWK, bool) {
@@ -311,15 +276,96 @@ func TestJWKSetHoldsARetiredKeyUntilNothingItSignedCanBeValid(t *testing.T) {
 		}
 	}
 	verifies("after the rotation", p)
-	verifies("a minute before the period ends, after a restart", newTestPluginWithKeySet(reloadWithKeysRetired(t, dir, retention-time.Minute)))
+	verifies("a minute before the period ends, after a restart", newTestPluginWithKeySet(keystoretest.ReloadWithKeysRetired(t, dir, retention-time.Minute)))
 
-	afterThePeriod := newTestPluginWithKeySet(reloadWithKeysRetired(t, dir, retention+time.Second))
+	afterThePeriod := newTestPluginWithKeySet(keystoretest.ReloadWithKeysRetired(t, dir, retention+time.Second))
 	if _, published := publishedKey(t, afterThePeriod, kid); published {
 		t.Fatalf("the JWK Set still holds %s after its retention period", kid)
 	}
 	if _, published := publishedKey(t, afterThePeriod, afterThePeriod.keySet.RSAKeyID()); !published {
 		t.Fatal("the JWK Set does not hold the current signing key")
 	}
+}
+
+// RFC 9068 Section 4: "The resource server MUST use the keys provided by the
+// authorization server." and "An authorization server can sign JWT access
+// tokens with any of the keys advertised via authorization server (AS)
+// metadata or OpenID Connect discovery." The UserInfo Endpoint verifies an
+// access token with the key of the OP's JWK Set that the token's kid names
+// (RFC 7515 Section 4.1.4: "When used with a JWK, the "kid" value is used to
+// match a JWK "kid" parameter value."). A token signed before a key rotation
+// is accepted for as long as its key is in the JWK Set, and answered with
+// invalid_token once the key has left the set or when its kid names no key of
+// the OP.
+func TestUserInfoVerifiesAnAccessTokenWithTheKeyItsKidNames(t *testing.T) {
+	retention, _ := crypto.RetiredKeyRetention()
+	dir := t.TempDir()
+	ks, err := crypto.LoadOrCreateKeySet(dir)
+	if err != nil {
+		t.Fatalf("LoadOrCreateKeySet: %v", err)
+	}
+	p := newTestPluginWithKeySet(ks)
+	userInfo := func(p *Plugin, accessToken string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/oidc/userinfo", nil)
+		req.Header.Set("Authorization", "Bearer "+accessToken)
+		rr := httptest.NewRecorder()
+		p.handleUserInfo(rr, req)
+		return rr
+	}
+	refused := func(when string, rr *httptest.ResponseRecorder) {
+		t.Helper()
+		if rr.Code != http.StatusUnauthorized || !strings.Contains(rr.Header().Get("WWW-Authenticate"), `error="invalid_token"`) {
+			t.Fatalf("%s: status = %d, WWW-Authenticate = %q; want 401 invalid_token", when, rr.Code, rr.Header().Get("WWW-Authenticate"))
+		}
+	}
+
+	_, token := tokenExchange(t, p, nil)
+	accessToken := decodeJSONObject(t, token.Body.Bytes())["access_token"].(string)
+	kid, _ := joseHeader(t, accessToken)["kid"].(string)
+	if kid == "" || kid != ks.RSAKeyID() {
+		t.Fatalf("the access token's kid is %q, want the current signing key %q", kid, ks.RSAKeyID())
+	}
+	if err := ks.Rotate(); err != nil {
+		t.Fatalf("Rotate: %v", err)
+	}
+	if ks.RSAKeyID() == kid {
+		t.Fatal("the rotation did not replace the signing key")
+	}
+	if rr := userInfo(p, accessToken); rr.Code != http.StatusOK {
+		t.Fatalf("after the rotation: status = %d, want 200; body = %s", rr.Code, rr.Body.String())
+	}
+	_, later := tokenExchange(t, p, nil)
+	laterToken := decodeJSONObject(t, later.Body.Bytes())["access_token"].(string)
+	if got, _ := joseHeader(t, laterToken)["kid"].(string); got != ks.RSAKeyID() {
+		t.Fatalf("a token issued after the rotation has kid %q, want the new signing key %q", got, ks.RSAKeyID())
+	}
+	if rr := userInfo(p, laterToken); rr.Code != http.StatusOK {
+		t.Fatalf("a token issued after the rotation: status = %d, want 200; body = %s", rr.Code, rr.Body.String())
+	}
+
+	held := newTestPluginWithKeySet(keystoretest.ReloadWithKeysRetired(t, dir, retention-time.Minute))
+	if rr := userInfo(held, accessToken); rr.Code != http.StatusOK {
+		t.Fatalf("a minute before the period ends, after a restart: status = %d, want 200; body = %s", rr.Code, rr.Body.String())
+	}
+	dropped := newTestPluginWithKeySet(keystoretest.ReloadWithKeysRetired(t, dir, retention+time.Second))
+	if _, published := publishedKey(t, dropped, kid); published {
+		t.Fatalf("the JWK Set still holds %s after its retention period", kid)
+	}
+	refused("after the period", userInfo(dropped, accessToken))
+
+	// The claims of an access token for UserInfo, signed by a key this OP
+	// never published and named by that key's kid.
+	otherKeys, err := crypto.NewKeySet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged, err := crypto.NewJWTService(otherKeys, p.mockIdP.GetIssuer()).CreateAccessToken(crypto.AccessToken{
+		Subject: testUserID, Audience: p.userInfoResource(), ClientID: testConfClient, Scope: "openid", Lifetime: time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused("a kid that names no key of the OP", userInfo(p, forged))
 }
 
 // The operator's rotation request replaces the signing keys and says until

@@ -78,9 +78,11 @@ curl -X POST https://protocolsoup.com/agentauth/token \
 Section 3 of that RFC lists what the server checks first, and all of it is
 enforced: the signature, `iss` and `aud` both naming this server, `exp` in the
 future and `nbf` in the past, a subject that is still registered, and a `jti`
-that has not been seen. Assertions are single use. Every failure is reported as
-`invalid_grant` with no detail, so a caller cannot use the endpoint to
-distinguish a bad signature from an unknown agent.
+that has not been seen. The signature is verified with the key of the
+service's JWK Set that the assertion's `kid` names, so an assertion issued
+before a key rotation is redeemed until it expires. Assertions are single
+use. Every failure is reported as `invalid_grant` with no detail, so a caller
+cannot use the endpoint to distinguish a bad signature from an unknown agent.
 
 An unclaimed agent receives the scope `agent:read`.
 

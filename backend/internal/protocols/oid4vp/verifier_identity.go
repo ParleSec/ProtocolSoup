@@ -472,18 +472,23 @@ func (p *Plugin) signAuthorizationRequestObject(
 		if p.verifierAttestation == nil {
 			return "", fmt.Errorf("verifier_attestation is not configured")
 		}
-		attestationJWT, err := p.createVerifierAttestationJWT(clientID, responseURI)
+		// The key that signs the Request Object, its kid and the cnf key of
+		// the Verifier Attestation JWT come from one read of the key set, so
+		// a key rotation while the request is built cannot leave the Request
+		// Object signed by a key the attestation does not confirm.
+		signingKey, kid := p.keySet.ECSigningKey()
+		attestationJWT, err := p.createVerifierAttestationJWT(clientID, responseURI, intcrypto.JWKFromECPublicKey(&signingKey.PublicKey, kid))
 		if err != nil {
 			return "", err
 		}
 		requestObject := jwt.NewWithClaims(jwt.SigningMethodES256, requestClaims)
 		requestObject.Header["typ"] = "oauth-authz-req+jwt"
-		requestObject.Header["kid"] = p.keySet.ECKeyID()
+		requestObject.Header["kid"] = kid
 		requestObject.Header["jwt"] = attestationJWT
 		if err := ValidateRequestObjectType(fmt.Sprint(requestObject.Header["typ"])); err != nil {
 			return "", err
 		}
-		return requestObject.SignedString(p.keySet.ECPrivateKey())
+		return requestObject.SignedString(signingKey)
 	case ClientIDPrefixX509SANDNS, ClientIDPrefixX509Hash:
 		if p.x509SANDNSSigner == nil {
 			return "", fmt.Errorf("%s is not configured", clientIDPrefix)
@@ -506,13 +511,12 @@ func (p *Plugin) signAuthorizationRequestObject(
 	}
 }
 
-func (p *Plugin) createVerifierAttestationJWT(clientID string, responseURI string) (string, error) {
+// createVerifierAttestationJWT issues the Verifier Attestation JWT for a
+// Request Object. cnfJWK is the public key of the key that signs that Request
+// Object.
+func (p *Plugin) createVerifierAttestationJWT(clientID string, responseURI string, cnfJWK intcrypto.JWK) (string, error) {
 	if p.verifierAttestation == nil {
 		return "", fmt.Errorf("verifier_attestation is not configured")
-	}
-	cnfJWK, err := jwkFromPublicKey(p.keySet.ECPublicKey(), p.keySet.ECKeyID())
-	if err != nil {
-		return "", fmt.Errorf("resolve verifier confirmation key: %w", err)
 	}
 	now := time.Now().UTC()
 	claims := jwt.MapClaims{

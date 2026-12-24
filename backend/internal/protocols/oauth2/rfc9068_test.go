@@ -10,7 +10,9 @@ import (
 	"time"
 
 	internalcrypto "github.com/ParleSec/ProtocolSoup/internal/crypto"
+	"github.com/ParleSec/ProtocolSoup/internal/crypto/keystoretest"
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
+	"github.com/golang-jwt/jwt/v5"
 )
 
 // The tests in this file cover the JWT Profile for OAuth 2.0 Access Tokens
@@ -174,7 +176,11 @@ func TestAccessTokenScopeBelongsToTheResourceItsAudienceNames(t *testing.T) {
 // specified in the JWT "alg" Header Parameter. The resource server MUST
 // reject any JWT in which the value of "alg" is "none". The resource server
 // MUST use the keys provided by the authorization server." Each token below
-// carries the claims of a token this server issued.
+// carries the claims of a token this server issued. The key a token is
+// verified with is the one of the authorization server's JWK Set that its kid
+// names (RFC 7515 Section 4.1.4: "When used with a JWK, the "kid" value is
+// used to match a JWK "kid" parameter value."), and a token that names none
+// has no key to be verified with.
 func TestProtectedResourceRejectsUnsignedAndForgedTokens(t *testing.T) {
 	server := newOAuthAssertionTestServer(t)
 	registerDPoPClientCredentialsClient(t, server, "forgery-client", "forgery-secret")
@@ -188,8 +194,8 @@ func TestProtectedResourceRejectsUnsignedAndForgedTokens(t *testing.T) {
 		tampered = parts[0] + "." + parts[1] + "." + parts[2][:len(parts[2])-4] + "BBBB"
 	}
 
-	// A token with the same claims, typ and kid, signed by a key the
-	// authorization server never published.
+	// A token with the same claims and typ, signed by a key the authorization
+	// server never published and named by that key's kid.
 	otherKeys, err := internalcrypto.NewKeySet()
 	if err != nil {
 		t.Fatal(err)
@@ -206,10 +212,29 @@ func TestProtectedResourceRejectsUnsignedAndForgedTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The header of the issued token, which names the authorization server's
+	// signing key, over a signature that another key made.
+	borrowed, err := jwt.SigningMethodRS256.Sign(parts[0]+"."+parts[1], otherKeys.RSAPrivateKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	borrowedKid := parts[0] + "." + parts[1] + "." + base64.RawURLEncoding.EncodeToString(borrowed)
+
+	// The same claims signed by the authorization server's own key, with no
+	// kid to say which key of its JWK Set that is.
+	unnamedHeader := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"at+jwt"}`))
+	unnamedSignature, err := jwt.SigningMethodRS256.Sign(unnamedHeader+"."+parts[1], server.plugin.keySet.RSAPrivateKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	unnamed := unnamedHeader + "." + parts[1] + "." + base64.RawURLEncoding.EncodeToString(unnamedSignature)
+
 	for name, token := range map[string]string{
-		"alg is none":                          unsigned,
-		"the signature was altered":            tampered,
-		"signed by a key that is not the AS's": forged,
+		"alg is none":                              unsigned,
+		"the signature was altered":                tampered,
+		"signed by a key that is not the AS's":     forged,
+		"the AS's kid on another key's signature":  borrowedKid,
+		"signed by the AS's key and naming no key": unnamed,
 	} {
 		t.Run(name, func(t *testing.T) {
 			status, body, header := getResourceRequest(t, server, "Bearer "+token, "")
@@ -280,4 +305,80 @@ func TestProtectedResourceChallengesWithoutAnErrorCodeWhenNoTokenIsPresented(t *
 	if got := header.Get("WWW-Authenticate"); got != `Bearer error="invalid_token"` {
 		t.Fatalf("WWW-Authenticate = %q", got)
 	}
+}
+
+// RFC 9068 Section 4: "The resource server MUST use the keys provided by the
+// authorization server." and "An authorization server can sign JWT access
+// tokens with any of the keys advertised via authorization server (AS)
+// metadata or OpenID Connect discovery." The protected resource and the
+// introspection endpoint verify an access token with the key of the
+// authorization server's JWK Set that the token's kid names (RFC 7515 Section
+// 4.1.4: "When used with a JWK, the "kid" value is used to match a JWK "kid"
+// parameter value."). A token signed before a key rotation is accepted for as
+// long as its key is in the JWK Set, across a restart, and refused once the
+// key has left the set.
+func TestAccessTokenSignedBeforeAKeyRotationIsVerifiedWithTheKeyItsKidNames(t *testing.T) {
+	retention, _ := internalcrypto.RetiredKeyRetention()
+	if retention < mockidp.AccessTokenLifetime {
+		t.Fatalf("a retired key is held for %s, less than the %s an access token lasts", retention, mockidp.AccessTokenLifetime)
+	}
+	dir := t.TempDir()
+	keySet, err := internalcrypto.LoadOrCreateKeySet(dir)
+	if err != nil {
+		t.Fatalf("LoadOrCreateKeySet: %v", err)
+	}
+	server := newOAuthAssertionTestServerWithKeySet(t, keySet)
+	registerDPoPClientCredentialsClient(t, server, "rotation-client", "rotation-secret")
+
+	// answers checks what the protected resource and the introspection
+	// endpoint of server say of token.
+	answers := func(when string, server *oauthAssertionTestServer, token string, accepted bool) {
+		t.Helper()
+		status, body, header := getResourceRequest(t, server, "Bearer "+token, "")
+		if accepted && status != http.StatusOK {
+			t.Fatalf("%s: resource status = %d, want 200; body = %#v", when, status, body)
+		}
+		if !accepted && (status != http.StatusUnauthorized || body["error"] != "invalid_token" || header.Get("WWW-Authenticate") != `Bearer error="invalid_token"`) {
+			t.Fatalf("%s: resource status = %d, body = %#v, WWW-Authenticate = %q; want 401 invalid_token", when, status, body, header.Get("WWW-Authenticate"))
+		}
+		status, body = introspect(t, server, "rotation-client", "rotation-secret", token)
+		if status != http.StatusOK || body["active"] != accepted {
+			t.Fatalf("%s: introspection status = %d, active = %v, want 200 and %v; body = %#v", when, status, body["active"], accepted, body)
+		}
+	}
+
+	accessToken, _ := clientCredentialsToken(t, server, "rotation-client", "rotation-secret", "api:read")
+	header, _ := accessTokenParts(t, accessToken)
+	kid, _ := header["kid"].(string)
+	if kid == "" || kid != keySet.RSAKeyID() {
+		t.Fatalf("the access token's kid is %q, want the current signing key %q", kid, keySet.RSAKeyID())
+	}
+	answers("as issued", server, accessToken, true)
+
+	if err := keySet.Rotate(); err != nil {
+		t.Fatalf("Rotate: %v", err)
+	}
+	if keySet.RSAKeyID() == kid {
+		t.Fatal("the rotation did not replace the signing key")
+	}
+	answers("after the rotation", server, accessToken, true)
+	later, _ := clientCredentialsToken(t, server, "rotation-client", "rotation-secret", "api:read")
+	if laterHeader, _ := accessTokenParts(t, later); laterHeader["kid"] != keySet.RSAKeyID() {
+		t.Fatalf("a token issued after the rotation has kid %v, want the new signing key %q", laterHeader["kid"], keySet.RSAKeyID())
+	}
+	answers("issued after the rotation", server, later, true)
+
+	// restarted is the authorization server a restart finds when the
+	// rotation was ago ago: the same issuer and client, on the key store as
+	// it is then.
+	restarted := func(ago time.Duration) *oauthAssertionTestServer {
+		t.Helper()
+		next := newOAuthAssertionTestServerWithKeySet(t, keystoretest.ReloadWithKeysRetired(t, dir, ago))
+		next.plugin.baseURL = server.server.URL
+		next.idp.SetIssuer(server.server.URL)
+		registerDPoPClientCredentialsClient(t, next, "rotation-client", "rotation-secret")
+		return next
+	}
+	answers("a minute before the period ends, after a restart", restarted(retention-time.Minute), accessToken, true)
+	answers("after the period, after a restart", restarted(retention+time.Second), accessToken, false)
 }

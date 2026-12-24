@@ -226,7 +226,11 @@ issue tokens for, or does not fit the requested scope. A scope that mixes
 
 `/oauth2/resource` validates a token the way RFC 9068 §4 lists: the `typ`
 header, `iss` equal to `{base}/oauth2`, `aud` containing its own URL, the
-signature and `exp`. Any failure answers `401` with `invalid_token`. An ID
+signature and `exp`. The signature is verified with the key of the
+authorization server's JWK Set that the token's `kid` names: a current key,
+or a key that a rotation retired and the set still holds, so a token signed
+before a key rotation is accepted until it expires. `/oauth2/introspect`
+picks the key the same way. Any failure answers `401` with `invalid_token`. An ID
 Token, a refresh token, a token from the OpenID Provider or a token issued for
 another resource is therefore refused. A request that carries no access
 token, or an `Authorization` header for another scheme, answers `401` with the
