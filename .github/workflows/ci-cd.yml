@@ -333,6 +333,10 @@ jobs:
         working-directory: frontend
         run: npm run verify-oidc-client
 
+      - name: Verify Token Inspector signatures, checks and decryption
+        working-directory: frontend
+        run: npm run verify-token-inspector
+
       - name: Install wallet-ui dependencies
         working-directory: wallet-ui
         run: npm ci

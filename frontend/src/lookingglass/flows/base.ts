@@ -58,6 +58,8 @@ export interface FlowExecutorState {
   executionId: string
   /** Flow type being executed */
   flowType: string
+  /** What the client of this run is configured with */
+  client: Pick<FlowExecutorConfig, 'baseUrl' | 'clientId' | 'scopes'>
   /** Current status */
   status: 'idle' | 'executing' | 'awaiting_user' | 'completed' | 'error'
   /** Current step in the flow */
@@ -250,6 +252,7 @@ export abstract class FlowExecutorBase {
     return {
       executionId: crypto.randomUUID(),
       flowType: this.flowType,
+      client: { baseUrl: this.config.baseUrl, clientId: this.config.clientId, scopes: this.config.scopes },
       status: 'idle',
       currentStep: 'Initialized',
       exchanges: [],

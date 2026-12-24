@@ -27,6 +27,7 @@ export async function GET() {
     '## Platforms',
     `- [Main](${SITE_ORIGIN})`,
     `- [Looking Glass](${SITE_ORIGIN}/looking-glass)`,
+    `- [Token Inspector](${SITE_ORIGIN}/looking-glass/token-inspector)`,
     `- [Protocol Reference](${SITE_ORIGIN}/protocols)`,
     `- [Docs](${DOCS_ORIGIN})`,
     `- [Wallet harness](${WALLET_ORIGIN})`,

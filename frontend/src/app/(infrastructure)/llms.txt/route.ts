@@ -146,6 +146,7 @@ export async function GET() {
     `- [Docs llms.txt](${DOCS_ORIGIN}/llms.txt)`,
     `- [Agent discovery](${DOCS_ORIGIN}/deploy/agent-discovery/)`,
     `- [Looking Glass](${SITE_ORIGIN}/looking-glass)`,
+    `- [Token Inspector](${SITE_ORIGIN}/looking-glass/token-inspector)`,
     `- [Sitemap index](${SITE_ORIGIN}/sitemap-index.xml)`,
     '',
   ].join('\n')

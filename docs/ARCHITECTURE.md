@@ -150,22 +150,21 @@ type MockIdP struct {
 
 ```
 src/
-├── components/
-│   ├── common/
-│   │   └── Layout.tsx          # Main layout with navigation
-│   └── lookingglass/
-│       ├── TokenInspector.tsx  # JWT decoding and annotation
-│       ├── FlowDiagram.tsx     # Animated protocol flows
-│       ├── RequestViewer.tsx   # HTTP request/response display
-│       └── Timeline.tsx        # Event timeline
-├── pages/
-│   ├── Dashboard.tsx           # Landing page with protocol list
-│   ├── ProtocolDemo.tsx        # Interactive protocol demos
+├── app/                        # Next.js routes
+├── components/                 # Layout and shared UI
+├── lookingglass/
+│   ├── components/
+│   │   ├── FlowDiagram.tsx     # Animated protocol flows
+│   │   ├── RequestViewer.tsx   # HTTP request/response display
+│   │   └── token-inspector/    # Token Inspector interface
+│   ├── flows/                  # Flow executors
+│   └── token/                  # Token Inspector engine: decoding, keys, signatures, checks, getting a token
+├── views/
+│   ├── Dashboard.tsx           # Landing page
 │   ├── LookingGlass.tsx        # Real-time inspection view
 │   └── Callback.tsx            # OAuth callback handler
 └── hooks/
-    ├── useWebSocket.ts         # WebSocket connection management
-    └── useProtocol.ts          # Protocol state management
+    └── useWebSocket.ts         # WebSocket connection management
 ```
 
 #### State Management
@@ -213,8 +212,8 @@ const useWebSocket = (url) => {
    └─> Returns access_token, refresh_token, id_token
 
 5. Frontend displays decoded tokens
-   └─> TokenInspector shows claims
-   └─> Security annotations displayed
+   └─> Token Inspector verifies signatures and checks each token
+   └─> Each finding cites its specification
 ```
 
 ### Looking Glass Event Flow
