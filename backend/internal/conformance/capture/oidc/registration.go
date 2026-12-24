@@ -974,7 +974,7 @@ func init() {
 		refuses("one-redirect-uri-does-not-conform", " for a web Client that uses the Implicit Flow, with two redirect_uris values: an https URL, then http://client.example.org/other.", "invalid_redirect_uri",
 			implicitWeb(clientRedirectURI, "http://client.example.org/other"))))
 	capture.Register("OIDR-007", passingOnly(shown("sign-in-page-shows-the-logo", "logo_uri", logoURI,
-		"shows that image in an img element", `<img src="`+logoURI+`" alt="Client logo"/>`), shownToEndUser))
+		"shows that image in an img element", `<img src="`+logoURI+`" alt="Client logo">`), shownToEndUser))
 	capture.Register("OIDR-008", passingOnly(shown("sign-in-page-links-to-the-client-home-page", "client_uri", homeURI,
 		"links to that URL as Client Home", link(homeURI, "Client Home")), shownToEndUser))
 	capture.Register("OIDR-009", passingOnly(shown("sign-in-page-links-to-the-policy", "policy_uri", policyURI,
