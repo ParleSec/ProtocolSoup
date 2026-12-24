@@ -30,20 +30,22 @@ export interface IssuerKeys {
 
 const FETCH_TIMEOUT_MS = 10_000
 
-export function isLocalhost(hostname: string): boolean {
-  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]'
+/** Whether a URL is https, or http on this computer. */
+export function isSecure({ protocol, hostname }: URL): boolean {
+  return protocol === 'https:' || (protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(hostname))
+}
+
+/** A URL that is safe to open or send to, or null. A javascript: or data: URL is not. */
+export function secureUrl(text: string): URL | null {
+  if (!URL.canParse(text)) return null
+  const url = new URL(text)
+  return isSecure(url) && !url.username && !url.password ? url : null
 }
 
 /** The issuer as a URL whose metadata can be fetched, or null when iss is something else. */
 export function issuerUrl(iss: unknown): URL | null {
-  if (typeof iss !== 'string') return null
-  try {
-    const url = new URL(iss)
-    const secure = url.protocol === 'https:' || (url.protocol === 'http:' && isLocalhost(url.hostname))
-    return secure && !url.search && !url.hash && !url.username && !url.password ? url : null
-  } catch {
-    return null
-  }
+  const url = typeof iss === 'string' ? secureUrl(iss) : null
+  return url && !url.search && !url.hash ? url : null
 }
 
 /** Where metadata that names the issuer's keys can be, the likeliest for the token first. */

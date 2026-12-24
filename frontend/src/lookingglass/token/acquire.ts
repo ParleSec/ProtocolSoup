@@ -11,7 +11,7 @@
 import { generateNonce, generatePKCE, generateState } from '../../utils/crypto'
 import type { CapturedToken } from './captured'
 import { decodeToken, isJsonObject, type JsonObject } from './decode'
-import { isLocalhost, type KeyRequest } from './issuer-keys'
+import { isSecure, type KeyRequest } from './issuer-keys'
 import { identifyProfile, type Finding } from './profiles'
 import type { QuoteId } from './quotes'
 
@@ -105,7 +105,7 @@ function endpoint(text: string, name: string): URL {
   } catch {
     throw new AcquireError(`Invalid ${name}`)
   }
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLocalhost(url.hostname))) {
+  if (!isSecure(url)) {
     throw new AcquireError(`The ${name} must use https`, name === 'token endpoint' ? 'tokenEndpointTls' : 'authorizationEndpointTls')
   }
   if (url.username || url.password) throw new AcquireError(`The ${name} can't contain a username or password`)
@@ -222,7 +222,7 @@ export type Shell = 'powershell' | 'bash'
  * included, before it goes in quotes.
  */
 export function tokenCommand(request: AuthorizationRequest, code: string, shell: Shell): string {
-  const url = request.tokenEndpoint.replaceAll("'", '%27')
+  const url = endpoint(request.tokenEndpoint, 'token endpoint').href.replaceAll("'", '%27')
   const body = tokenParameters(request, code).toString()
   const clientId = formEncode(request.clientId)
   if (shell === 'bash') {
@@ -244,8 +244,8 @@ export function tokenCommand(request: AuthorizationRequest, code: string, shell:
   }
 }
 
-function post(request: AuthorizationRequest, body: URLSearchParams, headers: Record<string, string> = {}): Promise<Response> {
-  return fetch(request.tokenEndpoint, {
+function post(tokenEndpoint: URL, body: URLSearchParams, headers: Record<string, string> = {}): Promise<Response> {
+  return fetch(tokenEndpoint, {
     method: 'POST',
     headers: { Accept: 'application/json', ...headers },
     body,
@@ -265,8 +265,10 @@ function post(request: AuthorizationRequest, body: URLSearchParams, headers: Rec
  */
 export async function exchangeInBrowser(request: AuthorizationRequest, code: string, secret: string): Promise<string> {
   if (request.authentication !== 'none' && secret === '') throw new AcquireError('Enter the client secret')
+  // Checked again here, where the code and the secret are sent.
+  const tokenEndpoint = endpoint(request.tokenEndpoint, 'token endpoint')
   try {
-    await post(request, new URLSearchParams({ grant_type: 'authorization_code', client_id: request.clientId }))
+    await post(tokenEndpoint, new URLSearchParams({ grant_type: 'authorization_code', client_id: request.clientId }))
   } catch {
     throw new AcquireError('Blocked by CORS or unreachable. The code wasn\'t sent. Use the terminal instead.')
   }
@@ -277,7 +279,7 @@ export async function exchangeInBrowser(request: AuthorizationRequest, code: str
     : {}
   let response: Response
   try {
-    response = await post(request, body, headers)
+    response = await post(tokenEndpoint, body, headers)
   } catch {
     throw new AcquireError('No readable response. Sign in again and use the terminal, the code may be used.', 'codeOnce')
   }

@@ -46,16 +46,19 @@ function uint32(value: number): Bytes {
   return bytes
 }
 
+/** Lengths of the keys that the alg and enc values here use. */
+const DERIVED_KEY_BITS = [128, 192, 256, 384, 512]
+
 /** RFC 7518 Section 4.6.2: the Concat KDF with SHA-256. */
 export async function concatKdf(secret: Bytes, algorithm: string, bits: number, apu: Bytes, apv: Bytes): Promise<Bytes> {
+  // Without this, a missing length would return an empty key.
+  if (!DERIVED_KEY_BITS.includes(bits)) throw new Error(`Can't derive a ${bits}-bit key`)
   const withLength = (bytes: Uint8Array): Bytes => concatBytes(uint32(bytes.length), bytes)
   const otherInfo = concatBytes(withLength(utf8(algorithm)), withLength(apu), withLength(apv), uint32(bits))
-  let derived: Bytes = new Uint8Array(0)
-  for (let round = 1; derived.length * 8 < bits; round++) {
-    const digest = await crypto.subtle.digest('SHA-256', concatBytes(uint32(round), secret, otherInfo))
-    derived = concatBytes(derived, new Uint8Array(digest))
-  }
-  return derived.slice(0, bits / 8)
+  const rounds = Array.from({ length: Math.ceil(bits / 256) }, (_, index) =>
+    crypto.subtle.digest('SHA-256', concatBytes(uint32(index + 1), secret, otherInfo)))
+  const digests = await Promise.all(rounds)
+  return concatBytes(...digests.map((digest) => new Uint8Array(digest))).slice(0, bits / 8)
 }
 
 async function unwrapAesKw(wrappingKey: Bytes, wrapped: Bytes): Promise<Bytes> {
