@@ -36,10 +36,10 @@ const {
 const { analyzeToken } = await source('analyze')
 const { authorizationServersOf, capturedKeys, capturedTokens, readPublishedServers } = await source('captured')
 const { decodeToken, readInput } = await source('decode')
-const { decryptToken, readDecryptionKey } = await source('decrypt')
+const { concatKdf, decryptToken, readDecryptionKey } = await source('decrypt')
 const { encodeBytes, encodedRange } = await source('encoding')
 const { findInexactNumbers, indentJson, parseJson, setMembers } = await source('json')
-const { fetchServerMetadata, metadataLocations, issuerUrl } = await source('issuer-keys')
+const { fetchServerMetadata, metadataLocations, issuerUrl, secureUrl } = await source('issuer-keys')
 const { readCertificate } = await source('certificate')
 const { readPublicKeys, readSecret } = await source('keys')
 const { checkJwe, checkJws, checkSdJwt, identifyProfile } = await source('profiles')
@@ -422,6 +422,14 @@ const tests = {
         has(checkJwe(decodeToken(invalid)), 'fail', /^Invalid crit$/)
       }
     }
+    // A key of another length is refused, not returned empty or short.
+    const none = new Uint8Array(0)
+    for (const bits of [undefined, NaN, 0, -8, 12, 1024]) {
+      await assert.rejects(concatKdf(new Uint8Array(32), 'A256GCM', bits, none, none), /Can't derive/, String(bits))
+    }
+    for (const bits of [128, 192, 256, 384, 512]) {
+      assert.equal((await concatKdf(new Uint8Array(32), 'A256GCM', bits, none, none)).length, bits / 8)
+    }
     const bomb = encrypt({ alg: 'dir', enc: 'A256GCM', zip: 'DEF' }, cek, '', deflateRawSync(Buffer.alloc(5_000_000)))
     await assert.rejects(decryptToken(decodeToken(bomb), readDecryptionKey(b64u(cek))), /Plaintext is over/)
     has(checkJwe(decodeToken(bomb)), 'warning', /Compressed/)
@@ -787,6 +795,31 @@ tests['exchanges the code, and never puts a secret in the command'] = async () =
     server.closeAllConnections()
     await new Promise((resolve) => server.close(resolve))
   }
+}
+
+tests['opens and sends to https or this computer only'] = async () => {
+  const unsafe = [
+    'javascript:alert(1)', 'JaVaScRiPt:alert(1)', ' \u0001javascript:alert(1)', 'java\nscript:alert(1)', 'data:text/html,x', 'blob:https://as.example/x',
+    'file:///c:/x', 'http://as.example/x', 'http://localhost.evil.example/', 'http://localhost@evil.example/', 'https://user:pw@as.example/x', '//as.example/x', '',
+  ]
+  const request = await prepareRequest(CLIENT, true)
+  const { fetch: original } = globalThis
+  let sent = 0
+  globalThis.fetch = async () => { sent += 1; return new Response('{}') }
+  try {
+    for (const url of unsafe) {
+      assert.equal(secureUrl(url), null, url)
+      await assert.rejects(prepareRequest({ ...CLIENT, authorizationEndpoint: url }, true), { name: 'AcquireError' }, url)
+      // The request itself is checked too, not only what it was made from.
+      const changed = { ...request, tokenEndpoint: url }
+      await assert.rejects(exchangeInBrowser(changed, 'c', ''), { name: 'AcquireError' }, url)
+      for (const shell of ['powershell', 'bash']) assert.throws(() => tokenCommand(changed, 'c', shell), { name: 'AcquireError' }, url)
+    }
+  } finally {
+    globalThis.fetch = original
+  }
+  assert.equal(sent, 0)
+  for (const url of ['https://as.example/x?y=1', 'http://localhost:8080/x', 'http://127.0.0.1/', 'http://[::1]:3000/']) assert.equal(secureUrl(url)?.href, url)
 }
 
 tests['reads a token response with what the client expects of it'] = async () => {
