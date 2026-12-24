@@ -27,7 +27,7 @@ const (
 )
 
 func init() {
-	capture.Register("CI-019", capture.Entry{
+	capture.RegisterWallet("CI-019", capture.Entry{
 		Passing: &capture.Scenario{
 			Name: "attested-par-redeemed",
 			Description: "The conformance client has the issuer create an authorization_code offer for the " + haipSDJWTConfigurationID + " configuration and asks the hosted wallet to import it. " +

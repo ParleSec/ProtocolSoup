@@ -39,7 +39,7 @@ const counterpartyConfigurationID = "ConformanceCounterpartySDJWT"
 const noHAIPMaterial = "requires haip attestation material"
 
 func init() {
-	capture.Register("CW-072", capture.Entry{
+	capture.RegisterWallet("CW-072", capture.Entry{
 		Passing: &capture.Scenario{
 			Name: "haip-encrypted-credential-response",
 			Description: "The conformance client has the issuer create a pre-authorized offer for the " + haipConfigurationID + " configuration and asks the hosted wallet to import it. " +
@@ -65,7 +65,7 @@ func init() {
 			Run:      counterpartyPlaintextResponse,
 		}},
 	})
-	capture.Register("CW-044", capture.Entry{
+	capture.RegisterWallet("CW-044", capture.Entry{
 		Passing: &capture.Scenario{
 			Name: "authorization-code-credential-identifier",
 			Description: "The conformance client has the issuer create an authorization_code offer for the " + haipConfigurationID + " configuration, asks the hosted wallet to import it, " +
@@ -80,7 +80,7 @@ func init() {
 			conformance.KindFailing: "When a Token Response returns credential_identifiers the hosted wallet requests by credential_identifier, so it never sends a Credential Request that ignores them.",
 		},
 	})
-	capture.Register("CW-089", capture.Entry{
+	capture.RegisterWallet("CW-089", capture.Entry{
 		Passing: &capture.Scenario{
 			Name: "refresh-token-renews-access-token",
 			Description: "The conformance client has the issuer create an authorization_code offer for the " + haipConfigurationID + " configuration, asks the hosted wallet to import it, signs in at the Mock IdP as the End-User " +
@@ -95,7 +95,7 @@ func init() {
 			conformance.KindFailing: "The hosted wallet keeps every refresh_token a Token Response carries and redeems it at the Token Endpoint on /api/refresh, so it never discards a Refresh Token or refreshes without one.",
 		},
 	})
-	capture.Register("CW-H003", capture.Entry{
+	capture.RegisterWallet("CW-H003", capture.Entry{
 		Passing: &capture.Scenario{
 			Name: "haip-par-with-pkce-s256",
 			Description: "The conformance client has the issuer create an authorization_code offer for the " + haipConfigurationID + " configuration and asks the hosted wallet to import it. " +
@@ -115,7 +115,7 @@ func init() {
 			Run:      counterpartyWithoutS256,
 		}},
 	})
-	capture.Register("CW-H004", capture.Entry{
+	capture.RegisterWallet("CW-H004", capture.Entry{
 		Passing: &capture.Scenario{
 			Name: "haip-dpop-nonce-challenge-handled",
 			Description: "The conformance client has the issuer create a pre-authorized offer for the " + haipConfigurationID + " configuration and asks the hosted wallet to import it. " +
@@ -135,7 +135,7 @@ func init() {
 			Run:      counterpartyChallengeWithoutNonce,
 		}},
 	})
-	capture.Register("CW-H010", capture.Entry{
+	capture.RegisterWallet("CW-H010", capture.Entry{
 		Passing: &capture.Scenario{
 			Name: "haip-same-client-authentication-at-par-and-token",
 			Description: "The conformance client asks the hosted wallet to import an authorization_code offer for the " + haipConfigurationID + " configuration, which records the wallet's PAR request, " +
@@ -150,7 +150,7 @@ func init() {
 			conformance.KindFailing: "The hosted wallet refuses to push an authorization request without client attestation and builds the attestation, its proof of possession and the DPoP proof the same way for the PAR and Token Endpoints, so it never authenticates at one differently from the other.",
 		},
 	})
-	capture.Register("CW-H013", capture.Entry{
+	capture.RegisterWallet("CW-H013", capture.Entry{
 		Passing: &capture.Scenario{
 			Name: "haip-wallet-attestation-x5c-and-sub",
 			Description: "The conformance client asks the hosted wallet to import two authorization_code offers for the " + haipConfigurationID + " configuration, in two wallet sessions, and reads the OAuth-Client-Attestation header of each PAR request. " +
@@ -164,7 +164,7 @@ func init() {
 			conformance.KindFailing: "The hosted wallet mints a fresh attestation for every request with a deployment-wide sub and sends that sub as the PAR client_id, so it never sends an attestation that breaks these rules.",
 		},
 	})
-	capture.Register("CW-H014", capture.Entry{
+	capture.RegisterWallet("CW-H014", capture.Entry{
 		Passing: &capture.Scenario{
 			Name: "haip-key-attestation-x5c-without-trust-anchor",
 			Description: "The conformance client has the issuer create a pre-authorized offer for the " + haipConfigurationID + " configuration and asks the hosted wallet to import it. " +
@@ -178,7 +178,7 @@ func init() {
 			conformance.KindFailing: "The x5c rules constrain the key attestation the wallet sends. The hosted wallet refuses attestation material whose chain carries a self-signed certificate or does not start with its signing key, so it never sends a key attestation that breaks them, and no counterparty message can make it.",
 		},
 	})
-	capture.Register("CW-103", capture.Entry{
+	capture.RegisterWallet("CW-103", capture.Entry{
 		Passing: &capture.Scenario{
 			Name: "key-attestation-carries-exp",
 			Description: "The conformance client has the issuer create a pre-authorized offer for the " + haipConfigurationID + " configuration and asks the hosted wallet to import it. " +
@@ -197,7 +197,7 @@ func init() {
 			Run:      keyAttestationWithoutExp,
 		}},
 	})
-	capture.Register("CW-H018", capture.Entry{
+	capture.RegisterWallet("CW-H018", capture.Entry{
 		Passing: &capture.Scenario{
 			Name: "batch-keys-in-one-key-attestation",
 			Description: "The conformance client has the issuer create a pre-authorized offer for the " + haipConfigurationID + " configuration, whose cryptographic_binding_methods_supported requires holder binding, and asks the hosted wallet to import it. " +
@@ -211,7 +211,7 @@ func init() {
 			conformance.KindFailing: "The sentence constrains the key attestations the wallet sends. The hosted wallet builds one key attestation for all the keys of a Credential Request, so it never sends a batch whose keys are attested separately.",
 		},
 	})
-	capture.Register("CW-H019", capture.Entry{
+	capture.RegisterWallet("CW-H019", capture.Entry{
 		Passing: &capture.Scenario{
 			Name: "batch-in-one-credential-request",
 			Description: "The conformance client has the issuer create a pre-authorized offer for the " + haipConfigurationID + " configuration and asks the hosted wallet to import it. " +
@@ -225,7 +225,7 @@ func init() {
 			conformance.KindFailing: "The sentence constrains how the wallet asks for Credentials. The hosted wallet sends a batch Credential Request whenever the Credential Issuer Metadata carries batch_credential_issuance, so it never makes consecutive single requests to such an Issuer.",
 		},
 	})
-	capture.Register("CW-101", capture.Entry{
+	capture.RegisterWallet("CW-101", capture.Entry{
 		Passing: &capture.Scenario{
 			Name: "key-attestation-without-assurance-levels",
 			Description: "The conformance client has the issuer create a pre-authorized offer for the " + haipConfigurationID + " configuration and asks the hosted wallet to import it. " +

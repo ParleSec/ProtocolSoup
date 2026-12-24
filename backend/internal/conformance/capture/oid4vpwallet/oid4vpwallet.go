@@ -31,7 +31,7 @@ const (
 const requestObjectMediaType = "application/oauth-authz-req+jwt"
 
 func init() {
-	capture.Register("VP-001", capture.Entry{
+	capture.RegisterWallet("VP-001", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "prefixed-client-id",
 			Description: "The conformance client has the production verifier create a HAIP request, whose client_id carries the x509_hash Client Identifier Prefix, and asks the hosted wallet to resolve its request_uri. The wallet reads the prefix from the text before the first colon and verifies the request object by that prefix's rules.",
@@ -68,7 +68,7 @@ func init() {
 		}},
 	})
 
-	capture.Register("VP-002", capture.Entry{
+	capture.RegisterWallet("VP-002", capture.Entry{
 		Unavailable: map[conformance.ArtefactKind]string{
 			conformance.KindPassing: "The hosted wallet takes the refusal option Section 5.9.2 allows, so it accepts no request whose client_id carries an unrecognised Client Identifier Prefix.",
 		},
@@ -87,7 +87,7 @@ func init() {
 		}},
 	})
 
-	capture.Register("VP-003", capture.Entry{
+	capture.RegisterWallet("VP-003", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "extra-parameters-presented",
 			Description: "The hosted wallet first obtains a University Degree Credential from the production issuer, which is not shown. The conformance client then asks it to present to a counterparty request_uri whose valid, ES256-signed request object also carries an unregistered x_protocolsoup_extension parameter, the removed client_id_scheme parameter naming redirect_uri, and the removed presentation_definition parameter. The wallet verifies the request by its decentralized_identifier prefix, presents the Credential dcql_query asks for, and posts an Authorization Response without a presentation_submission.",
@@ -100,7 +100,7 @@ func init() {
 		},
 	})
 
-	capture.Register("VP-004", capture.Entry{
+	capture.RegisterWallet("VP-004", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "get-request-object",
 			Description: "The conformance client has the production verifier create a direct_post request and asks the hosted wallet to resolve its request_uri. The wallet sends GET with Accept: application/oauth-authz-req+jwt and receives the compact signed request object itself, served with that media type.",
@@ -123,7 +123,7 @@ func init() {
 		}},
 	})
 
-	capture.Register("VP-011", capture.Entry{
+	capture.RegisterWallet("VP-011", capture.Entry{
 		Unavailable: map[conformance.ArtefactKind]string{
 			conformance.KindPassing: "The hosted wallet supports no transaction data type, so it refuses every request carrying transaction_data; there is no request with transaction_data it accepts.",
 		},
@@ -143,7 +143,7 @@ func init() {
 		}},
 	})
 
-	capture.Register("VP-012", capture.Entry{
+	capture.RegisterWallet("VP-012", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "post-wallet-nonce",
 			Description: "The conformance client has the production verifier create a request_uri_method=post request and asks the hosted wallet to resolve it. The wallet POSTs a fresh wallet_nonce to the request_uri and accepts the signed request object because its wallet_nonce claim is the value it sent.",
@@ -166,7 +166,7 @@ func init() {
 		}},
 	})
 
-	capture.Register("VP-018", capture.Entry{
+	capture.RegisterWallet("VP-018", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "unsigned-request-presented",
 			Description: "The hosted wallet first obtains a University Degree Credential from the production issuer, which is not shown. The conformance client then has the production verifier create a direct_post.jwt request under the redirect_uri Client Identifier Prefix. The verifier answers with the request's Authorization Request parameters, not signed, and its metadata is in client_metadata: the formats it accepts, its response encryption key and the content encryption algorithms it supports. The conformance client hands the wallet those parameters as an openid4vp: URI, and the wallet encrypts its Authorization Response to that key and posts it to the Response URI the Client Identifier names.",
@@ -179,7 +179,7 @@ func init() {
 		},
 	})
 
-	capture.Register("VP-019", capture.Entry{
+	capture.RegisterWallet("VP-019", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "no-request-uri-method",
 			Description: "The conformance client has the production verifier create a request under the redirect_uri Client Identifier Prefix. The request is not signed, so the verifier's answer holds its Authorization Request parameters and no request_uri, and no request_uri_method either. The conformance client hands the hosted wallet those parameters as an openid4vp: URI and the wallet resolves the request from them.",
@@ -230,7 +230,7 @@ func init() {
 		}},
 	})
 
-	capture.Register("VP-020", capture.Entry{
+	capture.RegisterWallet("VP-020", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "request-object-verified",
 			Description: "The conformance client has the production verifier create a request and hands the hosted wallet its request_uri with no request_uri_method. The request is under the verifier's default Client Identifier Prefix, x509_hash. The wallet retrieves the Request Object with GET, validates the x5c certificate chain, checks that the leaf certificate's hash is the one in client_id, and validates the signature with that certificate's key.",
@@ -270,7 +270,7 @@ func init() {
 		}},
 	})
 
-	capture.Register("CW-H017", capture.Entry{
+	capture.RegisterWallet("CW-H017", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "es256-request-verified",
 			Description: "The conformance client has the production verifier create a HAIP request, signed ES256 with a P-256 key, and asks the hosted wallet to resolve its request_uri. The wallet validates the x5c chain named by the x509_hash client_id and verifies the ES256 signature with the leaf's EC key.",

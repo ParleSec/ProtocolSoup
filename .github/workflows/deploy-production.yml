@@ -12,6 +12,10 @@ on:
         required: true
       FLY_COUNTERPARTY_API_TOKEN:
         required: true
+      # Encrypts each shard of the conformance capture between the job that
+      # captures it and the job that publishes the set.
+      CAPTURE_SHARD_KEY:
+        required: true
 
 # Set default permissions to read-only for security
 permissions:
@@ -358,16 +362,33 @@ jobs:
 
   # Capture requirement-page artefacts from the deployed build.
   # The verdict report is baked into the image before deploy, but captured
-  # exchanges only exist once the build is live, so this job captures them
-  # against production and redeploys the same commit with them baked in.
-  # Each Fly machine then serves them from its image; no volume or ssh write.
+  # exchanges only exist once the build is live, so these jobs capture them
+  # against production and publish-artefacts redeploys the same commit with
+  # them baked in.
+  #
+  # The capture sends one request a second, to stay inside what the apps
+  # accept from one client network. It is divided into shards, each on a
+  # runner of its own with an allowance of its own, so it takes as long as the
+  # longest shard. Runners that leave from one address share an allowance: a
+  # shard the apps then refuse a request of waits as the refusal says and
+  # sends it again, and its log says how often that happened. The names are
+  # the shards cmd/conformance-capture knows; its tests fail when this list
+  # and that one differ.
   capture-artefacts:
-    name: Capture Conformance Artefacts
+    name: Capture Conformance Artefacts (${{ matrix.shard }})
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     needs: [deploy, deploy-wallet, deploy-counterparty]
     permissions:
       contents: read
+    strategy:
+      # One shard's result says nothing about another's, and the set is
+      # published only when every shard has written its part.
+      fail-fast: false
+      matrix:
+        shard: [wallet, oauth2, oidc, credentials]
+    env:
+      SHARD: ${{ matrix.shard }}
 
     steps:
       - name: Checkout code
@@ -395,6 +416,97 @@ jobs:
             exit 1
           done
 
+      # Writes artifacts/vc-conformance/shards/<shard>.json even when a
+      # scenario does not behave conformantly; that outcome is published as it
+      # happened, and the job fails at the end so it is seen.
+      - name: Capture this shard from production
+        id: capture
+        working-directory: backend
+        run: |
+          set +e
+          go run ./cmd/conformance-capture \
+            -target production \
+            -commit "$GITHUB_SHA" \
+            -shard "$SHARD"
+          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+          test -s "../artifacts/vc-conformance/shards/${SHARD}.json"
+
+      # The shard holds tokens that are still usable, and a workflow artifact
+      # of a public repository can be downloaded by anyone signed in to
+      # GitHub. It reaches publish-artefacts encrypted under a key that only
+      # this repository's workflows hold.
+      - name: Encrypt the shard
+        env:
+          CAPTURE_SHARD_KEY: ${{ secrets.CAPTURE_SHARD_KEY }}
+        run: |
+          if [ -z "$CAPTURE_SHARD_KEY" ]; then
+            echo "The CAPTURE_SHARD_KEY secret is not set"
+            exit 1
+          fi
+          gpg --batch --quiet --symmetric --cipher-algo AES256 \
+            --pinentry-mode loopback --passphrase-fd 3 \
+            --output "${SHARD}.json.gpg" \
+            "artifacts/vc-conformance/shards/${SHARD}.json" 3<<<"$CAPTURE_SHARD_KEY"
+
+      - name: Hand the encrypted shard to the publishing job
+        uses: actions/upload-artifact@v7
+        with:
+          name: capture-shard-${{ matrix.shard }}
+          path: ${{ matrix.shard }}.json.gpg
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Fail if a scenario did not behave conformantly
+        if: steps.capture.outputs.exit_code != '0'
+        run: |
+          echo "conformance-capture exited ${{ steps.capture.outputs.exit_code }}; see the capture step for the mismatches"
+          exit 1
+
+  # Join the shards into one artefact set and redeploy this commit with it.
+  # Each Fly machine then serves the set from its image; no volume or ssh
+  # write. It runs when every shard has finished, whether or not every
+  # scenario behaved conformantly, and publishes nothing when a shard's part
+  # is missing.
+  publish-artefacts:
+    name: Publish Conformance Artefacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [capture-artefacts]
+    if: ${{ !cancelled() && (needs.capture-artefacts.result == 'success' || needs.capture-artefacts.result == 'failure') }}
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: backend/go.sum
+
+      # Outside the checkout, so the image build does not copy the shards as
+      # well as the set they are joined into.
+      - name: Download the encrypted shards
+        uses: actions/download-artifact@v8
+        with:
+          pattern: capture-shard-*
+          path: ${{ runner.temp }}/capture-shards
+          merge-multiple: true
+
+      - name: Decrypt the shards
+        env:
+          CAPTURE_SHARD_KEY: ${{ secrets.CAPTURE_SHARD_KEY }}
+        working-directory: ${{ runner.temp }}/capture-shards
+        run: |
+          for encrypted in *.json.gpg; do
+            gpg --batch --quiet --decrypt \
+              --pinentry-mode loopback --passphrase-fd 3 \
+              --output "${encrypted%.gpg}" "$encrypted" 3<<<"$CAPTURE_SHARD_KEY"
+            rm "$encrypted"
+          done
+
       # The rebuilt image needs the report too, for the same commit.
       - name: Generate VC conformance report
         working-directory: backend
@@ -407,19 +519,11 @@ jobs:
         run: go run ./cmd/conformance-capture -target production -published-examples
         continue-on-error: true
 
-      # Writes artifacts/vc-conformance/artefacts.json even when a scenario
-      # does not behave conformantly; that outcome is published as it
-      # happened, and the job fails at the end so it is seen.
-      - name: Capture artefacts from production
-        id: capture
+      # Refuses a capture that is not whole: every shard, from this commit,
+      # with every requirement it holds.
+      - name: Join the shards into one artefact set
         working-directory: backend
-        run: |
-          set +e
-          go run ./cmd/conformance-capture \
-            -target production \
-            -commit "$GITHUB_SHA"
-          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
-          test -s ../artifacts/vc-conformance/artefacts.json
+        run: go run ./cmd/conformance-capture -merge "$RUNNER_TEMP/capture-shards"
 
       - name: Set up Fly.io CLI
         uses: superfly/flyctl-actions/setup-flyctl@1.6
@@ -447,24 +551,18 @@ jobs:
           echo "$body"
           exit 1
 
-      - name: Fail if a scenario did not behave conformantly
-        if: steps.capture.outputs.exit_code != '0'
-        run: |
-          echo "conformance-capture exited ${{ steps.capture.outputs.exit_code }}; see the capture step for the mismatches"
-          exit 1
-
   # A build without a valid conformance report for its own commit, or with a
   # MUST-family requirement that no longer passes, serves every requirement,
   # specification and example page as noindex and an empty sitemap. The report
   # steps above continue on error, so this job is what notices. It runs once
-  # the capture job has finished, whatever its result, so it sees the image
-  # that job redeploys.
+  # the capture and publishing jobs have finished, whatever their result, so
+  # it sees the image publish-artefacts redeploys.
   verify-indexable-pages:
     name: Verify Indexable Pages
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: [deploy, capture-artefacts]
-    if: ${{ !cancelled() && needs.deploy.result == 'success' && needs.capture-artefacts.result != 'cancelled' }}
+    needs: [deploy, capture-artefacts, publish-artefacts]
+    if: ${{ !cancelled() && needs.deploy.result == 'success' && needs.capture-artefacts.result != 'cancelled' && needs.publish-artefacts.result != 'cancelled' }}
     permissions:
       contents: read
 
