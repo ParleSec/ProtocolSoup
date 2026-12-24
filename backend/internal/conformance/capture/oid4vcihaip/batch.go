@@ -37,7 +37,7 @@ func init() {
 			},
 		}},
 	})
-	capture.Register("CI-029", capture.Entry{
+	capture.RegisterWallet("CI-029", capture.Entry{
 		Passing: &capture.Scenario{
 			Name: "credential-for-each-attested-key",
 			Description: "The conformance client has the issuer create a pre-authorized offer for the " + haipSDJWTConfigurationID + " configuration and asks the hosted wallet to import it. " +

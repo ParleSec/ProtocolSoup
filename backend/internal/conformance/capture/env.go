@@ -9,11 +9,13 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // DefaultRequestsPerMinute keeps the client well under the 100 requests per
-// minute per IP that production applies to its protocol routes.
+// minute that production accepts from one client network on its protocol
+// routes.
 const DefaultRequestsPerMinute = 60
 
 // Env is what a scenario uses to talk to the deployed servers.
@@ -29,6 +31,10 @@ type Env struct {
 	unrecorded *http.Client
 	recorder   *Recorder
 	pace       <-chan time.Time
+	slots      atomic.Int64
+	// shardWithoutWallet names the shard this run is, when it is one that
+	// must not call the hosted wallet.
+	shardWithoutWallet string
 
 	mu        sync.Mutex
 	expiresAt time.Time
@@ -104,9 +110,17 @@ func (e *Env) Pace(ctx context.Context, n int) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-e.pace:
+			e.slots.Add(1)
 		}
 	}
 	return nil
+}
+
+// Slots is how many request slots the run has used so far. At the paced rate
+// a slot is a fixed length of time, so the count says how long a requirement
+// takes whatever rate the run was given.
+func (e *Env) Slots() int64 {
+	return e.slots.Load()
 }
 
 func (e *Env) send(ctx context.Context, client *http.Client, req *http.Request) (*Response, error) {

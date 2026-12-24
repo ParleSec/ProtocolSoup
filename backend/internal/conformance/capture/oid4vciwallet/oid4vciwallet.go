@@ -17,7 +17,7 @@ import (
 )
 
 func init() {
-	capture.Register("CI-005", capture.Entry{
+	capture.RegisterWallet("CI-005", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "proofs-single-jwt-array",
 			Description: "The conformance client hands the hosted wallet a pre-authorized Credential Offer from the production issuer. The wallet's Credential Request to /oid4vci/credential carries proofs as an object with the single member jwt holding a non-empty array of key proofs, and the issuer answers 200.",
@@ -29,7 +29,7 @@ func init() {
 			conformance.KindFailing: "The hosted wallet always sends proofs as an object whose single member jwt holds a non-empty array, so it never sends a Credential Request with another proofs shape.",
 		},
 	})
-	capture.Register("CI-010", capture.Entry{
+	capture.RegisterWallet("CI-010", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "credentials-array-stored",
 			Description: "The conformance client hands the hosted wallet a pre-authorized Credential Offer from the production issuer. The issuer's immediate Credential Response is HTTP 200 with a non-empty credentials array of objects, and the wallet stores the Credential it finds there.",
@@ -45,7 +45,7 @@ func init() {
 			Run:         emptyCredentialsArray,
 		}},
 	})
-	capture.Register("CI-011", capture.Entry{
+	capture.RegisterWallet("CI-011", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "credential-accepted-notification",
 			Description: "The conformance client hands the hosted wallet a pre-authorized Credential Offer from the production issuer. After storing the Credential, the wallet POSTs the notification_id from the Credential Response to /oid4vci/notification with event credential_accepted, under the same Access Token.",
@@ -57,7 +57,7 @@ func init() {
 			conformance.KindFailing: "The hosted wallet sends credential_accepted whenever the Credential Response carries a notification_id and the metadata advertises a notification_endpoint, so no exchange shows it skipping the report.",
 		},
 	})
-	capture.Register("CI-013", capture.Entry{
+	capture.RegisterWallet("CI-013", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "single-jwk-key-reference",
 			Description: "The conformance client hands the hosted wallet a pre-authorized Credential Offer from the production issuer. Every proof in the wallet's Credential Request names its key with jwk alone, with no kid or x5c, and carries no cnf. The proof's iss follows the Token Request: when the wallet redeemed the code as a client, as the hosted wallet does with its client attestation, iss is that client_id; when it redeemed the code without a client_id, iss is omitted.",
@@ -69,7 +69,7 @@ func init() {
 			conformance.KindFailing: "The hosted wallet names its proof key only by jwk and sets iss to its client_id only when its Token Request carried one, so it never sends a proof that breaks this rule.",
 		},
 	})
-	capture.Register("CW-001", capture.Entry{
+	capture.RegisterWallet("CW-001", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "offer-by-reference",
 			Description: "The conformance client hands the hosted wallet an openid-credential-offer:// link whose only parameter is credential_offer_uri. The wallet fetches the offer from the production issuer and completes the issuance.",
@@ -85,7 +85,7 @@ func init() {
 			Run:         offerByValueAndReference,
 		}},
 	})
-	capture.Register("CW-006", capture.Entry{
+	capture.RegisterWallet("CW-006", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "tx-code-in-token-request",
 			Description: "The conformance client hands the hosted wallet a pre-authorized Credential Offer whose grant carries a tx_code object, with the Transaction Code the production issuer delivered out of band. The wallet's Token Request to /oid4vci/token carries that code as tx_code.",
@@ -101,7 +101,7 @@ func init() {
 			Run:         emptyTxCodeObject,
 		}},
 	})
-	capture.Register("CW-010", capture.Entry{
+	capture.RegisterWallet("CW-010", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "offer-issuer-validated-from-metadata",
 			Description: "The conformance client hands the hosted wallet a pre-authorized Credential Offer from the production issuer. The wallet fetches the Credential Issuer Metadata at the well-known location of the offered credential_issuer, requires its credential_issuer to name that identifier, fetches the Authorization Server Metadata it lists, and takes the offered configuration from the metadata, as it does for a wallet-initiated flow.",
@@ -117,7 +117,7 @@ func init() {
 			Run:         unlistedAuthorizationServer,
 		}},
 	})
-	capture.Register("CW-020", capture.Entry{
+	capture.RegisterWallet("CW-020", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "well-known-inserted-after-host",
 			Description: "The conformance client gives the hosted wallet the production Credential Issuer Identifier alone. The wallet GETs the metadata from the identifier with /.well-known/openid-credential-issuer inserted between its host and path, and answers with the configurations to choose from.",
@@ -129,7 +129,7 @@ func init() {
 			conformance.KindFailing: "The hosted wallet builds the metadata URL only by inserting /.well-known/openid-credential-issuer between host and path, so it never requests metadata from another location.",
 		},
 	})
-	capture.Register("CW-024", capture.Entry{
+	capture.RegisterWallet("CW-024", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "credential-issuer-identical",
 			Description: "The conformance client gives the hosted wallet the production Credential Issuer Identifier alone. The metadata the wallet fetches carries a credential_issuer identical to that identifier, and the wallet uses it.",
@@ -145,7 +145,7 @@ func init() {
 			Run:         credentialIssuerTrailingSlash,
 		}},
 	})
-	capture.Register("CW-065", capture.Entry{
+	capture.RegisterWallet("CW-065", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "proof-typ-alg-aud-iat-nonce",
 			Description: "The conformance client hands the hosted wallet a pre-authorized Credential Offer from the production issuer. The wallet obtains a c_nonce from /oid4vci/nonce, and every proof in its Credential Request has typ openid4vci-proof+jwt, an asymmetric alg, aud equal to the Credential Issuer Identifier, iat, that nonce and a single jwk key reference.",
@@ -157,7 +157,7 @@ func init() {
 			conformance.KindFailing: "The hosted wallet builds every proof with typ openid4vci-proof+jwt, an asymmetric alg, aud, iat, the c_nonce and only a jwk header, so it never sends a proof missing these.",
 		},
 	})
-	capture.Register("CW-070", capture.Entry{
+	capture.RegisterWallet("CW-070", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "configuration-id-without-identifiers",
 			Description: "The conformance client hands the hosted wallet a pre-authorized Credential Offer from the production issuer. The Token Response returns no authorization_details, and the wallet's Credential Request carries credential_configuration_id and no credential_identifier.",
@@ -169,7 +169,7 @@ func init() {
 			conformance.KindFailing: "The hosted wallet puts exactly one selector in each Credential Request, chosen from the Token Response, so it never sends both or the wrong one.",
 		},
 	})
-	capture.Register("CW-081", capture.Entry{
+	capture.RegisterWallet("CW-081", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "deferred-poll-after-interval",
 			Description: "The conformance client hands the hosted wallet a pre-authorized offer the production issuer answers with HTTP 202, a transaction_id and an interval. The wallet waits the interval, then POSTs the transaction_id to /oid4vci/deferred_credential with the Access Token it used at the Credential Endpoint; the issuer, which answers 202 again to any earlier poll, returns the Credential.",
@@ -181,13 +181,13 @@ func init() {
 			conformance.KindFailing: "The hosted wallet waits interval seconds and presents the Access Token it used at the Credential Endpoint, so it sends no Deferred Credential Request that could show otherwise.",
 		},
 	})
-	capture.Register("CW-100", capture.Entry{
+	capture.RegisterWallet("CW-100", capture.Entry{
 		Unavailable: map[conformance.ArtefactKind]string{
 			conformance.KindPassing: "Credential storage happens inside the wallet process; no protocol message carries it.",
 			conformance.KindFailing: "Credential storage happens inside the wallet process; no protocol message carries it.",
 		},
 	})
-	capture.Register("CW-102", capture.Entry{
+	capture.RegisterWallet("CW-102", capture.Entry{
 		Passing: &capture.Scenario{
 			Name: "unique-credential-per-presentation",
 			Description: "The conformance client hands the hosted wallet a pre-authorized Credential Offer from the production issuer, whose metadata advertises batch_credential_issuance. " +

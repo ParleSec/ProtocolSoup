@@ -46,7 +46,7 @@ func RunLive(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
-	set, mismatches, err := capture.Run(ctx, env, recorder, "live", only)
+	set, mismatches, err := capture.Run(ctx, env, recorder, "live", only, nil)
 	if err != nil {
 		t.Fatalf("capture run: %v", err)
 	}
