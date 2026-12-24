@@ -178,12 +178,19 @@ func (p *Plugin) RegisterRoutes(router chi.Router) {
 	// The Server Card. The discovery spec reserves the /server-card suffix on
 	// the server's own Streamable HTTP URL as the recommended location.
 	router.Get("/server-card", p.handleServerCard)
+}
 
-	// Site-wide discovery document, mounted at the root by the core router.
-	// HEAD is answered with the same header fields and no content (RFC 9110
-	// Section 9.3.2); every other method is answered 405.
-	router.Get("/.well-known/ai-catalog.json", p.handleAICatalog)
-	router.Head("/.well-known/ai-catalog.json", p.handleAICatalog)
+// aiCatalogPath is the well-known URI of the AI Catalog, the site-wide index
+// domain-level discovery starts from.
+const aiCatalogPath = "/.well-known/ai-catalog.json"
+
+// RegisterOriginRoutes publishes the AI Catalog at that path of the origin
+// and at no other. A well-known URI is a path of the origin (RFC 8615), so
+// there is no catalog under /mcp; the Server Card the catalog points at is
+// served from the reserved suffix on the server's own endpoint,
+// /mcp/server-card.
+func (p *Plugin) RegisterOriginRoutes(router chi.Router) {
+	router.Get(aiCatalogPath, p.handleAICatalog)
 }
 
 // origin is the deployment's public origin.

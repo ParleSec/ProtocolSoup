@@ -49,10 +49,9 @@ The OID4VCI implementation is mounted as plugin ID `oid4vci` in the backend prot
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/oid4vci/.well-known/openid-credential-issuer` | Credential issuer metadata |
-| GET | `/oid4vci/.well-known/openid-credential-issuer/*` | Issuer-derived metadata path support |
-| GET | `/oid4vci/.well-known/oauth-authorization-server` | RFC 8414 Authorization Server metadata (plugin-local alias) |
-| GET | `/oid4vci/.well-known/oauth-authorization-server/*` | Issuer-derived AS metadata path support |
+| GET | `/.well-known/openid-credential-issuer/oid4vci` | Credential Issuer Metadata (OpenID4VCI 1.0 Section 12.2.2) |
+| GET | `/.well-known/oauth-authorization-server/oid4vci` | Authorization Server metadata (RFC 8414 Section 3) |
+| GET | `/.well-known/jwt-vc-issuer/oid4vci` | JWT VC Issuer Metadata (SD-JWT VC Section 5) |
 | GET | `/oid4vci/.well-known/jwks.json` | RFC 8414 `jwks_uri` JWK Set (RSA/EC signing keys) |
 | GET | `/oid4vci/jwks` | Alternate JWKS path |
 | GET | `/oid4vci/credential-offer/{offerID}` | Resolve by-reference credential offer |

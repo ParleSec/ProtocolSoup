@@ -76,16 +76,8 @@ const providerConfigurationWellKnown = "/.well-known/openid-configuration"
 // /.well-known/openid-configuration to the Issuer." Section 4.3: "The issuer
 // value returned MUST be identical to the Issuer URL that was used as the
 // prefix to /.well-known/openid-configuration to retrieve the configuration
-// information."
-//
-// The plugin's routes are also mounted under /oidc. A document at
-// /oidc/.well-known/openid-configuration would belong to an Issuer ending in
-// /oidc, which this server is not, so nothing is served there.
+// information." RegisterOriginRoutes routes that one path here.
 func (p *Plugin) handleDiscovery(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != providerConfigurationWellKnown {
-		http.NotFound(w, r)
-		return
-	}
 	issuer := p.mockIdP.GetIssuer()
 
 	discovery := models.DiscoveryDocument{

@@ -60,6 +60,8 @@
 
 ## API Surface
 
+Every `GET` endpoint also answers `HEAD`: the same response without content (RFC 9110 Section 9.3.2).
+
 ### Health And Index
 
 - `GET /health`
@@ -130,9 +132,7 @@ The IdP and SP are separate entities; each entityID is its metadata URL.
 - `POST /oid4vci/*`
 - `POST /oid4vp/request/create`
 - `GET|POST /oid4vp/request/{requestID}`
-- `GET /oid4vp/verifier-attestation/.well-known/openid-configuration`
-- `GET /oid4vp/verifier-attestation/.well-known/oauth-authorization-server`
-- `GET /oid4vp/verifier-attestation/jwks`
+- `GET /oid4vp/verifier-attestation-ca.cer`
 - `GET /oid4vp/request-signer-ca.cer`
 - `POST /oid4vp/response`
 - `GET /oid4vp/result/{requestID}`

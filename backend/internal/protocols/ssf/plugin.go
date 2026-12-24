@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -258,15 +259,31 @@ func (p *Plugin) Shutdown(ctx context.Context) error {
 	return nil
 }
 
+// RegisterOriginRoutes publishes the Transmitter Configuration Metadata.
+// OpenID SSF 1.0 Section 7.2: "Transmitters supporting Discovery MUST make a
+// JSON document available at the path formed by inserting the string
+// "/.well-known/ssf-configuration" into the Issuer between the host component
+// and the path component, if any." The Issuer is the deployment's base URL,
+// and the document is served at the path formed from it and at no other:
+// /ssf/.well-known/ssf-configuration is the path of no Issuer this
+// Transmitter has.
+func (p *Plugin) RegisterOriginRoutes(router chi.Router) {
+	published, err := transmitterConfigurationURL(p.baseURL)
+	if err != nil {
+		return
+	}
+	location, err := url.Parse(published)
+	if err != nil {
+		return
+	}
+	router.Get(location.Path, p.handleSSFConfiguration)
+}
+
 // RegisterRoutes registers SSF HTTP endpoints
 func (p *Plugin) RegisterRoutes(router chi.Router) {
 	// Plugin info
 	router.Get("/info", p.handleInfo)
 
-	// Transmitter Configuration Metadata (OpenID SSF 1.0 Section 7.2). GET and
-	// HEAD are served; the router answers 405 to every other method.
-	router.Get("/.well-known/ssf-configuration", p.handleSSFConfiguration)
-	router.Head("/.well-known/ssf-configuration", p.handleSSFConfiguration)
 	router.Get("/jwks", p.handleJWKS)
 
 	// Stream management (SSF §8.1.1)

@@ -101,11 +101,10 @@ The default and lead `credential_configurations_supported` entry is the ISO/IEC 
 
 - Local: `http://localhost:8080/oid4vci`
 - Mounted by plugin ID (`oid4vci`) in the core server.
-- Canonical metadata endpoint is served at `/.well-known/openid-credential-issuer/oid4vci` (issuer-derived path).
-- Canonical Authorization Server metadata (RFC 8414) is served at
-  `/.well-known/oauth-authorization-server/oid4vci` (issuer-derived path,
-  mounted at root by `server.go`, mirroring the credential issuer metadata
-  mount).
+- Credential Issuer Metadata is served at `/.well-known/openid-credential-issuer/oid4vci` (issuer-derived path).
+- Authorization Server metadata (RFC 8414) is served at
+  `/.well-known/oauth-authorization-server/oid4vci` (issuer-derived path).
+- Neither is served under `/oid4vci`.
 
 ## Endpoints
 

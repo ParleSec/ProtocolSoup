@@ -153,7 +153,6 @@ func TestConfigureVerifierIdentitiesConditionallyEnablesProvisionedPrefixes(t *t
 	for _, envName := range []string{
 		verifierAttestationClientIDEnv,
 		verifierAttestationIssuerEnv,
-		verifierAttestationPrivateKeyEnv,
 		x509SANDNSClientIDEnv,
 		x509SANDNSCertificateChainPEMEnv,
 		x509SANDNSPrivateKeyPEMEnv,
@@ -677,34 +676,64 @@ func TestCreateAuthorizationRequestBuildsVerifierAttestationRequestObject(t *tes
 		t.Fatalf("unexpected redirect_uris claim %v", decodedAttestation.Payload["redirect_uris"])
 	}
 
-	metadataResp, err := http.Get(expectedIssuer + "/.well-known/openid-configuration")
-	if err != nil {
-		t.Fatalf("fetch verifier attestation metadata: %v", err)
+	if _, ok := decodedAttestation.Header["kid"]; ok {
+		t.Fatal("the attestation names its key by x5c, not by kid")
 	}
-	assertVPStatus(t, metadataResp, http.StatusOK)
-	metadataPayload := decodeVPJSONMap(t, metadataResp)
 
-	jwksResp, err := http.Get(asVPString(metadataPayload["jwks_uri"]))
+	// The chain in x5c validates to the CA the verifier publishes for its
+	// Verifier Attestation issuer, its leaf names the issuer's host, and the
+	// leaf's key signed the attestation.
+	anchor := fetchVerifierAttestationCA(t, env.Server.URL)
+	chain, err := crypto.ParseX5CCertificateChain(decodedAttestation.Header["x5c"])
 	if err != nil {
-		t.Fatalf("fetch verifier attestation jwks: %v", err)
+		t.Fatalf("ParseX5CCertificateChain(attestation): %v", err)
 	}
-	assertVPStatus(t, jwksResp, http.StatusOK)
-	defer jwksResp.Body.Close()
-
-	var issuerJWKS crypto.JWKS
-	if err := json.NewDecoder(jwksResp.Body).Decode(&issuerJWKS); err != nil {
-		t.Fatalf("decode verifier attestation jwks: %v", err)
+	for _, certificate := range chain {
+		if certificate.Equal(anchor) {
+			t.Fatal("x5c must not carry the trust anchor")
+		}
 	}
-	issuerJWK, err := issuerJWKS.GetKeyByID(asVPString(decodedAttestation.Header["kid"]))
+	roots := x509.NewCertPool()
+	roots.AddCert(anchor)
+	leaf, err := crypto.ValidateCertificateChainAgainstRoots(chain, roots, time.Now())
 	if err != nil {
-		t.Fatalf("GetKeyByID(attestation kid): %v", err)
+		t.Fatalf("validate the attestation chain against the published CA: %v", err)
 	}
-	issuerPublicKey, err := issuerJWK.ToPublicKey()
+	issuerURL, err := url.Parse(expectedIssuer)
 	if err != nil {
-		t.Fatalf("ToPublicKey(attestation jwk): %v", err)
+		t.Fatalf("parse issuer: %v", err)
 	}
-	if verified, err := crypto.VerifySignatureWithKey(attestationJWT, issuerPublicKey); err != nil || !verified {
+	if err := leaf.VerifyHostname(issuerURL.Hostname()); err != nil {
+		t.Fatalf("the leaf certificate does not name the issuer's host: %v", err)
+	}
+	if verified, err := crypto.VerifySignatureWithKey(attestationJWT, leaf.PublicKey); err != nil || !verified {
 		t.Fatalf("VerifySignatureWithKey(attestation): verified=%v err=%v", verified, err)
+	}
+
+	// The CA of the request-signing chain is another CA: a certificate under
+	// it does not make a Verifier Attestation.
+	requestSignerRoots := x509.NewCertPool()
+	requestSignerRoots.AddCert(env.vpPlugin.x509SANDNSSigner.trustAnchor())
+	if _, err := crypto.ValidateCertificateChainAgainstRoots(chain, requestSignerRoots, time.Now()); err == nil {
+		t.Fatal("the attestation chain must not validate to the request-signing CA")
+	}
+
+	// The issuer publishes no metadata and no key set: a Wallet makes no
+	// request to it.
+	for _, path := range []string{
+		"/oid4vp/verifier-attestation/jwks",
+		"/oid4vp/verifier-attestation/.well-known/openid-configuration",
+		"/oid4vp/verifier-attestation/.well-known/oauth-authorization-server",
+		"/.well-known/oauth-authorization-server/oid4vp/verifier-attestation",
+	} {
+		resp, err := http.Get(env.Server.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("GET %s = %d, want 404", path, resp.StatusCode)
+		}
 	}
 
 	cnf, ok := decodedAttestation.Payload["cnf"].(map[string]interface{})
@@ -721,73 +750,73 @@ func TestCreateAuthorizationRequestBuildsVerifierAttestationRequestObject(t *tes
 	}
 }
 
-func TestCreateAuthorizationRequestBuildsVerifierAttestationRequestObjectWithConfiguredIssuerKey(t *testing.T) {
-	issuerKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+// fetchVerifierAttestationCA reads the trust anchor the verifier publishes
+// for its Verifier Attestation issuer.
+func fetchVerifierAttestationCA(t *testing.T, baseURL string) *x509.Certificate {
+	t.Helper()
+	resp, err := http.Get(baseURL + "/oid4vp/verifier-attestation-ca.cer")
 	if err != nil {
-		t.Fatalf("ecdsa.GenerateKey: %v", err)
+		t.Fatalf("fetch verifier attestation CA: %v", err)
 	}
-	t.Setenv(verifierAttestationPrivateKeyEnv, encodeECDSAPrivateKeyPEM(t, issuerKey))
-
-	expectedIssuerJWK := crypto.JWKFromECPublicKey(&issuerKey.PublicKey, "")
-	expectedIssuerJWK.Kid = expectedIssuerJWK.Thumbprint()
-
-	env := newCombinedVCServer(t)
-	defer env.Server.Close()
-
-	createPayload := createVPRequestPayload(t, env.Server.URL, map[string]interface{}{
-		"client_id_prefix": "verifier_attestation",
-		"response_mode":    "direct_post",
-		"response_uri":     env.Server.URL + "/oid4vp/response",
-	})
-
-	requestJWT := asVPString(createPayload["request"])
-	decodedRequest, err := crypto.DecodeTokenWithoutValidation(requestJWT)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET verifier-attestation-ca.cer = %d, want 200", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Content-Type"); got != "application/pkix-cert" {
+		t.Fatalf("Content-Type = %q, want application/pkix-cert", got)
+	}
+	der, err := io.ReadAll(resp.Body)
 	if err != nil {
-		t.Fatalf("DecodeTokenWithoutValidation(request): %v", err)
+		t.Fatalf("read verifier attestation CA: %v", err)
 	}
-	attestationJWT := asVPString(decodedRequest.Header["jwt"])
-	if attestationJWT == "" {
-		t.Fatalf("expected verifier attestation jwt in request JOSE header")
-	}
-	decodedAttestation, err := crypto.DecodeTokenWithoutValidation(attestationJWT)
+	anchor, err := x509.ParseCertificate(der)
 	if err != nil {
-		t.Fatalf("DecodeTokenWithoutValidation(attestation): %v", err)
+		t.Fatalf("the response is not one DER certificate: %v", err)
 	}
-	if asVPString(decodedAttestation.Header["kid"]) != expectedIssuerJWK.Kid {
-		t.Fatalf("unexpected verifier attestation kid %q", asVPString(decodedAttestation.Header["kid"]))
+	if !anchor.IsCA || anchor.CheckSignatureFrom(anchor) != nil {
+		t.Fatal("the published certificate is not a self-signed CA")
+	}
+	return anchor
+}
+
+// A wallet is given the issuer's CA once. With a data dir the verifier keeps
+// the chain, so the CA is the same after a restart; an issuer on another host
+// gets a chain whose leaf names that host.
+func TestVerifierAttestationIssuerKeepsItsChainAcrossRestarts(t *testing.T) {
+	t.Setenv(verifierAttestationIssuerEnv, "")
+	dataDir := t.TempDir()
+
+	first, err := newVerifierAttestationIssuer("https://verifier.example", dataDir)
+	if err != nil {
+		t.Fatalf("newVerifierAttestationIssuer: %v", err)
+	}
+	if err := first.certificates[0].VerifyHostname("verifier.example"); err != nil {
+		t.Fatalf("leaf certificate does not name the issuer's host: %v", err)
+	}
+	if err := verifyPrivateKeyMatchesCertificate(first.certificates[0], first.privateKey); err != nil {
+		t.Fatalf("issuer key does not match its leaf certificate: %v", err)
+	}
+	again, err := newVerifierAttestationIssuer("https://verifier.example", dataDir)
+	if err != nil {
+		t.Fatalf("newVerifierAttestationIssuer after a restart: %v", err)
+	}
+	if !trustAnchorOf(again.certificates).Equal(trustAnchorOf(first.certificates)) {
+		t.Fatal("the issuer's CA changed across a restart")
+	}
+	if !again.certificates[0].Equal(first.certificates[0]) {
+		t.Fatal("the issuer's leaf certificate changed across a restart")
 	}
 
-	metadataResp, err := http.Get(env.Server.URL + "/oid4vp/verifier-attestation/.well-known/openid-configuration")
+	t.Setenv(verifierAttestationIssuerEnv, "https://attester.example/issuer")
+	moved, err := newVerifierAttestationIssuer("https://verifier.example", dataDir)
 	if err != nil {
-		t.Fatalf("fetch verifier attestation metadata: %v", err)
+		t.Fatalf("newVerifierAttestationIssuer for another issuer: %v", err)
 	}
-	assertVPStatus(t, metadataResp, http.StatusOK)
-	metadataPayload := decodeVPJSONMap(t, metadataResp)
-
-	jwksResp, err := http.Get(asVPString(metadataPayload["jwks_uri"]))
-	if err != nil {
-		t.Fatalf("fetch verifier attestation jwks: %v", err)
+	if moved.issuer != "https://attester.example/issuer" {
+		t.Fatalf("issuer = %q", moved.issuer)
 	}
-	assertVPStatus(t, jwksResp, http.StatusOK)
-	defer jwksResp.Body.Close()
-
-	var issuerJWKS crypto.JWKS
-	if err := json.NewDecoder(jwksResp.Body).Decode(&issuerJWKS); err != nil {
-		t.Fatalf("decode verifier attestation jwks: %v", err)
-	}
-	issuerJWK, err := issuerJWKS.GetKeyByID(expectedIssuerJWK.Kid)
-	if err != nil {
-		t.Fatalf("GetKeyByID(expected kid): %v", err)
-	}
-	if issuerJWK.Thumbprint() != expectedIssuerJWK.Thumbprint() {
-		t.Fatalf("unexpected configured verifier attestation jwk thumbprint %q", issuerJWK.Thumbprint())
-	}
-	issuerPublicKey, err := issuerJWK.ToPublicKey()
-	if err != nil {
-		t.Fatalf("ToPublicKey(configured issuer jwk): %v", err)
-	}
-	if verified, err := crypto.VerifySignatureWithKey(attestationJWT, issuerPublicKey); err != nil || !verified {
-		t.Fatalf("VerifySignatureWithKey(attestation): verified=%v err=%v", verified, err)
+	if err := moved.certificates[0].VerifyHostname("attester.example"); err != nil {
+		t.Fatalf("leaf certificate does not name the configured issuer's host: %v", err)
 	}
 }
 
@@ -843,9 +872,9 @@ func TestCreateAuthorizationRequestBuildsX509SANDNSRequestObject(t *testing.T) {
 }
 
 func TestGenerateX509RequestSignerChain(t *testing.T) {
-	certificates, leafKey, err := generateX509RequestSignerChain("verifier.example", x509SignerValidity)
+	certificates, leafKey, err := generateCertificateChain("ProtocolSoup Ephemeral CA", "verifier.example", x509SignerValidity)
 	if err != nil {
-		t.Fatalf("generateX509RequestSignerChain: %v", err)
+		t.Fatalf("generateCertificateChain: %v", err)
 	}
 	if len(certificates) != 2 {
 		t.Fatalf("expected 2-cert chain (leaf + CA), got %d", len(certificates))
@@ -932,9 +961,9 @@ func TestPersistedX509SignerStableAcrossRestart(t *testing.T) {
 }
 
 func TestCreateAuthorizationRequestBuildsX509SANDNSEphemeralChain(t *testing.T) {
-	certificates, leafKey, err := generateX509RequestSignerChain("verifier.example", x509SignerValidity)
+	certificates, leafKey, err := generateCertificateChain("ProtocolSoup Ephemeral CA", "verifier.example", x509SignerValidity)
 	if err != nil {
-		t.Fatalf("generateX509RequestSignerChain: %v", err)
+		t.Fatalf("generateCertificateChain: %v", err)
 	}
 	t.Setenv(x509SANDNSClientIDEnv, "x509_san_dns:verifier.example")
 	t.Setenv(x509SANDNSCertificateChainPEMEnv, encodeCertificateChainPEM(marshalCertificateChainDER(certificates)))
@@ -3518,28 +3547,6 @@ func assertClientMetadataVPFormats(t *testing.T, parameters map[string]interface
 		if !ok || len(values) != 1 || values[0] != float64(-7) {
 			t.Fatalf("%s must contain numeric COSE ES256 identifier -7, got %v", field, mdocMetadata[field])
 		}
-	}
-}
-
-func TestVerifierAttestationDiscoveryIncludesExtendedMetadata(t *testing.T) {
-	env := newCombinedVCServer(t)
-	defer env.Server.Close()
-
-	resp, err := http.Get(env.Server.URL + "/oid4vp/verifier-attestation/.well-known/openid-configuration")
-	if err != nil {
-		t.Fatalf("fetch metadata: %v", err)
-	}
-	assertVPStatus(t, resp, http.StatusOK)
-	metadata := decodeVPJSONMap(t, resp)
-
-	if _, ok := metadata["response_types_supported"]; !ok {
-		t.Fatalf("expected response_types_supported")
-	}
-	if _, ok := metadata["vp_formats_supported"]; !ok {
-		t.Fatalf("expected vp_formats_supported")
-	}
-	if _, ok := metadata["request_object_signing_alg_values_supported"]; !ok {
-		t.Fatalf("expected request_object_signing_alg_values_supported")
 	}
 }
 

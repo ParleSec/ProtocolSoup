@@ -71,37 +71,30 @@ func (p *Plugin) emitTargetRejected(sessionID, endpoint string, resources []stri
 }
 
 // handleProtectedResourceMetadata serves OAuth 2.0 Protected Resource Metadata
-// (RFC 9728). Two documents are published: an origin-level document that points
-// agents at the authorization servers able to issue tokens for this deployment,
-// and the resource-specific document for the UserInfo endpoint.
-func (p *Plugin) handleProtectedResourceMetadata(w http.ResponseWriter, r *http.Request) {
-	if p.mockIdP == nil {
-		http.Error(w, "protected resource metadata unavailable", http.StatusServiceUnavailable)
-		return
-	}
+// (RFC 9728) for the resource describe describes. Two documents are published:
+// an origin-level document that points agents at the authorization servers
+// able to issue tokens for this deployment, and the resource-specific document
+// for the UserInfo endpoint. RegisterOriginRoutes routes to each the one path
+// RFC 9728 Section 3 forms from its resource identifier.
+func (p *Plugin) handleProtectedResourceMetadata(describe func(issuer string) map[string]interface{}) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		if p.mockIdP == nil {
+			http.Error(w, "protected resource metadata unavailable", http.StatusServiceUnavailable)
+			return
+		}
 
-	// The OP issuer is the pathless site origin, so it doubles as the
-	// origin-level resource identifier.
-	issuer := strings.TrimRight(p.mockIdP.GetIssuer(), "/")
-	if issuer == "" {
-		http.Error(w, "protected resource metadata unavailable", http.StatusServiceUnavailable)
-		return
-	}
+		// The OP issuer is the pathless site origin, so it doubles as the
+		// origin-level resource identifier.
+		issuer := strings.TrimRight(p.mockIdP.GetIssuer(), "/")
+		if issuer == "" {
+			http.Error(w, "protected resource metadata unavailable", http.StatusServiceUnavailable)
+			return
+		}
 
-	var metadata map[string]interface{}
-	switch r.URL.Path {
-	case userInfoResourceMetadataPath:
-		metadata = userInfoResourceMetadata(issuer)
-	case protectedResourceWellKnown, "/oidc" + protectedResourceWellKnown:
-		metadata = originResourceMetadata(issuer)
-	default:
-		http.NotFound(w, r)
-		return
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		json.NewEncoder(w).Encode(describe(issuer))
 	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "public, max-age=3600")
-	json.NewEncoder(w).Encode(metadata)
 }
 
 // userInfoResourceMetadata describes the UserInfo endpoint itself.

@@ -402,26 +402,36 @@ func (p *Plugin) evictExpiredIssuanceState() {
 	}
 }
 
+// RegisterOriginRoutes publishes the three metadata documents whose location
+// is formed from the Credential Issuer Identifier, {origin}/oid4vci, which is
+// also this issuer's authorization server issuer identifier and the iss of
+// the SD-JWT VCs it signs. Each is served at the one path formed from that
+// identifier. /oid4vci/.well-known/... is not a path any of the three
+// specifications forms, and the same path with a terminating "/" belongs to
+// another identifier.
+func (p *Plugin) RegisterOriginRoutes(router chi.Router) {
+	// OpenID4VCI 1.0 Section 12.2.2: "Credential Issuers publishing metadata
+	// MUST make a JSON document available at the path formed by inserting the
+	// string /.well-known/openid-credential-issuer into the Credential Issuer
+	// Identifier between the host component and the path component, if any."
+	router.Get(p.metadataWellKnownPath(), p.handleCredentialIssuerMetadata)
+
+	// RFC 8414 Section 3, for the authorization server the Credential Issuer
+	// Metadata names in authorization_servers. OpenID4VCI 1.0 Section 12.2.4:
+	// "The actual OAuth 2.0 Authorization Server metadata is obtained from
+	// the oauth-authorization-server well-known location as defined in
+	// Section 3 of [RFC8414]."
+	router.Get(p.authorizationServerMetadataWellKnownPath(), p.handleAuthorizationServerMetadata)
+
+	// SD-JWT VC draft 11 Section 5.
+	router.Get(p.jwtVCIssuerMetadataPath(), p.handleJWTVCIssuerMetadata)
+}
+
 // RegisterRoutes registers OID4VCI endpoints.
 func (p *Plugin) RegisterRoutes(router chi.Router) {
-	// The three metadata documents below answer GET and HEAD. HEAD carries the
-	// same header fields and no content (RFC 9110 Section 9.3.2); every other
-	// method is answered 405.
-	router.Get("/.well-known/openid-credential-issuer", p.handleCredentialIssuerMetadata)
-	router.Head("/.well-known/openid-credential-issuer", p.handleCredentialIssuerMetadata)
-	router.Get("/.well-known/openid-credential-issuer/*", p.handleCredentialIssuerMetadata)
-	router.Head("/.well-known/openid-credential-issuer/*", p.handleCredentialIssuerMetadata)
-	// RFC 8414 Authorization Server metadata: makes the authorization_endpoint
-	// and token_endpoint the credential issuer metadata's authorization_servers
-	// entry (issuerID()) points to actually discoverable.
-	router.Get("/.well-known/oauth-authorization-server", p.handleAuthorizationServerMetadata)
-	router.Head("/.well-known/oauth-authorization-server", p.handleAuthorizationServerMetadata)
-	router.Get("/.well-known/oauth-authorization-server/*", p.handleAuthorizationServerMetadata)
-	router.Head("/.well-known/oauth-authorization-server/*", p.handleAuthorizationServerMetadata)
-	router.Get(jwtVCIssuerWellKnown, p.handleJWTVCIssuerMetadata)
-	router.Head(jwtVCIssuerWellKnown, p.handleJWTVCIssuerMetadata)
-	router.Get(jwtVCIssuerWellKnown+"/*", p.handleJWTVCIssuerMetadata)
-	router.Head(jwtVCIssuerWellKnown+"/*", p.handleJWTVCIssuerMetadata)
+	// The JWK Set the Authorization Server metadata names in jwks_uri. A
+	// jwks_uri is whatever URL the metadata gives (RFC 8414 Section 2); it is
+	// not formed from the issuer, so it stays under the plugin's mount.
 	router.Get("/.well-known/jwks.json", p.handleJWKS)
 	router.Get("/jwks", p.handleJWKS)
 	router.Get("/credential-offer/{offerID}", p.handleCredentialOfferByReference)

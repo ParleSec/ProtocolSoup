@@ -331,6 +331,7 @@ func newProxyTestServer(t *testing.T, frontendOrigin string, more ...plugin.Prot
 		t.Fatal(err)
 	}
 	idp := mockidp.NewMockIdP(keySet)
+	idp.SetIssuer("https://as.example")
 	engine := lookingglass.NewEngine()
 	registry := plugin.NewRegistry()
 	oauthPlugin := oauth2.NewPlugin()

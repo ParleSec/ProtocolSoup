@@ -39,14 +39,8 @@ func (p *Plugin) SetAgentAuthProvider(provider AgentAuthMetadataProvider) {
 // authorization server's issuer identifier value into which the well-known
 // URI string was inserted to create the URL used to retrieve the metadata."
 // The OP issuer has no path component, so the bare well-known path is the one
-// location derived from it. The same path under the plugin's own prefix would
-// belong to an issuer ending in /oidc, which this server is not, so nothing is
-// served there.
+// location derived from it, and RegisterOriginRoutes routes that path here.
 func (p *Plugin) handleAuthorizationServerMetadata(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != authorizationServerWellKnown {
-		http.NotFound(w, r)
-		return
-	}
 	if p.mockIdP == nil {
 		http.Error(w, "authorization server metadata unavailable", http.StatusServiceUnavailable)
 		return

@@ -94,6 +94,11 @@ type captureResponseWriter struct {
 	wroteHeader bool
 	capture     *bodyCapture
 	tlsOverride *TLSInfo
+	// head is set for a response to HEAD. RFC 9110 Section 9.3.2: "The HEAD
+	// method is identical to GET except that the server MUST NOT send content
+	// in the response." What the handler writes is not sent, so it is not
+	// recorded as the response's content.
+	head bool
 }
 
 func newCaptureResponseWriter(w http.ResponseWriter, capture *bodyCapture) *captureResponseWriter {
@@ -117,7 +122,7 @@ func (w *captureResponseWriter) Write(p []byte) (int, error) {
 		w.WriteHeader(http.StatusOK)
 	}
 	n, err := w.ResponseWriter.Write(p)
-	if n > 0 {
+	if n > 0 && !w.head {
 		w.capture.add(p[:n])
 	}
 	return n, err
@@ -231,6 +236,7 @@ func serveAndCapture(lg *Engine, w http.ResponseWriter, r *http.Request, next ht
 
 	responseCapture := newBodyCapture(captureBodyLimitBytes)
 	captureWriter := newCaptureResponseWriter(w, responseCapture)
+	captureWriter.head = r.Method == http.MethodHead
 
 	next.ServeHTTP(captureWriter, r)
 

@@ -52,6 +52,7 @@ func newDPoPOID4VCITestServer(t *testing.T) *dpopOID4VCITestServer {
 	router.Route("/oid4vci", func(r chi.Router) {
 		testPlugin.RegisterRoutes(r)
 	})
+	testPlugin.RegisterOriginRoutes(router)
 	httpServer := httptest.NewServer(router)
 	t.Cleanup(httpServer.Close)
 	// The plugin computes htu comparison targets (tokenEndpointURL) from its
@@ -1151,7 +1152,7 @@ func rejectedAtResourceEndpoints(t *testing.T, env *oid4vciTestEnvironment, toke
 // authorization_servers.
 func TestAccessTokenNamesItsAuthorizationServer(t *testing.T) {
 	env := newTestEnvironment(t)
-	metadataResp, err := http.Get(env.Server.URL + "/oid4vci/.well-known/oauth-authorization-server")
+	metadataResp, err := http.Get(env.Server.URL + "/.well-known/oauth-authorization-server/oid4vci")
 	if err != nil {
 		t.Fatal(err)
 	}

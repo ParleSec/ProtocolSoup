@@ -98,29 +98,32 @@ func (p *Plugin) Shutdown(ctx context.Context) error {
 	return nil
 }
 
+// RegisterOriginRoutes publishes the documents whose location is formed from
+// the OP's Issuer Identifier, the pathless origin, and from the two resource
+// identifiers this deployment has. Each is served at the one path formed from
+// its identifier: a copy under /oidc would be at the path of an Issuer ending
+// in /oidc, which this server is not.
+func (p *Plugin) RegisterOriginRoutes(router chi.Router) {
+	// OpenID Connect Discovery 1.0 Section 4: "OpenID Providers supporting
+	// Discovery MUST make a JSON document available at the path formed by
+	// concatenating the string /.well-known/openid-configuration to the
+	// Issuer." Section 4.1: "An OpenID Provider's configuration information
+	// MUST be retrieved using an HTTP GET request at the previously specified
+	// path."
+	router.Get(providerConfigurationWellKnown, p.handleDiscovery)
+
+	// OAuth 2.0 Authorization Server Metadata (RFC 8414 Section 3) for the
+	// same issuer.
+	router.Get(authorizationServerWellKnown, p.handleAuthorizationServerMetadata)
+
+	// Protected Resource Metadata (RFC 9728 Section 3) for the origin and for
+	// the UserInfo endpoint.
+	router.Get(protectedResourceWellKnown, p.handleProtectedResourceMetadata(originResourceMetadata))
+	router.Get(userInfoResourceMetadataPath, p.handleProtectedResourceMetadata(userInfoResourceMetadata))
+}
+
 // RegisterRoutes registers the plugin's HTTP routes
 func (p *Plugin) RegisterRoutes(router chi.Router) {
-	// OpenID Provider configuration. The server routes the origin's
-	// well-known path here; the handler answers at no other location.
-	// OpenID Connect Discovery 1.0 Section 4.1: "An OpenID Provider's
-	// configuration information MUST be retrieved using an HTTP GET request
-	// at the previously specified path." HEAD is answered with the same header
-	// fields and no content (RFC 9110 Section 9.3.2); every other method is
-	// answered 405.
-	router.Get(providerConfigurationWellKnown, p.handleDiscovery)
-	router.Head(providerConfigurationWellKnown, p.handleDiscovery)
-
-	// OAuth 2.0 Authorization Server Metadata (RFC 8414) for the same issuer.
-	// GET and HEAD, as for the configuration above.
-	router.Get(authorizationServerWellKnown, p.handleAuthorizationServerMetadata)
-	router.Head(authorizationServerWellKnown, p.handleAuthorizationServerMetadata)
-
-	// Protected resource metadata (RFC 9728) for the UserInfo endpoint
-	router.Get(protectedResourceWellKnown, p.handleProtectedResourceMetadata)
-	router.Head(protectedResourceWellKnown, p.handleProtectedResourceMetadata)
-	router.Get(protectedResourceWellKnown+"/*", p.handleProtectedResourceMetadata)
-	router.Head(protectedResourceWellKnown+"/*", p.handleProtectedResourceMetadata)
-
 	// JWKS endpoint
 	router.Get("/.well-known/jwks.json", p.handleJWKS)
 	router.Get("/jwks", p.handleJWKS)

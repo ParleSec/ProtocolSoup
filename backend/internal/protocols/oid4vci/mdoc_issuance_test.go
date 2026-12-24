@@ -103,6 +103,7 @@ func newMdocTestEnv(t *testing.T) (*httptest.Server, *Plugin, *mockidp.MockIdP) 
 	router.Route("/oid4vci", func(r chi.Router) {
 		testPlugin.RegisterRoutes(r)
 	})
+	testPlugin.RegisterOriginRoutes(router)
 	return httptest.NewServer(router), testPlugin, idp
 }
 

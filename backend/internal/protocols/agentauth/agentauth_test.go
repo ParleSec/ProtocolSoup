@@ -11,6 +11,7 @@ import (
 
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
+	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
 )
 
@@ -736,21 +737,30 @@ func TestMetadataStatesOnlyTheClientAuthenticationInUse(t *testing.T) {
 	}
 }
 
-// TestMetadataIsServedOnlyAtItsOwnLocations covers RFC 8414 Section 3: the
+// TestMetadataIsServedOnlyAtItsOwnLocation covers RFC 8414 Section 3: the
 // document is "at a path formed by inserting a well-known URI string into
 // the authorization server's issuer identifier between the host component
-// and the path component, if any". A path with any other suffix would be
-// the location of a different issuer's metadata.
-func TestMetadataIsServedOnlyAtItsOwnLocations(t *testing.T) {
+// and the path component, if any". The issuer is the origin with the path
+// /agentauth, so the routes the plugin registers on the origin and under its
+// mount answer at that one path. Any other is the location of a different
+// issuer's metadata.
+func TestMetadataIsServedOnlyAtItsOwnLocation(t *testing.T) {
 	p := newTestPlugin(t)
+	router := chi.NewRouter()
+	mounted := chi.NewRouter()
+	p.RegisterRoutes(mounted)
+	router.Mount("/agentauth", mounted)
+	p.RegisterOriginRoutes(router)
 	for path, want := range map[string]int{
 		"/.well-known/oauth-authorization-server/agentauth":       http.StatusOK,
-		"/agentauth/.well-known/oauth-authorization-server":       http.StatusOK,
-		"/agentauth/.well-known/oauth-authorization-server/other": http.StatusNotFound,
+		"/.well-known/oauth-authorization-server/agentauth/":      http.StatusNotFound,
 		"/.well-known/oauth-authorization-server/agentauth/other": http.StatusNotFound,
+		"/.well-known/oauth-authorization-server":                 http.StatusNotFound,
+		"/agentauth/.well-known/oauth-authorization-server":       http.StatusNotFound,
+		"/agentauth/.well-known/oauth-authorization-server/other": http.StatusNotFound,
 	} {
 		response := httptest.NewRecorder()
-		p.handleAuthorizationServerMetadata(response, httptest.NewRequest(http.MethodGet, testIssuer+path, nil))
+		router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, testIssuer+path, nil))
 		if response.Code != want {
 			t.Errorf("GET %s = %d, want %d", path, response.Code, want)
 		}

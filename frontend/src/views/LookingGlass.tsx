@@ -2169,7 +2169,7 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
                     <p className="text-[10px] sm:text-xs text-surface-500 leading-relaxed">
                       <code className="text-violet-300">x509_hash</code> names the verifier by the hash of its certificate. It is the prefix a HAIP wallet has to accept for signed requests (HAIP 1.0 Section 5).
                       {' '}<code className="text-violet-300">x509_san_dns</code> binds verifier identity to a DNS SAN.
-                      {' '}<code className="text-violet-300">verifier_attestation</code> uses a live attestation issuer and JWKS.
+                      {' '}<code className="text-violet-300">verifier_attestation</code> carries a Verifier Attestation JWT with its issuer's certificate chain (OpenID4VP 1.0 Section 12).
                       {' '}<code className="text-violet-300">redirect_uri</code> sends the request unsigned, as Authorization Request parameters (OpenID4VP 1.0 Section 5.9.3).
                     </p>
                     <p className="text-[10px] sm:text-xs text-surface-500 leading-relaxed">

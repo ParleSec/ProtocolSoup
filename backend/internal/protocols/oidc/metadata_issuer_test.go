@@ -1,11 +1,14 @@
 package oidc
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/go-chi/chi/v5"
 )
 
 // The tests in this file cover the OpenID Provider's side of OAuth 2.0
@@ -16,13 +19,27 @@ import (
 // RFC 8414 Section 3.3: "The "issuer" value returned MUST be identical to the
 // authorization server's issuer identifier value into which the well-known
 // URI string was inserted to create the URL used to retrieve the metadata."
-// The OpenID Provider's issuer is the origin, so its document is served at
-// the bare well-known path and nowhere under /oidc, which is the location of
-// an issuer identifier that does not exist.
+// The OpenID Provider's issuer is the origin, so the routes the plugin
+// registers on the origin and under its mount answer at the bare well-known
+// path and nowhere under /oidc, which is the location of an issuer identifier
+// that does not exist.
 func TestAuthorizationServerMetadataIsServedOnlyForTheOriginIssuer(t *testing.T) {
 	p := newTestPlugin(t)
+	router := chi.NewRouter()
+	mounted := chi.NewRouter()
+	p.RegisterRoutes(mounted)
+	router.Mount("/oidc", mounted)
+	p.RegisterOriginRoutes(router)
 
-	document := metadataDocument(t, p.handleAuthorizationServerMetadata, authorizationServerWellKnown)
+	rr := httptest.NewRecorder()
+	router.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, authorizationServerWellKnown, nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET %s = %d, want 200", authorizationServerWellKnown, rr.Code)
+	}
+	var document map[string]interface{}
+	if err := json.Unmarshal(rr.Body.Bytes(), &document); err != nil {
+		t.Fatalf("the response is not a JSON object: %v", err)
+	}
 	if document["issuer"] != p.mockIdP.GetIssuer() {
 		t.Fatalf("issuer = %v, want %s", document["issuer"], p.mockIdP.GetIssuer())
 	}
@@ -33,7 +50,7 @@ func TestAuthorizationServerMetadataIsServedOnlyForTheOriginIssuer(t *testing.T)
 		"/.well-known/oauth-authorization-server/",
 	} {
 		rr := httptest.NewRecorder()
-		p.handleAuthorizationServerMetadata(rr, httptest.NewRequest(http.MethodGet, path, nil))
+		router.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
 		if rr.Code != http.StatusNotFound {
 			t.Errorf("GET %s = %d, want 404: no issuer identifier puts its metadata there", path, rr.Code)
 		}

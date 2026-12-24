@@ -53,14 +53,17 @@ type walletHarnessServer struct {
 	walletDIDMethod                   string
 	walletDefaultCredentialFormat     string
 	trustedVerifierAttestationIssuers map[string]struct{}
-	oid4vciClientID                   string
-	oid4vciClientSecret               string
-	haipClientAttestation             *attestationJWKMaterial
-	haipKeyAttestation                *attestationJWKMaterial
-	haipAttestedClientID              string
-	walletSessionTTL                  time.Duration
-	strictIsolation                   bool
-	allowedCORSOrigins                map[string]struct{}
+	// verifierAttestationRoots are the CAs of the Verifier Attestation issuers
+	// in trustedVerifierAttestationIssuers. nil when none is configured.
+	verifierAttestationRoots *x509.CertPool
+	oid4vciClientID          string
+	oid4vciClientSecret      string
+	haipClientAttestation    *attestationJWKMaterial
+	haipKeyAttestation       *attestationJWKMaterial
+	haipAttestedClientID     string
+	walletSessionTTL         time.Duration
+	strictIsolation          bool
+	allowedCORSOrigins       map[string]struct{}
 
 	// deviceKey is the holder device key (EC P-256) used to bind mso_mdoc
 	// credentials (ISO/IEC 18013-5 clause 9.1.2 deviceKeyInfo.deviceKey). It is
@@ -406,7 +409,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("load wallet verifier x509 trust anchors: %v", err)
 	}
-	mdocIssuerRoots, err := explicitRootsFromPEM(os.Getenv("WALLET_MDOC_IACA_ROOT_PEM"))
+	verifierAttestationRoots, err := explicitRootsFromPEM("WALLET_VERIFIER_ATTESTATION_TRUST_ANCHOR_PEM", os.Getenv("WALLET_VERIFIER_ATTESTATION_TRUST_ANCHOR_PEM"))
+	if err != nil {
+		log.Fatalf("load wallet verifier attestation trust anchors: %v", err)
+	}
+	mdocIssuerRoots, err := explicitRootsFromPEM("WALLET_MDOC_IACA_ROOT_PEM", os.Getenv("WALLET_MDOC_IACA_ROOT_PEM"))
 	if err != nil {
 		log.Fatalf("load wallet mdoc IACA trust anchors: %v", err)
 	}
@@ -435,6 +442,7 @@ func main() {
 		walletDIDMethod:                   walletDIDMethod,
 		walletDefaultCredentialFormat:     walletDefaultCredentialFormat,
 		trustedVerifierAttestationIssuers: trustedVerifierAttestationIssuers,
+		verifierAttestationRoots:          verifierAttestationRoots,
 		oid4vciClientID:                   oid4vciClientID,
 		oid4vciClientSecret:               oid4vciClientSecret,
 		haipClientAttestation:             haipClientAttestation,
@@ -2098,7 +2106,7 @@ func (s *walletHarnessServer) verifyRequestObjectSignature(
 	case "x509_hash":
 		return s.verifyX509HashRequestObjectSignature(envelope, requestContext)
 	case "verifier_attestation":
-		return s.verifyVerifierAttestationRequestObjectSignature(ctx, envelope, requestContext)
+		return s.verifyVerifierAttestationRequestObjectSignature(envelope, requestContext)
 	case "openid_federation":
 		return "", fmt.Errorf("the wallet does not yet support Client Identifier Prefix %q", trust.ClientIDPrefix)
 	case "decentralized_identifier":
@@ -2198,7 +2206,6 @@ func (s *walletHarnessServer) verifyX509HashRequestObjectSignature(
 }
 
 func (s *walletHarnessServer) verifyVerifierAttestationRequestObjectSignature(
-	ctx context.Context,
 	envelope *resolvedRequestEnvelope,
 	requestContext *resolvedRequestContext,
 ) (string, error) {
@@ -2239,7 +2246,7 @@ func (s *walletHarnessServer) verifyVerifierAttestationRequestObjectSignature(
 	if strings.TrimSpace(asString(decodedAttestation.Payload["sub"])) != originalClientID {
 		return "", fmt.Errorf("verifier attestation sub %q does not match client_id %q", asString(decodedAttestation.Payload["sub"]), originalClientID)
 	}
-	if err := s.verifyVerifierAttestationJWT(ctx, attestationJWT, decodedAttestation, issuer); err != nil {
+	if err := s.verifyVerifierAttestationJWT(attestationJWT, decodedAttestation, issuer); err != nil {
 		return "", err
 	}
 	redirectURIs := stringSliceFromValue(decodedAttestation.Payload["redirect_uris"])
@@ -2256,121 +2263,52 @@ func (s *walletHarnessServer) verifyVerifierAttestationRequestObjectSignature(
 	return describePublicKeyType(requestPublicKey), nil
 }
 
+// verifyVerifierAttestationJWT validates the signature on a Verifier
+// Attestation JWT whose iss is one the wallet trusts. OpenID4VP 1.0 Section
+// 5.9.3: "The Wallet MUST validate the signature on the Verifier attestation
+// JWT. The iss claim value of the Verifier Attestation JWT MUST identify a
+// party the Wallet trusts for issuing Verifier Attestation JWTs. If the Wallet
+// cannot establish trust, it MUST refuse the request." Section 12 leaves the
+// key open: "How the trust is established between Wallet and Issuer and how
+// the public key is obtained for validating the attestation's signature is
+// out of scope of this specification."
+//
+// The key is the one the attestation's x5c header certifies (RFC 7515 Section
+// 4.1.6). It is the issuer's when the chain validates to a CA the wallet has
+// been given for Verifier Attestation issuers, which is not the system pool
+// and not the request-signer roots, and the leaf certificate names the host
+// of iss. The wallet makes no request to the issuer, and a key that reaches it
+// in any other way is not used.
 func (s *walletHarnessServer) verifyVerifierAttestationJWT(
-	ctx context.Context,
 	attestationJWT string,
 	decodedAttestation *intcrypto.DecodedToken,
 	issuer string,
 ) error {
-	if leaf, hasX5C, err := s.x5CPublicKeyFromHeader(decodedAttestation.Header); err != nil {
+	if _, ok := decodedAttestation.Header["x5c"]; !ok {
+		return fmt.Errorf("verifier attestation carries no x5c header: the wallet has no key of issuer %q to validate it with", issuer)
+	}
+	if s.verifierAttestationRoots == nil {
+		return fmt.Errorf("the wallet holds no trust anchor for Verifier Attestation issuers")
+	}
+	certificates, err := intcrypto.ParseX5CCertificateChain(decodedAttestation.Header["x5c"])
+	if err != nil {
 		return fmt.Errorf("parse verifier attestation x5c header: %w", err)
-	} else if hasX5C {
-		if err := verifyCompactJWTSignature(attestationJWT, leaf); err != nil {
-			return fmt.Errorf("verifier attestation signature verification failed: %w", err)
-		}
-		return nil
 	}
-	candidates, err := s.resolveVerifierAttestationIssuerKeys(ctx, issuer, decodedAttestation.Header)
+	leaf, err := intcrypto.ValidateCertificateChainAgainstRoots(certificates, s.verifierAttestationRoots, time.Now())
 	if err != nil {
-		return fmt.Errorf("resolve verifier attestation issuer keys: %w", err)
+		return fmt.Errorf("verifier attestation certificate chain: %w", err)
 	}
-	var lastErr error
-	for _, candidate := range candidates {
-		if err := verifyCompactJWTSignature(attestationJWT, candidate); err == nil {
-			return nil
-		} else {
-			lastErr = err
-		}
+	parsedIssuer, err := url.Parse(issuer)
+	if err != nil || parsedIssuer.Hostname() == "" {
+		return fmt.Errorf("verifier attestation issuer %q is not a URL with a host", issuer)
 	}
-	if lastErr == nil {
-		return fmt.Errorf("verifier attestation signature verification failed")
+	if err := leaf.VerifyHostname(parsedIssuer.Hostname()); err != nil {
+		return fmt.Errorf("verifier attestation certificate does not name the host of issuer %q: %w", issuer, err)
 	}
-	return fmt.Errorf("verifier attestation signature verification failed: %w", lastErr)
-}
-
-func (s *walletHarnessServer) resolveVerifierAttestationIssuerKeys(
-	ctx context.Context,
-	issuer string,
-	jwtHeader map[string]interface{},
-) ([]interface{}, error) {
-	jwks, err := s.resolveVerifierAttestationIssuerJWKS(ctx, issuer)
-	if err != nil {
-		return nil, err
+	if err := verifyCompactJWTSignature(attestationJWT, leaf.PublicKey); err != nil {
+		return fmt.Errorf("verifier attestation signature verification failed: %w", err)
 	}
-	candidates := publicKeysFromJWKS(jwks, jwtHeader)
-	if len(candidates) == 0 {
-		return nil, fmt.Errorf("trusted verifier attestation issuer jwks did not contain a matching verification key")
-	}
-	return candidates, nil
-}
-
-func (s *walletHarnessServer) resolveVerifierAttestationIssuerJWKS(ctx context.Context, issuer string) (*intcrypto.JWKS, error) {
-	normalizedIssuer := strings.TrimSpace(issuer)
-	if normalizedIssuer == "" {
-		return nil, fmt.Errorf("verifier attestation issuer is required")
-	}
-	if !isHTTPSURL(normalizedIssuer) {
-		return nil, fmt.Errorf("trusted verifier attestation issuer %q is not an HTTP(S) URL", issuer)
-	}
-	candidateJWKSURIs := make([]string, 0, 4)
-	for _, wellKnownName := range []string{"oauth-authorization-server", "openid-configuration"} {
-		candidateMetadataURLs, err := wellKnownMetadataURLCandidates(normalizedIssuer, wellKnownName)
-		if err != nil {
-			continue
-		}
-		for _, candidateMetadataURL := range candidateMetadataURLs {
-			normalizedMetadataURL, err := s.validateExternalURL(candidateMetadataURL)
-			if err != nil {
-				continue
-			}
-			metadataStep := protocolStep{
-				Step:         "Fetch Verifier Attestation Issuer Metadata",
-				RFCReference: "RFC 8414 Section 3",
-				Actor:        "wallet→attestation issuer",
-			}
-			if wellKnownName == "openid-configuration" {
-				metadataStep.RFCReference = "OpenID Connect Discovery 1.0 Section 4"
-			}
-			payload, err := s.fetchJSONDocument(withProtocolStep(ctx, metadataStep), normalizedMetadataURL, "application/json", "")
-			if err != nil {
-				continue
-			}
-			metadataIssuer := firstNonEmpty(asString(payload["issuer"]), asString(payload["authorization_server"]))
-			if metadataIssuer != "" && !sameURLIdentifier(metadataIssuer, normalizedIssuer) {
-				continue
-			}
-			if jwksURI := strings.TrimSpace(asString(payload["jwks_uri"])); jwksURI != "" {
-				candidateJWKSURIs = append(candidateJWKSURIs, jwksURI)
-			}
-		}
-	}
-	candidateJWKSURIs = append(candidateJWKSURIs, defaultJWKSURLCandidates(normalizedIssuer)...)
-	candidateJWKSURIs = dedupeStringList(candidateJWKSURIs)
-	if len(candidateJWKSURIs) == 0 {
-		return nil, fmt.Errorf("no jwks candidates found for verifier attestation issuer %q", issuer)
-	}
-	var attemptErrors []string
-	for _, candidateJWKSURI := range candidateJWKSURIs {
-		normalizedJWKSURI, err := s.validateExternalURL(candidateJWKSURI)
-		if err != nil {
-			attemptErrors = append(attemptErrors, fmt.Sprintf("%s: %v", candidateJWKSURI, err))
-			continue
-		}
-		jwks, err := s.fetchJWKS(withProtocolStep(ctx, protocolStep{
-			Step:         "Fetch Verifier Attestation Issuer JWKS",
-			RFCReference: "OpenID4VP 1.0 Section 12",
-			Actor:        "wallet→attestation issuer",
-		}), normalizedJWKSURI, "")
-		if err != nil {
-			attemptErrors = append(attemptErrors, fmt.Sprintf("%s: %v", normalizedJWKSURI, err))
-			continue
-		}
-		if jwks != nil && len(jwks.Keys) > 0 {
-			return jwks, nil
-		}
-		attemptErrors = append(attemptErrors, fmt.Sprintf("%s: empty jwks", normalizedJWKSURI))
-	}
-	return nil, fmt.Errorf("resolve verifier attestation issuer jwks: %s", strings.Join(attemptErrors, "; "))
+	return nil
 }
 
 func (s *walletHarnessServer) isTrustedVerifierAttestationIssuer(issuer string) bool {
@@ -2384,21 +2322,6 @@ func (s *walletHarnessServer) isTrustedVerifierAttestationIssuer(issuer string) 
 		}
 	}
 	return false
-}
-
-func (s *walletHarnessServer) x5CPublicKeyFromHeader(jwtHeader map[string]interface{}) (interface{}, bool, error) {
-	if _, ok := jwtHeader["x5c"]; !ok {
-		return nil, false, nil
-	}
-	certificates, err := intcrypto.ParseX5CCertificateChain(jwtHeader["x5c"])
-	if err != nil {
-		return nil, true, err
-	}
-	leaf, err := intcrypto.ValidateCertificateChainAgainstRoots(certificates, s.verifierX509Roots, time.Now())
-	if err != nil {
-		return nil, true, err
-	}
-	return leaf.PublicKey, true, nil
 }
 
 func publicKeyFromConfirmationClaim(raw interface{}) (interface{}, error) {
@@ -2434,29 +2357,6 @@ func jwkFromValue(raw interface{}) (*intcrypto.JWK, error) {
 		return nil, fmt.Errorf("jwk kty is required")
 	}
 	return &publicJWK, nil
-}
-
-func publicKeysFromJWKS(jwks *intcrypto.JWKS, jwtHeader map[string]interface{}) []interface{} {
-	if jwks == nil || len(jwks.Keys) == 0 {
-		return nil
-	}
-	kid := strings.TrimSpace(asString(jwtHeader["kid"]))
-	alg := strings.TrimSpace(asString(jwtHeader["alg"]))
-	keys := make([]interface{}, 0, len(jwks.Keys))
-	for _, candidate := range jwks.Keys {
-		if kid != "" && strings.TrimSpace(candidate.Kid) != kid {
-			continue
-		}
-		if alg != "" && strings.TrimSpace(candidate.Alg) != "" && !strings.EqualFold(strings.TrimSpace(candidate.Alg), alg) {
-			continue
-		}
-		publicKey, err := candidate.ToPublicKey()
-		if err != nil {
-			continue
-		}
-		keys = append(keys, publicKey)
-	}
-	return keys
 }
 
 func verifyCompactJWTSignature(tokenString string, key interface{}) error {
@@ -4623,8 +4523,16 @@ func (s *walletHarnessServer) resolveCredentialConfigurationForIssue(
 
 // ownIssuerCredentialConfigurations fetches the Credential Issuer Metadata of
 // the wallet's own issuer and returns its credential_configurations_supported.
+// OpenID4VCI 1.0 Section 12.2.2: "To fetch the Credential Issuer Metadata, the
+// Wallet MUST send an HTTP request using the GET method and the path formed
+// following the steps above", which insert the well-known string between the
+// host and the path of the Credential Issuer Identifier.
 func (s *walletHarnessServer) ownIssuerCredentialConfigurations(ctx context.Context, lookingGlassSessionID string) (map[string]interface{}, error) {
-	metadataURL := s.issuerBaseURL + "/oid4vci/.well-known/openid-credential-issuer"
+	metadataURLs, err := wellKnownMetadataURLCandidates(s.issuerBaseURL+"/oid4vci", "openid-credential-issuer")
+	if err != nil {
+		return nil, fmt.Errorf("form issuer metadata URL: %w", err)
+	}
+	metadataURL := metadataURLs[0]
 	metadataReq, err := http.NewRequestWithContext(ctx, http.MethodGet, metadataURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("build issuer metadata request: %w", err)
@@ -5743,13 +5651,16 @@ func systemRootsWithAdditionalPEM(rawPEM string) (*x509.CertPool, error) {
 	return roots, nil
 }
 
-func explicitRootsFromPEM(rawPEM string) (*x509.CertPool, error) {
+// explicitRootsFromPEM reads PEM certificates as the only trust anchors of one
+// purpose. source names where they came from, for the error. It returns nil
+// when there are none.
+func explicitRootsFromPEM(source string, rawPEM string) (*x509.CertPool, error) {
 	if strings.TrimSpace(rawPEM) == "" {
 		return nil, nil
 	}
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM([]byte(rawPEM)) {
-		return nil, fmt.Errorf("WALLET_MDOC_IACA_ROOT_PEM contains no valid certificates")
+		return nil, fmt.Errorf("%s contains no valid certificates", source)
 	}
 	return roots, nil
 }

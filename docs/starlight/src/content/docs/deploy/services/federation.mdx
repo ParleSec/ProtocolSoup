@@ -54,7 +54,7 @@ Use federation when you need OAuth 2.0, OIDC, SAML 2.0, OID4VCI, and OID4VP in a
 
 ### OID4VCI
 
-- `GET /oid4vci/.well-known/openid-credential-issuer`
+- `GET /.well-known/openid-credential-issuer/oid4vci`
 - `POST /oid4vci/offers/pre-authorized`, `POST /oid4vci/token`
 - `POST /oid4vci/credential`, `POST /oid4vci/deferred_credential`
 - `/oid4vci/token` optionally accepts a `DPoP` proof header (RFC 9449), enforced at `/oid4vci/credential`, `/oid4vci/nonce`, and `/oid4vci/deferred_credential` when a token is bound
@@ -62,7 +62,7 @@ Use federation when you need OAuth 2.0, OIDC, SAML 2.0, OID4VCI, and OID4VP in a
 ### OID4VP
 
 - `POST /oid4vp/request/create`, `GET|POST /oid4vp/request/{requestID}`
-- `GET /oid4vp/verifier-attestation/.well-known/openid-configuration`, `GET /oid4vp/verifier-attestation/.well-known/oauth-authorization-server`, `GET /oid4vp/verifier-attestation/jwks`, `GET /oid4vp/request-signer-ca.cer`
+- `GET /oid4vp/verifier-attestation-ca.cer`, `GET /oid4vp/request-signer-ca.cer`
 - `POST /oid4vp/response`, `GET /oid4vp/result/{requestID}`
 
 ## Configuration
@@ -84,9 +84,8 @@ Use federation when you need OAuth 2.0, OIDC, SAML 2.0, OID4VCI, and OID4VP in a
 | `SCIM_CLIENT_SECRET` | No | auto-generated | Secret for the seeded `scim-client`. Pin in production so the secret survives restarts. |
 | `SCIM_SERVICE_PROVIDER_CLIENT_SECRET` | With a split SCIM service | auto-generated | Secret for the seeded `scim-service-provider` resource server registration. Must equal `SCIM_AS_INTROSPECT_CLIENT_SECRET` on the SCIM service. |
 | `SCIM_RESOURCE` | No | `{SHOWCASE_BASE_URL}/scim/v2` | Resource indicator placed in `aud` of access tokens issued for `scim.read` and `scim.write`. |
-| `OID4VP_VERIFIER_ATTESTATION_ISSUER` | No | `<SHOWCASE_BASE_URL>/oid4vp/verifier-attestation` | Issuer URL exposed for `verifier_attestation` metadata and JWKS |
+| `OID4VP_VERIFIER_ATTESTATION_ISSUER` | No | `<SHOWCASE_BASE_URL>/oid4vp/verifier-attestation` | `iss` of the Verifier Attestation JWTs; the issuer's leaf certificate names its host |
 | `OID4VP_VERIFIER_ATTESTATION_CLIENT_ID` | No | `verifier_attestation:<public-host>` | Verifier `client_id` used for the `verifier_attestation` Client Identifier Prefix |
-| `OID4VP_VERIFIER_ATTESTATION_PRIVATE_KEY_PEM` | No | Ephemeral in-memory key | PEM-encoded stable signing key for verifier attestation JWTs and JWKS |
 | `OID4VP_X509_SANDNS_CLIENT_ID` | No | `x509_san_dns:<public-host>` | `x509_san_dns` verifier identifier; must match a DNS SAN in the leaf certificate |
 | `OID4VP_X509_SANDNS_CERT_CHAIN_PEM` | No | Ephemeral self-signed chain | PEM-encoded certificate chain for `x509_san_dns` request signing. When unset, an ephemeral CA + leaf chain is auto-generated at startup. |
 | `OID4VP_X509_SANDNS_PRIVATE_KEY_PEM` | No | Ephemeral key | PEM-encoded private key matching the leaf certificate. When unset, generated alongside the ephemeral chain. |
@@ -117,5 +116,5 @@ docker run -p 8080:8080 \
 - Mount persistent storage if you need VC credential and session continuity across restarts.
 - Pair with gateway for unified routing in multi-service deployments.
 - The OID4VP verifier creates requests under the `x509_hash` (default), `x509_san_dns`, `verifier_attestation`, and `redirect_uri` Client Identifier Prefixes. Both `verifier_attestation` and `x509_san_dns` auto-provision ephemeral keys/certificates when their PEM env vars are unset.
-- Set `OID4VP_VERIFIER_ATTESTATION_PRIVATE_KEY_PEM` in production so verifier attestation JWKS and signed request objects remain verifiable across restarts and deploys.
+- Set `SHOWCASE_DATA_DIR` to a durable volume in production so the Verifier Attestation issuer keeps its certificate chain, and the CA wallets hold for it, across restarts and deploys.
 - Set `OID4VP_X509_SANDNS_CERT_CHAIN_PEM` and `OID4VP_X509_SANDNS_PRIVATE_KEY_PEM` in production for stable x509_san_dns certificate continuity.

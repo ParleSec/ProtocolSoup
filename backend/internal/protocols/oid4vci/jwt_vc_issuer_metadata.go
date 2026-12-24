@@ -62,10 +62,6 @@ func (p *Plugin) sdJWTVCSignerJWK() (crypto.JWK, error) {
 // Metadata MUST include either jwks_uri or jwks in their JWT VC Issuer
 // Metadata, but not both."
 func (p *Plugin) handleJWTVCIssuerMetadata(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != p.jwtVCIssuerMetadataPath() {
-		http.NotFound(w, r)
-		return
-	}
 	signer, err := p.sdJWTVCSignerJWK()
 	if err != nil {
 		writeOID4VCIError(w, http.StatusInternalServerError, "server_error", err.Error())

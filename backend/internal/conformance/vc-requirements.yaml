@@ -4846,9 +4846,11 @@ requirements:
     roles: [authorization_server]
     applicability: applicable
     implementation:
-      - backend/internal/protocols/oauth2/clientauth_jwt.go
-      - backend/internal/protocols/oidc/authorization_server.go
-      - backend/internal/protocols/oid4vci/authorization_server_metadata.go
+      - backend/internal/protocols/oauth2/plugin.go
+      - backend/internal/protocols/oidc/plugin.go
+      - backend/internal/protocols/oid4vci/plugin.go
+      - backend/internal/protocols/agentauth/plugin.go
+      - backend/internal/plugin/interface.go
       - backend/internal/core/server.go
     tests:
       - package: ./internal/protocols/oauth2
@@ -4857,6 +4859,18 @@ requirements:
       - package: ./internal/core
         file: backend/internal/core/metadata_locations_test.go
         name: TestEachIssuerPublishesMetadataOnlyAtItsOwnLocation
+      - package: ./internal/core
+        file: backend/internal/core/metadata_locations_test.go
+        name: TestOAuth2MetadataIsServedOnlyAtThePathOfItsIssuer
+      - package: ./internal/core
+        file: backend/internal/core/metadata_locations_test.go
+        name: TestAgentAuthMetadataIsServedOnlyAtThePathOfItsIssuer
+      - package: ./internal/core
+        file: backend/internal/core/metadata_locations_test.go
+        name: TestCredentialIssuerDocumentsAreServedOnlyAtThePathsOfItsIdentifier
+      - package: ./internal/core
+        file: backend/internal/core/metadata_locations_test.go
+        name: TestOpenIDProviderDocumentsAreServedOnlyAtThePathsOfItsIdentifiers
 
   - id: ASM-012
     specification: rfc8414
@@ -8930,12 +8944,15 @@ requirements:
       protocol: oidc
       flow: oidc_discovery
     implementation:
-      - backend/internal/protocols/oidc/discovery.go
+      - backend/internal/protocols/oidc/plugin.go
       - backend/internal/core/server.go
     tests:
       - package: ./internal/core
         file: backend/internal/core/metadata_locations_test.go
         name: TestProviderConfigurationIsPublishedOnlyAtTheIssuersLocation
+      - package: ./internal/core
+        file: backend/internal/core/metadata_locations_test.go
+        name: TestOpenIDProviderDocumentsAreServedOnlyAtThePathsOfItsIdentifiers
 
   - id: OIDD-018
     specification: oidc-discovery
@@ -9006,8 +9023,8 @@ requirements:
         name: TestProviderConfigurationIsPublishedOnlyAtTheIssuersLocation
     notes: >-
       The sentence binds the Relying Party. This row records that the OpenID
-      Provider serves the document to GET and answers any other method with
-      405.
+      Provider serves the document to GET and HEAD and answers any other
+      method with 405.
 
   - id: OIDD-021
     specification: oidc-discovery

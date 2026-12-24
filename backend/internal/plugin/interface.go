@@ -28,6 +28,20 @@ type ProtocolPlugin interface {
 	GetDemoScenarios() []DemoScenario
 }
 
+// OriginPublisher is implemented by a plugin whose specification places a
+// document at a path of the origin: a well-known URI (RFC 8615) formed from
+// an identifier of the plugin, such as its issuer. RegisterRoutes is mounted
+// under /{plugin id} and so cannot publish one.
+//
+// The server calls RegisterOriginRoutes after Initialize, with a router whose
+// paths are the origin's. The plugin registers each document for GET at the
+// one path its specification forms. The server answers HEAD there as well,
+// 405 to every other method, and serves none of these routes under the
+// plugin's mount.
+type OriginPublisher interface {
+	RegisterOriginRoutes(router chi.Router)
+}
+
 // PluginInfo contains metadata about a protocol plugin
 type PluginInfo struct {
 	ID          string   `json:"id"`          // Unique identifier (e.g., "oauth2", "oidc")

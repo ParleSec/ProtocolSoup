@@ -136,6 +136,48 @@ func TestWellKnownRoutesReachOwningUpstream(t *testing.T) {
 	}
 }
 
+// RFC 9110 Section 9.3.2: "The HEAD method is identical to GET except that the
+// server MUST NOT send content in the response." The gateway answers HEAD on
+// the routes it serves itself, and forwards a HEAD for a protocol route as
+// HEAD, so the upstream that answers GET there answers it.
+func TestGatewayAnswersHeadWhereItAnswersGet(t *testing.T) {
+	var forwarded []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/protocols" {
+			_ = json.NewEncoder(w).Encode(protocolListResponse{Protocols: []ProtocolSummary{{ID: "oauth2"}}})
+			return
+		}
+		forwarded = append(forwarded, r.Method+" "+r.URL.Path)
+	}))
+	t.Cleanup(upstream.Close)
+
+	gw, err := NewGateway(Config{Upstreams: []UpstreamConfig{{Name: "federation", BaseURL: upstream.URL}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := gw.Router()
+
+	for _, path := range []string{"/health", "/api", "/api/protocols"} {
+		get, head := httptest.NewRecorder(), httptest.NewRecorder()
+		router.ServeHTTP(get, httptest.NewRequest(http.MethodGet, path, nil))
+		router.ServeHTTP(head, httptest.NewRequest(http.MethodHead, path, nil))
+		if get.Code != http.StatusOK || get.Body.Len() == 0 {
+			t.Fatalf("GET %s = %d with %d bytes, want 200 with content", path, get.Code, get.Body.Len())
+		}
+		if head.Code != get.Code || head.Body.Len() != 0 {
+			t.Errorf("HEAD %s = %d with %d bytes of content, want %d with none", path, head.Code, head.Body.Len(), get.Code)
+		}
+		if got, want := head.Header().Get("Content-Type"), get.Header().Get("Content-Type"); got != want {
+			t.Errorf("HEAD %s Content-Type = %q, GET sent %q", path, got, want)
+		}
+	}
+
+	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodHead, "/oauth2/jwks", nil))
+	if want := "HEAD /oauth2/jwks"; len(forwarded) != 1 || forwarded[0] != want {
+		t.Errorf("the upstream received %v, want %s", forwarded, want)
+	}
+}
+
 // Each upstream counts requests per client address. Whatever the gateway sends
 // an upstream for a client, forwarded or of its own making, names that client:
 // counted under the gateway's address, all clients would share one allowance.

@@ -228,7 +228,7 @@ const BACKEND_PROXY_PREFIXES = [
 ] as const
 ```
 
-If the protocol publishes a well-known URI at the origin, add its name to `BACKEND_WELL_KNOWN` in the same file and to `backendWellKnown` in `backend/internal/core/server.go`. The two lists hold the same names: the frontend forwards a path under one to the backend, and the backend never hands such a path back to the frontend. Route the URI in `server.go` with `r.Handle`, and register `GET` and `HEAD` for it in the plugin.
+If the protocol publishes a well-known URI at the origin, add its name to `BACKEND_WELL_KNOWN` in the same file and to `backendWellKnown` in `backend/internal/core/server.go`. The two lists hold the same names: the frontend forwards a path under one to the backend, and the backend never hands such a path back to the frontend. Register the document for `GET` in the plugin's `RegisterOriginRoutes`, at the one path its specification forms. The server answers `HEAD` wherever it answers `GET`, and serves the document nowhere under the plugin's mount.
 
 ## 7. Parameter explainers and references
 
@@ -400,7 +400,7 @@ When adding Verifiable Credential flows, follow these additional constraints:
 - For wallet-mediated flows, expose deep-link/QR payloads and support an external wallet agent that performs real HTTP + signing operations.
 - Enforce actor key separation: issuer, verifier, and wallet roles must use distinct key material, and validators must reject cross-role signatures.
 - Present credentials the wallet obtained through issuance, not ad hoc hardcoded claims. The verifier accepts a credential because it trusts the issuer's key through a mechanism the credential format defines, never because the issuer kept a record of it.
-- For OID4VCI metadata, serve the issuer-derived canonical `.well-known` path from the root router (for path-bound issuer identifiers).
+- For OID4VCI metadata, register the issuer-derived `.well-known` path in `RegisterOriginRoutes`. It is not served under `/oid4vci`.
 - Emit parameter-level denial diagnostics (nonce/audience/expiry/holder-binding plus policy reasons) so failures are teachable, not opaque.
 - Keep negative/replay validation in handler logic, tests, and conformance checks; avoid exposing diagnostic-only failure scenarios as primary executable flow catalog entries.
 - Document only behavior exercised by tests or live Looking Glass flows.

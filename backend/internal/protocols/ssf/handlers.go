@@ -53,23 +53,8 @@ func (p *Plugin) handleInfo(w http.ResponseWriter, r *http.Request) {
 // handleSSFConfiguration returns transmitter metadata per OpenID SSF 1.0 Final §7.1.
 // spec_version is "1_0". events_supported belongs on the stream, not here.
 // critical_subject_members are Complex Subject member names (SSF §3).
-//
-// OpenID SSF 1.0 Section 7.2: "Transmitters supporting Discovery MUST make a
-// JSON document available at the path formed by inserting the string
-// "/.well-known/ssf-configuration" into the Issuer between the host component
-// and the path component, if any." The plugin's routes are also mounted under
-// /ssf. A document at /ssf/.well-known/ssf-configuration is at the path of no
-// Issuer this Transmitter has, so nothing is served there.
-func (p *Plugin) handleSSFConfiguration(w http.ResponseWriter, r *http.Request) {
-	published, err := transmitterConfigurationURL(p.baseURL)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	if location, err := url.Parse(published); err != nil || r.URL.Path != location.Path {
-		http.NotFound(w, r)
-		return
-	}
+// RegisterOriginRoutes routes the one path formed from the Issuer here.
+func (p *Plugin) handleSSFConfiguration(w http.ResponseWriter, _ *http.Request) {
 	config := map[string]interface{}{
 		"spec_version": "1_0",
 		"issuer":       p.baseURL,

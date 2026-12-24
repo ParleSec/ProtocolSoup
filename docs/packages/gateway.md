@@ -53,6 +53,8 @@
 
 ## API Surface
 
+Every `GET` endpoint also answers `HEAD`: the same response without content (RFC 9110 Section 9.3.2).
+
 ### Core Gateway APIs
 
 - `GET /api` and `GET /api/protocols`

@@ -22,6 +22,7 @@ import (
 
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/ParleSec/ProtocolSoup/internal/crypto/keystoretest"
+	"github.com/ParleSec/ProtocolSoup/internal/httphead"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/plugin"
 	"github.com/go-chi/chi/v5"
@@ -84,10 +85,11 @@ func startSSFTestEnvWithReceiverToken(t *testing.T, receiverToken string) *ssfTe
 
 	router := chi.NewRouter()
 	router.Use(lookingglass.CaptureMiddleware(lg))
+	router.Use(httphead.AsGet)
 	ssfRouter := chi.NewRouter()
 	p.RegisterRoutes(ssfRouter)
 	router.Mount("/ssf", ssfRouter)
-	router.Handle("/.well-known/ssf-configuration", ssfRouter)
+	p.RegisterOriginRoutes(router)
 	handler = router
 
 	deadline := time.Now().Add(2 * time.Second)
