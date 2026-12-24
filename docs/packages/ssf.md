@@ -33,7 +33,7 @@
 | `SSF_RECEIVER_TOKEN` | No | `(auto-generated)` | Bearer token expected by receiver push delivery |
 | `SSF_AS_ISSUER` | No | `SHOWCASE_BASE_URL` + `/oauth2` | Issuer identifier of the OAuth 2.0 authorization server whose access tokens Stream Management accepts. The token's `iss` must equal it exactly (RFC 9068 §4). Set it on a split deployment, where the authorization server is another origin. |
 | `SSF_AS_JWKS_URI` | No | `(empty)` | JWKS URL used to verify those access tokens. When set, Stream Management requires `Authorization: Bearer` or a Looking Glass session. |
-| `SSF_RESOURCE` | No | `SHOWCASE_BASE_URL` | JWT `aud` the Transmitter expects. Federation issues `ssf.read` / `ssf.manage` tokens with this audience. |
+| `SSF_RESOURCE` | No | `SHOWCASE_BASE_URL` | JWT `aud` the Transmitter expects. Federation issues `ssf.read` / `ssf.manage` tokens with this audience. Set the same value on the federation service when it differs from the default. |
 | `SSF_AS_INTROSPECT_URI` | No | `(empty)` | RFC 7662 introspection URL used to check Stream Management token revocation when MockIdP is not in-process (split `protocolsoup-ssf`). |
 | `SSF_AS_INTROSPECT_CLIENT_SECRET` | With `SSF_AS_INTROSPECT_URI` | `(empty)` | Secret for authenticating to that endpoint as the resource server registration `ssf-transmitter` (HTTP Basic). Must equal federation's `SSF_TRANSMITTER_CLIENT_SECRET`. Without it every Stream Management bearer token is refused. |
 | `FEDERATION_SERVICE_URL` | No | loopback from `SHOWCASE_LISTEN_ADDR` | Federation base URL for post-CAEP `revoke-subject` |
@@ -57,6 +57,7 @@
 
 - `GET /ssf/info`
 - `GET /.well-known/ssf-configuration`
+- `GET /.well-known/oauth-protected-resource`, or the path of `SSF_RESOURCE` (RFC 9728)
 - `GET /ssf/jwks`
 
 ### Stream, Subject, And Delivery APIs

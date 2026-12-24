@@ -144,6 +144,22 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/OAuthError"
+  /.well-known/oauth-protected-resource/oid4vci:
+    get:
+      tags: [OID4VCI]
+      summary: Credential Issuer protected resource metadata
+      operationId: getVcProtectedResourceMetadata
+      responses:
+        "200":
+          description: >-
+            RFC 9728 metadata of the Credential Issuer. resource is the "aud"
+            of the access tokens it accepts, authorization_servers their
+            issuer, and scopes_supported the scopes that give access.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
   /oid4vci/.well-known/jwks.json:
     get:
       tags: [OID4VCI]

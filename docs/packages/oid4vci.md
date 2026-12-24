@@ -113,6 +113,7 @@ The default and lead `credential_configurations_supported` entry is the ISO/IEC 
 |----------|--------|---------|
 | `/.well-known/openid-credential-issuer/oid4vci` | `GET` | Canonical credential issuer metadata (issuer-derived path) |
 | `/.well-known/oauth-authorization-server/oid4vci` | `GET` | Canonical Authorization Server metadata (RFC 8414, issuer-derived path) |
+| `/.well-known/oauth-protected-resource/oid4vci` | `GET` | RFC 9728 protected resource metadata: the `aud`, issuer and scopes of access tokens for the Credential Issuer |
 | `/oid4vci/.well-known/jwks.json` | `GET` | Authorization Server JWK Set advertised as RFC 8414 `jwks_uri` |
 | `/oid4vci/jwks` | `GET` | Alternate JWKS path for the same KeySet |
 | `/credential-offer/{offerID}` | `GET` | Resolve by-reference credential offer |

@@ -93,6 +93,7 @@ func (p *Plugin) GetDemoScenarios() []plugin.DemoScenario     { return nil }
 Notes:
 
 - Routes are mounted at `/<protocol_id>`. If your plugin ID is `acme`, the route above becomes `/acme/endpoint`.
+- If your plugin is an OAuth 2.0 protected resource, or issues access tokens for one, implement `plugin.ProtectedResourcePublisher`. The server publishes the RFC 9728 metadata at the path derived from each identifier.
 - Use real protocol execution and real cryptographic operations. Do not hardcode tokens or protocol artifacts; if you return demo metadata, include real values (timestamps, IDs) from execution.
 
 ## 2. Handlers and Looking Glass capture

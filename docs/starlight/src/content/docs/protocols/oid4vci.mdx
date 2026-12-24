@@ -325,6 +325,7 @@ The hosted wallet and the OID4VP verifier validate through `x5c`.
 |---------------|------------------|---------|
 | Credential Issuer Metadata Endpoint | `/.well-known/openid-credential-issuer/{issuer-path}` | Discover issuer metadata, credential configurations, and endpoint URLs |
 | Authorization Server Metadata Endpoint | `/.well-known/oauth-authorization-server/{issuer-path}` (RFC 8414) | Discover `authorization_endpoint`, `token_endpoint`, `jwks_uri`, and supported grant/auth methods for `authorization_code` |
+| Protected Resource Metadata | `/.well-known/oauth-protected-resource/{issuer-path}` (RFC 9728) | Read the `aud`, issuer and scopes of access tokens for the Credential Issuer |
 | Authorization Server JWKS | `jwks_uri` from AS metadata (`/oid4vci/.well-known/jwks.json`) | Verify access tokens and JWT VC credential signatures (RFC 8414 / RFC 7517) |
 | JWT VC Issuer Metadata | `/.well-known/jwt-vc-issuer/{issuer-path}`, built from the SD-JWT VC's `iss` (SD-JWT VC draft 11 Section 5) | Find the key that verifies an SD-JWT VC: `issuer` equals the credential's `iss`, and the credential's `kid` selects one key in `jwks` |
 | Pushed Authorization Request Endpoint | `pushed_authorization_request_endpoint` from AS metadata | Validate and bind a short-lived HAIP authorization request |

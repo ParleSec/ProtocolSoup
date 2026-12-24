@@ -4,7 +4,24 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+
+	"github.com/ParleSec/ProtocolSoup/internal/plugin"
 )
+
+// ProtectedResources describes the resource mintAccessToken writes to "aud",
+// the origin, in OAuth 2.0 Protected Resource Metadata (RFC 9728).
+func (p *Plugin) ProtectedResources() []plugin.ProtectedResource {
+	return []plugin.ProtectedResource{{
+		Resource:              p.origin(),
+		ResourceName:          "ProtocolSoup",
+		AuthorizationServers:  []string{p.issuer()},
+		ScopesSupported:       scopesSupported,
+		ResourceDocumentation: p.origin() + "/auth.md",
+	}}
+}
+
+// scopesSupported are the scope values this authorization server grants.
+var scopesSupported = []string{"agent:read", "agent:write"}
 
 // handleAuthorizationServerMetadata serves RFC 8414 Authorization Server
 // Metadata for the agentic registration server, extended with the auth.md
@@ -54,7 +71,9 @@ func (p *Plugin) AuthorizationServerMetadata() map[string]interface{} {
 		// No grant type here uses the authorization endpoint, so the server
 		// supports zero response types, and RFC 8414 Section 3.2 says:
 		// "Claims with zero elements MUST be omitted from the response."
-		"scopes_supported": []string{"agent:read", "agent:write"},
+		"scopes_supported": scopesSupported,
+		// RFC 9728 Section 4.
+		"protected_resources": []string{p.origin()},
 		// The assertion is signed by the server that consumes it, so there is
 		// no separate client authentication step at the token endpoint, and
 		// token_endpoint_auth_signing_alg_values_supported is left out: RFC
@@ -100,7 +119,7 @@ func (p *Plugin) AgentAuthMetadata() map[string]interface{} {
 			"credential_types_supported": []string{credentialTypeJWT},
 			"claim_uri":                  issuer + "/identity/claim",
 			"scopes_before_claim":        []string{scopePreClaim},
-			"scopes_after_claim":         []string{"agent:read", "agent:write"},
+			"scopes_after_claim":         scopesSupported,
 		},
 
 		"events_supported": []string{eventAssertionRevoked},

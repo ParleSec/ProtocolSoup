@@ -38,7 +38,7 @@ export function pathOf(url: string): string | undefined {
 async function readResource(identifier: string, issuer: string): Promise<PublishedServer['resources']> {
   const url = issuerUrl(identifier)
   if (!url) return []
-  const { value } = await fetchJson(`${url.origin}/.well-known/oauth-protected-resource${url.pathname.replace(/\/$/, '')}`)
+  const { value } = await fetchJson(`${url.origin}/.well-known/oauth-protected-resource${url.pathname === '/' ? '' : url.pathname}`)
   if (value?.resource !== identifier || !strings(value.authorization_servers).includes(issuer)) return []
   return [{ identifier, scopes: strings(value.scopes_supported) }]
 }

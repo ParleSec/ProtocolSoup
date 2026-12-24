@@ -165,7 +165,6 @@ func (p *Plugin) RegisterRoutes(router chi.Router) {
 	// Bearer for an unbound token, DPoP <token> + a proof carrying ath for
 	// a bound one)
 	router.Get("/resource", p.handleProtectedResource)
-	router.Get("/.well-known/oauth-protected-resource/*", p.handleProtectedResourceMetadata)
 
 	// Demo/utility endpoints
 	router.Get("/demo/users", p.handleListUsers)

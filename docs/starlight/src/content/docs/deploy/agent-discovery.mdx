@@ -15,10 +15,12 @@ by the application and needs no operator action.
 | Surface | Path | Served by | Specification |
 |---------|------|-----------|---------------|
 | API catalog | `/.well-known/api-catalog` | Frontend | [RFC 9727](https://www.rfc-editor.org/rfc/rfc9727) / [RFC 9264](https://www.rfc-editor.org/rfc/rfc9264) |
-| Protected resource metadata | `/.well-known/oauth-protected-resource` | Backend | [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728) |
+| Protected resource metadata (origin: agent access tokens, and SSF by default) | `/.well-known/oauth-protected-resource` | Backend | [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728) |
 | Protected resource metadata (UserInfo) | `/.well-known/oauth-protected-resource/oidc/userinfo` | Backend | [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728) |
 | Protected resource metadata (OAuth 2.0 resource) | `/.well-known/oauth-protected-resource/oauth2/resource` | Backend | [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728) |
 | Protected resource metadata (SCIM) | `/.well-known/oauth-protected-resource/scim/v2`, or the path of `SCIM_RESOURCE` | Backend | [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728) |
+| Protected resource metadata (SSF Transmitter) | `/.well-known/oauth-protected-resource`, or the path of `SSF_RESOURCE` | Backend | [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728) |
+| Protected resource metadata (Credential Issuer) | `/.well-known/oauth-protected-resource/oid4vci` | Backend | [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728) |
 | Authorization server metadata (origin) | `/.well-known/oauth-authorization-server` | Backend | [RFC 8414](https://www.rfc-editor.org/rfc/rfc8414) |
 | Authorization server metadata (agents) | `/.well-known/oauth-authorization-server/agentauth` | Backend | RFC 8414 + [Auth.md](https://github.com/workos/auth.md) |
 | Agent skills index | `/.well-known/agent-skills/index.json` | Frontend | [Agent Skills Discovery RFC v0.2.0](https://github.com/cloudflare/agent-skills-discovery-rfc) |
@@ -50,6 +52,25 @@ An allowlist-style fetcher that only follows URLs seen in a prior search or
 fetch will not discover the wallet origin unless an indexed page names those
 URLs. They are linked from this page, the docs homepage, [Start Here](/start-here/overview/),
 the GitHub README, `protocolsoup.com`, and each host's `/llms.txt`.
+
+### Protected resource metadata
+
+Each document describes one resource identifier, the value an access token
+carries in `aud`:
+
+- `authorization_servers` lists the issuers of the tokens the resource accepts.
+- `scopes_supported` lists the scopes those tokens carry.
+- The same identifier is in `protected_resources` in each issuer's
+  authorization server metadata (RFC 9728 Section 4).
+
+The origin is the `aud` of agent access tokens. It is also the SSF
+Transmitter's identifier unless `SSF_RESOURCE` sets another, so by default one
+document covers both: `authorization_servers` holds `{origin}/agentauth` and
+`{origin}/oauth2`, and `scopes_supported` holds the `agent:*` and `ssf.*`
+scopes. The document lists only what the deployment issues tokens for. The
+published `federation` and `vc` images do not run agent registration, so theirs
+does not name it. An identifier that no token names has no document, and its
+path answers `404`.
 
 ### llms.txt
 

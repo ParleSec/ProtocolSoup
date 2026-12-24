@@ -224,18 +224,16 @@ func (s *Server) setupRouter() {
 			// and a plain OAuth 2.0 client resolving it looks here rather
 			// than at the OpenID Connect discovery document.
 			r.Method(http.MethodGet, "/.well-known/oauth-authorization-server", protocolRouter)
-
-		}
-
-		// RFC 9728 Section 3.1 derives the metadata URL by inserting the
-		// well-known suffix between the host and the resource identifier's
-		// path, so each protected resource names its own path.
-		if publisher, ok := p.(plugin.ProtectedResourcePublisher); ok {
-			for _, path := range publisher.ProtectedResourceMetadataPaths() {
-				r.Method(http.MethodGet, path, protocolRouter)
-			}
 		}
 	}
+
+	// RFC 9728 Section 3.1 derives each metadata URL from a resource
+	// identifier, which is configuration, so every path under the well-known
+	// string is answered here and none reaches the frontend runtime, which
+	// forwards these paths back to this server.
+	resourceMetadata := rateLimiter.Limit(http.HandlerFunc(s.handleProtectedResourceMetadata))
+	r.Handle(plugin.ProtectedResourceWellKnown, resourceMetadata)
+	r.Handle(plugin.ProtectedResourceWellKnown+"/*", resourceMetadata)
 
 	// Route web traffic to the Next.js runtime when configured.
 	if s.config.FrontendOrigin != "" {

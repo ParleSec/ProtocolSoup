@@ -56,6 +56,7 @@
 ### OID4VCI (Issuer)
 
 - `GET /.well-known/openid-credential-issuer/oid4vci`
+- `GET /.well-known/oauth-protected-resource/oid4vci` (RFC 9728)
 - `GET /oid4vci/.well-known/openid-credential-issuer`
 - `GET /oid4vci/credential-offer/{offerID}`
 - `POST /oid4vci/offers/pre-authorized`

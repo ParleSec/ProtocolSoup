@@ -378,6 +378,18 @@ func (g *Gateway) handleOriginWellKnown(protocolID string) http.HandlerFunc {
 	}
 }
 
+// handleProtectedResourceMetadata proxies RFC 9728 metadata to the service of
+// the protocol the resource identifier's path starts with. SSF_RESOURCE and
+// SCIM_RESOURCE can configure a path that names no protocol, and the OAuth 2.0
+// authorization server publishes every identifier it issues access tokens for.
+func (g *Gateway) handleProtectedResourceMetadata(w http.ResponseWriter, r *http.Request) {
+	if g.findProtocolUpstream(r.Context(), chi.URLParam(r, "protocolID")) != nil {
+		g.handleProtocolRoute(w, r)
+		return
+	}
+	g.handleOriginWellKnown("oauth2")(w, r)
+}
+
 func (g *Gateway) findProtocolUpstream(ctx context.Context, protocolID string) *Upstream {
 	if protocolID == "" {
 		return nil

@@ -3,12 +3,41 @@ package oid4vci
 import (
 	"encoding/json"
 	"net/http"
-	"sort"
+	"slices"
 
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/ParleSec/ProtocolSoup/internal/dpop"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
+	"github.com/ParleSec/ProtocolSoup/internal/plugin"
 )
+
+// ProtectedResources describes the Credential Issuer in OAuth 2.0 Protected
+// Resource Metadata (RFC 9728). Its identifier is the "aud" accessTokenFor
+// writes.
+func (p *Plugin) ProtectedResources() []plugin.ProtectedResource {
+	return []plugin.ProtectedResource{{
+		Resource:             p.issuerID(),
+		ResourceName:         "ProtocolSoup Credential Issuer",
+		AuthorizationServers: []string{p.issuerID()},
+		ScopesSupported:      p.credentialScopes(),
+		// RFC 6750 Section 2.1 is the one method parseAuthorizedToken accepts.
+		BearerMethodsSupported:        []string{"header"},
+		DPoPSigningAlgValuesSupported: dpop.AllowedAlgorithmsList,
+	}}
+}
+
+// credentialScopes are the scope values of the offered Credential
+// Configurations, each once and sorted.
+func (p *Plugin) credentialScopes() []string {
+	var scopes []string
+	for id := range p.credentialConfigurationsSupported() {
+		if scope := p.credentialConfigurations[id].Scope; scope != "" && !slices.Contains(scopes, scope) {
+			scopes = append(scopes, scope)
+		}
+	}
+	slices.Sort(scopes)
+	return scopes
+}
 
 // handleAuthorizationServerMetadata serves RFC 8414 OAuth 2.0 Authorization
 // Server Metadata for the issuer identifier the credential issuer metadata
@@ -39,7 +68,10 @@ func (p *Plugin) handleAuthorizationServerMetadata(w http.ResponseWriter, r *htt
 	}
 
 	metadata := map[string]interface{}{
-		"issuer":                   issuerID,
+		"issuer": issuerID,
+		// RFC 9728 Section 4. Every access token this server issues is for
+		// the Credential Issuer.
+		"protected_resources":      []string{issuerID},
 		"authorization_endpoint":   p.baseURL + "/oidc/authorize",
 		"token_endpoint":           issuerID + "/token",
 		"response_types_supported": []string{"code"},
@@ -80,18 +112,7 @@ func (p *Plugin) handleAuthorizationServerMetadata(w http.ResponseWriter, r *htt
 		metadata["client_attestation_signing_alg_values_supported"] = []string{"ES256"}
 		metadata["client_attestation_pop_signing_alg_values_supported"] = []string{"ES256"}
 	}
-	scopeSet := make(map[string]struct{})
-	for id := range p.credentialConfigurationsSupported() {
-		configuration := p.credentialConfigurations[id]
-		if configuration.Scope != "" {
-			scopeSet[configuration.Scope] = struct{}{}
-		}
-	}
-	scopes := make([]string, 0, len(scopeSet))
-	for scope := range scopeSet {
-		scopes = append(scopes, scope)
-	}
-	sort.Strings(scopes)
+	scopes := p.credentialScopes()
 	// RFC 8414 Section 3.2: "Claims with zero elements MUST be omitted from
 	// the response."
 	if len(scopes) > 0 {

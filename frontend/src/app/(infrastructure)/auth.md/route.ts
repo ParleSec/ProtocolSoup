@@ -22,7 +22,7 @@ Machine-readable companions to this document:
 
 - Authorization Server metadata, with the \`agent_auth\` block (RFC 8414): \`${AGENT_PATHS.authorizationServer}\`
 - Agentic registration server metadata: \`${AGENT_PATHS.agentAuthServer}\`
-- Protected Resource Metadata (RFC 9728): \`${AGENT_PATHS.protectedResource}\`
+- Protected Resource Metadata of the origin (RFC 9728): \`${AGENT_PATHS.protectedResource}\`
 - OpenID Provider metadata: \`/.well-known/openid-configuration\`
 - API catalog (RFC 9727): \`${AGENT_PATHS.apiCatalog}\`
 
@@ -74,6 +74,9 @@ An unclaimed agent receives the scope \`agent:read\`. Access tokens live one
 hour. Each is a JWT access token as RFC 9068 profiles it: the \`typ\` header
 is \`at+jwt\`, \`iss\` is \`${AGENT_AUTH_ISSUER}\`, \`aud\` is
 \`${SITE_ORIGIN}\`, and \`sub\` and \`client_id\` are both your \`agent_id\`.
+The Protected Resource Metadata at \`${AGENT_PATHS.protectedResource}\` describes
+that \`aud\`: \`resource\` is \`${SITE_ORIGIN}\`, \`authorization_servers\` contains
+\`${AGENT_AUTH_ISSUER}\`, and \`scopes_supported\` contains both agent scopes.
 
 ## Claiming an agent
 

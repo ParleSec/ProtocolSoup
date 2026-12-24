@@ -82,7 +82,7 @@ Resource Owner Password Credentials (`grant_type=password`) is not implemented. 
 | `/oauth2/demo/users` | GET | List demo users |
 | `/oauth2/demo/clients` | GET | List demo clients |
 | `/oauth2/demo/caep/revoke-subject` | POST | Demo CAEP subject revocation (SSF receiver; not RFC 7009) |
-| `/.well-known/oauth-authorization-server/oauth2` | GET | RFC 8414 authorization server metadata. `protected_resources` (RFC 9728 Section 4) lists `/oauth2/resource` and the SCIM service provider |
+| `/.well-known/oauth-authorization-server/oauth2` | GET | RFC 8414 authorization server metadata. `protected_resources` (RFC 9728 Section 4) lists `/oauth2/resource`, the SSF Transmitter and the SCIM service provider |
 | `/.well-known/oauth-protected-resource/oauth2/resource` | GET | RFC 9728 metadata of `/oauth2/resource`: its identifier, authorization server and scopes |
 | `/oauth2/demo/clients/machine-client-pkjwt/jwks` | POST | Register the demo client's public JWKS |
 
