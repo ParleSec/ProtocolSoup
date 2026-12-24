@@ -1153,7 +1153,7 @@ func TestRevocationIsLimitedToTheTokensClient(t *testing.T) {
 	// Access tokens outside the RFC 9068 profile ("typ": "JWT"), as the
 	// OID4VCI token endpoint mints them: one for a client, one for a
 	// Pre-Authorized Code request that named no client.
-	unprofiled := internalcrypto.AccessToken{Subject: "wallet:alice", Audience: server.server.URL + "/oid4vci", ClientID: "owner-client", Scope: "vc:issue", Lifetime: time.Hour}
+	unprofiled := internalcrypto.AccessToken{Subject: "wallet:alice", Audience: server.server.URL + "/oid4vci", ClientID: "owner-client", Scope: "vc:university_degree", Lifetime: time.Hour}
 	unprofiledToken, err := server.idp.JWTService().CreateUnprofiledAccessToken(unprofiled)
 	if err != nil {
 		t.Fatal(err)
@@ -1337,7 +1337,7 @@ func TestRevocationOutcomesReachLookingGlass(t *testing.T) {
 		t.Fatal(err)
 	}
 	anonymousToken, err := server.idp.JWTService().CreateUnprofiledAccessToken(internalcrypto.AccessToken{
-		Subject: "wallet:alice", Audience: server.server.URL + "/oid4vci", Scope: "vc:issue", Lifetime: time.Hour,
+		Subject: "wallet:alice", Audience: server.server.URL + "/oid4vci", Scope: "vc:university_degree", Lifetime: time.Hour,
 	})
 	if err != nil {
 		t.Fatal(err)

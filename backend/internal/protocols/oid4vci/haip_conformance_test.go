@@ -2090,13 +2090,13 @@ func registerOID4VCITestClient(idp *mockidp.MockIdP, clientID string, redirectUR
 		Public:       true,
 		RedirectURIs: []string{redirectURI},
 		GrantTypes:   []string{"authorization_code"},
-		Scopes:       []string{"vc:issue"},
+		Scopes:       []string{"vc:mdl"},
 	})
 }
 
 func createOID4VCITestAuthorizationCode(t *testing.T, idp *mockidp.MockIdP, clientID string, redirectURI string) *models.AuthorizationCode {
 	t.Helper()
-	authCode, err := idp.CreateAuthorizationCode(clientID, "alice", redirectURI, "vc:issue", "", "", "", "", "", time.Now())
+	authCode, err := idp.CreateAuthorizationCode(clientID, "alice", redirectURI, "vc:mdl", "", "", "", "", "", time.Now())
 	if err != nil {
 		t.Fatalf("create authorization code: %v", err)
 	}

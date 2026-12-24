@@ -1043,7 +1043,7 @@ func TestResourceEndpointsRejectTokenForAnotherAudience(t *testing.T) {
 		Issuer:   authorizationServer,
 		Subject:  "wallet:other",
 		Audience: "http://localhost:8080/oidc/userinfo",
-		Scope:    "vc:issue",
+		Scope:    "vc:university_degree",
 		Lifetime: time.Minute,
 	})
 	if err != nil {
@@ -1053,7 +1053,7 @@ func TestResourceEndpointsRejectTokenForAnotherAudience(t *testing.T) {
 	withoutAudience, err := env.IDP.JWTService().SignClaimsRS256(map[string]interface{}{
 		"iss":   authorizationServer,
 		"sub":   "wallet:other",
-		"scope": "vc:issue",
+		"scope": "vc:university_degree",
 		"iat":   now.Unix(),
 		"exp":   now.Add(time.Minute).Unix(),
 	})
@@ -1081,7 +1081,7 @@ func TestResourceEndpointsRejectTokenFromAnotherIssuer(t *testing.T) {
 	fromTheOpenIDProvider, err := env.IDP.JWTService().CreateUnprofiledAccessToken(internalcrypto.AccessToken{
 		Subject:  "wallet:other",
 		Audience: credentialIssuer,
-		Scope:    "vc:issue",
+		Scope:    "vc:university_degree",
 		Lifetime: time.Minute,
 	})
 	if err != nil {
@@ -1092,7 +1092,7 @@ func TestResourceEndpointsRejectTokenFromAnotherIssuer(t *testing.T) {
 		Subject:  "wallet-client",
 		Audience: credentialIssuer,
 		ClientID: "wallet-client",
-		Scope:    "vc:issue",
+		Scope:    "vc:university_degree",
 		Lifetime: time.Minute,
 	})
 	if err != nil {
@@ -1102,7 +1102,7 @@ func TestResourceEndpointsRejectTokenFromAnotherIssuer(t *testing.T) {
 	withoutIssuer, err := env.IDP.JWTService().SignClaimsRS256(map[string]interface{}{
 		"sub":   "wallet:other",
 		"aud":   credentialIssuer,
-		"scope": "vc:issue",
+		"scope": "vc:university_degree",
 		"iat":   now.Unix(),
 		"exp":   now.Add(time.Minute).Unix(),
 	})

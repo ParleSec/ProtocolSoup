@@ -2145,10 +2145,10 @@ func TestAuthorizationCodeGrantReturnsCredentialIdentifiers(t *testing.T) {
 		Public:       true,
 		RedirectURIs: []string{redirectURI},
 		GrantTypes:   []string{"authorization_code"},
-		Scopes:       []string{"vc:issue"},
+		Scopes:       []string{"vc:university_degree"},
 	})
 	authCode, err := env.IDP.CreateAuthorizationCode(
-		clientID, "alice", redirectURI, "vc:issue", "", "", "", "", "", time.Now(),
+		clientID, "alice", redirectURI, "vc:university_degree", "", "", "", "", "", time.Now(),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -2985,10 +2985,10 @@ func TestAuthorizationCodeRedemptionIsAtomic(t *testing.T) {
 		Public:       true,
 		RedirectURIs: []string{redirectURI},
 		GrantTypes:   []string{"authorization_code"},
-		Scopes:       []string{"vc:issue"},
+		Scopes:       []string{"vc:mdl"},
 	})
 	authCode, err := env.IDP.CreateAuthorizationCode(
-		clientID, "alice", redirectURI, "vc:issue", "", "", "", "", "", time.Now(),
+		clientID, "alice", redirectURI, "vc:mdl", "", "", "", "", "", time.Now(),
 	)
 	if err != nil {
 		t.Fatal(err)

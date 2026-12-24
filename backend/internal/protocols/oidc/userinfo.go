@@ -116,7 +116,6 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	claimsParam := query.Get("claims")
 	loginHint := query.Get("login_hint")
 	idTokenHint := query.Get("id_token_hint")
-	authorizationDetailsParam := query.Get("authorization_details")
 
 	// Emit OIDC authorization request
 	p.emitEvent(sessionID, lookingglass.EventTypeFlowStep, "OIDC Authentication Request", map[string]interface{}{
@@ -168,8 +167,7 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	// authorization request must arrive through the issuer's PAR endpoint.
 	// Ordinary OIDC requests remain available on this shared endpoint.
 	isOID4VCIRequest := strings.TrimSpace(query.Get("authorization_details")) != "" ||
-		strings.TrimSpace(query.Get("_ps_credential_configuration_ids")) != "" ||
-		strings.TrimSpace(query.Get("_ps_authorization_details_used")) == "true"
+		strings.TrimSpace(query.Get("_ps_credential_configuration_ids")) != ""
 	if !isOID4VCIRequest {
 		for _, scopeValue := range strings.Fields(query.Get("scope")) {
 			if strings.HasPrefix(scopeValue, "vc:") {
@@ -273,25 +271,15 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	credentialConfigurationIDs, err := parseOID4VCIAuthorizationDetails(
-		authorizationDetailsParam,
-		strings.TrimRight(p.baseURL, "/")+"/oid4vci",
-	)
+	// Only a pushed authorization request names Credential Configurations: an
+	// OID4VCI request that was not pushed is refused above.
+	credentialConfigurationIDs, err := parsePushedCredentialConfigurationIDs(query.Get("_ps_credential_configuration_ids"))
 	if err != nil {
 		p.redirectAuthError(w, r, redirectURI, responseType, responseMode, state,
-			"invalid_authorization_details", err.Error(), responseIss)
+			"invalid_request", err.Error(), responseIss)
 		return
 	}
-	authorizationDetailsUsed := strings.TrimSpace(query.Get("_ps_authorization_details_used")) == "true" ||
-		strings.TrimSpace(authorizationDetailsParam) != ""
-	if len(credentialConfigurationIDs) == 0 {
-		credentialConfigurationIDs, err = parsePushedCredentialConfigurationIDs(query.Get("_ps_credential_configuration_ids"))
-		if err != nil {
-			p.redirectAuthError(w, r, redirectURI, responseType, responseMode, state,
-				"invalid_request", err.Error(), responseIss)
-			return
-		}
-	}
+	authorizationDetailsUsed := query.Get("_ps_authorization_details_used") == "true"
 
 	// The shared endpoint serves both OIDC authentication requests and
 	// OID4VCI OAuth authorization requests. Only the former requires openid.

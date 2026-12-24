@@ -2,6 +2,7 @@ package oid4vci
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 
@@ -29,8 +30,20 @@ func (p *Plugin) ProtectedResources() []plugin.ProtectedResource {
 // credentialScopes are the scope values of the offered Credential
 // Configurations, each once and sorted.
 func (p *Plugin) credentialScopes() []string {
+	return p.scopesOf(slices.Collect(maps.Keys(p.credentialConfigurationsSupported())))
+}
+
+// scopesOf are the scope values of the given Credential Configurations, each
+// once and sorted. They are the scope of an access token that authorizes the
+// issuance of those configurations. OID4VCI 1.0 Section 5.1.2: "Credential
+// Issuers MUST interpret each scope value as a request to access the
+// Credential Endpoint as defined in Section 8 for the issuance of a
+// Credential type identified by that scope value." They are also the
+// pre-defined default RFC 6749 Section 3.3 asks for when an authorization
+// named no scope: a Pre-Authorized Code, or authorization_details alone.
+func (p *Plugin) scopesOf(configurationIDs []string) []string {
 	var scopes []string
-	for id := range p.credentialConfigurationsSupported() {
+	for _, id := range configurationIDs {
 		if scope := p.credentialConfigurations[id].Scope; scope != "" && !slices.Contains(scopes, scope) {
 			scopes = append(scopes, scope)
 		}

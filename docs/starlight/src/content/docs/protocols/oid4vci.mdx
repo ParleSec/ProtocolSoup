@@ -71,7 +71,7 @@ The issuer's default and lead `credential_configurations_supported` entry is the
 1. **Resolve Credential Offer** — Wallet receives `credential_offer_uri` out-of-band and fetches the credential offer object from the Credential Issuer. Offer contains `credential_issuer`, `credential_configuration_ids`, and `grants.urn:ietf:params:oauth:grant-type:pre-authorized_code`.
 2. **Discover Issuer Metadata** — Wallet fetches Credential Issuer Metadata via OID4VCI §12.2.2 well-known insertion (`https://host/.well-known/openid-credential-issuer{path}`), preserving a trailing slash on the issuer path when present.
 3. **Token Request** — Wallet calls token endpoint with `grant_type=urn:ietf:params:oauth:grant-type:pre-authorized_code`, `pre-authorized_code`, and `tx_code` when required by the offer grant.
-4. **Token Response and Nonce Request** — Authorization Server returns `access_token`, `token_type`, and `scope` (if applicable). The Wallet then obtains `c_nonce` from the advertised Nonce Endpoint.
+4. **Token Response and Nonce Request** — Authorization Server returns `access_token`, `token_type`, and `scope`, the scope values of the offered Credential Configurations. The Wallet then obtains `c_nonce` from the advertised Nonce Endpoint.
 5. **Credential Request** — Wallet submits `credential_configuration_id` and `proofs: { "jwt": ["...", ...] }` with one or more proof JWTs (up to `batch_credential_issuance.batch_size`) bound to the active `c_nonce` and the credential issuer audience. Multiple proofs request multiple copies of the same Credential Dataset, each bound to a distinct proof key.
 6. **Credential Response** — Issuer validates proof key binding, nonce freshness, and audience/subject constraints, then returns:
    - **Immediate**: a `credentials` array (one entry per accepted proof, never more than proofs submitted) and a `notification_id`, or
@@ -158,6 +158,17 @@ code returns `invalid_grant` and revokes the access token previously issued
 from that code so credential (and related) resource endpoints reject it with
 `invalid_token` (RFC 6749 Section 4.1.2).
 
+A request can also carry `scope` and `authorization_details` together. The
+issuer reads each on its own and authorizes the credentials of both (OID4VCI
+1.0 Section 5.1.2). When both ask for the same credential type,
+`authorization_details` decides: `scope=vc:mdl` beside an
+`authorization_details` for `MobileDrivingLicenceMsoMdocHAIP` authorizes only
+that configuration, not every configuration with the scope `vc:mdl`. The token
+response then lists every authorized configuration with its
+`credential_identifiers`. With an `issuer_state`, a scope value authorizes only
+configurations in that credential offer; one that matches none of them returns
+HTTP 400 `invalid_request`.
+
 ## HAIP issuance building blocks
 
 The issuer implements the following HAIP-related issuance controls as opt-in,
@@ -189,6 +200,16 @@ flow remains unaffected by default.
   access to the token endpoint. For that reason the token does not claim the
   RFC 9068 profile, which makes `client_id` REQUIRED: its `typ` header stays
   `JWT`.
+- **Access token scope.** The `scope` of the access token and of the Token
+  Response is the `scope` value of each Credential Configuration the token
+  authorizes, as published in the Credential Issuer Metadata and in
+  `scopes_supported`: `vc:mdl`, `vc:university_degree` or
+  `vc:university_degree_haip`. It is also the default (RFC 6749 Section 3.3)
+  when the authorization names no scope: a Pre-Authorized Code, or
+  `authorization_details` alone. A refresh request can send `scope` to ask for
+  some of the granted credentials; the new access token then works for only
+  those, and a later refresh can ask for all of them again. A scope outside the
+  grant is refused with `400` `invalid_scope` (RFC 6749 Section 6).
 - **Sender-constrained access tokens (RFC 9449 DPoP).** The token endpoint
   accepts an optional `DPoP` proof header; when present, the issued access
   token is bound to the proof's key via a `cnf.jkt` claim, with

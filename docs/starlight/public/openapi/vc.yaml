@@ -472,7 +472,13 @@ paths:
         is unchanged Bearer issuance. If the deployment has DPoP nonce
         enforcement enabled for this endpoint, a proof lacking the current
         server nonce is rejected with use_dpop_nonce and a DPoP-Nonce
-        response header instead.
+        response header instead. Also accepts grant_type=refresh_token. The
+        scope of the response and of the access token is the scope value of
+        each Credential Configuration the token authorizes, and is the
+        default when the authorization named no scope (RFC 6749 Section
+        3.3). On refresh, an optional scope parameter narrows the token to
+        some of the granted credentials; it must not exceed the grant (RFC
+        6749 Section 6).
       operationId: vcToken
       parameters:
         - in: header
@@ -527,18 +533,22 @@ paths:
                   value:
                     access_token: "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9..."
                     token_type: Bearer
-                    expires_in: 600
+                    expires_in: 300
+                    scope: vc:mdl
                 dpop_bound:
                   summary: DPoP-bound response (request carried a valid DPoP proof header)
                   value:
                     access_token: "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9..."
                     token_type: DPoP
-                    expires_in: 600
+                    expires_in: 300
+                    scope: vc:mdl
         "400":
           description: >-
             Invalid grant or request, including invalid_dpop_proof (RFC
             9449 Section 5) and use_dpop_nonce (RFC 9449 Section 8, only
             when nonce enforcement is enabled for this endpoint).
+            invalid_scope answers a refresh request whose scope exceeds the
+            granted scope (RFC 6749 Section 6).
           headers:
             DPoP-Nonce:
               schema:
@@ -580,9 +590,9 @@ paths:
       summary: Push a HAIP authorization request
       description: >
         RFC 9126 PAR endpoint. Requires form encoding, OAuth client
-        attestation headers, PKCE S256, exact client binding, and either
-        openid_credential authorization_details or a supported VC scope. An
-        optional DPoP proof is validated and retained when supplied; HAIP
+        attestation headers, PKCE S256, exact client binding, and
+        openid_credential authorization_details, a supported VC scope, or
+        both. An optional DPoP proof is validated and retained when supplied; HAIP
         wallets may instead introduce DPoP at token redemption.
       operationId: vcPushAuthorizationRequest
       security: []
@@ -611,7 +621,12 @@ paths:
                 client_id: {type: string}
                 redirect_uri: {type: string, format: uri}
                 response_type: {type: string, enum: [code]}
-                scope: {type: string}
+                scope:
+                  type: string
+                  description: >-
+                    Credential scope values. Beside authorization_details,
+                    each is read on its own; for the same Credential type,
+                    authorization_details decides (OID4VCI 1.0 Section 5.1.2).
                 state: {type: string}
                 nonce: {type: string}
                 code_challenge: {type: string}

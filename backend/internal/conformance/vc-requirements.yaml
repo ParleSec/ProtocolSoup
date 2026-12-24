@@ -1992,10 +1992,14 @@ requirements:
     implementation:
       - backend/internal/protocols/oauth2/handlers.go
       - backend/internal/protocols/oauth2/device.go
+      - backend/internal/protocols/oid4vci/handlers.go
     tests:
       - package: ./internal/protocols/oauth2
         file: backend/internal/protocols/oauth2/rfc6749_test.go
         name: TestTokenResponseNamesTheScopeWhenItDiffersFromTheRequest
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/token_scope_test.go
+        name: TestTokenScopeNamesTheAuthorizedCredentials
 
   - id: OA-016
     specification: rfc6749
@@ -2012,10 +2016,14 @@ requirements:
     implementation:
       - backend/internal/protocols/oauth2/handlers.go
       - backend/internal/protocols/oauth2/device.go
+      - backend/internal/protocols/oid4vci/handlers.go
     tests:
       - package: ./internal/protocols/oauth2
         file: backend/internal/protocols/oauth2/rfc6749_test.go
         name: TestOmittedScopeIsProcessedWithTheClientsRegisteredScope
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/token_scope_test.go
+        name: TestOmittedCredentialScopeUsesTheDefault
 
   - id: OA-017
     specification: rfc6749
@@ -2636,6 +2644,7 @@ requirements:
     implementation:
       - backend/internal/protocols/oauth2/handlers.go
       - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oid4vci/handlers.go
     tests:
       - package: ./internal/protocols/oauth2
         file: backend/internal/protocols/oauth2/rfc6749_test.go
@@ -2643,6 +2652,12 @@ requirements:
       - package: ./internal/protocols/oidc
         file: backend/internal/protocols/oidc/refresh_test.go
         name: TestOpenIDProviderRefreshCannotWidenTheScope
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/token_scope_test.go
+        name: TestCredentialRefreshCannotWidenTheScope
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/token_scope_test.go
+        name: TestCredentialRefreshNarrowsTheAuthorization
     notes: >-
       The sentence binds the client that makes the request. This row records the
       authorization server's side of it: a request that exceeds the granted
@@ -3572,6 +3587,49 @@ requirements:
       keys of the proof key's kind whose use and key_ops, where present, allow
       verifying a signature. For an attestation it has no trust anchor for, it
       issues for the proof keys alone.
+
+  - id: CI-030
+    specification: oid4vci
+    section: "5.1.2"
+    level: MUST
+    title: Scope and authorization_details in one request
+    question: "What does an OID4VCI issuer authorize when a request carries both scope and authorization_details?"
+    statement: >-
+      If a scope value related to Credential issuance and the
+      authorization_details request parameter containing objects of type
+      openid_credential are both present in a single request, the Credential
+      Issuer MUST interpret these individually. However, if both request the
+      same Credential type, then the Credential Issuer MUST follow the
+      request as given by the authorization details object.
+    roles: [issuer, authorization_server]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vci
+      flow: oid4vci-issuer-initiated
+      haip: true
+    implementation:
+      - backend/internal/protocols/oid4vci/par.go
+      - backend/internal/protocols/oid4vci/handlers.go
+      - backend/internal/protocols/oidc/request_uri.go
+    tests:
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/par_scope_test.go
+        name: TestScopeAndAuthorizationDetailsAreInterpretedIndividually
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/par_scope_test.go
+        name: TestIssuerStateBindsScopeBesideAuthorizationDetails
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/conformance_test.go
+        name: TestPushedAuthorizationRequestDecidesTheCredentials
+    notes: >-
+      Section 5.1.2 has the scope value identify the Credential type, so the
+      issuer reads a scope value as the same type when a configuration named
+      in authorization_details has it. The captured exchange is that case. The
+      tests also cover a scope and an authorization_details for different
+      Credential types, which authorize both: the Token Response then has
+      credential_identifiers for each (Section 8.2 has a Wallet that received
+      authorization_details use them). With an issuer_state, a scope value
+      authorizes only configurations of its Credential Offer.
 
   - id: CW-001
     specification: oid4vci
