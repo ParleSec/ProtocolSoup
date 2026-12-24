@@ -158,7 +158,7 @@ export function AcquirePanel({ onTokens }: { onTokens: (response: TokenResponse)
   const problemAt = (at: 'details' | 'page' | 'terminal') =>
     problem?.at === at && <div role="alert"><FindingList findings={[problem.finding]} /></div>
   // Checked again here, where it becomes a link.
-  const signIn = request && secureUrl(request.url)
+  const signIn = request && secureUrl(request.signInUrl)
   const spinner = <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
   const hasSecret = request !== undefined && request.authentication !== 'none'
   // A client with a secret is not a single-page app, and its secret is better kept out of a page.
@@ -222,7 +222,7 @@ export function AcquirePanel({ onTokens }: { onTokens: (response: TokenResponse)
       {request && (
         <section className="space-y-3">
           <h4 className="text-surface-100">2. Sign in</h4>
-          <CopyableText text={request.url} title="Copy sign-in URL" />
+          <CopyableText text={request.signInUrl} title="Copy sign-in URL" />
           {signIn && (
             <a href={signIn.href} target="_blank" rel="noopener noreferrer" className={PRIMARY_BUTTON}>
               Open sign-in <ArrowUpRight className="h-4 w-4" aria-hidden="true" />

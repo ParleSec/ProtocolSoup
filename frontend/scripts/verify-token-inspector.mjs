@@ -712,7 +712,7 @@ const CLIENT = {
 
 tests['builds an authorization request with PKCE'] = async () => {
   const request = await prepareRequest(CLIENT, true)
-  const sent = Object.fromEntries(new URL(request.url).searchParams)
+  const sent = Object.fromEntries(new URL(request.signInUrl).searchParams)
   assert.deepEqual(sent, {
     tenant: 'a', response_type: 'code', client_id: CLIENT.clientId, redirect_uri: CLIENT.redirectUri, scope: CLIENT.scope,
     state: request.state, nonce: request.nonce, code_challenge: sha256(request.codeVerifier), code_challenge_method: 'S256',

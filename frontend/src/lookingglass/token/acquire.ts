@@ -34,7 +34,8 @@ export interface ClientDetails {
 export type IssParameterSupport = boolean | undefined
 
 export interface AuthorizationRequest {
-  url: string
+  /** The authorization endpoint with the request's parameters, where the reader signs in. */
+  signInUrl: string
   tokenEndpoint: string
   issuer: string
   issParameterSupported: IssParameterSupport
@@ -154,7 +155,7 @@ export async function prepareRequest(details: ClientDetails, issParameterSupport
     url.searchParams.append(name, value)
   }
   return {
-    url: url.href, tokenEndpoint, issuer: details.issuer.trim(), issParameterSupported,
+    signInUrl: url.href, tokenEndpoint, issuer: details.issuer.trim(), issParameterSupported,
     clientId, redirectUri, authentication: details.authentication, state, nonce, codeVerifier,
   }
 }
@@ -349,7 +350,7 @@ export function readTokenResponse(text: string, request: AuthorizationRequest): 
   const { response } = found
   if (typeof response.error === 'string') throw new AcquireError(`Token endpoint error: ${found.text}`)
   const { token_type: tokenType } = response
-  const resource = new URL(request.url).searchParams.get('resource') ?? undefined
+  const resource = new URL(request.signInUrl).searchParams.get('resource') ?? undefined
   const accessToken = response.access_token
   // Only RFC 9068 Section 4 makes iss the issuer from discovery. A server can
   // name another one in its other access tokens, so that is left to the reader.
