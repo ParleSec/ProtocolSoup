@@ -71,7 +71,7 @@ export async function signWithPrivateKey(header: string, payload: string, alg: u
   const { importParameters, kty } = algorithmFor(alg)
   const [pem] = readPem(text)
   if (pem) {
-    if (pem.label !== 'PRIVATE KEY') throw new Error(`Provide a PKCS#8 key ("BEGIN PRIVATE KEY"), not "${pem.label}"`)
+    if (pem.label !== 'PRIVATE KEY') throw new Error(`Provide a JWK or PKCS#8 PEM, not "${pem.label}"`)
     const key = await crypto.subtle.importKey('pkcs8', pem.der, importParameters, true, ['sign'])
     return { raw: await sign(header, payload, alg, key), key: { kind: 'jwk', jwk: publicJwk({ ...await crypto.subtle.exportKey('jwk', key) }) } }
   }

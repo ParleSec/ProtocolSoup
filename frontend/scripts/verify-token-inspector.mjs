@@ -400,8 +400,27 @@ const tests = {
       }
       await opens(encrypt({ alg: 'dir', enc, zip: 'DEF' }, cek, '', deflateRawSync(Buffer.from(nested))), b64u(cek), `zip ${enc}`)
       await assert.rejects(opens(encrypt({ alg: 'dir', enc }, cek, ''), b64u(nodeCrypto.randomBytes(32))), /Decryption failed/)
-      const untagged = encrypt({ alg: 'dir', enc }, cek, '').replace(/[^.]+$/, '')
+      const encrypted = encrypt({ alg: 'dir', enc }, cek, '')
+      const untagged = encrypted.replace(/[^.]+$/, '')
       await assert.rejects(opens(untagged, b64u(cek)), /Decryption failed/)
+
+      // A tag that differs in its first or its last byte only.
+      const [rest, tag] = [encrypted.slice(0, encrypted.lastIndexOf('.')), Buffer.from(encrypted.split('.')[4], 'base64url')]
+      for (const at of [0, tag.length - 1]) {
+        const changed = Buffer.from(tag)
+        changed[at] ^= 1
+        await assert.rejects(opens(`${rest}.${b64u(changed)}`, b64u(cek)), /Decryption failed/, `tag byte ${at} ${enc}`)
+      }
+
+      // RFC 7516 Section 4.1.13: an extension that isn't supported makes the JWE invalid, even with the right key.
+      const critical = encrypt({ alg: 'dir', enc, crit: ['policy'], policy: 'x' }, cek, '')
+      await assert.rejects(opens(critical, b64u(cek)), /crit requires support for policy/)
+      has(checkJwe(decodeToken(critical)), 'warning', /^crit requires support for policy$/)
+      for (const crit of [[], 'policy', ['policy']]) {
+        const invalid = encrypt({ alg: 'dir', enc, crit }, cek, '')
+        await assert.rejects(opens(invalid, b64u(cek)), /Can't decrypt/)
+        has(checkJwe(decodeToken(invalid)), 'fail', /^Invalid crit$/)
+      }
     }
     const bomb = encrypt({ alg: 'dir', enc: 'A256GCM', zip: 'DEF' }, cek, '', deflateRawSync(Buffer.alloc(5_000_000)))
     await assert.rejects(decryptToken(decodeToken(bomb), readDecryptionKey(b64u(cek))), /Plaintext is over/)

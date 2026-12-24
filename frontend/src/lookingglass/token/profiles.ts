@@ -199,6 +199,24 @@ function checkNumbers({ node, text }: JsonSegment): Finding[] {
   }))
 }
 
+/** The extensions that crit requires a recipient to support. */
+function checkCritical(header: JsonObject, quotes: { names: QuoteId; understood: QuoteId }): Finding[] {
+  if (header.crit === undefined) return []
+  const target: FindingTarget = { part: 'header', name: 'crit' }
+  const names = Array.isArray(header.crit) ? header.crit.map(String) : []
+  const absent = names.filter((name) => header[name] === undefined)
+  if (names.length === 0 || absent.length > 0) {
+    return [{
+      status: 'fail',
+      title: 'Invalid crit',
+      detail: names.length === 0 ? `Value: ${show(header.crit)}` : `${absent.join(', ')} missing from the header`,
+      quote: quotes.names,
+      target,
+    }]
+  }
+  return [{ status: 'warning', title: `crit requires support for ${names.join(', ')}`, quote: quotes.understood, target }]
+}
+
 function checkHeader(token: JwsToken, profile: ProfileId): Finding[] {
   const header = token.header.value
   if (!header) return []
@@ -230,26 +248,7 @@ function checkHeader(token: JwsToken, profile: ProfileId): Finding[] {
     if (problem) findings.push({ status: 'fail', title: `Signature wasn't made with ${header.alg}`, detail: problem, quote: 'algMatchesOperation', target: target('alg') })
   }
 
-  if (header.crit !== undefined) {
-    const names = Array.isArray(header.crit) ? header.crit.map(String) : []
-    const absent = names.filter((name) => header[name] === undefined)
-    if (names.length === 0 || absent.length > 0) {
-      findings.push({
-        status: 'fail',
-        title: 'Invalid crit',
-        detail: names.length === 0 ? `Value: ${show(header.crit)}` : `${absent.join(', ')} missing from the header`,
-        quote: 'critNames',
-        target: target('crit'),
-      })
-    } else {
-      findings.push({
-        status: 'warning',
-        title: `crit requires support for ${names.join(', ')}`,
-        quote: 'critUnderstood',
-        target: target('crit'),
-      })
-    }
-  }
+  findings.push(...checkCritical(header, { names: 'critNames', understood: 'critUnderstood' }))
   if (header.b64 === false) {
     findings.push({ status: 'fail', title: 'b64 is false', detail: 'Payload is signed without base64url encoding', quote: 'unencodedPayload', target: target('b64') })
   }
@@ -733,6 +732,7 @@ export function checkJwe(token: JweToken): Finding[] {
       target: { part: 'header', name: 'alg' },
     })
   }
+  findings.push(...checkCritical(header, { names: 'critEncrypted', understood: 'critEncrypted' }))
   if (header.zip !== undefined) {
     findings.push({ status: 'warning', title: 'Compressed before encryption', quote: 'zip', target: { part: 'header', name: 'zip' } })
   }

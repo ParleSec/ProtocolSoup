@@ -157,6 +157,10 @@ export const QUOTES = {
     spec: 'rfc7515', section: '4.1.11',
     text: 'Producers MUST NOT include Header Parameter names defined by this specification or [JWA] for use with JWS, duplicate names, or names that do not occur as Header Parameter names within the JOSE Header in the "crit" list.',
   },
+  critEncrypted: {
+    spec: 'rfc7516', section: '4.1.13',
+    text: 'This parameter has the same meaning, syntax, and processing rules as the "crit" Header Parameter defined in Section 4.1.11 of [JWS], except that Header Parameters for a JWE are being referred to, rather than Header Parameters for a JWS.',
+  },
   unencodedPayload: {
     spec: 'rfc7797', section: '7',
     text: 'For interoperability reasons, JSON Web Tokens [JWT] MUST NOT use "b64" with a "false" value.',

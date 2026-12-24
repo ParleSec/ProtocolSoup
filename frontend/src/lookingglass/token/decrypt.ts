@@ -1,7 +1,7 @@
 /** JWE decryption with Web Crypto (RFC 7516, RFC 7518 Sections 4 and 5). */
 
 import { isJsonObject, type JsonObject, type JweToken } from './decode'
-import { concatBytes, decodeSegment, readUtf8, utf8 } from './encoding'
+import { concatBytes, decodeSegment, equalBytes, readUtf8, utf8 } from './encoding'
 import { readPem } from './keys'
 
 export type DecryptionKey =
@@ -19,7 +19,7 @@ export function readDecryptionKey(text: string): DecryptionKey {
   const [pem] = readPem(trimmed)
   if (pem) {
     if (pem.label === 'PRIVATE KEY') return { kind: 'pkcs8', der: pem.der }
-    throw new Error(`Provide a JWK or PKCS#8 key ("BEGIN PRIVATE KEY"), not "${pem.label}"`)
+    throw new Error(`Provide a JWK or PKCS#8 PEM, not "${pem.label}"`)
   }
   if (trimmed.startsWith('{')) {
     const jwk: unknown = JSON.parse(trimmed)
@@ -131,8 +131,7 @@ async function decryptCbcHmac(token: JweToken, cek: Bytes, additionalData: Bytes
   const macKey = await crypto.subtle.importKey('raw', cek.slice(0, half), { name: 'HMAC', hash: `SHA-${half * 16}` }, false, ['sign'])
   const headerBits = concatBytes(uint32(0), uint32(additionalData.length * 8))
   const mac = new Uint8Array(await crypto.subtle.sign('HMAC', macKey, concatBytes(additionalData, token.iv.bytes, token.ciphertext.bytes, headerBits)))
-  const { bytes: tag } = token.tag
-  if (tag.length !== half || !tag.every((byte, index) => byte === mac[index])) throw new Error('Authentication tag doesn\'t match')
+  if (!equalBytes(token.tag.bytes, mac.slice(0, half))) throw new Error('Authentication tag doesn\'t match')
   const key = await crypto.subtle.importKey('raw', cek.slice(half), 'AES-CBC', false, ['decrypt'])
   return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-CBC', iv: token.iv.bytes }, key, token.ciphertext.bytes))
 }
@@ -158,6 +157,12 @@ export async function decryptToken(token: JweToken, key: DecryptionKey): Promise
   const header = token.header.value
   if (!header || typeof header.alg !== 'string' || typeof header.enc !== 'string') {
     throw new Error('alg or enc is missing')
+  }
+  // RFC 7516 Section 4.1.13: a JWE is invalid when crit lists an extension the
+  // recipient doesn't support, and none are supported here.
+  if (header.crit !== undefined) {
+    const { crit } = header
+    throw new Error(Array.isArray(crit) && crit.length > 0 ? `Can't decrypt, crit requires support for ${crit.map(String).join(', ')}` : 'Can\'t decrypt, invalid crit')
   }
   const { alg, enc } = header
   const bits = CONTENT_KEY_BITS[enc]

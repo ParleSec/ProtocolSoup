@@ -47,7 +47,7 @@ func init() {
 			Run:      parWithoutAttestation,
 		}},
 	})
-	capture.Register("CI-030", capture.Entry{
+	capture.RegisterWallet("CI-030", capture.Entry{
 		Passing: &capture.Scenario{
 			Name: "authorization-details-followed-over-scope",
 			Description: "The conformance client has the issuer create an authorization_code offer for the two mobile driving licence configurations, " + haipMDLConfigurationID + " and " + mdlConfigurationID + ", whose scope value is the same, vc:mdl, and asks the hosted wallet to import the first. " +
