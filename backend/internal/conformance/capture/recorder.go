@@ -30,6 +30,7 @@ type Recorder struct {
 
 	mu        sync.Mutex
 	exchanges []lookingglass.CapturedExchange
+	resent    []int // positions in exchanges of requests that were refused and sent again
 }
 
 // NewRecorder wraps base, or NewTransport() when base is nil.
@@ -98,12 +99,31 @@ func (r *Recorder) Append(exchanges []lookingglass.CapturedExchange) {
 	r.mu.Unlock()
 }
 
+// MarkResent notes that the request of the exchange recorded last was
+// refused by the request limiter and is being sent again, so the exchange
+// after it carries the same request.
+func (r *Recorder) MarkResent() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.exchanges) > 0 {
+		r.resent = append(r.resent, len(r.exchanges)-1)
+	}
+}
+
+// Resent returns the positions, among the exchanges Take will return, of the
+// requests that were refused and sent again, in order.
+func (r *Recorder) Resent() []int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]int(nil), r.resent...)
+}
+
 // Take returns the exchanges recorded since the last call and clears them.
 func (r *Recorder) Take() []lookingglass.CapturedExchange {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	taken := r.exchanges
-	r.exchanges = nil
+	r.exchanges, r.resent = nil, nil
 	return taken
 }
 

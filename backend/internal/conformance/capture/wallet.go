@@ -161,6 +161,9 @@ func CallWallet(ctx context.Context, env *Env, call WalletCall) (*WalletResult, 
 	if env.WalletURL == "" {
 		return nil, fmt.Errorf("this run has no hosted wallet")
 	}
+	if env.shardWithoutWallet != "" {
+		return nil, fmt.Errorf("shard %q does not drive the hosted wallet; a requirement whose scenario calls it is registered with RegisterWallet, which gives it to the wallet shard", env.shardWithoutWallet)
+	}
 	var req *http.Request
 	var err error
 	if call.Method == "" || call.Method == http.MethodPost {

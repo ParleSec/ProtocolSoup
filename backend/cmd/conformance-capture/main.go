@@ -4,6 +4,14 @@
 // artifacts/vc-conformance/artefacts.json, which the next image of the same
 // commit serves on the requirement and example pages. Run it from backend/.
 //
+// A capture is paced to what a deployment accepts from one client network, so
+// from one machine it takes as long as every scenario in turn. With -shard it
+// captures one part of the catalogue and writes it to
+// artifacts/vc-conformance/shards/<shard>.json; machines that each run one
+// shard finish together in the time of the longest. With -merge it captures
+// nothing: it joins the shard files in the directory it is given into
+// artefacts.json, and refuses a capture that is not whole.
+//
 // With -published-examples it captures nothing. It reads the examples the
 // target publishes now and writes them to
 // artifacts/vc-conformance/published-examples.json, which the image of the
@@ -44,6 +52,8 @@ func run(ctx context.Context, args []string) error {
 	productionCounterparty := flags.Bool("production-counterparty", false, "use the deployed conformance counterparty with local servers (-target local)")
 	commit := flags.String("commit", "", "commit the deployed apps must report on /health; defaults to what the main app reports")
 	only := flags.String("only", "", "comma-separated requirement and example IDs to capture; all registered when empty")
+	shard := flags.String("shard", "", "capture one shard of the catalogue ("+strings.Join(shardNames(), ", ")+") and write it to artifacts/vc-conformance/shards/")
+	merge := flags.String("merge", "", "capture nothing: join the shard files in this directory into artefacts.json")
 	rpm := flags.Int("rpm", capture.DefaultRequestsPerMinute, "requests per minute against the deployed apps")
 	publishedExamples := flags.Bool("published-examples", false, "capture nothing: read the examples the main app publishes now, for the image of the next build to carry")
 	if err := flags.Parse(args); err != nil {
@@ -52,15 +62,9 @@ func run(ctx context.Context, args []string) error {
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments: %v", flags.Args())
 	}
-	portsSet := false
-	flags.Visit(func(f *flag.Flag) {
-		portsSet = portsSet || f.Name == "port" || f.Name == "wallet-port" || f.Name == "counterparty-port" || f.Name == "production-counterparty"
-	})
-	origins, err := resolveOrigins(*target, portsSet, *port, *walletPort, *counterpartyPort, *productionCounterparty)
-	if err != nil {
-		return err
+	if *shard != "" && strings.TrimSpace(*only) != "" {
+		return fmt.Errorf("-shard and -only each say what to capture; give one")
 	}
-	baseURL, walletURL, counterpartyURL := origins.Base, origins.Wallet, origins.Counterparty
 
 	// The set always lands where the image build copies it from, as the
 	// conformance report does.
@@ -70,6 +74,20 @@ func run(ctx context.Context, args []string) error {
 	}
 	outputDir := filepath.Join(filepath.Dir(backendDir), "artifacts", "vc-conformance")
 	outputPath := filepath.Join(outputDir, "artefacts.json")
+
+	if *merge != "" {
+		return mergeShards(*merge, outputPath)
+	}
+
+	portsSet := false
+	flags.Visit(func(f *flag.Flag) {
+		portsSet = portsSet || f.Name == "port" || f.Name == "wallet-port" || f.Name == "counterparty-port" || f.Name == "production-counterparty"
+	})
+	origins, err := resolveOrigins(*target, portsSet, *port, *walletPort, *counterpartyPort, *productionCounterparty)
+	if err != nil {
+		return err
+	}
+	baseURL, walletURL, counterpartyURL := origins.Base, origins.Wallet, origins.Counterparty
 
 	if *publishedExamples {
 		return readPublishedExamples(ctx, baseURL, filepath.Join(outputDir, "published-examples.json"))
@@ -114,13 +132,20 @@ func run(ctx context.Context, args []string) error {
 		}
 	}
 
-	var ids []string
-	if strings.TrimSpace(*only) != "" {
-		ids = strings.Split(*only, ",")
-	}
 	recorder := capture.NewRecorder(nil)
 	env := capture.NewEnv(baseURL, walletURL, counterpartyURL, recorder, *rpm)
-	set, mismatches, err := capture.Run(ctx, env, recorder, expected, ids)
+	var set *conformance.ArtefactSet
+	var mismatches []capture.Mismatch
+	if *shard != "" {
+		outputPath = filepath.Join(outputDir, "shards", *shard+".json")
+		set, mismatches, err = capture.RunShard(ctx, env, recorder, expected, *shard, os.Stdout)
+	} else {
+		var ids []string
+		if strings.TrimSpace(*only) != "" {
+			ids = strings.Split(*only, ",")
+		}
+		set, mismatches, err = capture.Run(ctx, env, recorder, expected, ids, os.Stdout)
+	}
 	if err != nil {
 		return err
 	}
@@ -137,6 +162,56 @@ func run(ctx context.Context, args []string) error {
 		}
 		return fmt.Errorf("%d scenario(s) did not behave as a conformant server would", len(mismatches))
 	}
+	return nil
+}
+
+// shardNames lists the shards a capture can be split into.
+func shardNames() []string {
+	var names []string
+	for _, shard := range capture.Shards() {
+		names = append(names, shard.Name)
+	}
+	return names
+}
+
+// mergeShards joins the shard files in dir, one <shard>.json per shard, into
+// the artefact set at outputPath. The files are read through dir opened as a
+// root, so no file name and no symbolic link inside the directory leads to a
+// file outside it.
+func mergeShards(dir, outputPath string) error {
+	registry, err := conformance.Embedded()
+	if err != nil {
+		return fmt.Errorf("embedded registry: %w", err)
+	}
+	shards, err := os.OpenRoot(dir)
+	if err != nil {
+		return fmt.Errorf("open the shard directory: %w", err)
+	}
+	defer shards.Close()
+	sets := map[string]*conformance.ArtefactSet{}
+	for _, name := range shardNames() {
+		data, err := shards.ReadFile(name + ".json")
+		if os.IsNotExist(err) {
+			continue // MergeShards names the shard that is missing
+		}
+		if err != nil {
+			return err
+		}
+		var set conformance.ArtefactSet
+		if err := json.Unmarshal(data, &set); err != nil {
+			return fmt.Errorf("parse shard %q: %w", name, err)
+		}
+		sets[name] = &set
+	}
+	set, err := capture.MergeShards(registry, sets)
+	if err != nil {
+		return err
+	}
+	if err := writeJSONFile(outputPath, set); err != nil {
+		return err
+	}
+	fmt.Printf("conformance-capture: joined %d shards into %d requirements and %d examples for commit %s at %s (publish after %s)\n",
+		len(sets), len(set.Requirements), len(set.Examples), set.Commit, outputPath, set.PublishAfter.Format(time.RFC3339))
 	return nil
 }
 
