@@ -89,10 +89,12 @@ func ExampleScenarios() map[string]ExampleScenario {
 func captureExample(ctx context.Context, env *Env, recorder *Recorder, definition conformance.Example, scenario ExampleScenario) (*conformance.CapturedExample, error) {
 	_ = recorder.Take()
 	result, err := scenario.Run(ctx, env)
+	resent := recorder.Resent()
 	exchanges := recorder.Take()
 	if err != nil {
 		return nil, err
 	}
+	result = result.recordedAt(resent)
 	verification, err := checkExample(definition, result, exchanges)
 	if err != nil {
 		return nil, err
@@ -107,6 +109,33 @@ func captureExample(ctx context.Context, env *Env, recorder *Recorder, definitio
 		Exchanges:    exchanges,
 		PublishAfter: result.ValueExpires.UTC(),
 	}, nil
+}
+
+// recordedAt returns result with each exchange it names moved from where the
+// scenario counted it to where it was recorded. A scenario counts the
+// requests it sent. A request the request limiter refused was recorded and
+// then sent again (Env.send), so each exchange after it sits one place
+// further on than the scenario counted; resent holds where those refused
+// attempts were recorded.
+func (r ExampleResult) recordedAt(resent []int) ExampleResult {
+	recorded := func(counted int) int {
+		for _, refusal := range resent {
+			if refusal <= counted {
+				counted++
+			}
+		}
+		return counted
+	}
+	r.Source.Exchange = recorded(r.Source.Exchange)
+	if r.JWKSExchange != nil {
+		at := recorded(*r.JWKSExchange)
+		r.JWKSExchange = &at
+	}
+	if r.CreatedExchange != nil {
+		at := recorded(*r.CreatedExchange)
+		r.CreatedExchange = &at
+	}
+	return r
 }
 
 // checkExample makes the three checks a value must pass to be an example: it

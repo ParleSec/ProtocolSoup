@@ -369,8 +369,11 @@ jobs:
   # The capture sends one request a second, to stay inside what the apps
   # accept from one client network. It is divided into shards, each on a
   # runner of its own with an allowance of its own, so it takes as long as the
-  # longest shard. The names are the shards cmd/conformance-capture knows; its
-  # tests fail when this list and that one differ.
+  # longest shard. Runners that leave from one address share an allowance: a
+  # shard the apps then refuse a request of waits as the refusal says and
+  # sends it again, and its log says how often that happened. The names are
+  # the shards cmd/conformance-capture knows; its tests fail when this list
+  # and that one differ.
   capture-artefacts:
     name: Capture Conformance Artefacts (${{ matrix.shard }})
     runs-on: ubuntu-latest

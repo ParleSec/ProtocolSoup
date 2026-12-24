@@ -1,12 +1,127 @@
 package capture
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/ParleSec/ProtocolSoup/internal/clientaddr"
+	"github.com/ParleSec/ProtocolSoup/internal/ratelimit"
 )
+
+// behindTheRequestLimiter serves handler behind the apps' own request
+// limiter, which admits limit requests a second from the test's one client.
+func behindTheRequestLimiter(t *testing.T, limit int, handler http.Handler) *httptest.Server {
+	t.Helper()
+	clients, err := clientaddr.NewResolver("Fly-Client-IP", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limited := ratelimit.New(limit, time.Second, clients).Limit(handler)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The test connects from this host, as a deployment's proxy does. The
+		// proxy names the client it forwards for, and the request is counted
+		// under that client.
+		r.Header.Set("Fly-Client-IP", "203.0.113.9")
+		limited.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// Two runs that leave from one network address share one client's allowance,
+// so the request limiter refuses some of what each sends. A refused request
+// did not reach its route: the client waits as long as the refusal says and
+// sends the same request again, and the artefact keeps both attempts.
+func TestARequestTheRequestLimiterRefusesIsSentAgain(t *testing.T) {
+	var received []string
+	server := behindTheRequestLimiter(t, 2, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		received = append(received, string(body))
+		_, _ = w.Write(append([]byte("answered "), body...))
+	}))
+	recorder := NewRecorder(nil)
+	env := NewEnv(server.URL, "", "", recorder, 6000)
+	post := func(send func(context.Context, *http.Request) (*Response, error), body string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, server.URL+"/route", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := send(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.Status != http.StatusOK || string(resp.Body) != "answered "+body {
+			t.Fatalf("request %q was answered %d %q; the scenario is given the route's answer, not the refusal", body, resp.Status, resp.Body)
+		}
+	}
+
+	// Preparation is refused and sent again like any request, and is not recorded.
+	post(env.Setup, "a")
+	post(env.Setup, "b")
+	post(env.Setup, "c")
+	if env.Refusals() != 1 || len(recorder.Resent()) != 0 || len(recorder.Take()) != 0 {
+		t.Fatalf("after preparation: %d refusals, %v resent; want one refusal and nothing recorded", env.Refusals(), recorder.Resent())
+	}
+
+	post(env.Do, "d")
+	post(env.Do, "e")
+	if got := strings.Join(received, ""); got != "abcde" {
+		t.Fatalf("the route received %q; each request reaches it once, with its body, in order", got)
+	}
+	if env.Refusals() != 2 {
+		t.Fatalf("refusals = %d, want 2", env.Refusals())
+	}
+	resent := recorder.Resent()
+	exchanges := recorder.Take()
+	if len(exchanges) != 3 || len(resent) != 1 || resent[0] != 1 {
+		t.Fatalf("recorded %d exchanges with %v resent; want d, then e refused at position 1, then e answered", len(exchanges), resent)
+	}
+	refused, answered := exchanges[1], exchanges[2]
+	if refused.Response.Status != http.StatusTooManyRequests || refused.Response.Headers["Retry-After"][0] != "1" ||
+		!strings.HasPrefix(refused.Response.Body.Data, requestLimitRefusal) {
+		t.Fatalf("the refused attempt was recorded as %d %+v", refused.Response.Status, refused.Response.Body)
+	}
+	if answered.Response.Status != http.StatusOK || refused.Request.Body.Data != "e" || answered.Request.Body.Data != "e" {
+		t.Fatalf("the attempts carried %q and %q, answered %d; want the same request twice",
+			refused.Request.Body.Data, answered.Request.Body.Data, answered.Response.Status)
+	}
+	if len(recorder.Resent()) != 0 {
+		t.Fatal("taking the exchanges clears which of them were sent again")
+	}
+}
+
+// A route can answer 429 for a reason of its own. That is the route's answer
+// to the scenario's request, so the scenario is given it.
+func TestARoutesOwn429IsItsAnswer(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		w.Header().Set("Retry-After", "1")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":"slow_down"}`))
+	}))
+	defer server.Close()
+	recorder := NewRecorder(nil)
+	env := NewEnv(server.URL, "", "", recorder, 6000)
+	req, err := http.NewRequest(http.MethodGet, server.URL+"/route", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := env.Do(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Status != http.StatusTooManyRequests || calls != 1 || env.Refusals() != 0 || len(recorder.Resent()) != 0 {
+		t.Fatalf("status %d after %d calls and %d refusals; want the route's 429, asked for once", resp.Status, calls, env.Refusals())
+	}
+}
 
 // TestRecorderKeepsWholeBodies checks the recorder stores what crossed the
 // wire in full, including bodies far beyond the Looking Glass capture limit.

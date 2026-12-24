@@ -19,6 +19,11 @@ import (
 // long as every scenario in turn. Each machine is a client network with an
 // allowance of its own, so a capture split into shards takes as long as its
 // longest shard, and the shards together capture what one run would.
+//
+// Two machines can leave from one address. They then share one allowance, and
+// the deployment's request limiter refuses what is over it. A shard waits as
+// long as each refusal says and sends the request again (Env.send), so shards
+// that share an address take longer and capture the same.
 type Shard struct {
 	// Name identifies the shard to the command and in the file it writes.
 	Name string

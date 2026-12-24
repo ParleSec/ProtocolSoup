@@ -98,7 +98,7 @@ func Run(ctx context.Context, env *Env, recorder *Recorder, commit string, only 
 			fmt.Fprintf(progress, "conformance-capture: "+format+"\n", args...)
 		}
 	}
-	runStarted, runSlots := time.Now(), env.Slots()
+	runStarted, runSlots, runRefusals := time.Now(), env.Slots(), env.Refusals()
 	wanted := map[string]bool{}
 	for _, id := range only {
 		wanted[strings.ToUpper(strings.TrimSpace(id))] = true
@@ -201,6 +201,10 @@ func Run(ctx context.Context, env *Env, recorder *Recorder, commit string, only 
 	}
 	report("requirements %d, examples %d, mismatches %d, request slots %d, %s",
 		len(set.Requirements), len(set.Examples), len(mismatches), env.Slots()-runSlots, time.Since(runStarted).Round(time.Second))
+	if refusals := env.Refusals() - runRefusals; refusals > 0 {
+		report("the request limiter refused %d requests, each sent again after the wait it named: another client is sending from this run's network address",
+			refusals)
+	}
 	set.PublishAfter = env.PublishAfter().UTC()
 	if set.PublishAfter.Before(set.CapturedAt) {
 		set.PublishAfter = set.CapturedAt

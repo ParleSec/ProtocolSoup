@@ -1,12 +1,14 @@
 package capture
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +19,16 @@ import (
 // minute that production accepts from one client network on its protocol
 // routes.
 const DefaultRequestsPerMinute = 60
+
+// requestLimitRefusal is how the apps' request limiter (internal/ratelimit)
+// begins the body of the 429 (Too Many Requests) it refuses a request with.
+// Other routes answer 429 for reasons of their own, and a scenario that
+// provokes one is given it.
+const requestLimitRefusal = "Rate limit exceeded: this network has sent "
+
+// requestLimitPatience is the longest one request waits on the request
+// limiter before the scenario is given the refusal itself.
+const requestLimitPatience = 2 * time.Minute
 
 // Env is what a scenario uses to talk to the deployed servers.
 type Env struct {
@@ -32,6 +44,7 @@ type Env struct {
 	recorder   *Recorder
 	pace       <-chan time.Time
 	slots      atomic.Int64
+	refusals   atomic.Int64
 	// shardWithoutWallet names the shard this run is, when it is one that
 	// must not call the hosted wallet.
 	shardWithoutWallet string
@@ -123,20 +136,75 @@ func (e *Env) Slots() int64 {
 	return e.slots.Load()
 }
 
+// Refusals is how many requests the request limiter has refused so far. The
+// run keeps to one client's allowance, so a refusal means another client is
+// sending from the same network address.
+func (e *Env) Refusals() int64 {
+	return e.refusals.Load()
+}
+
+// send sends req in the run's next request slot. A request the request
+// limiter refuses was not seen by the route it was for, so it is sent again,
+// unchanged, after the wait the refusal names (RFC 6585 Section 4, RFC 9110
+// Section 10.2.3). The refused attempt of a recorded request stays in the
+// artefact, before the attempt that was answered.
 func (e *Env) send(ctx context.Context, client *http.Client, req *http.Request) (*Response, error) {
 	if err := e.Pace(ctx, 1); err != nil {
 		return nil, err
 	}
-	resp, err := client.Do(req.WithContext(ctx))
-	if err != nil {
-		return nil, err
+	var waited time.Duration
+	for {
+		resp, err := client.Do(req.WithContext(ctx))
+		if err != nil {
+			return nil, err
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		response := &Response{Status: resp.StatusCode, Header: resp.Header, Body: body}
+
+		wait, refused := requestLimitWait(response)
+		if !refused || waited+wait > requestLimitPatience {
+			return response, nil
+		}
+		again := req.Clone(ctx)
+		if req.GetBody != nil {
+			if again.Body, err = req.GetBody(); err != nil {
+				return nil, err
+			}
+		} else if req.Body != nil && req.Body != http.NoBody {
+			// The body was read once and cannot be read again.
+			return response, nil
+		}
+		e.refusals.Add(1)
+		if client == e.recorded {
+			e.recorder.MarkResent()
+		}
+		waited += wait
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+		req = again
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
+}
+
+// requestLimitWait reports whether response is the request limiter refusing
+// a request, and the wait its Retry-After names.
+func requestLimitWait(response *Response) (time.Duration, bool) {
+	if response.Status != http.StatusTooManyRequests || !bytes.HasPrefix(response.Body, []byte(requestLimitRefusal)) {
+		return 0, false
 	}
-	return &Response{Status: resp.StatusCode, Header: resp.Header, Body: body}, nil
+	seconds, err := strconv.Atoi(strings.TrimSpace(response.Header.Get("Retry-After")))
+	if err != nil || seconds <= 0 {
+		return 0, false
+	}
+	return time.Duration(seconds) * time.Second, true
 }
 
 // NoteExpiry records that something the run obtained (a token, a code, a
