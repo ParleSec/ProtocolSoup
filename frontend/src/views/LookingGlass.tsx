@@ -1078,18 +1078,10 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
     injectWalletLifecycleEvents,
   ])
 
-  const syncUrlToSelection = useCallback(
-    (protocolId: string | null, flowId: string | null) => {
-      if (protocolId && flowId) {
-        const deepLink = buildLookingGlassPath({ protocolId, flowId })
-        router.replace(deepLink, { scroll: false })
-      } else {
-        router.replace(pathname || '/looking-glass', { scroll: false })
-      }
-    },
-    [router, pathname],
-  )
-
+  // A selection made in the view leaves no query in the URL. Writing the
+  // selection there would have the deep-link effect below handle it a second
+  // time, which for a protocol that keeps one session open starts a second
+  // session. The link to a flow is made by copyShareableLink.
   const clearUrlState = useCallback(() => {
     router.replace(pathname || '/looking-glass', { scroll: false })
   }, [router, pathname])
@@ -1193,8 +1185,8 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
       OID4VP_DCQL_PRESETS.find((preset) => preset.id === DEFAULT_OID4VP_DCQL_PRESET_ID)?.query || '{}',
     )
     setOID4VPScopeAliasInput(DEFAULT_OID4VP_PRESENTATION_SCOPE)
-    syncUrlToSelection(protocol.id, labFlow?.id || null)
-  }, [resetFlow, clearWireEvents, syncUrlToSelection])
+    clearUrlState()
+  }, [resetFlow, clearWireEvents, clearUrlState])
 
   const handleFlowSelect = useCallback((flow: LookingGlassFlow) => {
     const keepSession = getLookingGlassSurface(selectedProtocol?.id)?.session.resetOnFlowChange === false
@@ -1217,8 +1209,8 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
       setOID4VPStepwiseLastStep('')
       setOID4VPDisclosureClaims([])
     }
-    syncUrlToSelection(selectedProtocol?.id || null, flow.id)
-  }, [resetFlow, clearWireEvents, selectedProtocol, syncUrlToSelection])
+    clearUrlState()
+  }, [resetFlow, clearWireEvents, selectedProtocol, clearUrlState])
 
   const handleReset = useCallback(() => {
     const keepSession = surface?.session.accumulateWire
@@ -1629,7 +1621,7 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
                 compact
                 onClick={() => {
                   handleQuickSelect(flow.protocolId, flow.flowId)
-                  syncUrlToSelection(flow.protocolId, flow.flowId)
+                  clearUrlState()
                 }}
               />
             ))}
@@ -1644,7 +1636,7 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
                 color={flow.color}
                 onClick={() => {
                   handleQuickSelect(flow.protocolId, flow.flowId)
-                  syncUrlToSelection(flow.protocolId, flow.flowId)
+                  clearUrlState()
                 }}
               />
             ))}
