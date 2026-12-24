@@ -67,10 +67,10 @@ go run ./cmd/server
 
 # Terminal 2: Start frontend dev server
 cd ProtocolSoup/frontend
-npm run dev
+NEXT_PUBLIC_WS_BASE_URL=ws://localhost:8080 npm run dev
 ```
 
-The frontend runs at `http://localhost:3000` and proxies API requests to the backend at `http://localhost:8080`.
+The frontend runs at `http://localhost:3000` and proxies API requests to the backend at `http://localhost:8080`. It does not forward WebSocket paths, so `NEXT_PUBLIC_WS_BASE_URL` points Looking Glass at the backend's `/ws/*`.
 
 **Option 2: Docker Compose (full stack)**
 
