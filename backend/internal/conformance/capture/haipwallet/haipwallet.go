@@ -337,12 +337,12 @@ func preAuthorizedOfferLink(ctx context.Context, env *capture.Env, configuration
 }
 
 // authorizationCodeOfferLink has the issuer create an authorization_code
-// offer for configurationID and returns the by-value
+// offer for configurationIDs and returns the by-value
 // openid-credential-offer:// link carrying the offer object, as the issuer
 // hands it out.
-func authorizationCodeOfferLink(ctx context.Context, env *capture.Env, configurationID string) (string, error) {
+func authorizationCodeOfferLink(ctx context.Context, env *capture.Env, configurationIDs ...string) (string, error) {
 	req, err := capture.NewJSON(env.BaseURL+"/oid4vci/offers/authorization-code", map[string]any{
-		"credential_configuration_ids": []string{configurationID},
+		"credential_configuration_ids": configurationIDs,
 	})
 	if err != nil {
 		return "", err

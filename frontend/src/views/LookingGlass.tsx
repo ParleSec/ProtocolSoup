@@ -35,9 +35,9 @@ import { mapLookingGlassEventsToFlowEvents, setsFromLookingGlassEvents } from '.
 import { getSSFLab, subscribeSSFLab, updateSSFLab } from '../lookingglass/ssf/lab-store'
 import type { SecurityState } from '../lookingglass/ssf/types'
 
-import { TokenInspector } from '../lookingglass/components/inspectors/TokenInspector'
+import { InspectorPanel } from '../lookingglass/components/token-inspector/InspectorPanel'
 import { StatusBadge as SharedStatusBadge, LookingGlassHeader, ProtocolNotice, SegmentedChoice, type StatusBadgeVariant } from '../lookingglass/components/shared'
-import { FlowButton, TokenButton } from '../lookingglass/components/ActionButtons'
+import { FlowButton } from '../lookingglass/components/ActionButtons'
 import { OID4VPWalletModal } from '../lookingglass/components/OID4VPWalletModal'
 import {
   DEFAULT_OID4VP_DCQL_PRESET_ID,
@@ -205,7 +205,8 @@ export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
 
   const [selectedProtocol, setSelectedProtocol] = useState<LookingGlassProtocol | null>(null)
   const [selectedFlow, setSelectedFlow] = useState<LookingGlassFlow | null>(null)
-  const [inspectedToken, setInspectedToken] = useState('')
+  // A new key empties the Token Inspector of the tokens and keys that were added to it.
+  const [inspectorKey, setInspectorKey] = useState(0)
   const [refreshTokenInput, setRefreshTokenInput] = useState('')
   const [storedRefreshToken, setStoredRefreshToken] = useState<string | null>(null)
   const [storedAccessToken, setStoredAccessToken] = useState<string | null>(null)
@@ -1095,7 +1096,6 @@ export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
     clearWireEvents()
     setWireSessionError(null)
     setPendingExecute(false)
-    setInspectedToken('')
   }, [resetFlow, clearWireEvents])
 
   const handleClientCredentialsAuthMethodChange = useCallback(
@@ -1125,7 +1125,7 @@ export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
     clearWireEvents()
     setWireSessionError(null)
     setPendingExecute(false)
-    setInspectedToken('')
+    setInspectorKey((previous) => previous + 1)
     setStoredRefreshToken(null)
     setStoredAccessToken(null)
     setStoredIdToken(null)
@@ -1171,7 +1171,6 @@ export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
     clearWireEvents()
     setWireSessionError(null)
     setPendingExecute(false)
-    setInspectedToken('')
     setOID4VPWalletModalOpen(false)
     setOID4VPLastPromptedRequestID('')
     setOID4VPWalletSubmitPending(false)
@@ -1200,7 +1199,6 @@ export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
       clearWireEvents()
       setWireSessionError(null)
       setPendingExecute(false)
-      setInspectedToken('')
       setOID4VPWalletModalOpen(false)
       setOID4VPLastPromptedRequestID('')
       setOID4VPWalletSubmitPending(false)
@@ -1225,7 +1223,6 @@ export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
     clearWireEvents()
     setWireSessionError(null)
     setPendingExecute(false)
-    setInspectedToken('')
     setOID4VPWalletModalOpen(false)
     setOID4VPLastPromptedRequestID('')
     setOID4VPWalletSubmitPending(false)
@@ -1372,7 +1369,6 @@ export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
         clearWireEvents()
         setWireSessionError(null)
         setPendingExecute(false)
-        setInspectedToken('')
         setOID4VPWalletModalOpen(false)
         setOID4VPLastPromptedRequestID('')
         setOID4VPWalletSubmitPending(false)
@@ -1448,7 +1444,6 @@ export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
     oid4vciHaip,
   ])
 
-  const hasCapturedTokens = realExecutor.state?.decodedTokens && realExecutor.state.decodedTokens.length > 0
   const quickStartFlows = [
     {
       icon: Workflow,
@@ -2461,120 +2456,7 @@ export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
         )}
       </AnimatePresence>
 
-      {/* Token Inspector */}
-      <AnimatePresence>
-        {(hasCapturedTokens || inspectedToken) && (
-          <motion.section
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0 }}
-            className="rounded-xl border border-white/10 bg-surface-900/30 overflow-hidden"
-          >
-            <div className="px-3 sm:px-5 py-3 sm:py-4 border-b border-white/10 overflow-hidden">
-              <div className="flex items-center gap-2 sm:gap-3 mb-2">
-                <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-amber-500/20 flex items-center justify-center flex-shrink-0">
-                  <Key className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-400" />
-                </div>
-                <span className="font-medium text-white text-xs sm:text-base">Tokens</span>
-              </div>
-              
-              {hasCapturedTokens && (
-                <div className="overflow-x-auto scrollbar-hide -mx-3 px-3 sm:mx-0 sm:px-0">
-                  <div className="flex items-center gap-1.5 sm:gap-2 pb-1 min-w-max">
-                    {realExecutor.state?.tokens.clientAssertion && (
-                      <TokenButton
-                        label="client assertion"
-                        color="cyan"
-                        active={inspectedToken === realExecutor.state?.tokens.clientAssertion}
-                        onClick={() => setInspectedToken(realExecutor.state?.tokens.clientAssertion || '')}
-                      />
-                    )}
-                    {realExecutor.state?.tokens.dpopProof && (
-                      <TokenButton
-                        label="DPoP proof"
-                        color="amber"
-                        active={inspectedToken === realExecutor.state?.tokens.dpopProof}
-                        onClick={() => setInspectedToken(realExecutor.state?.tokens.dpopProof || '')}
-                      />
-                    )}
-                    {realExecutor.state?.tokens.accessToken && (
-                      <TokenButton
-                        label="access"
-                        color="green"
-                        active={inspectedToken === realExecutor.state?.tokens.accessToken}
-                        onClick={() => setInspectedToken(realExecutor.state?.tokens.accessToken || '')}
-                      />
-                    )}
-                    {realExecutor.state?.tokens.idToken && (
-                      <TokenButton
-                        label="id"
-                        color="orange"
-                        active={inspectedToken === realExecutor.state?.tokens.idToken}
-                        onClick={() => setInspectedToken(realExecutor.state?.tokens.idToken || '')}
-                      />
-                    )}
-                    {realExecutor.state?.tokens.refreshToken && (
-                      <TokenButton
-                        label="refresh"
-                        color="blue"
-                        active={inspectedToken === realExecutor.state?.tokens.refreshToken}
-                        onClick={() => setInspectedToken(realExecutor.state?.tokens.refreshToken || '')}
-                      />
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="p-4 sm:p-5">
-              {inspectedToken ? (
-                <TokenInspector
-                  token={inspectedToken}
-                  tokenType={
-                    // token_type (RFC 6749 Section 5.1) describes the access
-                    // token specifically, so it is only passed when the
-                    // token currently being inspected is that access token --
-                    // not for id_token/refresh_token/client_assertion or a
-                    // manually-pasted token, none of which have a token_type.
-                    inspectedToken === realExecutor.state?.tokens.accessToken
-                      ? realExecutor.state?.tokens.tokenType
-                      : undefined
-                  }
-                />
-              ) : (
-                <div className="text-center py-6 text-surface-400 text-sm">
-                  Select a token above to decode
-                </div>
-              )}
-            </div>
-          </motion.section>
-        )}
-      </AnimatePresence>
-
-      {/* Manual JWT Input */}
-      <section className="rounded-xl border border-white/10 bg-surface-900/30 p-3 sm:p-5">
-        <div className="flex items-center gap-2 mb-2 sm:mb-3">
-          <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-purple-400" />
-          <span className="text-xs sm:text-sm font-medium text-surface-300">Decode any JWT</span>
-        </div>
-        <div className="flex gap-2">
-          <input
-            type="text"
-            value={inspectedToken}
-            onChange={(e) => setInspectedToken(e.target.value)}
-            placeholder="Paste token here..."
-            className="flex-1 min-w-0 px-2.5 sm:px-4 py-2 sm:py-2.5 rounded-lg bg-surface-900 border border-white/10 text-xs sm:text-sm font-mono text-white placeholder-surface-600 focus:outline-none focus:border-cyan-500/50 focus:ring-1 focus:ring-cyan-500/20 transition-all"
-          />
-          {inspectedToken && (
-            <button
-              onClick={() => setInspectedToken('')}
-              className="px-3 sm:px-4 py-2 sm:py-2.5 rounded-lg bg-surface-800 text-surface-400 hover:text-white text-xs sm:text-sm transition-colors flex-shrink-0"
-            >
-              Clear
-            </button>
-          )}
-        </div>
-      </section>
+      <InspectorPanel key={inspectorKey} run={{ state: mergedExecutorState, ownIssuer: openIDProviderIssuer }} />
     </div>
   )
 }

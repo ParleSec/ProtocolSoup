@@ -55,6 +55,24 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /.well-known/oauth-protected-resource/scim/v2:
+    get:
+      tags: [Discovery]
+      summary: SCIM protected resource metadata
+      operationId: getScimProtectedResourceMetadata
+      security: []
+      responses:
+        "200":
+          description: >-
+            RFC 9728 metadata of the service provider. resource is the "aud" of
+            the access tokens it accepts, authorization_servers their issuer,
+            and scopes_supported the scopes that give access. The path is that
+            of SCIM_RESOURCE when it is set.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
   /api:
     get:
       tags: [Health]

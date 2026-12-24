@@ -35,6 +35,7 @@ at `/.well-known/oauth-authorization-server/agentauth`.
 | Method | Path | Purpose |
 |--------|------|---------|
 | `GET` | `/.well-known/oauth-authorization-server/agentauth` | Authorization server metadata with the `agent_auth` block |
+| `GET` | `/.well-known/oauth-protected-resource` | Protected resource metadata of the origin, the `aud` of agent access tokens (RFC 9728) |
 | `POST` | `/agentauth/identity` | Register an agent and mint an identity assertion |
 | `POST` | `/agentauth/identity/claim` | Start a claim ceremony and issue a `user_code` |
 | `POST` | `/agentauth/identity/claim/complete` | Record a person's approval |
@@ -43,8 +44,8 @@ at `/.well-known/oauth-authorization-server/agentauth`.
 | `POST` | `/agentauth/revoke` | Revoke a registration |
 
 The same `agent_auth` block is repeated in the origin issuer's metadata at
-`/.well-known/oauth-authorization-server`, because that is where an agent
-resolving the origin from Protected Resource Metadata will look first.
+`/.well-known/oauth-authorization-server`, for an agent that looks there without
+reading Protected Resource Metadata first.
 
 ## Registration
 

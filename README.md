@@ -77,7 +77,7 @@ Single-service, monolith, and SPIFFE/SPIRE variants are covered in the [quicksta
 | Feature | Description |
 |---------|-------------|
 | **Looking Glass** | Inspect every request and response as it happens, with unredacted payloads |
-| **Token Inspector** | Decode tokens, verify signatures, read SAML assertions and credentials |
+| **Token Inspector** | Decode, verify, edit, and decrypt JWTs, JWEs, and SD-JWTs with RFC checks. Get a test token from your own app |
 | **Flow Visualizer** | Animated step-by-step flow diagrams with per-stage timing |
 | **Learning Surface** | Parameter explainers, attack and mitigation notes, and spec citations |
 | **Search Palette** | Deterministic cmd+K search that explains why every result matched |

@@ -47,6 +47,96 @@ func init() {
 			Run:      parWithoutAttestation,
 		}},
 	})
+	capture.RegisterWallet("CI-030", capture.Entry{
+		Passing: &capture.Scenario{
+			Name: "authorization-details-followed-over-scope",
+			Description: "The conformance client has the issuer create an authorization_code offer for the two mobile driving licence configurations, " + haipMDLConfigurationID + " and " + mdlConfigurationID + ", whose scope value is the same, vc:mdl, and asks the hosted wallet to import the first. " +
+				"The wallet's pushed authorization request carries scope vc:mdl and an authorization_details that names " + haipMDLConfigurationID + ", so both parameters request the same Credential type. " +
+				"The conformance client signs in as the End-User and the wallet redeems the code. The Token Response authorizes only the configuration the authorization_details names, and the wallet obtains that Credential.",
+			Actor:    conformance.ActorHostedWallet,
+			Expected: conformance.OutcomeAccepted,
+			Run:      authorizationDetailsFollowed,
+		},
+		Unavailable: map[conformance.ArtefactKind]string{
+			conformance.KindFailing: "The sentence says how the Credential Issuer reads a request that carries both parameters; no Authorization Request breaks it.",
+		},
+	})
+}
+
+// The two mobile driving licence configurations share the scope value vc:mdl.
+const (
+	mdlConfigurationID     = "MobileDrivingLicenceMsoMdoc"
+	haipMDLConfigurationID = "MobileDrivingLicenceMsoMdocHAIP"
+	mdlScope               = "vc:mdl"
+)
+
+// authorizationDetailsFollowed checks the second sentence of the requirement
+// on the hosted wallet's request: scope and authorization_details request the
+// same Credential type, and the token authorizes what authorization_details
+// names, not every configuration of the scope value.
+func authorizationDetailsFollowed(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
+	authorization, err := haipwallet.PushedAuthorizationFor(ctx, env, haipMDLConfigurationID, mdlConfigurationID)
+	if err != nil {
+		return "", err
+	}
+	form, err := url.ParseQuery(authorization.PAR.RequestBody)
+	if err != nil {
+		return "", fmt.Errorf("parse the PAR form: %w", err)
+	}
+	if form.Get("scope") != mdlScope {
+		return "", fmt.Errorf("the PAR request's scope is %q, not %s", form.Get("scope"), mdlScope)
+	}
+	requested, err := configurationIDsIn([]byte(form.Get("authorization_details")))
+	if err != nil {
+		return "", fmt.Errorf("the PAR request's authorization_details: %w", err)
+	}
+	if !slices.Equal(requested, []string{haipMDLConfigurationID}) {
+		return "", fmt.Errorf("the PAR request's authorization_details name %v, not %s alone", requested, haipMDLConfigurationID)
+	}
+	callback, _, err := authorization.Complete(ctx, env)
+	if err != nil {
+		return "", err
+	}
+	token, err := haipwallet.TokenHop(callback)
+	if err != nil {
+		return "", err
+	}
+	var response struct {
+		Scope                string          `json:"scope"`
+		AuthorizationDetails json.RawMessage `json:"authorization_details"`
+	}
+	if err := json.Unmarshal([]byte(token.ResponseBody), &response); err != nil {
+		return "", fmt.Errorf("parse the Token Response: %w", err)
+	}
+	authorized, err := configurationIDsIn(response.AuthorizationDetails)
+	if err != nil {
+		return "", fmt.Errorf("the Token Response's authorization_details: %w", err)
+	}
+	switch {
+	case slices.Equal(authorized, requested) && response.Scope == mdlScope:
+		return conformance.OutcomeAccepted, nil
+	case slices.Contains(authorized, mdlConfigurationID):
+		// The issuer followed the scope beside the authorization_details.
+		return conformance.OutcomeRejected, nil
+	default:
+		return "", fmt.Errorf("the Token Response authorizes %v with scope %q", authorized, response.Scope)
+	}
+}
+
+// configurationIDsIn reads the credential_configuration_id of each object in
+// an authorization_details array.
+func configurationIDsIn(raw []byte) ([]string, error) {
+	var details []struct {
+		CredentialConfigurationID string `json:"credential_configuration_id"`
+	}
+	if err := json.Unmarshal(raw, &details); err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(details))
+	for _, detail := range details {
+		ids = append(ids, detail.CredentialConfigurationID)
+	}
+	return ids, nil
 }
 
 // attestedPARRedeemed runs the hosted wallet's attested pushed authorization

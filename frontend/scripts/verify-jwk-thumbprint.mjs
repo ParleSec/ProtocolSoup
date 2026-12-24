@@ -5,9 +5,10 @@
 // This imports the actual shipped implementation (not a reimplementation
 // local to this script) via Node's native TypeScript type-stripping, so a
 // regression in jwkThumbprint itself -- a wrong member order, a dropped kty
-// branch, a hash/encoding mistake -- fails this check. The TokenInspector
-// cnf.jkt panel (backend/internal/crypto/keys.go's Go Thumbprint(), mirrored
-// here) renders a match/mismatch verdict entirely on this function's output,
+// branch, a hash/encoding mistake -- fails this check. The Token
+// Inspector (src/lookingglass/token/relations.ts; the Go counterpart is
+// Thumbprint() in backend/internal/crypto/keys.go) decides whether a token is
+// bound to a key entirely on this function's output,
 // so a silently-wrong thumbprint would render a false verdict rather than an
 // error the PR checklist's self-attestation can't be relied on alone to catch
 // for external contributions -- see CONTRIBUTING.md and the CI step that runs
@@ -93,7 +94,7 @@ const KNOWN_ANSWER_VECTORS = [
 // Edge cases from jwkThumbprint's own doc comment: an unsupported or
 // malformed key must return null (a distinct "cannot compute" state), never
 // throw and never guess a value that could render as a false match or
-// mismatch in the TokenInspector panel.
+// mismatch in the Token Inspector.
 const NULL_RESULT_CASES = [
   { name: 'unsupported kty (oct)', jwk: { kty: 'oct', k: 'GawgguFyGrWKav7AX4VKUg' } },
   { name: 'missing kty', jwk: { n: 'abc', e: 'AQAB' } },

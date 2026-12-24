@@ -129,12 +129,61 @@ public JWK Set. Registration is accepted only while the matching
 
 ## Token Inspector
 
-The built-in token decoder is available at `POST /api/lookingglass/decode`. It handles:
+Decode, verify and edit any token from a flow, or paste your own. Open **Inspect a token** at the bottom of Looking Glass or a flow guide, or use [the full page](https://protocolsoup.com/looking-glass/token-inspector) for examples and **Get token**.
 
-- JWT access tokens and ID tokens
-- SAML assertions
-- Security Event Tokens (SETs)
-- X.509 certificates
+Click an example to have ProtocolSoup issue one:
+
+| Example | How it's issued |
+|---------|-----------------|
+| **Access token** (auth code + PKCE) | OAuth 2.0 Auth Code + PKCE as `public-app`. Sign in as a demo user |
+| **Access token** (client credentials) | Client credentials as `machine-client` |
+| **ID Token** (auth code + PKCE) | OpenID Connect Auth Code + PKCE as `public-app`. Sign in as a demo user. Includes the access token issued with it |
+| **DPoP-bound token** | Client credentials with DPoP, then a request to the protected resource. Includes the proof for each request |
+
+Every token the flow returns is shown, including refresh tokens.
+
+Paste a token, token response, HTTP request, cURL, or redirect URL. JWTs (JWS), JWEs, and SD-JWTs are supported. SAML and `mso_mdoc` are shown with their flow.
+
+| Result | What it shows |
+|--------|---------------|
+| **Kind** | Access token, ID Token, DPoP proof, client assertion, SET, Logout Token, verifiable credential, JWT-SVID, and others |
+| **Signature** | Whether it verifies, and which key was used. **Verified, untrusted key** means the key came with the token or is publicly known |
+| **Time** | Expired, not valid yet, or time left |
+| **Checks** | RFC checks for that kind of token. Click one for the spec text |
+
+Click a claim to see what it means and where it sits in the encoded token. Edits are listed under the token they came from.
+
+| Tab | Use it to |
+|-----|-----------|
+| **Checks** | Enter the issuer, audience, nonce, or DPoP method and URL your app expects. Each one is shown next to what the token has. For a token from a flow, the issuer is filled in from the authorization server's metadata, and the audience from the protected resource metadata (RFC 9728) that lists the granted scopes. Left blank when no server publishes the value. Enter them yourself for a pasted token |
+| **Key** | Fetch the issuer's keys, or use your own JWK, JWKS, PEM, certificate, or secret |
+| **Disclosures** | See each SD-JWT claim and hide the ones you don't want to present |
+| **Related** | Check tokens against each other: `cnf`, `ath`, and `at_hash` |
+| **Edit & sign** | Change a token and re-sign it, or keep the old signature to test your app rejects it. Checks `alg` against the key, the kind of token, and the issuer's keys |
+| **Compare** | See the differences between two tokens side by side. An edit is compared with its original first |
+| **Decrypt** | Decrypt a JWE and inspect the token inside |
+
+Everything runs in the browser. Tokens, keys, and secrets are never sent to ProtocolSoup or stored. Keys from other issuers are only fetched when you click **Fetch keys**, and the issuer has to allow CORS. If it doesn't, provide the key yourself. Self-hosted deployments using `docker/nginx.prod.conf` block these requests through `connect-src`.
+
+Supported signatures: `HS`, `RS`, `PS`, and `ES` (256, 384, 512), Ed25519, and ML-DSA where the browser has it. Revocation and `x5c` certificate chains aren't checked.
+
+To decode a JWT from code, use `POST /api/lookingglass/decode`.
+
+### Get a test token from your own app
+
+**Get token** runs Auth Code + PKCE against your own authorization server. Provide the URIs and client details and a token can be generated using a valid account. Use it to test validation logic when the app isn't live. No signing key required.
+
+1. Enter the issuer and click **Get endpoints**, or enter the endpoints manually. Use your tenant's own issuer, not a shared one such as `/common` or `/organizations`. Add the client ID, a registered redirect URI, scope, and client authentication. Include your API's scope, or the access token may be for another API. Put anything else your server needs, such as `audience` or `resource`, in **Extra parameters**.
+2. Generate the sign-in URL and sign in. Copy the full URL from the address bar, even if the page fails to load, and paste it back. It's rejected if `state` or `iss` doesn't match. The address bar doesn't show app redirects such as `myapp://callback`. Copy the `Location` header from the Network tab in the browser's dev tools.
+3. Exchange the code:
+   - **Terminal**: shown for clients with a secret. The command sends the code and client secret to your token endpoint, as your app would. Run it in PowerShell or Bash, enter the secret when prompted, then paste the response. The secret isn't sent to ProtocolSoup.
+   - **Browser**: shown for public clients. Requires CORS on the token endpoint, checked before the code is sent. Some servers, such as Microsoft Entra, only accept this from single-page apps. For mobile and desktop apps, click **Use terminal instead**.
+
+If a JWT access token isn't typed `at+jwt` and names a different issuer than the server's metadata, the expected issuer is left blank. Enter the issuer your API expects.
+
+Exchange the code straight away. Codes are single use and expire quickly, and a live app may use the code first. Keep the page open until you're done, the PKCE verifier isn't stored.
+
+Use a test account, and only clients you're allowed to use. `private_key_jwt`, mTLS, PAR, and DPoP aren't supported yet.
 
 ## Shared Signals (SSF)
 

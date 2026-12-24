@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -913,6 +914,53 @@ func TestOID4VCIAuthorizationRequiresPAR(t *testing.T) {
 	}
 	if values.Get("state") != "par-required-state" {
 		t.Fatalf("state = %q, want par-required-state", values.Get("state"))
+	}
+}
+
+// TestPushedAuthorizationRequestDecidesTheCredentials: the authorization code
+// authorizes exactly the Credential Configurations the PAR endpoint accepted.
+// An authorization_details the browser request adds beside the request_uri was
+// neither pushed nor client-authenticated and changes nothing.
+func TestPushedAuthorizationRequestDecidesTheCredentials(t *testing.T) {
+	const added = `[{"type":"openid_credential","credential_configuration_id":"AddedInTheBrowser","locations":["https://op.example.com/oid4vci"]}]`
+	pushedIDs := []string{"UniversityDegreeCredentialSDJWT", "MobileDrivingLicenceMsoMdoc"}
+	for name, detailsUsed := range map[string]bool{"scope alone": false, "authorization_details and scope": true} {
+		t.Run(name, func(t *testing.T) {
+			p := newTestPlugin(t)
+			p.baseURL = "https://op.example.com"
+			requestURI := p.mockIdP.StorePushedAuthorizationRequest(mockidp.PushedAuthorizationRequest{
+				ClientID: testPublicClient, RedirectURI: testRedirectURI, ResponseType: "code", Scope: "vc:mdl",
+				CodeChallenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", CodeChallengeMethod: "S256",
+				CredentialConfigurationIDs: pushedIDs, AuthorizationDetailsUsed: detailsUsed,
+				ExpiresAt: time.Now().Add(2 * time.Minute),
+			})
+			sessionRR := httptest.NewRecorder()
+			p.establishAuthSession(sessionRR, testUserID, testPublicClient)
+			cookie := sessionRR.Result().Cookies()[0]
+
+			request := httptest.NewRequest(http.MethodGet, "/oidc/authorize?"+url.Values{
+				"client_id": {testPublicClient}, "request_uri": {requestURI}, "authorization_details": {added},
+			}.Encode(), nil)
+			request.AddCookie(cookie)
+			page := httptest.NewRecorder()
+			p.handleAuthorize(page, request)
+
+			form := url.Values{"user_action": {"continue"}, "login_request_id": {extractLoginRequestID(t, page.Body.String())}}
+			request = httptest.NewRequest(http.MethodPost, "/oidc/authorize", strings.NewReader(form.Encode()))
+			request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			request.AddCookie(cookie)
+			response := httptest.NewRecorder()
+			p.handleAuthorizePost(response, request)
+			code := redirectParam(t, response.Header().Get("Location"), "code")
+			authCode, err := p.mockIdP.ValidateAuthorizationCode(code, testPublicClient, testRedirectURI, "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(authCode.CredentialConfigurationIDs, pushedIDs) || authCode.CredentialAuthorizationDetailsUsed != detailsUsed {
+				t.Errorf("the code authorizes %v (authorization_details used: %t), want %v (%t)",
+					authCode.CredentialConfigurationIDs, authCode.CredentialAuthorizationDetailsUsed, pushedIDs, detailsUsed)
+			}
+		})
 	}
 }
 

@@ -50,6 +50,7 @@ RFC alignment target: RFC 7642, RFC 7643, and RFC 7644.
 ### Discovery Endpoints
 
 - `GET /scim/v2/ServiceProviderConfig`
+- `GET /.well-known/oauth-protected-resource/scim/v2`, or the path of `SCIM_RESOURCE` (RFC 9728)
 - `GET /scim/v2/ResourceTypes`
 - `GET /scim/v2/ResourceTypes/{id}`
 - `GET /scim/v2/Schemas`

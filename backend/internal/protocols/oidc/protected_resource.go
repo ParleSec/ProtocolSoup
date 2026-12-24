@@ -7,22 +7,16 @@ import (
 	"strings"
 
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
+	"github.com/ParleSec/ProtocolSoup/internal/plugin"
 )
 
-// UserInfo is the only Bearer-protected resource this deployment exposes
-// (OpenID Connect Core 1.0 Section 5.3, RFC 6750). Everything else on the
-// origin — the protocol catalog, the Looking Glass API and the marketing
-// pages — is readable without an access token.
+// userInfoResourcePath is the path of UserInfo, the one protected resource the
+// OpenID Provider issues access tokens for (OpenID Connect Core 1.0 Section
+// 5.3).
 const userInfoResourcePath = "/oidc/userinfo"
 
-// protectedResourceWellKnown is the RFC 9728 Section 3 well-known suffix. For a
-// resource identifier that has a path component, Section 3.1 inserts the suffix
-// between the host and that path, so the UserInfo document lives at
-// /.well-known/oauth-protected-resource/oidc/userinfo while the origin-level
-// document lives at the bare suffix.
-const protectedResourceWellKnown = "/.well-known/oauth-protected-resource"
-
-const userInfoResourceMetadataPath = protectedResourceWellKnown + userInfoResourcePath
+// userInfoResourceMetadataPath is where its RFC 9728 metadata is published.
+const userInfoResourceMetadataPath = plugin.ProtectedResourceWellKnown + userInfoResourcePath
 
 // userInfoResource is the resource identifier of the UserInfo endpoint, the
 // "resource" value of its RFC 9728 metadata. Every access token the OP issues
@@ -70,73 +64,24 @@ func (p *Plugin) emitTargetRejected(sessionID, endpoint string, resources []stri
 	})
 }
 
-// handleProtectedResourceMetadata serves OAuth 2.0 Protected Resource Metadata
-// (RFC 9728). Two documents are published: an origin-level document that points
-// agents at the authorization servers able to issue tokens for this deployment,
-// and the resource-specific document for the UserInfo endpoint.
-func (p *Plugin) handleProtectedResourceMetadata(w http.ResponseWriter, r *http.Request) {
+// ProtectedResources describes UserInfo in OAuth 2.0 Protected Resource
+// Metadata (RFC 9728).
+func (p *Plugin) ProtectedResources() []plugin.ProtectedResource {
 	if p.mockIdP == nil {
-		http.Error(w, "protected resource metadata unavailable", http.StatusServiceUnavailable)
-		return
+		return nil
 	}
-
-	// The OP issuer is the pathless site origin, so it doubles as the
-	// origin-level resource identifier.
 	issuer := strings.TrimRight(p.mockIdP.GetIssuer(), "/")
-	if issuer == "" {
-		http.Error(w, "protected resource metadata unavailable", http.StatusServiceUnavailable)
-		return
-	}
-
-	var metadata map[string]interface{}
-	switch r.URL.Path {
-	case userInfoResourceMetadataPath:
-		metadata = userInfoResourceMetadata(issuer)
-	case protectedResourceWellKnown, "/oidc" + protectedResourceWellKnown:
-		metadata = originResourceMetadata(issuer)
-	default:
-		http.NotFound(w, r)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "public, max-age=3600")
-	json.NewEncoder(w).Encode(metadata)
-}
-
-// userInfoResourceMetadata describes the UserInfo endpoint itself.
-func userInfoResourceMetadata(issuer string) map[string]interface{} {
-	return map[string]interface{}{
-		"resource":              issuer + userInfoResourcePath,
-		"resource_name":         "ProtocolSoup UserInfo Endpoint",
-		"authorization_servers": []string{issuer},
-		"scopes_supported":      scopesSupported,
+	return []plugin.ProtectedResource{{
+		Resource:             p.userInfoResource(),
+		ResourceName:         "ProtocolSoup UserInfo Endpoint",
+		AuthorizationServers: []string{issuer},
+		ScopesSupported:      scopesSupported,
 		// RFC 6750 Section 2.1 (Authorization header) and Section 2.2
 		// (form-encoded access_token parameter) are both accepted by
 		// handleUserInfo. The URI query parameter of Section 2.3 is not.
-		"bearer_methods_supported": []string{"header", "body"},
-		"resource_documentation":   issuer + "/auth.md",
-	}
-}
-
-// originResourceMetadata is the document an agent finds when it resolves the
-// bare well-known path for this origin. It advertises both authorization
-// servers that can mint tokens here and defers the per-endpoint detail to
-// auth.md, because most of the origin is readable without a token.
-func originResourceMetadata(issuer string) map[string]interface{} {
-	return map[string]interface{}{
-		"resource":      issuer,
-		"resource_name": "ProtocolSoup",
-		// The OpenID Provider issuer is the site origin; the OAuth 2.0
-		// authorization server uses the /oauth2 path issuer and the agentic
-		// registration server the /agentauth path issuer (RFC 8414
-		// Section 3.1). Each one publishes metadata at the well-known URL
-		// derived from its own issuer.
-		"authorization_servers":    []string{issuer, issuer + "/oauth2", issuer + "/agentauth"},
-		"scopes_supported":         scopesSupported,
-		"bearer_methods_supported": []string{"header", "body"},
-		"resource_documentation":   issuer + "/auth.md",
-	}
+		BearerMethodsSupported: []string{"header", "body"},
+		ResourceDocumentation:  issuer + "/auth.md",
+	}}
 }
 
 // writeUserInfoError writes a Bearer-protected resource error (RFC 6750

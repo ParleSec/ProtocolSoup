@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"mime"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1137,7 +1139,7 @@ func (p *Plugin) handlePreAuthorizedTokenGrant(w http.ResponseWriter, r *http.Re
 
 	credentialIdentifiers, responseAuthorizationDetails := p.createCredentialAuthorization(requestedCredentialIDs, authorizationDetailsUsed)
 
-	scope := "vc:issue"
+	scope := strings.Join(p.scopesOf(requestedCredentialIDs), " ")
 	accessTokenClaims := map[string]interface{}{
 		"offer_id":                     offerID,
 		"credential_configuration_ids": requestedCredentialIDs,
@@ -1196,6 +1198,7 @@ func (p *Plugin) handlePreAuthorizedTokenGrant(w http.ResponseWriter, r *http.Re
 		"tx_code_required":       record.TxCodeRequired,
 		"tx_code_supplied":       txCode != "",
 		"credential_ids":         requestedCredentialIDs,
+		"scope":                  scope,
 		"deferred":               record.Deferred,
 		"wallet_id":              wallet.ID,
 		"wallet_user_id":         wallet.UserID,
@@ -1330,7 +1333,7 @@ func (p *Plugin) handleAuthorizationCodeTokenGrant(w http.ResponseWriter, r *htt
 	authorizationDetailsUsed := authCode.CredentialAuthorizationDetailsUsed || tokenAuthorizationDetailsUsed
 	credentialIdentifiers, responseAuthorizationDetails := p.createCredentialAuthorization(authorizedCredentialConfigurationIDs, authorizationDetailsUsed)
 
-	scope := "vc:issue"
+	scope := strings.Join(p.scopesOf(authorizedCredentialConfigurationIDs), " ")
 	accessTokenClaims := map[string]interface{}{
 		"credential_configuration_ids": authorizedCredentialConfigurationIDs,
 	}
@@ -1400,7 +1403,6 @@ func (p *Plugin) handleAuthorizationCodeTokenGrant(w http.ResponseWriter, r *htt
 		CredentialIdentifiers:      cloneStringMap(credentialIdentifiers),
 		AuthorizationDetailsUsed:   authorizationDetailsUsed,
 		IssuerState:                authCode.IssuerState,
-		Scope:                      scope,
 		RequireDPoP:                dpopJKT != "",
 	}
 	p.mu.Unlock()
@@ -1533,12 +1535,58 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 		p.refuseTokenRequest(w, r, sessionID, http.StatusBadRequest, "invalid_grant", "refresh token grant context is unavailable")
 		return
 	}
-	if scope == "" {
-		scope = priorGrant.Scope
+
+	// RFC 6749 Section 6: "The requested scope MUST NOT include any scope not
+	// originally granted by the resource owner, and if omitted is treated as
+	// equal to the scope originally granted by the resource owner." Section
+	// 5.2, invalid_scope: "The requested scope is invalid, unknown,
+	// malformed, or exceeds the scope granted by the resource owner."
+	grantedConfigurationIDs := sortedSetKeys(priorGrant.CredentialConfigurationIDs)
+	grantedScopes := p.scopesOf(grantedConfigurationIDs)
+	requestedScopes := strings.Fields(scope)
+	if len(requestedScopes) == 0 {
+		requestedScopes = grantedScopes
+	}
+	if exceeding := slices.DeleteFunc(slices.Clone(requestedScopes), func(value string) bool {
+		return slices.Contains(grantedScopes, value)
+	}); len(exceeding) > 0 {
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Refresh Refused: Scope Exceeds The Grant", map[string]interface{}{
+			"error":            "invalid_scope",
+			"client_id":        clientID,
+			"requested_scope":  scope,
+			"requested_scopes": requestedScopes,
+			"granted_scope":    strings.Join(grantedScopes, " "),
+			"granted_scopes":   grantedScopes,
+			"not_granted":      exceeding,
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeSecurityHint,
+			Title:       "A Refresh Cannot Widen The Scope",
+			Description: `"The requested scope MUST NOT include any scope not originally granted by the resource owner, and if omitted is treated as equal to the scope originally granted by the resource owner." The refresh token is not consumed by this refusal.`,
+			Severity:    "warning",
+			Reference:   "RFC 6749 Section 6",
+		})
+		writeOID4VCIError(w, http.StatusBadRequest, "invalid_scope", "The requested scope exceeds the scope granted by the resource owner")
+		return
 	}
 
+	// The new access token authorizes only the granted Credential
+	// Configurations its scope identifies. The grant itself is unchanged, so
+	// a later refresh can ask for the whole of it again.
+	configurationIDs := slices.DeleteFunc(grantedConfigurationIDs, func(id string) bool {
+		return !slices.Contains(requestedScopes, p.credentialConfigurations[id].Scope)
+	})
+	configurations := make(map[string]struct{}, len(configurationIDs))
+	for _, id := range configurationIDs {
+		configurations[id] = struct{}{}
+	}
+	credentialIdentifiers := cloneStringMap(priorGrant.CredentialIdentifiers)
+	maps.DeleteFunc(credentialIdentifiers, func(_, id string) bool {
+		return !slices.Contains(configurationIDs, id)
+	})
+	scope = strings.Join(p.scopesOf(configurationIDs), " ")
+
 	accessTokenClaims := map[string]interface{}{
-		"credential_configuration_ids": sortedSetKeys(priorGrant.CredentialConfigurationIDs),
+		"credential_configuration_ids": configurationIDs,
 	}
 	// Prefer the DPoP key presented on this refresh (FAPI2 rotates it). Only
 	// fall back to the refresh-token binding when the token itself is DPoP-bound.
@@ -1564,8 +1612,8 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 		Subject:                    priorGrant.Subject,
 		ClientID:                   clientID,
 		WalletID:                   priorGrant.WalletID,
-		CredentialConfigurationIDs: cloneStringSet(priorGrant.CredentialConfigurationIDs),
-		CredentialIdentifiers:      cloneStringMap(priorGrant.CredentialIdentifiers),
+		CredentialConfigurationIDs: configurations,
+		CredentialIdentifiers:      credentialIdentifiers,
 		AuthorizationDetailsUsed:   priorGrant.AuthorizationDetailsUsed,
 		OfferID:                    "refresh_token",
 		IssuerState:                priorGrant.IssuerState,
@@ -1576,9 +1624,6 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 	// FAPI2 SP Final ?5.3.2.1-9: do not rotate refresh tokens. Keep the same
 	// refresh_token and grant context so the client can retry after a lost
 	// access-token response.
-	if scope != "" {
-		priorGrant.Scope = scope
-	}
 	if boundJKT != "" {
 		priorGrant.RequireDPoP = true
 	}
@@ -1588,6 +1633,8 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 		"grant_type":                           "refresh_token",
 		"client_id":                            clientID,
 		"client_authenticated_via_attestation": attestationUsed,
+		"scope":                                scope,
+		"credential_configuration_ids":         configurationIDs,
 		"dpop_bound":                           boundJKT != "",
 		"refresh_token_rotated":                false,
 	})
@@ -1601,7 +1648,7 @@ func (p *Plugin) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 		"refresh_token": refreshToken,
 	}
 	if priorGrant.AuthorizationDetailsUsed {
-		response["authorization_details"] = p.authorizationDetailsForIdentifiers(priorGrant.CredentialIdentifiers)
+		response["authorization_details"] = p.authorizationDetailsForIdentifiers(credentialIdentifiers)
 	}
 	writeJSON(w, http.StatusOK, response)
 }

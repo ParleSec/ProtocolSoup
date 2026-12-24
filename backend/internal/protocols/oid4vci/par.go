@@ -5,6 +5,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -117,36 +118,34 @@ func (p *Plugin) handlePushedAuthorizationRequest(w http.ResponseWriter, r *http
 		return
 	}
 
-	configurationIDs, usedAuthorizationDetails, err := p.parseAuthorizationDetails(r.Form.Get("authorization_details"))
+	detailIDs, usedAuthorizationDetails, err := p.parseAuthorizationDetails(r.Form.Get("authorization_details"))
 	if err != nil {
 		writeOID4VCIError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	if !usedAuthorizationDetails {
-		configurationIDs = p.credentialConfigurationIDsForScope(r.Form.Get("scope"))
-	}
-	if len(configurationIDs) == 0 {
+	scopeIDs := p.configurationIDsRequestedByScope(r.Form.Get("scope"), detailIDs)
+	if len(detailIDs) == 0 && len(scopeIDs) == 0 {
 		writeOID4VCIError(w, http.StatusBadRequest, "invalid_request", "authorization_details or a supported credential scope is required")
 		return
 	}
 	issuerState := strings.TrimSpace(r.Form.Get("issuer_state"))
 	// Multiple credential configurations can share one scope value (for
 	// example both the educational and HAIP mDL configs use vc:mdl). When
-	// the wallet returns an issuer_state from an issuer-initiated offer and
-	// selected credentials by scope only, bind the authorization to the
-	// intersection with the configurations that offer actually authorized.
-	if issuerState != "" && !usedAuthorizationDetails {
+	// the wallet returns an issuer_state from an issuer-initiated offer, a
+	// scope value authorizes only the configurations that offer names.
+	if issuerState != "" && len(scopeIDs) > 0 {
 		offeredIDs := p.issuerInitiatedOfferedConfigurationIDs(issuerState)
 		if len(offeredIDs) == 0 {
 			writeOID4VCIError(w, http.StatusBadRequest, "invalid_request", "issuer_state is unknown or expired")
 			return
 		}
-		configurationIDs = intersectCredentialConfigurationIDs(configurationIDs, offeredIDs)
-		if len(configurationIDs) == 0 {
+		scopeIDs = intersectCredentialConfigurationIDs(scopeIDs, offeredIDs)
+		if len(scopeIDs) == 0 {
 			writeOID4VCIError(w, http.StatusBadRequest, "invalid_request", "scope does not authorize any credential_configuration_id from the issuer-initiated offer")
 			return
 		}
 	}
+	configurationIDs := slices.Concat(detailIDs, scopeIDs)
 	issuerTransaction, err := p.acceptIssuerInitiatedAuthorizationRequest(issuerState, clientID, configurationIDs)
 	if err != nil {
 		// OpenID4VCI 1.0 Section 5.1.3: issuer_state is not guaranteed to
@@ -189,27 +188,56 @@ func (p *Plugin) handlePushedAuthorizationRequest(w http.ResponseWriter, r *http
 		ExpiresAt:                  time.Now().Add(pushedAuthorizationRequestTTL),
 	})
 	if issuerTransaction != nil {
+		annotations := []lookingglass.Annotation{{
+			Type:        lookingglass.AnnotationTypeRFCReference,
+			Title:       "Issuer State Returned",
+			Description: "The wallet returned the opaque issuer_state from the Credential Offer in its pushed Authorization Request. The issuer validated the state and its Credential Configuration binding.",
+			Reference:   "OpenID4VCI 1.0 Section 5.1.3",
+		}}
+		if usedAuthorizationDetails && len(p.credentialConfigurationIDsForScope(r.Form.Get("scope"))) > 0 {
+			annotations = append(annotations, lookingglass.Annotation{
+				Type:        lookingglass.AnnotationTypeRFCReference,
+				Title:       "Scope And authorization_details Together",
+				Description: `"If a scope value related to Credential issuance and the authorization_details request parameter containing objects of type openid_credential are both present in a single request, the Credential Issuer MUST interpret these individually. However, if both request the same Credential type, then the Credential Issuer MUST follow the request as given by the authorization details object."`,
+				Reference:   "OpenID4VCI 1.0 Section 5.1.2",
+			})
+		}
 		p.emitEvent(
 			issuerTransaction.SessionID,
 			lookingglass.EventTypeFlowStep,
 			"Issuer-Initiated Authorization Request Received",
 			map[string]interface{}{
-				"client_id":                    clientID,
-				"credential_configuration_ids": configurationIDs,
-				"issuer_state_validated":       true,
-				"request_uri":                  requestURI,
+				"client_id":                           clientID,
+				"scope":                               r.Form.Get("scope"),
+				"credential_configuration_ids":        configurationIDs,
+				"authorized_by_authorization_details": detailIDs,
+				"authorized_by_scope":                 scopeIDs,
+				"issuer_state_validated":              true,
+				"request_uri":                         requestURI,
 			},
-			lookingglass.Annotation{
-				Type:        lookingglass.AnnotationTypeRFCReference,
-				Title:       "Issuer State Returned",
-				Description: "The wallet returned the opaque issuer_state from the Credential Offer in its pushed Authorization Request. The issuer validated the state and its Credential Configuration binding.",
-				Reference:   "OpenID4VCI 1.0 Section 5.1.3",
-			},
+			annotations...,
 		)
 	}
 	writeJSON(w, http.StatusCreated, map[string]interface{}{
 		"request_uri": requestURI,
 		"expires_in":  int(pushedAuthorizationRequestTTL.Seconds()),
+	})
+}
+
+// configurationIDsRequestedByScope is the Credential Configurations a scope
+// requests beside the ones authorization_details names (detailIDs). OpenID4VCI
+// 1.0 Section 5.1.2: "If a scope value related to Credential issuance and the
+// authorization_details request parameter containing objects of type
+// openid_credential are both present in a single request, the Credential Issuer
+// MUST interpret these individually. However, if both request the same
+// Credential type, then the Credential Issuer MUST follow the request as given
+// by the authorization details object." A scope value identifies a Credential
+// type, so a value that is also the scope of a configuration in detailIDs
+// requests nothing further.
+func (p *Plugin) configurationIDsRequestedByScope(scope string, detailIDs []string) []string {
+	followed := p.scopesOf(detailIDs)
+	return slices.DeleteFunc(p.credentialConfigurationIDsForScope(scope), func(id string) bool {
+		return slices.Contains(followed, p.credentialConfigurations[id].Scope)
 	})
 }
 

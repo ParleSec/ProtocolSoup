@@ -35,12 +35,18 @@ type Authorization struct {
 // session. The wallet pushes its Authorization Request and stops at the
 // authorization URL the End-User must open.
 func PushedAuthorization(ctx context.Context, env *capture.Env) (*Authorization, error) {
-	link, err := authorizationCodeOfferLink(ctx, env, haipConfigurationID)
+	return PushedAuthorizationFor(ctx, env, haipConfigurationID)
+}
+
+// PushedAuthorizationFor is PushedAuthorization for configurationID, from an
+// offer that also names alsoOffered.
+func PushedAuthorizationFor(ctx context.Context, env *capture.Env, configurationID string, alsoOffered ...string) (*Authorization, error) {
+	link, err := authorizationCodeOfferLink(ctx, env, append([]string{configurationID}, alsoOffered...)...)
 	if err != nil {
 		return nil, err
 	}
 	session := capture.NewWalletSession()
-	result, err := importCredentialIn(ctx, env, session, map[string]any{"offer": link})
+	result, err := importCredentialIn(ctx, env, session, map[string]any{"offer": link, "credential_configuration_id": configurationID})
 	if err != nil {
 		return nil, err
 	}
@@ -77,6 +83,11 @@ func (a *Authorization) Complete(ctx context.Context, env *capture.Env) (*captur
 		return nil, nil, fmt.Errorf("the wallet's callback answered 200 OK without a credential_jwt")
 	}
 	return result, response, nil
+}
+
+// TokenHop is the Token Request a completed import made, with its response.
+func TokenHop(result *capture.WalletResult) (*capture.WalletHop, error) {
+	return completedHop(result, stepToken)
 }
 
 // credentialIdentifiersUsed checks OpenID4VCI 1.0 Section 6.2 on the

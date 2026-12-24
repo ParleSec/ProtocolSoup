@@ -109,6 +109,7 @@ Lab action `sessions-revoked` emits CAEP `session-revoked` for all sessions (RIS
 |----------|--------|-------------|
 | `/ssf/info` | GET | Plugin information |
 | `/.well-known/ssf-configuration` | GET | SSF transmitter metadata (issuer insertion, SSF §7.2) |
+| `/.well-known/oauth-protected-resource`, or the path of `SSF_RESOURCE` | GET | RFC 9728 metadata: the `aud`, issuer and scopes of Stream Management access tokens |
 | `/ssf/jwks` | GET | Public keys for SET verification |
 
 Local/demo `issuer` may be `http://` (SSF §7.1 wants `https`). Same lab TLS story as other ProtocolSoup services.

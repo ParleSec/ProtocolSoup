@@ -201,6 +201,8 @@ func (g *Gateway) Router() http.Handler {
 	// the path unchanged and reject identifiers they do not publish. The bare
 	// /.well-known/openid-credential-issuer stays unrouted: a non-root
 	// issuer must not answer there.
+	r.Get("/.well-known/oauth-protected-resource/{protocolID}", g.handleProtectedResourceMetadata)
+	r.Get("/.well-known/oauth-protected-resource/{protocolID}/*", g.handleProtectedResourceMetadata)
 	r.Get("/.well-known/{wellKnownSuffix}/{protocolID}", g.handleProtocolRoute)
 	r.Get("/.well-known/{wellKnownSuffix}/{protocolID}/*", g.handleProtocolRoute)
 

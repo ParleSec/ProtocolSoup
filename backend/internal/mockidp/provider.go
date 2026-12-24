@@ -120,9 +120,9 @@ type PushedAuthorizationRequest struct {
 	CodeChallengeMethod        string
 	CredentialConfigurationIDs []string
 	// AuthorizationDetailsUsed is true when the wallet supplied RFC 9396
-	// authorization_details in the PAR. Scope-only OID4VCI requests leave this
-	// false so the token endpoint does not invent an authorization_details
-	// response (OID4VCI §6.2: OPTIONAL for scope).
+	// authorization_details in the PAR, alone or beside a scope. Scope-only
+	// OID4VCI requests leave this false, and the Token Response then omits
+	// authorization_details (OID4VCI §6.2: OPTIONAL for scope).
 	AuthorizationDetailsUsed       bool
 	DPoPJKT                        string
 	IssuerState                    string
@@ -807,10 +807,12 @@ func (idp *MockIdP) CompletePushedAuthorizationRequest(requestURI string) {
 	}
 }
 
-// BindCredentialAuthorizationDetails records the OID4VCI authorization details
-// that were approved with an authorization code. The binding is made while the
-// code is still live so the OID4VCI token endpoint can issue access-token-bound
-// credential_identifiers for exactly those Credential Configurations.
+// BindCredentialAuthorizationDetails records the Credential Configurations
+// approved with an authorization code whose request used authorization_details,
+// including any a scope requested beside it. The Token Response then has
+// credential_identifiers for all of them, because a Credential Request must
+// use a credential_identifier once authorization_details was returned (OID4VCI
+// §8.2).
 func (idp *MockIdP) BindCredentialAuthorizationDetails(code string, credentialConfigurationIDs []string) error {
 	idp.mu.Lock()
 	defer idp.mu.Unlock()

@@ -51,6 +51,9 @@ OpenID for Verifiable Credential Issuance (OID4VCI 1.0) endpoints exposed by the
   issued under Client Attestation bind to the Client Instance Key rather than
   the DPoP key (OAuth2-ATCA §10.3; FAPI2 refresh may present a new DPoP key).
   Refresh tokens themselves are not rotated (FAPI2 SP Final §5.3.2.1-9).
+  The access token's `scope` is the scope value of each Credential
+  Configuration it authorizes. A refresh request's `scope` can narrow it; a
+  scope outside the grant returns `invalid_scope` (RFC 6749 Section 6).
   When a refresh grant was issued with a DPoP-bound access token, refresh
   requests must present a DPoP proof. Client Attestation PoP `jti` values are
   committed only after DPoP validation so a `use_dpop_nonce` challenge can be
@@ -113,6 +116,7 @@ The default and lead `credential_configurations_supported` entry is the ISO/IEC 
 |----------|--------|---------|
 | `/.well-known/openid-credential-issuer/oid4vci` | `GET` | Canonical credential issuer metadata (issuer-derived path) |
 | `/.well-known/oauth-authorization-server/oid4vci` | `GET` | Canonical Authorization Server metadata (RFC 8414, issuer-derived path) |
+| `/.well-known/oauth-protected-resource/oid4vci` | `GET` | RFC 9728 protected resource metadata: the `aud`, issuer and scopes of access tokens for the Credential Issuer |
 | `/oid4vci/.well-known/jwks.json` | `GET` | Authorization Server JWK Set advertised as RFC 8414 `jwks_uri` |
 | `/oid4vci/jwks` | `GET` | Alternate JWKS path for the same KeySet |
 | `/credential-offer/{offerID}` | `GET` | Resolve by-reference credential offer |
@@ -143,11 +147,18 @@ The default and lead `credential_configurations_supported` entry is the ISO/IEC 
 - Authorization Endpoint issuance uses client-attested RFC 9126 PAR; direct
   OID4VCI authorization requests are rejected because
   `require_pushed_authorization_requests` is advertised.
-- When the Wallet uses `scope` for authorization (OID4VCI §5.1.2), the token
-  response omits `authorization_details` unless the Wallet also used RFC 9396
-  `authorization_details`. Returning invented configuration IDs for a shared
-  scope (for example both general and HAIP mDL under `vc:mdl`) would invent
-  configuration IDs the wallet did not request.
+- When the Wallet uses `scope` alone for authorization (OID4VCI §5.1.2), the
+  token response omits `authorization_details`.
+- When the Wallet uses `scope` and `authorization_details` in one request, the
+  issuer reads each on its own and authorizes the credentials of both (OID4VCI
+  §5.1.2). A scope value that is also the scope of a configuration in
+  `authorization_details` adds nothing: `vc:mdl` beside
+  `MobileDrivingLicenceMsoMdocHAIP` authorizes only that configuration. The
+  token response lists every authorized configuration with its
+  `credential_identifiers`.
+- The pushed request alone decides what is authorized. An
+  `authorization_details` sent to `/oidc/authorize` beside the `request_uri` is
+  ignored.
 - Authorization Server Metadata advertises
   `pre-authorized_grant_anonymous_access_supported: true` (OID4VCI 1.0 §12.3),
   because a Pre-Authorized Code Token Request is accepted without a `client_id`.

@@ -82,7 +82,8 @@ Resource Owner Password Credentials (`grant_type=password`) is not implemented. 
 | `/oauth2/demo/users` | GET | List demo users |
 | `/oauth2/demo/clients` | GET | List demo clients |
 | `/oauth2/demo/caep/revoke-subject` | POST | Demo CAEP subject revocation (SSF receiver; not RFC 7009) |
-| `/.well-known/oauth-authorization-server/oauth2` | GET | RFC 8414 authorization server metadata |
+| `/.well-known/oauth-authorization-server/oauth2` | GET | RFC 8414 authorization server metadata. `protected_resources` (RFC 9728 Section 4) lists `/oauth2/resource`, the SSF Transmitter and the SCIM service provider |
+| `/.well-known/oauth-protected-resource/oauth2/resource` | GET | RFC 9728 metadata of `/oauth2/resource`: its identifier, authorization server and scopes |
 | `/oauth2/demo/clients/machine-client-pkjwt/jwks` | POST | Register the demo client's public JWKS |
 
 ## `private_key_jwt` client authentication
@@ -209,7 +210,7 @@ JWT Profile for OAuth 2.0 Access Tokens:
 |------|-------|
 | `typ` header | `at+jwt` (RFC 9068 §2.1) |
 | `iss` | `{base}/oauth2`, the `issuer` of this server's RFC 8414 metadata |
-| `aud` | The protected resource the token is for: `{base}/oauth2/resource`, or `SSF_RESOURCE` for `ssf.read` / `ssf.manage` |
+| `aud` | The protected resource the token is for: `{base}/oauth2/resource`, `SSF_RESOURCE` for `ssf.read` / `ssf.manage`, or `SCIM_RESOURCE` for `scim.read` / `scim.write` |
 | `sub` | The End-User, or the client for `client_credentials` (RFC 9068 §2.2) |
 | `client_id` | The client that requested the token (RFC 8693 §4.3) |
 | `exp`, `iat`, `nbf`, `jti`, `scope` | Lifetime, identifier and granted scope |

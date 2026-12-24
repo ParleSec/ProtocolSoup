@@ -87,7 +87,6 @@ type refreshGrant struct {
 	CredentialIdentifiers      map[string]string
 	AuthorizationDetailsUsed   bool
 	IssuerState                string
-	Scope                      string
 	// RequireDPoP is true when the access token issued with this refresh
 	// token was DPoP-bound. FAPI2 sender-constrained refresh must then present
 	// a DPoP proof even when the refresh token itself is bound only to a
@@ -509,7 +508,7 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 						"access_token": "Bearer token authorizing credential issuance (REQUIRED)",
 						"token_type":   "Bearer, or DPoP when the Token Request carried a DPoP proof (REQUIRED)",
 						"expires_in":   "Token lifetime in seconds",
-						"scope":        "Granted scope for credential issuance",
+						"scope":        "Scope values of the Credential Configurations the token authorizes",
 					},
 					Security: []string{
 						"Access token is bound to specific credential_configuration_ids from the offer",

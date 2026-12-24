@@ -41,7 +41,8 @@ const GROUPS: RobotsGroup[] = [
   {
     userAgents: ['*'],
     contentSignal: CONTENT_SIGNAL,
-    allow: ['/'],
+    // The longer path wins over /looking-glass/* (RFC 9309 Section 2.2.2).
+    allow: ['/', '/looking-glass/token-inspector'],
     disallow: DISALLOWED_PATHS,
   },
   // The crawlers and fetchers of the assistants llms.txt addresses. No crawler

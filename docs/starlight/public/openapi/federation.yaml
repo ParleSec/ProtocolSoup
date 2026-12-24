@@ -475,7 +475,9 @@ paths:
             RFC 8414 metadata advertising private_key_jwt and its supported
             signing algorithms, and (RFC 9449 Section 5.1)
             dpop_signing_alg_values_supported listing the JWS algorithms
-            accepted for DPoP proof JWTs at the token endpoint.
+            accepted for DPoP proof JWTs at the token endpoint, and (RFC 9728
+            Section 4) protected_resources listing /oauth2/resource, the SSF
+            Transmitter and the SCIM service provider.
           content:
             application/json:
               schema:
@@ -487,6 +489,43 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/OAuthError"
+  /.well-known/oauth-protected-resource:
+    get:
+      tags: [OAuth2]
+      summary: Origin protected resource metadata
+      operationId: originProtectedResourceMetadata
+      responses:
+        "200":
+          description: >-
+            RFC 9728 metadata of the origin, the "aud" of agent access tokens
+            and, unless SSF_RESOURCE sets another identifier, of ssf.read and
+            ssf.manage access tokens. authorization_servers lists the issuers
+            of those tokens and scopes_supported their scopes. When
+            SSF_RESOURCE is set, its metadata is at the path of that
+            identifier.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "404":
+          description: No access token this deployment issues names the origin.
+  /.well-known/oauth-protected-resource/oauth2/resource:
+    get:
+      tags: [OAuth2]
+      summary: OAuth2 protected resource metadata
+      operationId: oauth2ProtectedResourceMetadata
+      responses:
+        "200":
+          description: >-
+            RFC 9728 metadata of /oauth2/resource. resource is the "aud" of the
+            access tokens it accepts, authorization_servers their issuer, and
+            scopes_supported the scopes that give access.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
   /oauth2/demo/clients/machine-client-pkjwt/jwks:
     post:
       tags: [OAuth2]
@@ -1614,6 +1653,22 @@ paths:
       responses:
         "200":
           description: Issuer metadata document.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /.well-known/oauth-protected-resource/oid4vci:
+    get:
+      tags: [OID4VCI]
+      summary: Credential Issuer protected resource metadata
+      operationId: oid4vciProtectedResourceMetadata
+      responses:
+        "200":
+          description: >-
+            RFC 9728 metadata of the Credential Issuer. resource is the "aud"
+            of the access tokens it accepts, authorization_servers their
+            issuer, and scopes_supported the scopes that give access.
           content:
             application/json:
               schema:

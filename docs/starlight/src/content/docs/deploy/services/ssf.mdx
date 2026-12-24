@@ -19,6 +19,7 @@ Use SSF service to test security event stream configuration, CAEP/RISC event del
 | Receiver port | `8081` (push delivery listener) |
 | Health | `GET /health` |
 | SSF discovery | `GET /.well-known/ssf-configuration` |
+| Protected resource metadata | `GET /.well-known/oauth-protected-resource`, or the path of `SSF_RESOURCE` (RFC 9728) |
 | Receiver status | `GET /ssf/receiver/status` |
 
 ## Key Endpoints
@@ -68,7 +69,7 @@ Lab action `sessions-revoked` emits CAEP `session-revoked` (all sessions).
 | `SSF_AS_JWKS_URI` | No | empty | JWKS URL used to verify Stream Management access tokens |
 | `SSF_AS_INTROSPECT_URI` | No | empty | RFC 7662 introspection URL for revocation checks on the split SSF image |
 | `SSF_AS_INTROSPECT_CLIENT_SECRET` | With `SSF_AS_INTROSPECT_URI` | empty | Secret for authenticating to introspection as the resource server `ssf-transmitter`; equals `SSF_TRANSMITTER_CLIENT_SECRET` on federation |
-| `SSF_RESOURCE` | No | `SHOWCASE_BASE_URL` | Expected JWT `aud` for those tokens |
+| `SSF_RESOURCE` | No | `SHOWCASE_BASE_URL` | Expected JWT `aud` for those tokens. Set the same value on the federation service when it differs from the default. |
 | `FEDERATION_SERVICE_URL` | No | loopback | Federation base URL for CAEP `revoke-subject` |
 | `SSF_TO_FEDERATION_TOKEN` | No | empty | Shared bearer token with federation |
 

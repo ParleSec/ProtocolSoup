@@ -107,6 +107,22 @@ export const PAGE_SEO: Record<string, PageSEO> = {
     ogType: 'website',
   },
 
+  '/looking-glass/token-inspector': {
+    title: 'Token Inspector',
+    description: 'Decode, verify and edit JWTs, JWEs and SD-JWTs in your browser, with RFC checks for access tokens, ID Tokens, DPoP proofs, SETs and credentials. Get a test token from your own app.',
+    keywords: [
+      'jwt decoder',
+      'jwt debugger',
+      'jwt validator',
+      'jwe decrypt',
+      'sd-jwt decoder',
+      'dpop proof validator',
+      'id token validator',
+      'token inspector',
+    ],
+    ogType: 'website',
+  },
+
   '/trust': {
     title: 'Trust & Verification',
     description:

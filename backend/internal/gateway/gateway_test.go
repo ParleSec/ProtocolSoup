@@ -67,10 +67,12 @@ func TestGatewayDoesNotUseCORSAtTheAuthorizationEndpoint(t *testing.T) {
 func TestWellKnownRoutesReachOwningUpstream(t *testing.T) {
 	federation := newFakeUpstream(t, "federation", "oauth2", "oidc", "oid4vci", "oid4vp")
 	ssf := newFakeUpstream(t, "ssf", "ssf")
+	scim := newFakeUpstream(t, "scim", "scim")
 
 	gw, err := NewGateway(Config{Upstreams: []UpstreamConfig{
 		{Name: "federation", BaseURL: federation.URL},
 		{Name: "ssf", BaseURL: ssf.URL},
+		{Name: "scim", BaseURL: scim.URL},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -86,6 +88,11 @@ func TestWellKnownRoutesReachOwningUpstream(t *testing.T) {
 		{"/.well-known/oauth-authorization-server/oid4vci", "federation"},
 		{"/.well-known/oauth-authorization-server/oauth2", "federation"},
 		{"/.well-known/oauth-protected-resource/oidc/userinfo", "federation"},
+		{"/.well-known/oauth-protected-resource/oauth2/resource", "federation"},
+		{"/.well-known/oauth-protected-resource/scim/v2", "scim"},
+		{"/.well-known/oauth-protected-resource/oid4vci", "federation"},
+		{"/.well-known/oauth-protected-resource/ssf", "ssf"},
+		{"/.well-known/oauth-protected-resource/streams/a", "federation"},
 		{"/.well-known/openid-configuration", "federation"},
 		{"/.well-known/oauth-authorization-server", "federation"},
 		{"/.well-known/oauth-protected-resource", "federation"},

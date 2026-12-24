@@ -84,7 +84,7 @@ export async function GET() {
     '- To read the OpenID Connect discovery document, `GET /.well-known/openid-configuration`.',
     '- To fetch the OpenID Provider signing keys, `GET /oidc/.well-known/jwks.json`, the `jwks_uri` that document names.',
     '- To read OAuth 2.0 Authorization Server metadata (RFC 8414), `GET /.well-known/oauth-authorization-server` for the origin issuer, or `GET /.well-known/oauth-authorization-server/oauth2` for the OAuth 2.0 issuer.',
-    '- To read OAuth 2.0 Protected Resource Metadata (RFC 9728), `GET /.well-known/oauth-protected-resource`.',
+    '- To read OAuth 2.0 Protected Resource Metadata (RFC 9728) for the origin, the `aud` of agent access tokens, `GET /.well-known/oauth-protected-resource`. For another resource, append the path of its identifier, for example `GET /.well-known/oauth-protected-resource/oauth2/resource`. `protected_resources` in each authorization server\'s metadata lists the identifiers.',
     '- To read the OID4VCI Credential Issuer metadata, `GET /.well-known/openid-credential-issuer/oid4vci`. Send `Accept: application/jwt` for the signed form.',
     '- To read the OID4VCI issuer\'s Authorization Server metadata, `GET /.well-known/oauth-authorization-server/oid4vci`.',
     '- To find the key that verifies an SD-JWT VC from this issuer, `GET /.well-known/jwt-vc-issuer/oid4vci` and select the key whose `kid` the credential names.',
@@ -146,6 +146,7 @@ export async function GET() {
     `- [Docs llms.txt](${DOCS_ORIGIN}/llms.txt)`,
     `- [Agent discovery](${DOCS_ORIGIN}/deploy/agent-discovery/)`,
     `- [Looking Glass](${SITE_ORIGIN}/looking-glass)`,
+    `- [Token Inspector](${SITE_ORIGIN}/looking-glass/token-inspector)`,
     `- [Sitemap index](${SITE_ORIGIN}/sitemap-index.xml)`,
     '',
   ].join('\n')

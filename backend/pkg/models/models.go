@@ -270,6 +270,10 @@ type DiscoveryDocument struct {
 	RevocationEndpointAuthMethodsSupported          []string `json:"revocation_endpoint_auth_methods_supported,omitempty"`
 	RevocationEndpointAuthSigningAlgValuesSupported []string `json:"revocation_endpoint_auth_signing_alg_values_supported,omitempty"`
 	IntrospectionEndpointAuthMethodsSupported       []string `json:"introspection_endpoint_auth_methods_supported,omitempty"`
+	// protected_resources is authorization server metadata (RFC 9728 Section
+	// 4): the "resource identifiers for OAuth protected resources that can be
+	// used with this authorization server."
+	ProtectedResources []string `json:"protected_resources,omitempty"`
 	// request_parameter_supported defaults to false and request_uri_parameter_supported
 	// defaults to true (OpenID Connect Discovery 1.0 Section 3). Both are emitted
 	// explicitly (no omitempty) so the false values are advertised accurately.

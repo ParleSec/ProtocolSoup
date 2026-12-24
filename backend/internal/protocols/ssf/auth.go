@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
+	"github.com/ParleSec/ProtocolSoup/internal/plugin"
 )
 
 type tokenRevoker interface {
@@ -55,6 +56,25 @@ func parseScopeClaim(raw interface{}) []string {
 	default:
 		return nil
 	}
+}
+
+// ProtectedResources describes the Transmitter in OAuth 2.0 Protected Resource
+// Metadata (RFC 9728): the identifier a Stream Management access token's "aud"
+// must contain here, the authorization server its "iss" must name, and the
+// scopes that grant access.
+func (p *Plugin) ProtectedResources() []plugin.ProtectedResource {
+	resource := plugin.ProtectedResource{
+		Resource:             p.asAudience,
+		ResourceName:         "ProtocolSoup SSF Transmitter",
+		AuthorizationServers: []string{p.asIssuer},
+		ScopesSupported:      []string{ScopeSSFRead, ScopeSSFManage},
+	}
+	// Without the authorization server's keys the Transmitter accepts no
+	// access token, so it names no way to send one.
+	if p.asJWKSURI != "" {
+		resource.BearerMethodsSupported = []string{"header"}
+	}
+	return []plugin.ProtectedResource{resource}
 }
 
 // authenticateReceiver binds a Stream Management request to a Receiver.

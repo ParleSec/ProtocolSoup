@@ -136,33 +136,19 @@ func (p *Plugin) applyPushedAuthorizationRequest(query url.Values, requestURI st
 	merged.Set("nonce", pushed.Nonce)
 	merged.Set("code_challenge", pushed.CodeChallenge)
 	merged.Set("code_challenge_method", pushed.CodeChallengeMethod)
-	if pushed.AuthorizationDetailsUsed {
-		// Restore the wallet's RFC 9396 authorization_details so the shared
-		// authorize endpoint validates locations and marks the code as RAR-bound.
-		details := make([]map[string]interface{}, 0, len(pushed.CredentialConfigurationIDs))
-		for _, configurationID := range pushed.CredentialConfigurationIDs {
-			details = append(details, map[string]interface{}{
-				"type":                        "openid_credential",
-				"credential_configuration_id": configurationID,
-				"locations":                   []string{strings.TrimRight(p.baseURL, "/") + "/oid4vci"},
-			})
-		}
-		encodedDetails, err := json.Marshal(details)
-		if err != nil {
-			return nil, "server_error", "unable to restore pushed authorization details"
-		}
-		merged.Set("authorization_details", string(encodedDetails))
-		merged.Set("_ps_authorization_details_used", "true")
-	} else if len(pushed.CredentialConfigurationIDs) > 0 {
-		// Scope-only OID4VCI PAR: carry authorized configuration IDs without
-		// synthesizing authorization_details. OID4VCI §6.2 token-response
-		// authorization_details is OPTIONAL for scope; inventing configuration
-		// IDs beyond what was authorized is incorrect.
+	// The PAR endpoint decided which Credential Configurations the request
+	// authorizes, so an authorization_details sent beside the request_uri adds
+	// nothing to it.
+	merged.Del("authorization_details")
+	if len(pushed.CredentialConfigurationIDs) > 0 {
 		encodedIDs, err := json.Marshal(pushed.CredentialConfigurationIDs)
 		if err != nil {
 			return nil, "server_error", "unable to restore pushed credential configuration ids"
 		}
 		merged.Set("_ps_credential_configuration_ids", string(encodedIDs))
+	}
+	if pushed.AuthorizationDetailsUsed {
+		merged.Set("_ps_authorization_details_used", "true")
 	}
 	merged.Set("_ps_par_request_uri", pushed.RequestURI)
 	merged.Set("_ps_dpop_jkt", pushed.DPoPJKT)

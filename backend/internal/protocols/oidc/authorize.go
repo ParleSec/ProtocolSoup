@@ -62,64 +62,16 @@ type authParams struct {
 	IDTokenHint                string
 	LoginHint                  string
 	CredentialConfigurationIDs []string
-	// AuthorizationDetailsUsed is true when the wallet supplied RFC 9396
-	// authorization_details (directly or via OID4VCI PAR). Scope-only OID4VCI
-	// requests leave this false.
+	// AuthorizationDetailsUsed is true when the wallet pushed RFC 9396
+	// authorization_details, alone or beside a scope.
 	AuthorizationDetailsUsed bool
 	PARRequestURI            string
 	DPoPJKT                  string
 	IssuerState              string
 }
 
-type oid4vciAuthorizationDetail struct {
-	Type                      string   `json:"type"`
-	CredentialConfigurationID string   `json:"credential_configuration_id"`
-	Locations                 []string `json:"locations,omitempty"`
-}
-
-// parseOID4VCIAuthorizationDetails validates the OpenID4VCI Final §5.1.1
-// authorization_details profile used by the shared authorization endpoint.
-func parseOID4VCIAuthorizationDetails(raw string, credentialIssuer string) ([]string, error) {
-	if strings.TrimSpace(raw) == "" {
-		return nil, nil
-	}
-
-	var details []oid4vciAuthorizationDetail
-	if err := json.Unmarshal([]byte(raw), &details); err != nil || len(details) == 0 {
-		return nil, fmt.Errorf("authorization_details must be a non-empty JSON array")
-	}
-
-	seen := make(map[string]struct{}, len(details))
-	configurationIDs := make([]string, 0, len(details))
-	for _, detail := range details {
-		if detail.Type != "openid_credential" {
-			return nil, fmt.Errorf("authorization_details type must be openid_credential")
-		}
-		configurationID := strings.TrimSpace(detail.CredentialConfigurationID)
-		if configurationID == "" {
-			return nil, fmt.Errorf("credential_configuration_id is required")
-		}
-		locationMatched := false
-		for _, location := range detail.Locations {
-			if strings.TrimSpace(location) == credentialIssuer {
-				locationMatched = true
-				break
-			}
-		}
-		if !locationMatched {
-			return nil, fmt.Errorf("locations must contain the Credential Issuer identifier")
-		}
-		if _, duplicate := seen[configurationID]; duplicate {
-			continue
-		}
-		seen[configurationID] = struct{}{}
-		configurationIDs = append(configurationIDs, configurationID)
-	}
-	return configurationIDs, nil
-}
-
 // parsePushedCredentialConfigurationIDs restores configuration IDs carried from
-// an OID4VCI scope-only PAR without synthesizing authorization_details.
+// the OID4VCI pushed authorization request.
 func parsePushedCredentialConfigurationIDs(raw string) ([]string, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil

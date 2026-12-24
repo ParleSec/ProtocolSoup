@@ -57,6 +57,7 @@ The lab action `sessions-revoked` maps to CAEP `session-revoked` (all sessions).
 | Path | Methods | Purpose |
 |------|---------|---------|
 | `/.well-known/ssf-configuration` | GET | SSF discovery (issuer insertion, SSF §7.2) |
+| `/.well-known/oauth-protected-resource`, or the path of `SSF_RESOURCE` | GET | RFC 9728 metadata: the `aud`, issuer and scopes of Stream Management access tokens |
 | `/ssf/jwks` | GET | Transmitter JWKS |
 | `/ssf/stream` | POST, GET, PUT, PATCH, DELETE | Stream CRUD (`GET` without `stream_id` returns that Receiver's list; `PUT` replaces Receiver-Supplied properties; nested `delivery`) |
 | `/ssf/status` | GET, POST | Stream status (`stream_id` required; body includes `stream_id`) |

@@ -9,7 +9,7 @@ import {
   Code, ExternalLink, ArrowRight,
   Fingerprint, Server, Globe, FileKey, Shield, Users, Radio
 } from 'lucide-react'
-import { TokenInspector } from '../lookingglass/components/inspectors/TokenInspector'
+import { InspectorPanel } from '../lookingglass/components/token-inspector/InspectorPanel'
 import { FlowDiagram } from '../lookingglass/components/FlowDiagram'
 import { FlowDefinition, FlowStep } from '../protocols/registry'
 import { CODE_EXAMPLES } from '../protocols/examples'
@@ -29,7 +29,6 @@ export function FlowDetail({
   flow,
 }: FlowDetailProps) {
   const [activeStep, setActiveStep] = useState<number>(-1)
-  const [token, setToken] = useState<string>('')
   const [copied, setCopied] = useState(false)
   const [showCode, setShowCode] = useState(false)
   const currentFlowId = flow.id
@@ -345,25 +344,7 @@ export function FlowDetail({
         </div>
       </section>
 
-      {/* Token Inspector */}
-      <section className="rounded-xl border border-white/10 bg-surface-900/30 overflow-hidden">
-        <div className="px-3 sm:px-5 py-3 sm:py-4 border-b border-white/10">
-          <h2 className="font-medium text-white flex items-center gap-2 text-sm sm:text-base">
-            <Key className="w-4 h-4 text-amber-400" />
-            Token Inspector
-          </h2>
-        </div>
-        <div className="p-3 sm:p-5">
-          <input
-            type="text"
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-            placeholder="Paste a JWT to decode..."
-            className="w-full px-3 sm:px-4 py-2 sm:py-2.5 rounded-lg bg-surface-900 border border-white/10 text-xs sm:text-sm font-mono text-white placeholder-surface-600 focus:outline-none focus:border-cyan-500/50 mb-3 sm:mb-4"
-          />
-          {token && <TokenInspector token={token} />}
-        </div>
-      </section>
+      <InspectorPanel />
 
       {/* Specs that define this flow */}
       {flowReferences.length > 0 && (
