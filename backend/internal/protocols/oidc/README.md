@@ -391,6 +391,7 @@ names, so a token signed before a key rotation is accepted until it expires.
 | `demo-app` | Confidential | authorization_code, refresh_token |
 | `machine-client` | Confidential | client_credentials |
 | `ssf-stream-client` | Confidential | client_credentials (`ssf.read`, `ssf.manage`) |
+| `ssf-receiver` | Confidential | client_credentials (`ssf.read`) |
 
 ## Discovery Document
 

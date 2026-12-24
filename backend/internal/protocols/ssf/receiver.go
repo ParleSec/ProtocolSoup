@@ -2,8 +2,12 @@ package ssf
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -63,6 +67,16 @@ const (
 	ReceiverEventProcessed      = "event_processed"
 	ReceiverEventResponseAction = "response_action"
 	ReceiverEventHTTPExchange   = "http_exchange"
+
+	// The receiver validated the Transmitter Configuration Metadata it
+	// retrieved.
+	ReceiverEventTransmitterValidated = "transmitter_configuration_validated"
+	// The receiver read its Stream Configuration data, and the SET's iss
+	// matches it and the Issuer.
+	ReceiverEventStreamsValidated = "stream_configuration_validated"
+	// The receiver could not obtain validated data from its Transmitter, so
+	// it neither accepted the SET nor found it invalid.
+	ReceiverEventNotValidated = "event_not_validated"
 )
 
 // SetStatus represents the processing status of a SET
@@ -80,8 +94,203 @@ func builtInReceiverAudience(issuer string) string {
 	return issuer + "/receiver"
 }
 
+// isSETType reports whether a typ header parameter value names the
+// application/secevent+jwt media type. RFC 7515 Section 4.1.9: "A recipient
+// using the media type value MUST treat it as if "application/" were prepended
+// to any "typ" value not containing a '/'." The same section has media type
+// values compared without regard to case.
+func isSETType(typ string) bool {
+	if !strings.Contains(typ, "/") {
+		typ = "application/" + typ
+	}
+	return strings.EqualFold(typ, "application/secevent+jwt")
+}
+
+// setProfileViolation says how a parsed JWT departs from the Security Event
+// Token Profile of OpenID SSF 1.0 Section 4.1, or returns "" when it does not.
+// Section 4.1.3 lists what keeps a SET from being taken for another kind of
+// JWT: "The "sub" claim MUST NOT be present, as described in Section 4.1.2.",
+// "SSF SETs MUST use explicit typing, as described in Section 4.1.1." and
+// "The "exp" claim MUST NOT be present, as described in Section 4.1.7." A JWT
+// that breaks one of them is not a SET of this profile, and the receiver does
+// not process it.
+func setProfileViolation(header, claims map[string]interface{}) string {
+	if typ, _ := header["typ"].(string); !isSETType(typ) {
+		return fmt.Sprintf("The JWT's typ is %q, and a SET is explicitly typed secevent+jwt (OpenID SSF 1.0 Section 4.1.1)", header["typ"])
+	}
+	if _, present := claims["sub"]; present {
+		return "The SET holds a sub claim, which a SET MUST NOT hold (OpenID SSF 1.0 Section 4.1.2)"
+	}
+	if _, present := claims["exp"]; present {
+		return "The SET holds an exp claim, which a SET MUST NOT hold (OpenID SSF 1.0 Section 4.1.7)"
+	}
+	return ""
+}
+
 func failedSET(errCode, description string) SetStatus {
 	return SetStatus{Status: "failed", Description: description, Err: errCode}
+}
+
+// notValidatedSET is the status of a SET the receiver could not validate
+// because it could not obtain validated data from its Transmitter. The SET is
+// not accepted, and no Security Event Token Error Code describes it: nothing
+// was found wrong with the SET.
+func notValidatedSET(description string) SetStatus {
+	return SetStatus{Status: "not_validated", Description: description}
+}
+
+// transmitterConfigurationURL is the URL a Transmitter publishes its
+// Configuration Metadata at, formed from the Issuer the Receiver is configured
+// with. OpenID SSF 1.0 Section 7.2 has the document at the path formed by
+// inserting "/.well-known/ssf-configuration" into the Issuer between the host
+// component and the path component, and Section 7.2.1 has any terminating "/"
+// of the path removed first.
+//
+// The Issuer is taken as it is written, so the string compared with the
+// metadata's issuer is the one the URL was formed from. A value with no scheme
+// or host, or with a query or fragment component, is not an Issuer (Section
+// 7.1), and no URL is formed from it.
+func transmitterConfigurationURL(issuer string) (string, error) {
+	parsed, err := url.Parse(issuer)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" ||
+		parsed.User != nil || strings.ContainsAny(issuer, "?#") {
+		return "", fmt.Errorf("%q is not an Issuer: a URL with a scheme and a host and no query or fragment component (OpenID SSF 1.0 Section 7.1)", issuer)
+	}
+	origin, path := issuer, ""
+	authority := strings.Index(issuer, "://") + len("://")
+	if slash := strings.Index(issuer[authority:], "/"); slash >= 0 {
+		origin, path = issuer[:authority+slash], issuer[authority+slash:]
+	}
+	return origin + "/.well-known/ssf-configuration" + strings.TrimSuffix(path, "/"), nil
+}
+
+// transmitterConfiguration is what the receiver uses from Transmitter
+// Configuration Metadata that passed validateTransmitterConfiguration.
+type transmitterConfiguration struct {
+	Issuer string
+	// jwks_uri and configuration_endpoint, each "" when the metadata does not
+	// name it: every endpoint in OpenID SSF 1.0 Section 7.1 is OPTIONAL.
+	JWKSURI               string
+	ConfigurationEndpoint string
+}
+
+// validateTransmitterConfiguration validates metadata retrieved from issuer.
+// OpenID SSF 1.0 Section 7.2.4: "The "issuer" value returned MUST be
+// identical to the Issuer URL that was directly used to retrieve the
+// configuration information." The comparison is of the two strings, with no
+// normalization. Metadata that fails is not returned.
+func validateTransmitterConfiguration(issuer string, document []byte) (transmitterConfiguration, error) {
+	var metadata map[string]interface{}
+	if err := json.Unmarshal(document, &metadata); err != nil || metadata == nil {
+		return transmitterConfiguration{}, errors.New("the Transmitter Configuration Metadata is not a JSON object (OpenID SSF 1.0 Section 7.2.3)")
+	}
+	if returned, isString := metadata["issuer"].(string); !isString || returned != issuer {
+		return transmitterConfiguration{}, fmt.Errorf("the Transmitter Configuration Metadata names the issuer %#v, which is not the Issuer %q it was retrieved from (OpenID SSF 1.0 Section 7.2.4)", metadata["issuer"], issuer)
+	}
+	jwksURI, _ := metadata["jwks_uri"].(string)
+	configurationEndpoint, _ := metadata["configuration_endpoint"].(string)
+	return transmitterConfiguration{Issuer: issuer, JWKSURI: jwksURI, ConfigurationEndpoint: configurationEndpoint}, nil
+}
+
+// streamConfiguration is what the receiver uses from the configuration of one
+// of its streams (OpenID SSF 1.0 Section 8.1.1).
+type streamConfiguration struct {
+	StreamID string
+	Issuer   string
+	Audience []string
+}
+
+// validateStreamConfigurations validates the list of stream configurations a
+// Transmitter returned to the receiver, and returns those of the streams whose
+// aud holds the receiver's identifier. issuer is the Issuer the Transmitter
+// Configuration Metadata was retrieved from.
+//
+// OpenID SSF 1.0 Section 8.1.1.2: "The Receiver MUST check the response and
+// confirm that the iss value matches the Issuer from which it received the
+// Transmitter Configuration data." A response that holds a configuration with
+// another iss fails, and none of it is returned. A stream whose aud does not
+// hold the identifier is another Receiver's (Section 8.1.1), and is left out.
+func validateStreamConfigurations(issuer, receiver string, document []byte) ([]streamConfiguration, error) {
+	var listed []map[string]interface{}
+	if err := json.Unmarshal(document, &listed); err != nil {
+		return nil, errors.New("the response is not a list of stream configurations (OpenID SSF 1.0 Section 8.1.1.2)")
+	}
+	streams := make([]streamConfiguration, 0, len(listed))
+	for _, entry := range listed {
+		streamID, _ := entry["stream_id"].(string)
+		iss, isString := entry["iss"].(string)
+		if !isString || iss != issuer {
+			return nil, fmt.Errorf("the configuration of stream %q names the iss %#v, which is not the Issuer %q the Transmitter Configuration Metadata was retrieved from (OpenID SSF 1.0 Section 8.1.1.2)", streamID, entry["iss"], issuer)
+		}
+		audience := audienceValues(entry["aud"])
+		if !slices.Contains(audience, receiver) {
+			continue
+		}
+		streams = append(streams, streamConfiguration{StreamID: streamID, Issuer: iss, Audience: audience})
+	}
+	return streams, nil
+}
+
+// setIssuerViolation says how the iss of a SET fails OpenID SSF 1.0 Section
+// 4.1.6, with the Security Event Token Error Code for it (RFC 8935 Section
+// 2.4), or returns "" when it does not: "The "iss" claim MUST match the "iss"
+// value in the Stream Configuration data for the stream that the event is
+// sent on. Receivers MUST validate that this claim matches the "iss" in the
+// Stream Configuration data, as well as the Issuer from which the Receiver
+// requested the Transmitter Configuration data."
+//
+// issuer is that Issuer, and streams holds the configurations of the streams
+// the SET could have been sent on. The receiver takes pushes for all of its
+// streams at one URL (Section 6.1.1 only recommends a URL for each stream), so
+// it cannot tell which of them a SET was sent on, and the SET has to match the
+// iss of each. The comparisons are of the strings, with no normalization.
+func setIssuerViolation(iss interface{}, issuer string, streams []streamConfiguration) (errCode, violation string) {
+	value, isString := iss.(string)
+	if !isString {
+		return "invalid_issuer", "Missing required 'iss' claim"
+	}
+	if value != issuer {
+		return "invalid_issuer", fmt.Sprintf("Issuer mismatch: the SET's iss is %q, and this receiver requested the Transmitter Configuration data from the Issuer %q (OpenID SSF 1.0 Section 4.1.6)", value, issuer)
+	}
+	for _, stream := range streams {
+		if value != stream.Issuer {
+			return "invalid_issuer", fmt.Sprintf("Issuer mismatch: the SET's iss is %q, and the configuration of stream %q has the iss %q (OpenID SSF 1.0 Section 4.1.6)", value, stream.StreamID, stream.Issuer)
+		}
+	}
+	return "", ""
+}
+
+// audienceValues returns the strings of an aud, which is a string or an array
+// of strings in a SET (OpenID SSF 1.0 Section 4.1.8) and in a stream's
+// configuration (Section 8.1.1).
+func audienceValues(aud interface{}) []string {
+	switch value := aud.(type) {
+	case string:
+		return []string{value}
+	case []interface{}:
+		values := make([]string, 0, len(value))
+		for _, entry := range value {
+			if s, isString := entry.(string); isString {
+				values = append(values, s)
+			}
+		}
+		return values
+	}
+	return nil
+}
+
+// onIssuerOrigin reports whether target is a URL on the origin of issuer: the
+// same scheme, host and port, with no userinfo.
+func onIssuerOrigin(issuer, target string) bool {
+	origin, err := url.Parse(issuer)
+	if err != nil {
+		return false
+	}
+	parsed, err := url.Parse(target)
+	if err != nil || parsed.User != nil || parsed.Host == "" {
+		return false
+	}
+	return parsed.Scheme == origin.Scheme && strings.EqualFold(parsed.Host, origin.Host)
 }
 
 // PollRequest represents an SSF poll request (RFC 8936 §2).

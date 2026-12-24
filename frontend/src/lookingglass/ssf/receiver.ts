@@ -1,41 +1,46 @@
 /**
  * What the Looking Glass stream lab does as an SSF Receiver: it retrieves and
  * validates the Transmitter Configuration Metadata (OpenID SSF 1.0 Section
- * 7.2), and it validates each SET it is given as a SET Recipient (RFC 8935
- * Section 2).
+ * 7.2), it checks that the stream it is given is its own (Section 8.1.1), and
+ * it validates each SET it is given as a SET Recipient (RFC 8935 Section 2,
+ * OpenID SSF 1.0 Section 4.1).
  *
- * The lab is configured with the Issuer of its Transmitter. It retrieves the
- * metadata from that Issuer, uses nothing from metadata that names another
- * issuer, and uses and acknowledges no SET that fails validation.
+ * The lab is configured with the Issuer of its Transmitter, and its own
+ * identifier follows from that Issuer. It retrieves the metadata from the
+ * Issuer, uses nothing from metadata that names another issuer, uses no stream
+ * whose iss is not that Issuer or whose aud does not hold its identifier, and
+ * uses and acknowledges no SET that fails validation.
  *
  * This file imports nothing, so the same code runs under plain Node:
  * npm run verify-ssf-receiver.
  */
 
-/** Thrown when the Receiver has no usable Issuer, or the metadata fails validation. */
-export class TransmitterConfigurationRejected extends Error {
+/** Something this Receiver refused to use. reference is the section the failed check comes from. */
+export class ReceiverRejection extends Error {
   readonly reference: string
 
   constructor(message: string, reference: string) {
     super(message)
-    this.name = 'TransmitterConfigurationRejected'
     this.reference = reference
   }
 }
+
+/** Thrown when the Receiver has no usable Issuer, or the metadata fails validation. */
+export class TransmitterConfigurationRejected extends ReceiverRejection {}
+
+/** Thrown when a stream's configuration is not that of a stream of this Receiver. */
+export class StreamConfigurationRejected extends ReceiverRejection {}
 
 /** An error code from the Security Event Token Error Codes registry (RFC 8935 Section 2.4). */
 export type SETErrorCode = 'invalid_request' | 'invalid_key' | 'invalid_issuer' | 'invalid_audience'
 
 /** Thrown when a SET fails validation. err is the code the failure is reported with. */
-export class SETRejected extends Error {
+export class SETRejected extends ReceiverRejection {
   readonly err: SETErrorCode
-  readonly reference: string
 
   constructor(message: string, err: SETErrorCode, reference: string) {
-    super(message)
-    this.name = 'SETRejected'
+    super(message, reference)
     this.err = err
-    this.reference = reference
   }
 }
 
@@ -55,18 +60,43 @@ export interface TransmitterKey {
   e?: string
 }
 
+/** What the lab uses from a stream's configuration that passed validateStreamConfiguration (OpenID SSF 1.0 Section 8.1.1). */
+export interface StreamConfiguration {
+  /** iss, the Issuer the Transmitter asserts in the stream's configuration. */
+  iss: string
+  /** aud, which holds this Receiver's identifier. */
+  aud: string[]
+  /** delivery.endpoint_url, the URL to poll when the stream uses poll delivery (Section 6.1.2). */
+  deliveryEndpoint: string
+}
+
 /** What a SET is validated against. */
 export interface SETContext {
   /** The validated metadata of the Transmitter the SET is expected from. */
   configuration: TransmitterConfiguration
   /** The keys of the JWK Set at the metadata's jwks_uri. */
   keys: TransmitterKey[]
-  /** The aud of the stream the SET arrived on, which identifies its Receiver (OpenID SSF 1.0 Section 8.1.1). */
-  audience: string[]
+  /** The validated configuration of the stream the SET arrived on. */
+  stream: StreamConfiguration
+  /** This Receiver's identifier, from receiverIdentifier. */
+  receiver: string
 }
 
 /** The JWS algorithm the Transmitter signs SETs with, and the one this Receiver verifies. */
 const SIGNING_ALG = 'RS256'
+
+/**
+ * The identifier of the lab as a Receiver of the Transmitter whose Issuer is
+ * issuer. The lab is the browser side of the Receiver that runs beside that
+ * Transmitter, and the two have agreed that it is identified by the Issuer
+ * followed by "/receiver" (OpenID SSF 1.0 Section 4.1.8: "Values that uniquely
+ * identify the Receiver to the Transmitter MAY be used, if the two parties
+ * have agreement on the format."). The lab holds this value itself. It does
+ * not take its identifier from a response of the Transmitter.
+ */
+export function receiverIdentifier(issuer: string): string {
+  return `${issuer}/receiver`
+}
 
 /**
  * The URL a Transmitter publishes its Configuration Metadata at, formed from
@@ -141,6 +171,50 @@ export function transmitterEndpoint(configuration: TransmitterConfiguration, mem
   return value
 }
 
+/**
+ * Validates the configuration of a stream the Transmitter gave this Receiver,
+ * and returns what the lab uses from it. issuer is the Issuer the Transmitter
+ * Configuration Metadata was retrieved from.
+ *
+ * OpenID SSF 1.0 Section 8.1.1.2: "The Receiver MUST check the response and
+ * confirm that the iss value matches the Issuer from which it received the
+ * Transmitter Configuration data." The comparison is of the two strings, with
+ * no normalization. Section 8.1.1 defines the stream's aud as "an audience
+ * claim as defined in JSON Web Token (JWT)[RFC7519] that identifies the Event
+ * Receiver(s) for the Event Stream." A stream whose aud does not hold receiver
+ * is another Receiver's. The lab uses neither.
+ */
+export function validateStreamConfiguration(issuer: string, receiver: string, stream: unknown): StreamConfiguration {
+  if (typeof stream !== 'object' || stream === null || Array.isArray(stream)) {
+    throw new StreamConfigurationRejected(
+      'Stream configuration rejected: the response is not a JSON object',
+      'OpenID SSF 1.0 Section 8.1.1'
+    )
+  }
+  const { iss, aud, delivery } = stream as { iss?: unknown; aud?: unknown; delivery?: { endpoint_url?: unknown } | null }
+  if (iss !== issuer) {
+    throw new StreamConfigurationRejected(
+      `Stream configuration rejected: its iss is ${JSON.stringify(iss)}, ` +
+      `which is not the Issuer ${JSON.stringify(issuer)} the Transmitter Configuration Metadata was retrieved from`,
+      'OpenID SSF 1.0 Section 8.1.1.2'
+    )
+  }
+  const audience = (typeof aud === 'string' ? [aud] : Array.isArray(aud) ? aud : [])
+    .filter((value): value is string => typeof value === 'string')
+  if (!audience.includes(receiver)) {
+    throw new StreamConfigurationRejected(
+      `Stream configuration rejected: its aud is ${JSON.stringify(aud)}, ` +
+      `which does not hold this Receiver's identifier ${JSON.stringify(receiver)}`,
+      'OpenID SSF 1.0 Section 8.1.1'
+    )
+  }
+  return {
+    iss: issuer,
+    aud: audience,
+    deliveryEndpoint: typeof delivery?.endpoint_url === 'string' ? delivery.endpoint_url : '',
+  }
+}
+
 function base64UrlToBytes(value: string): Uint8Array<ArrayBuffer> {
   const binary = atob(value.replace(/-/g, '+').replace(/_/g, '/'))
   const bytes = new Uint8Array(binary.length)
@@ -179,6 +253,20 @@ export function parseSET(set: string): { header: Record<string, unknown>; claims
   return { header, claims }
 }
 
+/**
+ * Whether a typ header parameter value names the application/secevent+jwt
+ * media type. RFC 7515 Section 4.1.9: "A recipient using the media type value
+ * MUST treat it as if "application/" were prepended to any "typ" value not
+ * containing a '/'." The same section has media type values compared without
+ * regard to case.
+ */
+function isSETType(typ: unknown): boolean {
+  if (typeof typ !== 'string') {
+    return false
+  }
+  return (typ.includes('/') ? typ : `application/${typ}`).toLowerCase() === 'application/secevent+jwt'
+}
+
 async function signatureVerifies(set: string, key: TransmitterKey): Promise<boolean> {
   if (!globalThis.crypto?.subtle) {
     // Not a fault of the SET, so not a rejection that is reported to the Transmitter.
@@ -215,17 +303,28 @@ async function signatureVerifies(set: string, key: TransmitterKey): Promise<bool
  * following are true", and RFC 8936 Section 2 has a polled SET validated "in
  * the manner described in Section 2 of [RFC8935]". The checks, in order:
  *
- * - "The SET Recipient can parse the SET."
- * - The issuer is the Transmitter's. OpenID SSF 1.0 Section 7.2.4, of the
- *   issuer value the metadata returns: "This MUST also be identical to the
- *   "iss" Claim value in Security Event Tokens issued from this Transmitter."
- *   The comparison is of the two strings, with no normalization.
+ * - "The SET Recipient can parse the SET." It parses as a SET of the Security
+ *   Event Token Profile. OpenID SSF 1.0 Section 4.1.3 lists what keeps a SET
+ *   from being taken for another kind of JWT: "The "sub" claim MUST NOT be
+ *   present, as described in Section 4.1.2.", "SSF SETs MUST use explicit
+ *   typing, as described in Section 4.1.1." and "The "exp" claim MUST NOT be
+ *   present, as described in Section 4.1.7." A JWT that breaks one of them is
+ *   not a SET of the profile.
+ * - The issuer is the Transmitter's. OpenID SSF 1.0 Section 4.1.6: "Receivers
+ *   MUST validate that this claim matches the "iss" in the Stream
+ *   Configuration data, as well as the Issuer from which the Receiver
+ *   requested the Transmitter Configuration data." Each comparison is of the
+ *   two strings, with no normalization.
  * - "The SET is authentic (i.e., it was issued by the issuer specified within
  *   the SET, and if signed, was signed by a key belonging to the issuer)." The
  *   signature is verified with the key of the Transmitter's JWK Set that the
  *   kid of the SET names. An unsigned SET is not accepted.
  * - "The SET Recipient is identified as an intended audience of the SET." The
- *   aud of the SET holds a value of the aud of the stream it arrived on.
+ *   aud of the SET holds this Receiver's identifier.
+ * - The time allows it. A SET is a JWT, and RFC 7519 Section 4.1.5 has, of a
+ *   JWT that carries nbf: "The processing of the "nbf" claim requires that the
+ *   current date/time MUST be after or equal to the not-before date/time
+ *   listed in the "nbf" claim."
  *
  * A SET that fails is not returned, and the rejection carries the registered
  * error code the failure is reported with (RFC 8935 Section 2.4).
@@ -233,12 +332,34 @@ async function signatureVerifies(set: string, key: TransmitterKey): Promise<bool
 export async function validateSET(set: string, context: SETContext): Promise<Record<string, unknown>> {
   const { header, claims } = parseSET(set)
 
+  if (!isSETType(header.typ)) {
+    throw new SETRejected(
+      `SET rejected: its typ is ${JSON.stringify(header.typ)}, and a SET is explicitly typed secevent+jwt`,
+      'invalid_request',
+      'OpenID SSF 1.0 Section 4.1.1'
+    )
+  }
+  if ('sub' in claims) {
+    throw new SETRejected('SET rejected: it holds a sub claim, which a SET MUST NOT hold', 'invalid_request', 'OpenID SSF 1.0 Section 4.1.2')
+  }
+  if ('exp' in claims) {
+    throw new SETRejected('SET rejected: it holds an exp claim, which a SET MUST NOT hold', 'invalid_request', 'OpenID SSF 1.0 Section 4.1.7')
+  }
+
   if (claims.iss !== context.configuration.issuer) {
     throw new SETRejected(
       `SET rejected: its iss is ${JSON.stringify(claims.iss)}, ` +
       `which is not the issuer ${JSON.stringify(context.configuration.issuer)} of the Transmitter Configuration Metadata`,
       'invalid_issuer',
       'OpenID SSF 1.0 Section 7.2.4'
+    )
+  }
+  if (claims.iss !== context.stream.iss) {
+    throw new SETRejected(
+      `SET rejected: its iss is ${JSON.stringify(claims.iss)}, ` +
+      `which is not the iss ${JSON.stringify(context.stream.iss)} of the configuration of the stream it arrived on`,
+      'invalid_issuer',
+      'OpenID SSF 1.0 Section 4.1.6'
     )
   }
 
@@ -267,13 +388,21 @@ export async function validateSET(set: string, context: SETContext): Promise<Rec
     )
   }
 
-  const audience = typeof claims.aud === 'string' ? [claims.aud] : Array.isArray(claims.aud) ? claims.aud : []
-  if (!audience.some(value => typeof value === 'string' && context.audience.includes(value))) {
+  const audience: unknown[] = typeof claims.aud === 'string' ? [claims.aud] : Array.isArray(claims.aud) ? claims.aud : []
+  if (!audience.includes(context.receiver)) {
     throw new SETRejected(
       `SET rejected: its aud is ${JSON.stringify(claims.aud)}, ` +
-      `which holds no value of the stream's aud ${JSON.stringify(context.audience)}`,
+      `which does not hold this Receiver's identifier ${JSON.stringify(context.receiver)}`,
       'invalid_audience',
       'RFC 8935 Section 2'
+    )
+  }
+
+  if ('nbf' in claims && !(typeof claims.nbf === 'number' && Number.isFinite(claims.nbf) && Date.now() / 1000 >= claims.nbf)) {
+    throw new SETRejected(
+      `SET rejected: its nbf is ${JSON.stringify(claims.nbf)}, and the time now is not at or after it`,
+      'invalid_request',
+      'RFC 7519 Section 4.1.5'
     )
   }
 

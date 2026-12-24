@@ -6,16 +6,20 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"math/big"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
+	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/golang-jwt/jwt/v5"
@@ -23,11 +27,29 @@ import (
 
 // ReceiverService is a standalone SSF receiver that runs on a separate port
 type ReceiverService struct {
-	port           int
+	port int
+	// transmitterURL is the Issuer of the receiver's Transmitter. The receiver
+	// retrieves the Transmitter Configuration Metadata from it.
 	transmitterURL string
-	// audience identifies this receiver in the aud of the SETs meant for it.
+	// audience identifies this receiver in the aud of the SETs meant for it
+	// and of the streams that deliver to it.
 	audience    string
 	bearerToken string
+
+	// transmitterHTTP sends the receiver's requests to its Transmitter and to
+	// the Transmitter's authorization server.
+	transmitterHTTP *http.Client
+
+	// oauth is the receiver as a client of the authorization server its
+	// Transmitter takes access tokens from, or nil where Stream Management
+	// requires none.
+	oauth *streamManagementClient
+
+	// The validated Transmitter Configuration Metadata and when it was
+	// retrieved.
+	metadata   transmitterConfiguration
+	metadataAt time.Time
+	metadataMu sync.Mutex
 
 	// JWKS cache
 	jwksCache *JWKSCache
@@ -76,112 +98,51 @@ type ActionExecutor interface {
 	GetUserStateForSession(sessionID, email string) (*UserSecurityState, error)
 }
 
-// JWKSCache caches public keys fetched from the transmitter
+// transmitterDataTTL is how long the receiver uses the Transmitter
+// Configuration Metadata and the JWK Set it retrieved before it retrieves them
+// again.
+const transmitterDataTTL = 5 * time.Minute
+
+// JWKSCache keeps the public keys of the JWK Set the receiver last retrieved,
+// with the URL it retrieved them from.
 type JWKSCache struct {
 	keys      map[string]*rsa.PublicKey
+	source    string
 	fetchedAt time.Time
 	ttl       time.Duration
-	jwksURL   string
 	mu        sync.RWMutex
 }
 
-// NewJWKSCache creates a new JWKS cache
-func NewJWKSCache(jwksURL string, ttl time.Duration) *JWKSCache {
+// NewJWKSCache creates a JWKS cache whose keys are used for ttl.
+func NewJWKSCache(ttl time.Duration) *JWKSCache {
 	return &JWKSCache{
-		keys:    make(map[string]*rsa.PublicKey),
-		ttl:     ttl,
-		jwksURL: jwksURL,
+		keys: make(map[string]*rsa.PublicKey),
+		ttl:  ttl,
 	}
 }
 
-// GetKey retrieves a public key by key ID, fetching from JWKS if needed.
-// Returns the key, an optional CapturedHTTPExchange (non-nil when a fresh JWKS fetch occurred),
-// and any error.
-func (c *JWKSCache) GetKey(keyID string) (*rsa.PublicKey, *CapturedHTTPExchange, error) {
-	c.mu.RLock()
-	if time.Since(c.fetchedAt) < c.ttl {
-		if key, ok := c.keys[keyID]; ok {
-			c.mu.RUnlock()
-			return key, nil, nil // Cache hit, no HTTP exchange
-		}
-	}
-	c.mu.RUnlock()
-
-	// Fetch fresh JWKS (returns captured HTTP exchange)
-	exchange, err := c.refresh()
-	if err != nil {
-		return nil, exchange, err
-	}
-
+// key returns the key with keyID from the JWK Set retrieved from source,
+// while that set is still in use.
+func (c *JWKSCache) key(source, keyID string) (*rsa.PublicKey, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-
-	key, ok := c.keys[keyID]
-	if !ok {
-		return nil, exchange, fmt.Errorf("key %s not found in JWKS", keyID)
+	if c.source != source || time.Since(c.fetchedAt) >= c.ttl {
+		return nil, false
 	}
-	return key, exchange, nil
+	key, ok := c.keys[keyID]
+	return key, ok
 }
 
-// refresh fetches the JWKS from the transmitter and returns a CapturedHTTPExchange
-// with the full request/response details for Looking Glass wire capture.
-func (c *JWKSCache) refresh() (*CapturedHTTPExchange, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	log.Printf("[SSF Receiver] Fetching JWKS from %s", c.jwksURL)
-
-	startTime := time.Now()
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Get(c.jwksURL)
-	duration := time.Since(startTime)
-
-	// Build captured exchange even on error (partial capture)
-	exchange := &CapturedHTTPExchange{
-		Label:      "JWKS Fetch",
-		Timestamp:  startTime,
-		DurationMs: duration.Milliseconds(),
-		Request: HTTPCapture{
-			Method:  "GET",
-			URL:     c.jwksURL,
-			Headers: map[string]string{"Accept": "application/json"},
-		},
-		Response: HTTPCapture{
-			Headers: make(map[string]string),
-		},
-	}
-
-	if err != nil {
-		exchange.Response.Body = fmt.Sprintf("error: %v", err)
-		return exchange, fmt.Errorf("failed to fetch JWKS: %w", err)
-	}
-	defer resp.Body.Close()
-
-	exchange.Response.StatusCode = resp.StatusCode
-	for k := range resp.Header {
-		exchange.Response.Headers[k] = resp.Header.Get(k)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		exchange.Response.Body = fmt.Sprintf("HTTP %d", resp.StatusCode)
-		return exchange, fmt.Errorf("JWKS fetch returned status %d", resp.StatusCode)
-	}
-
-	// Read the full body for capture
-	bodyBytes, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return exchange, fmt.Errorf("failed to read JWKS body: %w", err)
-	}
-	exchange.Response.Body = string(bodyBytes)
-
+// replace keeps the RSA keys of a JWK Set retrieved from source in place of
+// the keys held before.
+func (c *JWKSCache) replace(source string, document []byte) error {
 	var jwks struct {
 		Keys []json.RawMessage `json:"keys"`
 	}
-	if err := json.Unmarshal(bodyBytes, &jwks); err != nil {
-		return exchange, fmt.Errorf("failed to decode JWKS: %w", err)
+	if err := json.Unmarshal(document, &jwks); err != nil {
+		return fmt.Errorf("failed to decode JWKS: %w", err)
 	}
 
-	// Parse each key
 	newKeys := make(map[string]*rsa.PublicKey)
 	for _, keyData := range jwks.Keys {
 		var keyInfo struct {
@@ -193,27 +154,223 @@ func (c *JWKSCache) refresh() (*CapturedHTTPExchange, error) {
 		if err := json.Unmarshal(keyData, &keyInfo); err != nil {
 			continue
 		}
-
 		if keyInfo.Kty != "RSA" {
 			continue
 		}
-
-		// Parse RSA public key from JWK
 		key, err := parseRSAPublicKeyFromJWK(keyInfo.N, keyInfo.E)
 		if err != nil {
 			log.Printf("[SSF Receiver] Failed to parse key %s: %v", keyInfo.Kid, err)
 			continue
 		}
-
 		newKeys[keyInfo.Kid] = key
-		log.Printf("[SSF Receiver] Cached key: %s", keyInfo.Kid)
 	}
 
-	c.keys = newKeys
-	c.fetchedAt = time.Now()
-
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.keys, c.source, c.fetchedAt = newKeys, source, time.Now()
 	log.Printf("[SSF Receiver] JWKS cache refreshed with %d keys", len(newKeys))
-	return exchange, nil
+	return nil
+}
+
+// streamRequester is who the receiver makes a Stream Management request as: a
+// Looking Glass session, the holder of an access token, or, with neither, the
+// Receiver that presents no credentials.
+type streamRequester struct {
+	sessionID   string
+	accessToken string
+}
+
+// transmitterGet sends a GET request to the Transmitter and returns the body
+// of its 200 response, with the exchange as it happened. as says who the
+// receiver makes the request as, and is the zero value for a request that
+// needs no authorization.
+//
+// The receiver sends requests only to the origin of the Issuer it is
+// configured with, and follows no redirect, so nothing a response names can
+// direct it, or an access token it presents, to another host.
+func (rs *ReceiverService) transmitterGet(ctx context.Context, label, target string, as streamRequester) ([]byte, *CapturedHTTPExchange, error) {
+	if !onIssuerOrigin(rs.transmitterURL, target) {
+		return nil, nil, fmt.Errorf("%s is not on the origin of the Issuer %s, and this receiver sends requests to no other origin", target, rs.transmitterURL)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, nil, fmt.Errorf("GET %s: %w", target, err)
+	}
+	req.Header.Set("Accept", "application/json")
+	// The receiver records this hop itself, as the Transmitter records a push.
+	req.Header.Set(lookingglass.SkipCaptureHeader, "1")
+	if as.sessionID != "" {
+		req.Header.Set(lookingGlassSessionHeader, as.sessionID)
+	}
+
+	exchange := &CapturedHTTPExchange{
+		Label:     label,
+		Timestamp: time.Now(),
+		Request: HTTPCapture{
+			Method:  http.MethodGet,
+			URL:     target,
+			Headers: make(map[string]string),
+		},
+		Response: HTTPCapture{
+			Headers: make(map[string]string),
+		},
+	}
+	for name := range req.Header {
+		exchange.Request.Headers[name] = req.Header.Get(name)
+	}
+	// RFC 6750 Section 2.1. The token is added after the capture: a request
+	// that carries one belongs to no Looking Glass session, so the exchange
+	// is shown to nobody, and the receiver keeps no second copy of the token.
+	if as.accessToken != "" {
+		req.Header.Set("Authorization", "Bearer "+as.accessToken)
+	}
+
+	resp, err := rs.transmitterHTTP.Do(req)
+	exchange.DurationMs = time.Since(exchange.Timestamp).Milliseconds()
+	if err != nil {
+		exchange.Response.Body = fmt.Sprintf("error: %v", err)
+		return nil, exchange, fmt.Errorf("GET %s: %w", target, err)
+	}
+	defer resp.Body.Close()
+
+	exchange.Response.StatusCode = resp.StatusCode
+	for name := range resp.Header {
+		exchange.Response.Headers[name] = resp.Header.Get(name)
+	}
+	body, err := io.ReadAll(resp.Body)
+	exchange.Response.Body = string(body)
+	if err != nil {
+		return nil, exchange, fmt.Errorf("GET %s: reading the response: %w", target, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, exchange, fmt.Errorf("GET %s answered %d", target, resp.StatusCode)
+	}
+	return body, exchange, nil
+}
+
+// transmitterMetadata returns the validated Transmitter Configuration Metadata
+// of the receiver's Transmitter. The receiver retrieves it from the Issuer it
+// is configured with (OpenID SSF 1.0 Section 7.2.1: "A Transmitter
+// Configuration Document MUST be queried using an HTTP "GET" request at the
+// previously specified path.") and uses it for transmitterDataTTL. The
+// exchange is returned when a request was sent.
+func (rs *ReceiverService) transmitterMetadata(ctx context.Context) (transmitterConfiguration, *CapturedHTTPExchange, error) {
+	rs.metadataMu.Lock()
+	defer rs.metadataMu.Unlock()
+	if !rs.metadataAt.IsZero() && time.Since(rs.metadataAt) < transmitterDataTTL {
+		return rs.metadata, nil, nil
+	}
+
+	target, err := transmitterConfigurationURL(rs.transmitterURL)
+	if err != nil {
+		return transmitterConfiguration{}, nil, err
+	}
+	document, exchange, err := rs.transmitterGet(ctx, "Transmitter Configuration Metadata", target, streamRequester{})
+	if err != nil {
+		return transmitterConfiguration{}, exchange, err
+	}
+	metadata, err := validateTransmitterConfiguration(rs.transmitterURL, document)
+	if err != nil {
+		return transmitterConfiguration{}, exchange, err
+	}
+	rs.metadata, rs.metadataAt = metadata, time.Now()
+	return metadata, exchange, nil
+}
+
+// transmitterKey returns the Transmitter's key with keyID, from the JWK Set at
+// the jwks_uri of its validated metadata. OpenID SSF 1.0 Section 4.1.4: "The
+// signature key can be obtained through "jwks_uri", see Section 7." found is
+// false when the JWK Set was retrieved and holds no such key. The exchange is
+// returned when a request was sent.
+func (rs *ReceiverService) transmitterKey(ctx context.Context, metadata transmitterConfiguration, keyID string) (key *rsa.PublicKey, found bool, exchange *CapturedHTTPExchange, err error) {
+	if metadata.JWKSURI == "" {
+		return nil, false, nil, errors.New("the Transmitter Configuration Metadata gives no jwks_uri, so this receiver has no URL to retrieve the Transmitter's keys from (OpenID SSF 1.0 Section 7.1)")
+	}
+	if key, ok := rs.jwksCache.key(metadata.JWKSURI, keyID); ok {
+		return key, true, nil, nil
+	}
+	document, exchange, err := rs.transmitterGet(ctx, "JWKS Fetch", metadata.JWKSURI, streamRequester{})
+	if err != nil {
+		return nil, false, exchange, err
+	}
+	if err := rs.jwksCache.replace(metadata.JWKSURI, document); err != nil {
+		return nil, false, exchange, err
+	}
+	key, found = rs.jwksCache.key(metadata.JWKSURI, keyID)
+	return key, found, exchange, nil
+}
+
+// streamConfigurations reads the configurations of the receiver's streams
+// from the configuration_endpoint of the validated metadata and validates
+// them. The request carries no stream_id (OpenID SSF 1.0 Section 8.1.1.2: "If
+// the "stream_id" parameter is missing, then the Transmitter MUST return a
+// list of the stream configurations available to this Receiver."). The
+// receiver reads as the Receiver the delivery belongs to. A delivery that
+// names a Looking Glass session is read for as that session. One that names
+// none is the receiver's own: it reads with its access token where Stream
+// Management requires one, and with no credentials elsewhere.
+func (rs *ReceiverService) streamConfigurations(ctx context.Context, metadata transmitterConfiguration, sessionID string) ([]streamConfiguration, *CapturedHTTPExchange, error) {
+	if metadata.ConfigurationEndpoint == "" {
+		return nil, nil, errors.New("the Transmitter Configuration Metadata gives no configuration_endpoint, so this receiver has no URL to read its Stream Configuration data from (OpenID SSF 1.0 Section 7.1)")
+	}
+	requester := streamRequester{sessionID: sessionID}
+	if sessionID == "" && rs.oauth != nil {
+		token, err := rs.streamManagementToken(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		requester.accessToken = token
+	}
+	document, exchange, err := rs.transmitterGet(ctx, "Stream Configuration", metadata.ConfigurationEndpoint, requester)
+	if err != nil {
+		if requester.accessToken != "" && exchange != nil && exchange.Response.StatusCode == http.StatusUnauthorized {
+			rs.discardStreamManagementToken(requester.accessToken)
+		}
+		return nil, exchange, err
+	}
+	streams, err := validateStreamConfigurations(metadata.Issuer, rs.audience, document)
+	if err != nil {
+		return nil, exchange, err
+	}
+	return streams, exchange, nil
+}
+
+// broadcastExchange puts an exchange the receiver had with its Transmitter on
+// the Looking Glass session a SET belongs to. exchange is nil when the
+// receiver sent no request, and a SET that belongs to no session has no one
+// to show it to.
+func (rs *ReceiverService) broadcastExchange(exchange *CapturedHTTPExchange, sessionID string) {
+	if exchange == nil || sessionID == "" {
+		return
+	}
+	exchange.SessionID = sessionID
+	rs.broadcast(ReceiverEvent{
+		Type:      ReceiverEventHTTPExchange,
+		Timestamp: exchange.Timestamp,
+		SessionID: sessionID,
+		Data:      exchange,
+	})
+}
+
+// notValidated records that the receiver could not validate a SET, because it
+// could not obtain validated data from its Transmitter, and returns the
+// status of the SET. OpenID SSF 1.0 Section 7.2.4: "If any of the validation
+// procedures defined in this specification fail, any operations requiring the
+// information that failed to correctly validate MUST be aborted and the
+// information that failed to validate MUST NOT be used."
+func (rs *ReceiverService) notValidated(sessionID, eventID string, cause error) SetStatus {
+	description := fmt.Sprintf("This receiver could not obtain validated data from its Transmitter, so the SET is not validated: %v", cause)
+	log.Printf("[SSF Receiver] %s", description)
+	rs.broadcast(ReceiverEvent{
+		Type:      ReceiverEventNotValidated,
+		Timestamp: time.Now(),
+		EventID:   eventID,
+		SessionID: sessionID,
+		Data: map[string]interface{}{
+			"error": description,
+		},
+	})
+	return notValidatedSET(description)
 }
 
 // parseRSAPublicKeyFromJWK parses an RSA public key from JWK components
@@ -247,19 +404,112 @@ func parseRSAPublicKeyFromJWK(nBase64, eBase64 string) (*rsa.PublicKey, error) {
 
 // NewReceiverService creates a new standalone SSF receiver
 func NewReceiverService(port int, transmitterURL, bearerToken string, executor ActionExecutor) *ReceiverService {
-	jwksURL := transmitterURL + "/ssf/jwks"
-
 	return &ReceiverService{
-		port:            port,
-		transmitterURL:  transmitterURL,
-		audience:        builtInReceiverAudience(transmitterURL),
-		bearerToken:     bearerToken,
-		jwksCache:       NewJWKSCache(jwksURL, 5*time.Minute),
+		port:           port,
+		transmitterURL: transmitterURL,
+		audience:       builtInReceiverAudience(transmitterURL),
+		bearerToken:    bearerToken,
+		transmitterHTTP: &http.Client{
+			Timeout: 10 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+		jwksCache:       NewJWKSCache(transmitterDataTTL),
 		seenJTIs:        make(map[string]time.Time),
 		receivedEvents:  make([]ReceivedEvent, 0),
 		responseActions: make([]ResponseAction, 0),
 		actionExecutor:  executor,
 		federationHTTP:  &http.Client{Timeout: 5 * time.Second},
+	}
+}
+
+// streamManagementClient is the receiver as an OAuth 2.0 client: the
+// registration it requests access tokens with, and the access token it holds.
+type streamManagementClient struct {
+	tokenEndpoint string
+	clientID      string
+	clientSecret  string
+
+	mu          sync.Mutex
+	accessToken string
+	expiresAt   time.Time
+}
+
+// SetStreamManagementClient makes the receiver read its Stream Configuration
+// data with an access token, which it requests at tokenEndpoint with the
+// client credentials grant (RFC 6749 Section 4.4). It is for a Transmitter
+// whose Stream Management requires an access token.
+func (rs *ReceiverService) SetStreamManagementClient(tokenEndpoint, clientID, clientSecret string) {
+	rs.oauth = &streamManagementClient{
+		tokenEndpoint: tokenEndpoint,
+		clientID:      clientID,
+		clientSecret:  clientSecret,
+	}
+}
+
+// streamManagementToken returns an access token for reading the receiver's
+// Stream Configuration data. It requests one with the client credentials
+// grant, authenticating with HTTP Basic (RFC 6749 Sections 4.4.2 and 2.3.1),
+// and uses it until the lifetime the authorization server gave it has passed.
+// Neither the client secret nor the access token is logged or put on a
+// Looking Glass session.
+func (rs *ReceiverService) streamManagementToken(ctx context.Context) (string, error) {
+	client := rs.oauth
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	if client.accessToken != "" && time.Now().Before(client.expiresAt) {
+		return client.accessToken, nil
+	}
+
+	form := url.Values{"grant_type": {"client_credentials"}, "scope": {ScopeSSFRead}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, client.tokenEndpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", fmt.Errorf("POST %s: %w", client.tokenEndpoint, err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	crypto.SetClientBasicAuth(req, client.clientID, client.clientSecret)
+
+	requestedAt := time.Now()
+	resp, err := rs.transmitterHTTP.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("POST %s: %w", client.tokenEndpoint, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("POST %s: reading the response: %w", client.tokenEndpoint, err)
+	}
+	var granted struct {
+		AccessToken string `json:"access_token"`
+		TokenType   string `json:"token_type"`
+		ExpiresIn   int64  `json:"expires_in"`
+		Error       string `json:"error"`
+	}
+	_ = json.Unmarshal(body, &granted)
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("the token endpoint %s answered %d with the error %q for the client %q", client.tokenEndpoint, resp.StatusCode, granted.Error, client.clientID)
+	}
+	// RFC 6749 Section 5.1 has access_token and token_type REQUIRED, and the
+	// receiver can present only a Bearer token (RFC 6750 Section 2.1).
+	if granted.AccessToken == "" || !strings.EqualFold(granted.TokenType, "Bearer") {
+		return "", fmt.Errorf("the token endpoint %s issued no Bearer access token: its token_type is %q", client.tokenEndpoint, granted.TokenType)
+	}
+	// expires_in is RECOMMENDED (RFC 6749 Section 5.1). A token issued without
+	// it is presented once and not kept.
+	client.accessToken = granted.AccessToken
+	client.expiresAt = requestedAt.Add(time.Duration(granted.ExpiresIn) * time.Second)
+	return granted.AccessToken, nil
+}
+
+// discardStreamManagementToken forgets token, so the next request is made
+// with a new one. The Transmitter refused it: it has expired or been revoked.
+func (rs *ReceiverService) discardStreamManagementToken(token string) {
+	rs.oauth.mu.Lock()
+	defer rs.oauth.mu.Unlock()
+	if rs.oauth.accessToken == token {
+		rs.oauth.accessToken = ""
 	}
 }
 
@@ -386,6 +636,16 @@ func (rs *ReceiverService) handlePush(w http.ResponseWriter, r *http.Request) {
 
 	status := rs.processSET(r.Context(), setToken, sessionID)
 
+	if status.Status == "not_validated" {
+		// RFC 8935 Section 2.3: "In the event of a general HTTP error
+		// condition, the SET Recipient responds with the applicable HTTP
+		// Status Code, as defined in Section 6 of [RFC7231]." The receiver
+		// found nothing wrong with the SET: it could not obtain what it
+		// validates a SET against, so it names no SET error code.
+		http.Error(w, status.Description, http.StatusServiceUnavailable)
+		return
+	}
+
 	if status.Status == "failed" {
 		errCode := status.Err
 		if errCode == "" {
@@ -451,28 +711,51 @@ func (rs *ReceiverService) processSET(ctx context.Context, setToken, sessionID s
 		return failedSET("invalid_request", "Invalid SET format")
 	}
 
+	// OpenID SSF 1.0 Section 4.1: a JWT outside the Security Event Token
+	// Profile is not a SET, whoever signed it.
+	if unverified, ok := token.Claims.(jwt.MapClaims); ok {
+		if violation := setProfileViolation(token.Header, unverified); violation != "" {
+			log.Printf("[SSF Receiver] Not a SET of the SSF profile: %s", violation)
+			return failedSET("invalid_request", violation)
+		}
+	}
+
 	keyID, ok := token.Header["kid"].(string)
 	if !ok {
 		log.Printf("[SSF Receiver] SET missing kid header")
 		return failedSET("invalid_key", "Missing key ID")
 	}
 
-	// Fetch the public key from JWKS (may trigger a real HTTP fetch to the transmitter)
-	publicKey, jwksExchange, err := rs.jwksCache.GetKey(keyID)
+	// OpenID SSF 1.0 Section 7.2: the receiver has its Transmitter's jwks_uri
+	// and configuration_endpoint from the Transmitter Configuration Metadata
+	// it retrieves from the Issuer it is configured with.
+	metadata, metadataExchange, err := rs.transmitterMetadata(ctx)
+	rs.broadcastExchange(metadataExchange, sessionID)
 	if err != nil {
-		log.Printf("[SSF Receiver] Failed to get public key: %v", err)
-		return failedSET("invalid_key", fmt.Sprintf("Key fetch failed: %v", err))
+		return rs.notValidated(sessionID, jtiPeek, err)
+	}
+	if metadataExchange != nil {
+		rs.broadcast(ReceiverEvent{
+			Type:      ReceiverEventTransmitterValidated,
+			Timestamp: time.Now(),
+			EventID:   jtiPeek,
+			SessionID: sessionID,
+			Data: map[string]interface{}{
+				"issuer":                 metadata.Issuer,
+				"jwks_uri":               metadata.JWKSURI,
+				"configuration_endpoint": metadata.ConfigurationEndpoint,
+			},
+		})
 	}
 
-	// Broadcast JWKS fetch as an HTTP exchange if a real fetch occurred
-	if jwksExchange != nil {
-		jwksExchange.SessionID = sessionID
-		rs.broadcast(ReceiverEvent{
-			Type:      ReceiverEventHTTPExchange,
-			Timestamp: jwksExchange.Timestamp,
-			SessionID: sessionID,
-			Data:      jwksExchange,
-		})
+	publicKey, keyFound, jwksExchange, err := rs.transmitterKey(ctx, metadata, keyID)
+	rs.broadcastExchange(jwksExchange, sessionID)
+	if err != nil {
+		return rs.notValidated(sessionID, jtiPeek, err)
+	}
+	if !keyFound {
+		log.Printf("[SSF Receiver] The Transmitter's JWK Set holds no key %s", keyID)
+		return failedSET("invalid_key", fmt.Sprintf("The Transmitter's JWK Set holds no RSA key with the kid %q", keyID))
 	}
 
 	// Verify the SET signature
@@ -486,6 +769,14 @@ func (rs *ReceiverService) processSET(ctx context.Context, setToken, sessionID s
 		return publicKey, nil
 	})
 
+	if errors.Is(err, jwt.ErrTokenInvalidClaims) {
+		// The signature verified, and the SET holds no exp, so what failed is
+		// its nbf. RFC 7519 Section 4.1.5: "The processing of the "nbf" claim
+		// requires that the current date/time MUST be after or equal to the
+		// not-before date/time listed in the "nbf" claim."
+		log.Printf("[SSF Receiver] SET not accepted for processing: %v", err)
+		return failedSET("invalid_request", fmt.Sprintf("The SET's nbf does not allow it to be processed now (RFC 7519 Section 4.1.5): %v", err))
+	}
 	if err != nil {
 		log.Printf("[SSF Receiver] SET signature verification failed: %v", err)
 		rs.addReceivedEvent(ReceivedEvent{
@@ -518,36 +809,52 @@ func (rs *ReceiverService) processSET(ctx context.Context, setToken, sessionID s
 		return failedSET("invalid_request", "Invalid claims format")
 	}
 
-	// ── RFC 7519 §4.1.1: Validate issuer ──────────────────────────────
-	// OpenID SSF 1.0 Section 7.2.4 has the issuer in the Transmitter
-	// Configuration Metadata identical to the iss of the Transmitter's SETs,
-	// so the comparison is of the two strings.
-	if iss, ok := claims["iss"].(string); ok {
-		if iss != rs.transmitterURL {
-			log.Printf("[SSF Receiver] Issuer mismatch: got %q, expected %q", iss, rs.transmitterURL)
-			return failedSET("invalid_issuer", fmt.Sprintf("Issuer mismatch: got %q", iss))
-		}
-	} else {
-		return failedSET("invalid_issuer", "Missing required 'iss' claim")
+	// ── OpenID SSF 1.0 Section 4.1.6: Validate issuer ─────────────────
+	// "Receivers MUST validate that this claim matches the "iss" in the
+	// Stream Configuration data, as well as the Issuer from which the
+	// Receiver requested the Transmitter Configuration data." The comparison
+	// with the Issuer comes first, so the receiver reads its Stream
+	// Configuration data only for a SET of its Transmitter.
+	if errCode, violation := setIssuerViolation(claims["iss"], metadata.Issuer, nil); violation != "" {
+		log.Printf("[SSF Receiver] %s", violation)
+		return failedSET(errCode, violation)
 	}
+	streams, streamExchange, err := rs.streamConfigurations(ctx, metadata, sessionID)
+	rs.broadcastExchange(streamExchange, sessionID)
+	if err != nil {
+		return rs.notValidated(sessionID, jtiPeek, err)
+	}
+	if len(streams) == 0 {
+		log.Printf("[SSF Receiver] No stream of this receiver for the delivery (session: %s)", sessionID)
+		return failedSET("access_denied", fmt.Sprintf("The Transmitter lists no stream whose aud holds this receiver's identifier, %q, so there is no stream the SET could have been sent on", rs.audience))
+	}
+	if errCode, violation := setIssuerViolation(claims["iss"], metadata.Issuer, streams); violation != "" {
+		log.Printf("[SSF Receiver] %s", violation)
+		return failedSET(errCode, violation)
+	}
+	streamIDs := make([]string, 0, len(streams))
+	for _, stream := range streams {
+		streamIDs = append(streamIDs, stream.StreamID)
+	}
+	rs.broadcast(ReceiverEvent{
+		Type:      ReceiverEventStreamsValidated,
+		Timestamp: time.Now(),
+		EventID:   jtiPeek,
+		SessionID: sessionID,
+		Data: map[string]interface{}{
+			"issuer":     metadata.Issuer,
+			"receiver":   rs.audience,
+			"stream_ids": streamIDs,
+			"stream_iss": streams[0].Issuer,
+			"set_iss":    claims["iss"],
+		},
+	})
 
 	// ── RFC 7519 §4.1.3: Validate audience ─────────────────────────────
 	// RFC 8935 Section 2 has the recipient validate that "The SET Recipient
 	// is identified as an intended audience of the SET." A SET whose aud does
 	// not hold this receiver's identifier is for another recipient.
-	audValid := false
-	switch aud := claims["aud"].(type) {
-	case []interface{}:
-		for _, a := range aud {
-			if s, _ := a.(string); s == rs.audience {
-				audValid = true
-				break
-			}
-		}
-	case string:
-		audValid = aud == rs.audience
-	}
-	if !audValid {
+	if !slices.Contains(audienceValues(claims["aud"]), rs.audience) {
 		return failedSET("invalid_audience", fmt.Sprintf("The SET's aud does not identify this SET Recipient, %q", rs.audience))
 	}
 

@@ -171,6 +171,26 @@ func TestAccessTokenScopeBelongsToTheResourceItsAudienceNames(t *testing.T) {
 	}
 }
 
+// The receiver that runs beside the SSF Transmitter is the seeded client
+// ssf-receiver. Its access token names it, is for the SSF Transmitter, and
+// carries ssf.read and never ssf.manage: the receiver reads the configuration
+// of its stream, and changes none.
+func TestSSFReceiverClientIsIssuedAReadOnlyStreamManagementToken(t *testing.T) {
+	server := newOAuthAssertionTestServer(t)
+	for _, requested := range []string{"ssf.read", "ssf.read ssf.manage"} {
+		_, claims := accessTokenParts(t, seededClientToken(t, server, mockidp.SSFReceiverClientID, requested))
+		if claims["sub"] != mockidp.SSFReceiverClientID || claims["client_id"] != mockidp.SSFReceiverClientID {
+			t.Errorf("scope %q: sub %v and client_id %v, want %s", requested, claims["sub"], claims["client_id"], mockidp.SSFReceiverClientID)
+		}
+		if claims["scope"] != "ssf.read" {
+			t.Errorf("scope %q: the token's scope is %v, want ssf.read", requested, claims["scope"])
+		}
+		if claims["aud"] != server.plugin.ssfResourceAudience() {
+			t.Errorf("scope %q: aud %v, want the SSF Transmitter %s", requested, claims["aud"], server.plugin.ssfResourceAudience())
+		}
+	}
+}
+
 // RFC 9068 Section 4: "The resource server MUST validate the signature of all
 // incoming JWT access tokens according to [RFC7515] using the algorithm
 // specified in the JWT "alg" Header Parameter. The resource server MUST

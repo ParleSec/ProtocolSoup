@@ -738,6 +738,199 @@ var oidfCAEPInteropEvents = []string{
 
 func startOAuthSSFEnv(t *testing.T) (*ssfTestEnv, *crypto.JWTService, string) {
 	t.Helper()
+	env, as := startSSFEnvWithAuthorizationServer(t)
+	token, err := as.jwt.CreateAccessToken(crypto.AccessToken{Subject: "client-a", Audience: env.server.URL, ClientID: "client-a", Scope: ScopeSSFManage + " " + ScopeSSFRead, Lifetime: 15 * time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return env, as.jwt, token
+}
+
+// authorizationServerStub stands in for the OAuth 2.0 authorization server
+// the Transmitter takes access tokens from: its JWK Set, and the token
+// endpoint the built-in receiver requests its access token at.
+type authorizationServerStub struct {
+	jwt *crypto.JWTService
+
+	mu sync.Mutex
+	// resource is the aud of the tokens issued: the Transmitter's base URL.
+	resource string
+	// tokenRequests holds "client_id:client_secret grant_type scope" for each
+	// request the token endpoint received.
+	tokenRequests []string
+	// grant, when set, answers a token request in place of an access token
+	// for the receiver's client.
+	grant func() (int, interface{})
+}
+
+func (as *authorizationServerStub) requests() []string {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	return append([]string(nil), as.tokenRequests...)
+}
+
+func (as *authorizationServerStub) setGrant(grant func() (int, interface{})) {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	as.grant = grant
+}
+
+// startSSFEnvWithAuthorizationServer starts the SSF plugin as a resource
+// server of a stub authorization server, with the built-in receiver
+// registered there as the client ssf-receiver.
+func startSSFEnvWithAuthorizationServer(t *testing.T) (*ssfTestEnv, *authorizationServerStub) {
+	t.Helper()
+	asKeys, err := crypto.NewKeySet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	as := &authorizationServerStub{jwt: crypto.NewJWTService(asKeys, "https://as.example")}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/token" {
+			_ = json.NewEncoder(w).Encode(asKeys.PublicJWKS())
+			return
+		}
+		clientID, secret, _ := crypto.ClientBasicAuth(r)
+		_ = r.ParseForm()
+		as.mu.Lock()
+		as.tokenRequests = append(as.tokenRequests, fmt.Sprintf("%s:%s %s %s", clientID, secret, r.PostForm.Get("grant_type"), r.PostForm.Get("scope")))
+		grant, resource := as.grant, as.resource
+		as.mu.Unlock()
+		if grant != nil {
+			status, document := grant()
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(document)
+			return
+		}
+		if clientID != receiverClientID || secret != "receiver-test-secret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_client"})
+			return
+		}
+		token, err := as.jwt.CreateAccessToken(crypto.AccessToken{Subject: clientID, Audience: resource, ClientID: clientID, Scope: r.PostForm.Get("scope"), Lifetime: 15 * time.Minute})
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"access_token": token, "token_type": "Bearer", "expires_in": 900})
+	}))
+	t.Cleanup(server.Close)
+
+	t.Setenv("SSF_AS_ISSUER", "https://as.example")
+	t.Setenv("SSF_AS_JWKS_URI", server.URL)
+	t.Setenv("SSF_AS_TOKEN_URI", server.URL+"/token")
+	t.Setenv("SSF_RECEIVER_CLIENT_SECRET", "receiver-test-secret")
+	env := startSSFTestEnv(t)
+	as.mu.Lock()
+	as.resource = env.server.URL
+	as.mu.Unlock()
+	return env, as
+}
+
+// Where Stream Management requires an access token, the built-in receiver is
+// an OAuth 2.0 client: it requests a token with the client credentials grant
+// (RFC 6749 Section 4.4) and reads the configuration of the default stream
+// with it (OpenID SSF 1.0 Section 8.1.1.2), so a SET that names no Looking
+// Glass session is validated against Stream Configuration data too. The
+// default stream belongs to the receiver's client there.
+func TestReceiverReadsTheDefaultStreamWithAnAccessToken(t *testing.T) {
+	env, as := startSSFEnvWithAuthorizationServer(t)
+	audience := []string{env.plugin.baseURL + "/receiver"}
+
+	stream, err := env.plugin.storage.GetStream(t.Context(), defaultStreamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stream.ReceiverID != receiverClientID {
+		t.Errorf("the default stream belongs to %q, want the receiver's client %q", stream.ReceiverID, receiverClientID)
+	}
+	if status, body := env.doJSON(t, http.MethodGet, "/ssf/stream", "", nil); status != http.StatusUnauthorized {
+		t.Errorf("reading streams with no credentials: status %d, body %s; want 401", status, body)
+	}
+
+	for i := 0; i < 2; i++ {
+		if status, code := pushSignedSET(t, env, "", env.plugin.baseURL, audience, fmt.Sprintf("default-stream-%d", i)); status != http.StatusAccepted {
+			t.Fatalf("SET %d that names no session: status %d, err %q; want 202", i, status, code)
+		}
+	}
+	// One token request serves both SETs.
+	if got, want := as.requests(), []string{receiverClientID + ":receiver-test-secret client_credentials " + ScopeSSFRead}; strings.Join(got, ", ") != strings.Join(want, ", ") {
+		t.Errorf("token requests %q, want %q", got, want)
+	}
+
+	// forget makes the receiver request a new token for its next request.
+	forget := func() {
+		client := env.plugin.receiverService.oauth
+		client.mu.Lock()
+		client.accessToken = ""
+		client.mu.Unlock()
+	}
+
+	// A token the Transmitter refuses is not kept: the receiver answers 503
+	// for the SET and requests a new token for the next one.
+	forget()
+	as.setGrant(func() (int, interface{}) {
+		token, err := as.jwt.CreateAccessToken(crypto.AccessToken{Subject: receiverClientID, Audience: "https://other.example.com", ClientID: receiverClientID, Scope: ScopeSSFRead, Lifetime: 15 * time.Minute})
+		if err != nil {
+			t.Error(err)
+		}
+		return http.StatusOK, map[string]interface{}{"access_token": token, "token_type": "Bearer", "expires_in": 900}
+	})
+	if status, code := pushSignedSET(t, env, "", env.plugin.baseURL, audience, "refused-token"); status != http.StatusServiceUnavailable || code != "" {
+		t.Errorf("SET read for with a token for another resource: status %d, err %q; want 503", status, code)
+	}
+	as.setGrant(nil)
+	if status, code := pushSignedSET(t, env, "", env.plugin.baseURL, audience, "after-the-refused-token"); status != http.StatusAccepted {
+		t.Errorf("SET after the refused token: status %d, err %q; want 202", status, code)
+	}
+	if got := len(as.requests()); got != 3 {
+		t.Errorf("%d token requests, want 3: the first, the refused one and its replacement", got)
+	}
+
+	// A token endpoint that issues no usable token leaves the SET unvalidated.
+	// The token of another type is one the Transmitter would accept as a
+	// Bearer token, so it is the receiver that does not present it.
+	usable, err := as.jwt.CreateAccessToken(crypto.AccessToken{Subject: receiverClientID, Audience: env.server.URL, ClientID: receiverClientID, Scope: ScopeSSFRead, Lifetime: 15 * time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, grant := range map[string]func() (int, interface{}){
+		"refuses the client": func() (int, interface{}) {
+			return http.StatusUnauthorized, map[string]string{"error": "invalid_client"}
+		},
+		"issues a token of another type": func() (int, interface{}) {
+			return http.StatusOK, map[string]interface{}{"access_token": usable, "token_type": "DPoP", "expires_in": 900}
+		},
+		"issues no access_token": func() (int, interface{}) {
+			return http.StatusOK, map[string]interface{}{"token_type": "Bearer", "expires_in": 900}
+		},
+	} {
+		forget()
+		as.setGrant(grant)
+		if status, code := pushSignedSET(t, env, "", env.plugin.baseURL, audience, "no-token "+name); status != http.StatusServiceUnavailable || code != "" {
+			t.Errorf("token endpoint %s: status %d, err %q; want 503", name, status, code)
+		}
+	}
+
+	// A SET for a Looking Glass session is read for as the session, with no
+	// access token.
+	as.setGrant(nil)
+	before := len(as.requests())
+	sessionID, _ := env.session(t)
+	env.sessionStreamID(t, sessionID)
+	if status, code := pushSignedSET(t, env, sessionID, env.plugin.baseURL, audience, "session-set"); status != http.StatusAccepted {
+		t.Errorf("SET for a session: status %d, err %q; want 202", status, code)
+	}
+	if after := len(as.requests()); after != before {
+		t.Errorf("the receiver requested %d access tokens for a session's SET, want none", after-before)
+	}
+}
+
+// With no client secret the receiver cannot be a client of the authorization
+// server, so where Stream Management requires an access token it cannot read
+// the default stream's configuration and accepts no SET that names no session.
+func TestReceiverWithoutAClientSecretAcceptsNoSessionlessSET(t *testing.T) {
 	asKeys, err := crypto.NewKeySet()
 	if err != nil {
 		t.Fatal(err)
@@ -747,17 +940,15 @@ func startOAuthSSFEnv(t *testing.T) (*ssfTestEnv, *crypto.JWTService, string) {
 		_ = json.NewEncoder(w).Encode(asKeys.PublicJWKS())
 	}))
 	t.Cleanup(jwksSrv.Close)
-
 	t.Setenv("SSF_AS_ISSUER", "https://as.example")
 	t.Setenv("SSF_AS_JWKS_URI", jwksSrv.URL)
+	t.Setenv("SSF_RECEIVER_CLIENT_SECRET", "")
 	env := startSSFTestEnv(t)
 
-	jwtSvc := crypto.NewJWTService(asKeys, "https://as.example")
-	token, err := jwtSvc.CreateAccessToken(crypto.AccessToken{Subject: "client-a", Audience: env.server.URL, ClientID: "client-a", Scope: ScopeSSFManage + " " + ScopeSSFRead, Lifetime: 15 * time.Minute})
-	if err != nil {
-		t.Fatal(err)
+	status, code := pushSignedSET(t, env, "", env.plugin.baseURL, []string{env.plugin.baseURL + "/receiver"}, "no-client-secret")
+	if status != http.StatusServiceUnavailable || code != "" {
+		t.Errorf("SET that names no session: status %d, err %q; want 503", status, code)
 	}
-	return env, jwtSvc, token
 }
 
 func jsonAudience(v interface{}) []string {

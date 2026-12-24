@@ -36,6 +36,15 @@ const SSFStreamClientID = "ssf-stream-client"
 // in-process Transmitter, which does not introspect, works.
 const SSFTransmitterClientID = "ssf-transmitter"
 
+// SSFReceiverClientID is the seeded confidential client of the receiver that
+// runs beside the SSF Transmitter. It is registered with client_credentials
+// and the ssf.read scope: where Stream Management requires an access token,
+// the receiver reads the configuration of its stream with one. The split SSF
+// image and this authorization server share its secret through
+// SSF_RECEIVER_CLIENT_SECRET; when that is unset the secret is generated at
+// process start and only the in-process receiver has it.
+const SSFReceiverClientID = "ssf-receiver"
+
 // SCIMClientID is the seeded confidential client for the SCIM service
 // provider. It is registered with client_credentials and the scim.read /
 // scim.write scopes. Pin SCIM_CLIENT_SECRET in production so the secret
@@ -278,6 +287,7 @@ func (idp *MockIdP) initDemoData() {
 	machineClientSecret := envOrRandom("MOCKIDP_MACHINE_CLIENT_SECRET", 32)
 	ssfStreamClientSecret := envOrRandom("SSF_STREAM_CLIENT_SECRET", 32)
 	ssfTransmitterClientSecret := envOrRandom("SSF_TRANSMITTER_CLIENT_SECRET", 32)
+	ssfReceiverClientSecret := envOrRandom("SSF_RECEIVER_CLIENT_SECRET", 32)
 	scimClientSecret := envOrRandom("SCIM_CLIENT_SECRET", 32)
 	scimServiceProviderClientSecret := envOrRandom("SCIM_SERVICE_PROVIDER_CLIENT_SECRET", 32)
 
@@ -466,6 +476,17 @@ func (idp *MockIdP) initDemoData() {
 		RedirectURIs: []string{},
 		GrantTypes:   []string{},
 		Scopes:       []string{},
+		Public:       false,
+		CreatedAt:    time.Now(),
+	}
+
+	idp.clients[SSFReceiverClientID] = &models.Client{
+		ID:           SSFReceiverClientID,
+		Secret:       ssfReceiverClientSecret,
+		Name:         "SSF Receiver (beside the Transmitter)",
+		RedirectURIs: []string{},
+		GrantTypes:   []string{"client_credentials"},
+		Scopes:       []string{"ssf.read"},
 		Public:       false,
 		CreatedAt:    time.Now(),
 	}

@@ -115,7 +115,7 @@ Local/demo `issuer` may be `http://` (SSF §7.1 wants `https`). Same lab TLS sto
 
 ### Stream Management (SSF §8.1.1)
 
-When `SSF_AS_JWKS_URI` is set, these endpoints require `Authorization: Bearer` with `ssf.read` or `ssf.manage`, or a Looking Glass session header. The Transmitter runs the RFC 9068 §4 checks (`typ` header `at+jwt`, `iss` equal to `SSF_AS_ISSUER`, which defaults to `SHOWCASE_BASE_URL` + `/oauth2`, `aud` containing `SSF_RESOURCE`, signature, expiry), then scope and revocation status (in-process MockIdP, or `SSF_AS_INTROSPECT_URI` on the split SSF image, where it authenticates as the resource server `ssf-transmitter` with `SSF_AS_INTROSPECT_CLIENT_SECRET`). Federation seeds confidential client `ssf-stream-client` for those scopes (`GET /oauth2/demo/clients`).
+When `SSF_AS_JWKS_URI` is set, these endpoints require `Authorization: Bearer` with `ssf.read` or `ssf.manage`, or a Looking Glass session header. The Transmitter runs the RFC 9068 §4 checks (`typ` header `at+jwt`, `iss` equal to `SSF_AS_ISSUER`, which defaults to `SHOWCASE_BASE_URL` + `/oauth2`, `aud` containing `SSF_RESOURCE`, signature, expiry), then scope and revocation status (in-process MockIdP, or `SSF_AS_INTROSPECT_URI` on the split SSF image, where it authenticates as the resource server `ssf-transmitter` with `SSF_AS_INTROSPECT_CLIENT_SECRET`). Federation seeds confidential client `ssf-stream-client` for those scopes (`GET /oauth2/demo/clients`), and confidential client `ssf-receiver` (`ssf.read`) for the built-in receiver. The stream `default` belongs to `ssf-receiver` then, and to the Receiver that presents no credentials when `SSF_AS_JWKS_URI` is unset.
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
@@ -234,6 +234,8 @@ ssf/
 | `SSF_DATA_DIR` | Directory for SQLite data | `./data` |
 | `SSF_RECEIVER_PORT` | Standalone receiver port | `8081` |
 | `SSF_RECEIVER_TOKEN` | Bearer token for receiver push | (auto-generated) |
+| `SSF_AS_TOKEN_URI` | Token endpoint the receiver requests its `ssf.read` access token at when `SSF_AS_JWKS_URI` is set | `SSF_AS_ISSUER` + `/token` |
+| `SSF_RECEIVER_CLIENT_SECRET` | Secret of the receiver's client `ssf-receiver` on the split SSF image; the monolith takes it in-process | (empty) |
 
 When running behind the gateway, set `SHOWCASE_BASE_URL` to the gateway URL so metadata uses the shared origin.
 
@@ -284,9 +286,23 @@ Validates and processes incoming SETs:
 response, err := receiver.ProcessPushDelivery(ctx, setToken, sessionID)
 
 // RFC 8935 §2 validation, each failure answered with its registered error code:
-// signature by the Transmitter's key named by kid (invalid_key), iss equal to
-// the Transmitter's Issuer (invalid_issuer), aud holding this receiver's
-// identifier {baseURL}/receiver (invalid_audience)
+// typ secevent+jwt and no sub or exp, per the profile of OpenID SSF 1.0 §4.1,
+// and an nbf that has passed (invalid_request),
+// signature by the key the Transmitter's JWK Set holds for the kid
+// (invalid_key), iss equal to the Transmitter's Issuer and to the iss of each
+// of this receiver's streams (invalid_issuer, OpenID SSF 1.0 §4.1.6), aud
+// holding this receiver's identifier {baseURL}/receiver (invalid_audience)
+
+// What the receiver validates a SET against comes from the Transmitter:
+// the Transmitter Configuration Metadata at the well-known path of its Issuer
+// (issuer identical to the Issuer, §7.2.4), the JWK Set at the jwks_uri the
+// metadata gives, and its Stream Configuration data at the
+// configuration_endpoint the metadata gives (each iss equal to the Issuer,
+// §8.1.1.2). It reads the streams as the Looking Glass session the delivery
+// names, or with the ssf.read access token of its client ssf-receiver where
+// Stream Management requires one. Data that cannot be obtained and validated
+// is answered with 503 and no SET error code; no stream of this receiver with
+// access_denied. Requests go only to the Issuer's origin, with no redirects.
 
 // JTI replay detection per RFC 8935 §2 / RFC 8417 §2.2
 // Duplicate SETs are rejected automatically
@@ -371,7 +387,7 @@ curl -H "X-Looking-Glass-Session: $SESSION_ID" \
 1. **Event Trigger** → Transmitter creates SecurityEvent with sessionID stored in DB
 2. **SET Generation** → Encoder creates a spec-compliant SET (no custom claims)
 3. **Push Delivery** → HTTP POST to `/ssf/receiver/push` with `X-Looking-Glass-Session` header
-4. **SET Verification** → Receiver validates signature via JWKS, then `iss` and `aud`
+4. **SET Verification** → Receiver retrieves the Transmitter Configuration Metadata, verifies the signature with the JWK Set at its `jwks_uri`, reads its Stream Configuration data, then validates `iss` and `aud`
 5. **Replay Detection** → Receiver checks JTI against seen-set to reject duplicates
 6. **Session Extraction** → Session ID extracted from `X-Looking-Glass-Session` delivery header
 7. **Action Execution** → ActionExecutor updates session-scoped state

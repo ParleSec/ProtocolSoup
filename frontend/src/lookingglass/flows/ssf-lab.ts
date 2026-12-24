@@ -2,13 +2,18 @@ import { FlowExecutorBase, type FlowEvent, type FlowExecutorConfig } from './bas
 import { getSSFLab, SSF_DELIVERY_POLL, SSF_DELIVERY_PUSH, updateSSFLab } from '../ssf/lab-store'
 import type { SecurityState } from '../ssf/types'
 import {
+  ReceiverRejection,
   SETRejected,
+  StreamConfigurationRejected,
   TransmitterConfigurationRejected,
   parseSET,
+  receiverIdentifier,
   transmitterConfigurationUrl,
   transmitterEndpoint,
   validateSET,
+  validateStreamConfiguration,
   validateTransmitterConfiguration,
+  type StreamConfiguration,
   type TransmitterConfiguration,
   type TransmitterKey,
 } from '../ssf/receiver'
@@ -16,19 +21,14 @@ import {
 /** The Flow card the lab's own checks of the Transmitter Configuration Metadata go under. */
 const CONFIGURATION_PHASE = 'Transmitter Configuration Metadata'
 
+/** The Flow card the lab's own checks of its stream's configuration go under. */
+const STREAM_PHASE = 'Stream Configuration'
+
 /** The URL of one stream's configuration at the Configuration Endpoint (OpenID SSF 1.0 Section 8.1.1). */
 function streamUrl(configurationEndpoint: string, streamId: string): string {
   const url = new URL(configurationEndpoint)
   url.searchParams.set('stream_id', streamId)
   return url.toString()
-}
-
-/** What the lab uses from a stream's configuration (OpenID SSF 1.0 Section 8.1.1). */
-interface LabStream {
-  /** The stream's aud, which "identifies the Event Receiver(s) for the Event Stream". */
-  audience: string[]
-  /** delivery.endpoint_url, the URL to poll when the stream uses poll delivery (Section 6.1.2). */
-  deliveryEndpoint: string
 }
 
 export class SSFLabExecutor extends FlowExecutorBase {
@@ -47,6 +47,16 @@ export class SSFLabExecutor extends FlowExecutorBase {
 
   constructor(config: FlowExecutorConfig) {
     super(config)
+  }
+
+  /** The Issuer of the Transmitter this Receiver is configured with. */
+  private get issuer(): string {
+    return this.config.ssfTransmitterIssuer ?? ''
+  }
+
+  /** What this Receiver is identified by to its Transmitter. */
+  private get receiver(): string {
+    return receiverIdentifier(this.issuer)
   }
 
   async execute(): Promise<void> {
@@ -94,7 +104,7 @@ export class SSFLabExecutor extends FlowExecutorBase {
       })
     } catch (error) {
       let description = error instanceof Error ? error.message : 'SSF lab execution failed'
-      if (error instanceof TransmitterConfigurationRejected || error instanceof SETRejected) {
+      if (error instanceof ReceiverRejection) {
         description = `${error.message} (${error.reference})`
       }
       this.updateState({
@@ -176,27 +186,52 @@ export class SSFLabExecutor extends FlowExecutorBase {
   }
 
   /**
-   * Reads the stream's configuration from the Configuration Endpoint. Its aud
-   * is what this Receiver is identified by in the stream's SETs: OpenID SSF
-   * 1.0 Section 8.1.1 defines it as "an audience claim as defined in JSON Web
-   * Token (JWT)[RFC7519] that identifies the Event Receiver(s) for the Event
-   * Stream."
+   * Reads the stream's configuration from the Configuration Endpoint and
+   * checks that the stream is this Receiver's: its aud holds the identifier
+   * this Receiver has for itself (OpenID SSF 1.0 Section 8.1.1). The outcome
+   * is recorded under the stream's Flow card.
    */
-  private async readStream(configurationEndpoint: string, streamId: string): Promise<LabStream> {
+  private async readStream(configurationEndpoint: string, streamId: string): Promise<StreamConfiguration> {
     const url = streamUrl(configurationEndpoint, streamId)
     const { response, data } = await this.jsonRequest('GET', url, {
       step: 'Read stream configuration',
       rfcReference: 'OpenID SSF 1.0 Section 8.1.1.2',
     })
-    if (response.status !== 200 || typeof data !== 'object' || data === null) {
+    if (response.status !== 200) {
       throw new Error(`Stream configuration unavailable: GET ${url} answered ${response.status}`)
     }
-    const { aud, delivery } = data as { aud?: unknown; delivery?: { endpoint_url?: unknown } }
-    const audience = typeof aud === 'string' ? [aud] : Array.isArray(aud) ? aud : []
-    return {
-      audience: audience.filter((value): value is string => typeof value === 'string'),
-      deliveryEndpoint: typeof delivery?.endpoint_url === 'string' ? delivery.endpoint_url : '',
+    const read = typeof data === 'object' && data !== null ? data as Record<string, unknown> : {}
+    const evidence = {
+      stream_id: streamId,
+      issuer: this.issuer,
+      stream_iss: read.iss,
+      receiver: this.receiver,
+      stream_aud: read.aud,
     }
+    let stream: StreamConfiguration
+    try {
+      stream = validateStreamConfiguration(this.issuer, this.receiver, data)
+    } catch (error) {
+      if (error instanceof StreamConfigurationRejected) {
+        this.addReceiverEvent(STREAM_PHASE, {
+          type: 'error',
+          title: 'Stream Configuration Rejected',
+          description: `${error.message}. The stream is not used`,
+          rfcReference: error.reference,
+          data: evidence,
+        })
+      }
+      throw error
+    }
+    this.addReceiverEvent(STREAM_PHASE, {
+      type: 'security',
+      title: 'Stream Configuration Validated',
+      description: 'The iss of the stream is the Issuer the Transmitter Configuration Metadata was retrieved from, ' +
+        'and its aud holds the identifier this Receiver has for itself',
+      rfcReference: 'OpenID SSF 1.0 Section 8.1.1.2',
+      data: evidence,
+    })
+    return stream
   }
 
   /**
@@ -250,7 +285,7 @@ export class SSFLabExecutor extends FlowExecutorBase {
    * endpoint in it is read.
    */
   private async retrieveTransmitterConfiguration(): Promise<TransmitterConfiguration> {
-    const issuer = this.config.ssfTransmitterIssuer ?? ''
+    const issuer = this.issuer
     let url = ''
     let returned: unknown
     try {
@@ -313,15 +348,16 @@ export class SSFLabExecutor extends FlowExecutorBase {
 
   /**
    * Validates a SET this Receiver was given, as RFC 8935 Section 2 has a SET
-   * Recipient do: it parses, its iss is the issuer of the validated metadata
-   * (OpenID SSF 1.0 Section 7.2.4), its signature verifies with the
-   * Transmitter's key, and its aud holds the stream's aud. The outcome is
-   * recorded under the SET's Flow card, and the rejection is returned when the
-   * SET fails.
+   * Recipient do: it parses as a SET of the profile of OpenID SSF 1.0 Section
+   * 4.1, its iss is the issuer of the validated metadata and the iss of the
+   * stream's configuration (Section 4.1.6), its signature verifies with the
+   * Transmitter's key, its aud holds this Receiver's identifier, and an nbf it
+   * carries has passed. The outcome is recorded under the SET's Flow card, and
+   * the rejection is returned when the SET fails.
    */
   private async checkSET(
     configuration: TransmitterConfiguration,
-    stream: LabStream,
+    stream: StreamConfiguration,
     set: string,
     receivedBy: string
   ): Promise<SETRejected | null> {
@@ -339,18 +375,20 @@ export class SSFLabExecutor extends FlowExecutorBase {
     const phase = jti ? `SET ${jti.slice(0, 8)}` : 'SET'
     const data = {
       jti,
+      typ: header.typ,
       alg: header.alg,
       kid: header.kid,
       iss: claims.iss,
       aud: claims.aud,
       issuer: configuration.issuer,
       jwks_uri: configuration.jwks_uri,
-      stream_aud: stream.audience,
+      stream_iss: stream.iss,
+      receiver: this.receiver,
       received_by: receivedBy,
     }
     try {
       const keys = await this.transmitterKeysFor(configuration, header.kid)
-      await validateSET(set, { configuration, keys, audience: stream.audience })
+      await validateSET(set, { configuration, keys, stream, receiver: this.receiver })
     } catch (error) {
       if (!(error instanceof SETRejected)) {
         throw error
@@ -368,9 +406,10 @@ export class SSFLabExecutor extends FlowExecutorBase {
       type: 'security',
       title: 'Stream lab: SET validated',
       description:
-        `The SET ${receivedBy} parses, its iss is identical to the issuer in the Transmitter Configuration Metadata, ` +
+        `The SET ${receivedBy} is typed ${JSON.stringify(header.typ)} and holds no sub or exp, ` +
+        'its iss is identical to the issuer in the Transmitter Configuration Metadata and to the iss of the stream\'s configuration, ' +
         `its signature verifies with the key ${JSON.stringify(header.kid)} of the Transmitter's JWK Set, ` +
-        'and its aud holds the aud of the stream',
+        'and its aud holds this Receiver\'s identifier',
       rfcReference: 'RFC 8935 Section 2',
       data,
     })
@@ -411,7 +450,7 @@ export class SSFLabExecutor extends FlowExecutorBase {
    */
   private async fireEvent(
     configuration: TransmitterConfiguration,
-    stream: LabStream,
+    stream: StreamConfiguration,
     eventId: string,
     subjectIdentifier: string
   ): Promise<void> {
@@ -448,7 +487,7 @@ export class SSFLabExecutor extends FlowExecutorBase {
    * 2.4.4, RFC 8935 Section 2.4). RFC 8936 Section 2.6 has a request that
    * carries error responses also carry a Content-Language header field.
    */
-  private async pollAndAck(configuration: TransmitterConfiguration, stream: LabStream): Promise<void> {
+  private async pollAndAck(configuration: TransmitterConfiguration, stream: StreamConfiguration): Promise<void> {
     const pollURL = stream.deliveryEndpoint
     if (!pollURL) {
       throw new Error('poll delivery.endpoint_url missing from stream configuration')

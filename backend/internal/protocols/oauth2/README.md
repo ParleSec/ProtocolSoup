@@ -501,6 +501,7 @@ The authorization server advertises `response_types_supported: ["code", "token"]
 | `MOCKIDP_MACHINE_CLIENT_SECRET` | machine-client secret | (auto-generated) |
 | `SSF_STREAM_CLIENT_SECRET` | ssf-stream-client secret | (auto-generated) |
 | `SSF_TRANSMITTER_CLIENT_SECRET` | Secret of the `ssf-transmitter` resource server registration, which the split SSF Transmitter uses at `/oauth2/introspect` | (auto-generated) |
+| `SSF_RECEIVER_CLIENT_SECRET` | Secret of the `ssf-receiver` client, which the receiver beside the SSF Transmitter requests its `ssf.read` access token with | (auto-generated) |
 
 ### Registered Clients
 
@@ -510,6 +511,7 @@ The authorization server advertises `response_types_supported: ["code", "token"]
 | `demo-app` | Confidential | authorization_code, refresh_token | (env or auto) |
 | `machine-client` | Confidential | client_credentials | (env or auto) |
 | `ssf-stream-client` | Confidential | client_credentials (`ssf.read`, `ssf.manage`) | (env or auto) |
+| `ssf-receiver` | Confidential | client_credentials (`ssf.read`) | (env or auto) |
 
 ## Development
 

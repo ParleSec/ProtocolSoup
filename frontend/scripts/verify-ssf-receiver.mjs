@@ -3,11 +3,15 @@
 // (src/lookingglass/ssf/receiver.ts). Against OpenID SSF 1.0 Sections 7.1,
 // 7.2, 7.2.1, 7.2.3 and 7.2.4: the URL the metadata is retrieved from, that
 // metadata naming any other issuer is rejected, and that an endpoint the
-// metadata does not give is not invented. Against RFC 8935 Section 2 and
-// OpenID SSF 1.0 Section 7.2.4: that a SET is accepted only when it parses,
-// its iss is the Transmitter's issuer, its signature verifies with the
-// Transmitter's key, and its aud holds the stream's aud. The SETs are signed
-// here with keys generated for the run.
+// metadata does not give is not invented. Against Sections 4.1.8 and 8.1.1:
+// the identifier the lab has for itself, and that a stream whose aud does not
+// hold it is rejected. Against RFC 8935 Section 2, OpenID SSF 1.0 Sections
+// 4.1.1, 4.1.2, 4.1.6, 4.1.7 and 7.2.4 and RFC 7519 Section 4.1.5: that a SET
+// is accepted only when it parses as a SET of the profile, its iss is the
+// Transmitter's issuer and the iss of the stream's configuration, its
+// signature verifies with the Transmitter's key, its aud holds the lab's
+// identifier, and an nbf it carries has passed. The SETs are signed here with
+// keys generated for the run.
 //
 // Like verify-oidc-client.mjs, this imports the shipped module through Node's
 // native TypeScript type-stripping.
@@ -17,11 +21,13 @@
 import { generateKeyPairSync, sign } from 'node:crypto'
 
 import {
+  ReceiverRejection,
   SETRejected,
-  TransmitterConfigurationRejected,
+  receiverIdentifier,
   transmitterConfigurationUrl,
   transmitterEndpoint,
   validateSET,
+  validateStreamConfiguration,
   validateTransmitterConfiguration,
 } from '../src/lookingglass/ssf/receiver.ts'
 
@@ -46,7 +52,7 @@ function rejectedWith(call) {
   try {
     return `returned ${JSON.stringify(call())}`
   } catch (err) {
-    return err instanceof TransmitterConfigurationRejected ? err.reference : `threw ${err}`
+    return err instanceof ReceiverRejection ? err.reference : `threw ${err}`
   }
 }
 
@@ -146,6 +152,73 @@ function verifyValidation() {
   }
 }
 
+function verifyStream() {
+  for (const [issuer, identifier] of [
+    ['https://tr.example.com', 'https://tr.example.com/receiver'],
+    ['https://tr.example.com/issuer1', 'https://tr.example.com/issuer1/receiver'],
+    ['http://localhost:8080', 'http://localhost:8080/receiver'],
+  ]) {
+    check(`the lab's identifier for the Issuer ${issuer}`, receiverIdentifier(issuer) === identifier, receiverIdentifier(issuer))
+  }
+
+  const issuer = 'https://tr.example.com'
+  const receiver = receiverIdentifier(issuer)
+  const stream = {
+    stream_id: 'f67e39a0a4d34d56b3aa1bc4cff0069f',
+    iss: issuer,
+    aud: receiver,
+    delivery: { method: 'urn:ietf:rfc:8936', endpoint_url: `${issuer}/events` },
+  }
+  const used = { iss: issuer, aud: [receiver], deliveryEndpoint: `${issuer}/events` }
+
+  for (const [name, aud] of [
+    ['the lab\'s identifier', receiver],
+    ['an array holding the lab\'s identifier', [receiver]],
+    ['an array holding the lab\'s identifier among others', ['https://other.example.com/web', receiver]],
+  ]) {
+    const result = rejectedWith(() => validateStreamConfiguration(issuer, receiver, { ...stream, aud }))
+    const expected = { ...used, aud: Array.isArray(aud) ? aud : [aud] }
+    check(`stream accepted: its aud is ${name}`, result === `returned ${JSON.stringify(expected)}`, result)
+  }
+  const pushed = rejectedWith(() => validateStreamConfiguration(issuer, receiver, { ...stream, delivery: { method: 'urn:ietf:rfc:8935' } }))
+  check('stream accepted: a stream with no delivery.endpoint_url gives no URL to poll', pushed === `returned ${JSON.stringify({ ...used, deliveryEndpoint: '' })}`, pushed)
+
+  // OpenID SSF 1.0 Section 8.1.1.2: the stream's iss is the Issuer the
+  // metadata was retrieved from, compared as a string.
+  for (const [name, iss] of [
+    ['another issuer', 'https://other.example.com'],
+    ['the Issuer with a terminating slash', `${issuer}/`],
+    ['the Issuer in another case', issuer.toUpperCase()],
+    ['the Issuer followed by a path', `${issuer}/ssf`],
+    ['an array holding the Issuer', [issuer]],
+    ['absent', undefined],
+    ['null', null],
+  ]) {
+    const reference = rejectedWith(() => validateStreamConfiguration(issuer, receiver, { ...stream, iss }))
+    check(`stream rejected: its iss is ${name}`, reference === 'OpenID SSF 1.0 Section 8.1.1.2', `rejectedWith: ${reference}`)
+  }
+  const both = rejectedWith(() => validateStreamConfiguration(issuer, receiver, { ...stream, iss: 'https://other.example.com', aud: 'https://other.example.com/receiver' }))
+  check('stream rejected for its iss before its aud', both === 'OpenID SSF 1.0 Section 8.1.1.2', `rejectedWith: ${both}`)
+
+  for (const [name, aud] of [
+    ['another Receiver', 'https://other.example.com/receiver'],
+    ['the Issuer', issuer],
+    ['the lab\'s identifier with a terminating slash', `${receiver}/`],
+    ['the lab\'s identifier in another case', receiver.toUpperCase()],
+    ['an array that does not hold the lab\'s identifier', ['https://one.example.com', 'https://two.example.com']],
+    ['an empty array', []],
+    ['absent', undefined],
+    ['a number', 1],
+  ]) {
+    const reference = rejectedWith(() => validateStreamConfiguration(issuer, receiver, { ...stream, aud }))
+    check(`stream rejected: its aud is ${name}`, reference === 'OpenID SSF 1.0 Section 8.1.1', `rejectedWith: ${reference}`)
+  }
+  for (const [name, response] of [['a JSON array', [stream]], ['a string', 'not-json'], ['null', null]]) {
+    const reference = rejectedWith(() => validateStreamConfiguration(issuer, receiver, response))
+    check(`stream rejected: the response is ${name}`, reference === 'OpenID SSF 1.0 Section 8.1.1', `rejectedWith: ${reference}`)
+  }
+}
+
 // A SET in JWS compact form, signed with privateKey unless a signature is given.
 function signedSET(privateKey, header, claims, signature) {
   const encode = value => Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)).toString('base64url')
@@ -170,18 +243,53 @@ async function verifySET() {
   const another = generateKeyPairSync('rsa', { modulusLength: 2048 })
   const jwk = keyPair => ({ ...keyPair.publicKey.export({ format: 'jwk' }), use: 'sig', alg: 'RS256' })
   const keys = [{ ...jwk(another), kid: 'retired' }, { ...jwk(transmitter), kid: 'current' }]
-  const context = { configuration, keys, audience: [receiver] }
+  const context = { configuration, keys, stream: { iss: issuer, aud: [receiver], deliveryEndpoint: '' }, receiver }
   const header = { typ: 'secevent+jwt', alg: 'RS256', kid: 'current' }
   const claims = { iss: issuer, jti: '756E69717565206964656E746966696572', iat: 1520364019, aud: receiver }
+  const ahead = Math.floor(Date.now() / 1000) + 3600
+  const behind = Math.floor(Date.now() / 1000) - 3600
 
   const accepted = await setRejectedWith(signedSET(transmitter.privateKey, header, claims), context)
-  check('SET accepted: it parses, its iss is the issuer, its signature verifies and its aud is the stream\'s', accepted === `accepted ${JSON.stringify(claims)}`, accepted)
-  for (const [name, aud, audience] of [
-    ['an array holding the stream\'s aud among others', ['https://other.example.com', receiver], [receiver]],
-    ['one of several values of the stream\'s aud', receiver, ['https://other.example.com', receiver]],
+  check('SET accepted: it parses as a SET, its iss is the issuer, its signature verifies and its aud holds the lab\'s identifier', accepted === `accepted ${JSON.stringify(claims)}`, accepted)
+  for (const [name, aud] of [
+    ['an array holding the lab\'s identifier', [receiver]],
+    ['an array holding the lab\'s identifier among others', ['https://other.example.com', receiver]],
   ]) {
-    const result = await setRejectedWith(signedSET(transmitter.privateKey, header, { ...claims, aud }), { ...context, audience })
+    const result = await setRejectedWith(signedSET(transmitter.privateKey, header, { ...claims, aud }), context)
     check(`SET accepted: aud is ${name}`, result.startsWith('accepted '), result)
+  }
+  for (const typ of ['application/secevent+jwt', 'SECEVENT+JWT', 'Application/SecEvent+JWT']) {
+    const result = await setRejectedWith(signedSET(transmitter.privateKey, { ...header, typ }, claims), context)
+    check(`SET accepted: typ is ${typ}`, result.startsWith('accepted '), result)
+  }
+  const past = await setRejectedWith(signedSET(transmitter.privateKey, header, { ...claims, nbf: behind }), context)
+  check('SET accepted: its nbf has passed', past.startsWith('accepted '), past)
+
+  for (const [name, typ] of [
+    ['absent', undefined],
+    ['JWT', 'JWT'],
+    ['secevent', 'secevent'],
+    ['of another media type tree', 'text/secevent+jwt'],
+    ['secevent+jwt with a parameter', 'secevent+jwt;v=1'],
+    ['empty', ''],
+    ['not a string', 7],
+    ['an array holding secevent+jwt', ['secevent+jwt']],
+  ]) {
+    const result = await setRejectedWith(signedSET(transmitter.privateKey, { ...header, typ }, claims), context)
+    check(`SET rejected: typ is ${name}`, result === 'invalid_request, OpenID SSF 1.0 Section 4.1.1', result)
+  }
+  for (const [name, extra, reference] of [
+    ['a sub claim', { sub: 'alice@example.com' }, 'OpenID SSF 1.0 Section 4.1.2'],
+    ['a sub claim that is null', { sub: null }, 'OpenID SSF 1.0 Section 4.1.2'],
+    ['an exp claim that is ahead', { exp: ahead }, 'OpenID SSF 1.0 Section 4.1.7'],
+    ['an exp claim that has passed', { exp: behind }, 'OpenID SSF 1.0 Section 4.1.7'],
+    ['an exp claim that is null', { exp: null }, 'OpenID SSF 1.0 Section 4.1.7'],
+    ['an nbf that is ahead', { nbf: ahead }, 'RFC 7519 Section 4.1.5'],
+    ['an nbf that is not a number', { nbf: String(behind) }, 'RFC 7519 Section 4.1.5'],
+    ['an nbf that is null', { nbf: null }, 'RFC 7519 Section 4.1.5'],
+  ]) {
+    const result = await setRejectedWith(signedSET(transmitter.privateKey, header, { ...claims, ...extra }), context)
+    check(`SET rejected: it holds ${name}`, result === `invalid_request, ${reference}`, result)
   }
 
   for (const [name, set] of [
@@ -210,6 +318,14 @@ async function verifySET() {
     const result = await setRejectedWith(signedSET(transmitter.privateKey, header, { ...claims, iss }), context)
     check(`SET rejected: iss is ${name}`, result === 'invalid_issuer, OpenID SSF 1.0 Section 7.2.4', result)
   }
+  for (const [name, iss] of [
+    ['another host', 'https://other.example.com'],
+    ['the issuer with a terminating slash', `${issuer}/`],
+    ['absent', ''],
+  ]) {
+    const result = await setRejectedWith(signedSET(transmitter.privateKey, header, claims), { ...context, stream: { ...context.stream, iss } })
+    check(`SET rejected: the iss of the stream's configuration is ${name}`, result === 'invalid_issuer, OpenID SSF 1.0 Section 4.1.6', result)
+  }
 
   const tampered = signedSET(transmitter.privateKey, header, claims).split('.')
   tampered[1] = Buffer.from(JSON.stringify({ ...claims, sub_id: { format: 'email', email: 'mallory@example.com' } })).toString('base64url')
@@ -219,8 +335,8 @@ async function verifySET() {
     ['its signature is empty', signedSET(transmitter.privateKey, header, claims, ''), keys],
     ['it is unsecured (alg none)', signedSET(transmitter.privateKey, { ...header, alg: 'none' }, claims, ''), keys],
     ['its alg is HS256', signedSET(transmitter.privateKey, { ...header, alg: 'HS256' }, claims), keys],
-    ['its header has no alg', signedSET(transmitter.privateKey, { kid: 'current' }, claims), keys],
-    ['its header has no kid', signedSET(transmitter.privateKey, { alg: 'RS256' }, claims), keys],
+    ['its header has no alg', signedSET(transmitter.privateKey, { typ: 'secevent+jwt', kid: 'current' }, claims), keys],
+    ['its header has no kid', signedSET(transmitter.privateKey, { typ: 'secevent+jwt', alg: 'RS256' }, claims), keys],
     ['its kid names no key of the JWK Set', signedSET(transmitter.privateKey, { ...header, kid: 'unknown' }, claims), keys],
     ['its kid names another key of the JWK Set', signedSET(transmitter.privateKey, { ...header, kid: 'retired' }, claims), keys],
     ['the JWK Set is empty', signedSET(transmitter.privateKey, header, claims), []],
@@ -232,27 +348,38 @@ async function verifySET() {
     check(`SET rejected: ${name}`, result === 'invalid_key, RFC 8935 Section 2', result)
   }
 
-  for (const [name, aud, audience] of [
-    ['another Receiver', 'https://other.example.com/web', [receiver]],
-    ['the stream\'s aud with a terminating slash', `${receiver}/`, [receiver]],
-    ['the stream\'s aud in another case', receiver.toUpperCase(), [receiver]],
-    ['an array that does not hold the stream\'s aud', ['https://one.example.com', 'https://two.example.com'], [receiver]],
-    ['an empty array', [], [receiver]],
-    ['absent', undefined, [receiver]],
-    ['a number', 1, [receiver]],
-    ['present, and the stream has no aud', receiver, []],
+  for (const [name, aud] of [
+    ['another Receiver', 'https://other.example.com/web'],
+    ['the lab\'s identifier with a terminating slash', `${receiver}/`],
+    ['the lab\'s identifier in another case', receiver.toUpperCase()],
+    ['an array that does not hold the lab\'s identifier', ['https://one.example.com', 'https://two.example.com']],
+    ['an empty array', []],
+    ['absent', undefined],
+    ['a number', 1],
   ]) {
-    const result = await setRejectedWith(signedSET(transmitter.privateKey, header, { ...claims, aud }), { ...context, audience })
+    const result = await setRejectedWith(signedSET(transmitter.privateKey, header, { ...claims, aud }), context)
     check(`SET rejected: aud is ${name}`, result === 'invalid_audience, RFC 8935 Section 2', result)
   }
+  // The stream's aud is not what a SET is compared with: a stream that names
+  // another Receiver as well does not make that Receiver's SETs the lab's.
+  const others = await setRejectedWith(
+    signedSET(transmitter.privateKey, header, { ...claims, aud: 'https://other.example.com/web' }),
+    { ...context, stream: { ...context.stream, aud: ['https://other.example.com/web', receiver] } }
+  )
+  check('SET rejected: aud is another value of the stream\'s aud', others === 'invalid_audience, RFC 8935 Section 2', others)
 
   // A SET that fails more than one check is reported with the first that fails.
   const first = await setRejectedWith(signedSET(another.privateKey, header, { ...claims, iss: 'https://other.example.com', aud: 'https://other.example.com/web' }), context)
   check('SET naming another issuer is rejected for its iss before its signature is verified', first === 'invalid_issuer, OpenID SSF 1.0 Section 7.2.4', first)
+  const untyped = await setRejectedWith(signedSET(another.privateKey, { ...header, typ: 'JWT' }, { ...claims, iss: 'https://other.example.com' }), context)
+  check('JWT that is not typed as a SET is rejected for its typ before its iss is compared', untyped === 'invalid_request, OpenID SSF 1.0 Section 4.1.1', untyped)
+  const early = await setRejectedWith(signedSET(another.privateKey, header, { ...claims, nbf: ahead }), context)
+  check('SET with an nbf ahead that the Transmitter did not sign is rejected for its signature', early === 'invalid_key, RFC 8935 Section 2', early)
 }
 
 verifyConfigurationUrl()
 verifyValidation()
+verifyStream()
 await verifySET()
 
 console.log(`\n${checksRun} checks run, ${failures.length} failure(s).`)

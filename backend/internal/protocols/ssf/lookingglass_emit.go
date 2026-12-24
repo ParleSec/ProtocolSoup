@@ -160,6 +160,18 @@ func (g *glassBox) emitReceiver(ev ReceiverEvent) {
 	case ReceiverEventReceived:
 		b.Emit(lookingglass.EventTypeFlowStep, "Receiver: SET received", withActors(data, "Transmitter", "Receiver"),
 			rfcAnnotation("RFC 8935 Section 2", "The SET Recipient SHALL validate the SET."))
+	case ReceiverEventTransmitterValidated:
+		b.Emit(lookingglass.EventTypeSecurityInfo, "Receiver: Transmitter Configuration Metadata validated", data,
+			rfcAnnotation("OpenID SSF 1.0 Section 7.2.4", `"The "issuer" value returned MUST be identical to the Issuer URL that was directly used to retrieve the configuration information."`))
+		b.Emit(lookingglass.EventTypeFlowStep, "Receiver: Transmitter Configuration Metadata validated", withActors(data, "Receiver", "Receiver"))
+	case ReceiverEventStreamsValidated:
+		b.Emit(lookingglass.EventTypeSecurityInfo, "Receiver: SET iss matches the Stream Configuration data and the Issuer", data,
+			rfcAnnotation("OpenID SSF 1.0 Section 4.1.6", `"Receivers MUST validate that this claim matches the "iss" in the Stream Configuration data, as well as the Issuer from which the Receiver requested the Transmitter Configuration data."`))
+		b.Emit(lookingglass.EventTypeFlowStep, "Receiver: SET iss matches the Stream Configuration data and the Issuer", withActors(data, "Receiver", "Receiver"))
+	case ReceiverEventNotValidated:
+		b.Emit(lookingglass.EventTypeSecurityWarning, "Receiver: SET not validated, the Transmitter's data could not be obtained", data,
+			rfcAnnotation("OpenID SSF 1.0 Section 7.2.4", `"If any of the validation procedures defined in this specification fail, any operations requiring the information that failed to correctly validate MUST be aborted and the information that failed to validate MUST NOT be used."`))
+		b.Emit(lookingglass.EventTypeFlowStep, "Receiver: SET not validated, the Transmitter's data could not be obtained", withActors(data, "Receiver", "Receiver"))
 	case ReceiverEventVerified:
 		b.Emit(lookingglass.EventTypeSecurityInfo, "Receiver: SET signature verified", data,
 			rfcAnnotation("RFC 7515 Section 5.2", "Message signature or MAC validation."))
@@ -375,6 +387,12 @@ func receiverHopAnnotation(raw interface{}) (string, string) {
 	label := strings.ToLower(exchangeLabel(raw, ""))
 	if strings.Contains(label, "jwks") {
 		return "RFC 7517", "The Receiver fetches the Transmitter JSON Web Key Set to verify the SET signature."
+	}
+	if strings.Contains(label, "transmitter configuration") {
+		return "OpenID SSF 1.0 Section 7.2.1", `"A Transmitter Configuration Document MUST be queried using an HTTP "GET" request at the previously specified path."`
+	}
+	if strings.Contains(label, "stream configuration") {
+		return "OpenID SSF 1.0 Section 8.1.1.2", `"The Receiver MUST check the response and confirm that the iss value matches the Issuer from which it received the Transmitter Configuration data."`
 	}
 	if strings.Contains(label, "caep") || strings.Contains(label, "federation") || strings.Contains(label, "revoke-subject") {
 		return "OpenID CAEP 1.0", "RP policy after a verified session-revoked SET. This HTTP hop is not an SSF SET field."

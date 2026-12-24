@@ -514,6 +514,13 @@ func pushSignedSET(t *testing.T, env *ssfTestEnv, sessionID, issuer string, audi
 	if err != nil {
 		t.Fatal(err)
 	}
+	return pushSET(t, env, sessionID, set)
+}
+
+// pushSET pushes set to the built-in receiver and returns the status and the
+// err member of the response.
+func pushSET(t *testing.T, env *ssfTestEnv, sessionID, set string) (int, string) {
+	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, env.server.URL+"/ssf/receiver/push", strings.NewReader(set))
 	if err != nil {
 		t.Fatal(err)
@@ -541,6 +548,7 @@ func pushSignedSET(t *testing.T, env *ssfTestEnv, sessionID, issuer string, audi
 func TestPushedSETNamingAnotherIssuerIsRefused(t *testing.T) {
 	env := startSSFTestEnv(t)
 	sessionID, _ := env.session(t)
+	env.sessionStreamID(t, sessionID)
 	audience := []string{env.plugin.baseURL + "/receiver"}
 
 	for i, issuer := range []string{
@@ -568,6 +576,7 @@ func TestPushedSETNamingAnotherIssuerIsRefused(t *testing.T) {
 func TestPushedSETForAnotherAudienceIsRefused(t *testing.T) {
 	env := startSSFTestEnv(t)
 	sessionID, _ := env.session(t)
+	env.sessionStreamID(t, sessionID)
 	receiver := env.plugin.baseURL + "/receiver"
 
 	for i, audience := range [][]string{
@@ -590,6 +599,455 @@ func TestPushedSETForAnotherAudienceIsRefused(t *testing.T) {
 		status, code := pushSignedSET(t, env, sessionID, env.plugin.baseURL, audience, fmt.Sprintf("this-audience-%d", i))
 		if status != http.StatusAccepted {
 			t.Errorf("SET with aud %q: status %d, err %q; want 202", audience, status, code)
+		}
+	}
+}
+
+// transmitterStub serves what a Transmitter gives a Receiver, so a test can
+// hand the built-in receiver a Transmitter that answers as the test says.
+type transmitterStub struct {
+	t        *testing.T
+	server   *httptest.Server
+	issuer   string
+	keySet   *crypto.KeySet
+	metadata func() (int, interface{})
+	streams  func() (int, interface{})
+	// requests holds "path session" for each request, in the order received.
+	requests []string
+}
+
+// startTransmitterStub starts a stub whose Issuer is its origin followed by
+// issuerPath. Its metadata names the JWK Set at /keys/set.json and the
+// Configuration Endpoint at /streams, and it lists one stream of the built-in
+// receiver, until the test replaces metadata or streams.
+func startTransmitterStub(t *testing.T, issuerPath string) *transmitterStub {
+	t.Helper()
+	keySet, err := crypto.NewKeySet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := &transmitterStub{t: t, keySet: keySet}
+	stub.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stub.requests = append(stub.requests, strings.TrimSpace(r.URL.Path+" "+r.Header.Get(lookingGlassSessionHeader)))
+		status, document := http.StatusNotFound, interface{}(map[string]string{"error": "not found"})
+		switch r.URL.Path {
+		case "/.well-known/ssf-configuration" + issuerPath:
+			status, document = stub.metadata()
+		case "/keys/set.json":
+			status, document = http.StatusOK, keySet.PublicJWKS()
+		case "/streams":
+			status, document = stub.streams()
+		case "/moved":
+			w.Header().Set("Location", stub.server.URL+"/.well-known/ssf-configuration"+issuerPath)
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		writeJSON(w, status, document)
+	}))
+	t.Cleanup(stub.server.Close)
+	stub.issuer = stub.server.URL + issuerPath
+	stub.metadata = func() (int, interface{}) {
+		return http.StatusOK, map[string]interface{}{
+			"issuer":                 stub.issuer,
+			"jwks_uri":               stub.server.URL + "/keys/set.json",
+			"configuration_endpoint": stub.server.URL + "/streams",
+		}
+	}
+	stub.streams = func() (int, interface{}) {
+		return http.StatusOK, []map[string]interface{}{{
+			"stream_id": "stream-1",
+			"iss":       stub.issuer,
+			"aud":       []string{stub.issuer + "/receiver"},
+		}}
+	}
+	return stub
+}
+
+// push signs a SET with the stub's key, naming issuer and audience, and gives
+// it to a new built-in receiver whose Transmitter is the stub. It returns the
+// status, the err member of the response, and the response body.
+func (s *transmitterStub) push(sessionID, issuer string, audience []string) (int, string, string) {
+	s.t.Helper()
+	set, err := NewSETEncoder(issuer, s.keySet).Encode(SecurityEvent{
+		EventType:      EventTypeSessionRevoked,
+		Subject:        SubjectIdentifier{Format: SubjectFormatEmail, Email: "alice@example.com"},
+		EventTimestamp: time.Now(),
+	}, audience, fmt.Sprintf("stub-set-%d", len(s.requests)))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	receiver := NewReceiverService(0, s.issuer, "stub-receiver-token", nil)
+	req := httptest.NewRequest(http.MethodPost, "/ssf/push", strings.NewReader(set))
+	req.Header.Set("Content-Type", "application/secevent+jwt")
+	req.Header.Set("Authorization", "Bearer stub-receiver-token")
+	if sessionID != "" {
+		req.Header.Set(lookingGlassSessionHeader, sessionID)
+	}
+	recorder := httptest.NewRecorder()
+	receiver.handlePush(recorder, req)
+	body := recorder.Body.String()
+	var refused struct {
+		Err string `json:"err"`
+	}
+	_ = json.Unmarshal([]byte(body), &refused)
+	return recorder.Code, refused.Err, body
+}
+
+// OpenID SSF 1.0 Section 7.2 has a Receiver retrieve the Transmitter
+// Configuration Metadata from the Issuer, at the path formed by inserting
+// "/.well-known/ssf-configuration" between the host and the path, and Section
+// 4.1.4 has it obtain the signature key through the metadata's jwks_uri. The
+// built-in receiver requests that path, takes the JWK Set and the
+// Configuration Endpoint from the metadata, and reads its streams as the
+// Looking Glass session the delivery names.
+func TestReceiverUsesTheTransmitterConfigurationMetadata(t *testing.T) {
+	for _, issuerPath := range []string{"", "/tenant"} {
+		stub := startTransmitterStub(t, issuerPath)
+		// A SET for another audience is refused only after its issuer, its
+		// signature and the receiver's streams have been validated.
+		status, code, body := stub.push("session-1", stub.issuer, []string{"https://other.example.com/receiver"})
+		if status != http.StatusBadRequest || code != "invalid_audience" {
+			t.Errorf("Issuer path %q: status %d, err %q, body %s; want 400 invalid_audience", issuerPath, status, code, body)
+		}
+		want := []string{"/.well-known/ssf-configuration" + issuerPath, "/keys/set.json", "/streams session-1"}
+		if strings.Join(stub.requests, ", ") != strings.Join(want, ", ") {
+			t.Errorf("Issuer path %q: the receiver requested %q, want %q", issuerPath, stub.requests, want)
+		}
+	}
+
+	// A delivery that names no session is read for with no session named.
+	stub := startTransmitterStub(t, "")
+	stub.push("", stub.issuer, []string{"https://other.example.com/receiver"})
+	if last := stub.requests[len(stub.requests)-1]; last != "/streams" {
+		t.Errorf("without a session the receiver's last request was %q, want /streams", last)
+	}
+}
+
+// The built-in receiver validates a SET against data it obtained from its
+// Transmitter and validated: the metadata (OpenID SSF 1.0 Section 7.2.4) and
+// the Stream Configuration data (Section 8.1.1.2). When it cannot obtain
+// them, it aborts, uses none of what failed, and answers the push with 503
+// and no SET error code (RFC 8935 Section 2.3), since it found nothing wrong
+// with the SET.
+func TestReceiverDoesNotValidateASETWithoutValidatedTransmitterData(t *testing.T) {
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("the receiver sent a request to an origin other than its Issuer's")
+	}))
+	t.Cleanup(elsewhere.Close)
+
+	cases := []struct {
+		name string
+		// arrange changes what the stub answers.
+		arrange func(stub *transmitterStub)
+		// requests is what the receiver may request before it aborts.
+		requests []string
+	}{
+		{"the metadata names another issuer", func(stub *transmitterStub) {
+			stub.metadata = func() (int, interface{}) {
+				return http.StatusOK, map[string]interface{}{"issuer": "https://other.example.com", "jwks_uri": stub.server.URL + "/keys/set.json", "configuration_endpoint": stub.server.URL + "/streams"}
+			}
+		}, []string{"/.well-known/ssf-configuration"}},
+		{"the metadata names the Issuer with a trailing slash", func(stub *transmitterStub) {
+			stub.metadata = func() (int, interface{}) {
+				return http.StatusOK, map[string]interface{}{"issuer": stub.issuer + "/", "jwks_uri": stub.server.URL + "/keys/set.json", "configuration_endpoint": stub.server.URL + "/streams"}
+			}
+		}, []string{"/.well-known/ssf-configuration"}},
+		{"the metadata names no issuer", func(stub *transmitterStub) {
+			stub.metadata = func() (int, interface{}) {
+				return http.StatusOK, map[string]interface{}{"jwks_uri": stub.server.URL + "/keys/set.json", "configuration_endpoint": stub.server.URL + "/streams"}
+			}
+		}, []string{"/.well-known/ssf-configuration"}},
+		{"the metadata is not a JSON object", func(stub *transmitterStub) {
+			stub.metadata = func() (int, interface{}) { return http.StatusOK, []string{stub.issuer} }
+		}, []string{"/.well-known/ssf-configuration"}},
+		{"the metadata request is answered 404", func(stub *transmitterStub) {
+			stub.metadata = func() (int, interface{}) { return http.StatusNotFound, map[string]string{"error": "not found"} }
+		}, []string{"/.well-known/ssf-configuration"}},
+		{"the metadata names no jwks_uri", func(stub *transmitterStub) {
+			stub.metadata = func() (int, interface{}) {
+				return http.StatusOK, map[string]interface{}{"issuer": stub.issuer, "configuration_endpoint": stub.server.URL + "/streams"}
+			}
+		}, []string{"/.well-known/ssf-configuration"}},
+		{"the metadata names a jwks_uri on another origin", func(stub *transmitterStub) {
+			stub.metadata = func() (int, interface{}) {
+				return http.StatusOK, map[string]interface{}{"issuer": stub.issuer, "jwks_uri": elsewhere.URL + "/keys/set.json", "configuration_endpoint": stub.server.URL + "/streams"}
+			}
+		}, []string{"/.well-known/ssf-configuration"}},
+		{"the jwks_uri redirects", func(stub *transmitterStub) {
+			stub.metadata = func() (int, interface{}) {
+				return http.StatusOK, map[string]interface{}{"issuer": stub.issuer, "jwks_uri": stub.server.URL + "/moved", "configuration_endpoint": stub.server.URL + "/streams"}
+			}
+		}, []string{"/.well-known/ssf-configuration", "/moved"}},
+		{"the metadata names no configuration_endpoint", func(stub *transmitterStub) {
+			stub.metadata = func() (int, interface{}) {
+				return http.StatusOK, map[string]interface{}{"issuer": stub.issuer, "jwks_uri": stub.server.URL + "/keys/set.json"}
+			}
+		}, []string{"/.well-known/ssf-configuration", "/keys/set.json"}},
+		{"the metadata names a configuration_endpoint on another origin", func(stub *transmitterStub) {
+			stub.metadata = func() (int, interface{}) {
+				return http.StatusOK, map[string]interface{}{"issuer": stub.issuer, "jwks_uri": stub.server.URL + "/keys/set.json", "configuration_endpoint": elsewhere.URL + "/streams"}
+			}
+		}, []string{"/.well-known/ssf-configuration", "/keys/set.json"}},
+		{"the stream configurations are refused with 401", func(stub *transmitterStub) {
+			stub.streams = func() (int, interface{}) { return http.StatusUnauthorized, map[string]string{"error": "invalid_token"} }
+		}, []string{"/.well-known/ssf-configuration", "/keys/set.json", "/streams session-1"}},
+		{"the response is not a list of stream configurations", func(stub *transmitterStub) {
+			stub.streams = func() (int, interface{}) { return http.StatusOK, map[string]string{"stream_id": "stream-1"} }
+		}, []string{"/.well-known/ssf-configuration", "/keys/set.json", "/streams session-1"}},
+		{"a stream configuration names another iss", func(stub *transmitterStub) {
+			stub.streams = func() (int, interface{}) {
+				return http.StatusOK, []map[string]interface{}{
+					{"stream_id": "stream-1", "iss": stub.issuer, "aud": stub.issuer + "/receiver"},
+					{"stream_id": "stream-2", "iss": "https://other.example.com", "aud": stub.issuer + "/receiver"},
+				}
+			}
+		}, []string{"/.well-known/ssf-configuration", "/keys/set.json", "/streams session-1"}},
+		{"a stream configuration names no iss", func(stub *transmitterStub) {
+			stub.streams = func() (int, interface{}) {
+				return http.StatusOK, []map[string]interface{}{{"stream_id": "stream-1", "aud": stub.issuer + "/receiver"}}
+			}
+		}, []string{"/.well-known/ssf-configuration", "/keys/set.json", "/streams session-1"}},
+	}
+	for _, tc := range cases {
+		stub := startTransmitterStub(t, "")
+		tc.arrange(stub)
+		status, code, body := stub.push("session-1", stub.issuer, []string{stub.issuer + "/receiver"})
+		if status != http.StatusServiceUnavailable || code != "" {
+			t.Errorf("%s: status %d, err %q, body %s; want 503 and no err", tc.name, status, code, body)
+		}
+		if strings.Join(stub.requests, ", ") != strings.Join(tc.requests, ", ") {
+			t.Errorf("%s: the receiver requested %q, want %q", tc.name, stub.requests, tc.requests)
+		}
+	}
+}
+
+// OpenID SSF 1.0 Section 4.1.6: "Receivers MUST validate that this claim
+// matches the "iss" in the Stream Configuration data, as well as the Issuer
+// from which the Receiver requested the Transmitter Configuration data." The
+// built-in receiver refuses a SET with invalid_issuer when its iss is not the
+// Issuer, before it reads its streams, and with access_denied when the
+// Transmitter lists no stream of the receiver that the SET could have been
+// sent on (RFC 8935 Section 2.4).
+func TestReceiverComparesTheSETIssuerWithItsStreamConfiguration(t *testing.T) {
+	stub := startTransmitterStub(t, "")
+	status, code, body := stub.push("session-1", "https://other.example.com", []string{stub.issuer + "/receiver"})
+	if status != http.StatusBadRequest || code != "invalid_issuer" {
+		t.Errorf("SET naming another issuer: status %d, err %q, body %s; want 400 invalid_issuer", status, code, body)
+	}
+	if want := "/.well-known/ssf-configuration, /keys/set.json"; strings.Join(stub.requests, ", ") != want {
+		t.Errorf("for a SET naming another issuer the receiver requested %q, want %q", stub.requests, want)
+	}
+
+	for name, streams := range map[string]interface{}{
+		"no stream": []map[string]interface{}{},
+		"a stream of another Receiver": []map[string]interface{}{
+			{"stream_id": "stream-9", "iss": "", "aud": []string{"https://other.example.com/receiver"}},
+		},
+	} {
+		stub := startTransmitterStub(t, "")
+		listed := streams
+		if name == "a stream of another Receiver" {
+			listed.([]map[string]interface{})[0]["iss"] = stub.issuer
+		}
+		stub.streams = func() (int, interface{}) { return http.StatusOK, listed }
+		status, code, body := stub.push("session-1", stub.issuer, []string{stub.issuer + "/receiver"})
+		if status != http.StatusBadRequest || code != "access_denied" {
+			t.Errorf("%s listed: status %d, err %q, body %s; want 400 access_denied", name, status, code, body)
+		}
+	}
+
+	// The comparison itself, with Stream Configuration data that names another
+	// iss than the Issuer. validateStreamConfigurations returns no such data,
+	// so only the function can be given it.
+	issuer := "https://transmitter.example.com"
+	matching := []streamConfiguration{{StreamID: "stream-1", Issuer: issuer}}
+	differing := []streamConfiguration{{StreamID: "stream-1", Issuer: issuer}, {StreamID: "stream-2", Issuer: issuer + "/"}}
+	for _, tc := range []struct {
+		name    string
+		iss     interface{}
+		streams []streamConfiguration
+		code    string
+	}{
+		{"the Issuer and the iss of each stream", issuer, matching, ""},
+		{"the Issuer, before the streams are read", issuer, nil, ""},
+		{"another issuer", "https://other.example.com", matching, "invalid_issuer"},
+		{"the Issuer in another case", strings.ToUpper(issuer), matching, "invalid_issuer"},
+		{"an iss that one stream's configuration does not have", issuer, differing, "invalid_issuer"},
+		{"no iss", nil, matching, "invalid_issuer"},
+		{"an iss that is not a string", []interface{}{issuer}, matching, "invalid_issuer"},
+	} {
+		code, violation := setIssuerViolation(tc.iss, issuer, tc.streams)
+		if code != tc.code || (violation == "") != (tc.code == "") {
+			t.Errorf("SET with %s: err %q, violation %q; want err %q", tc.name, code, violation, tc.code)
+		}
+	}
+}
+
+// OpenID SSF 1.0 Section 7.2.1: "If the Issuer value contains a path
+// component, any terminating "/" MUST be removed before inserting
+// "/.well-known/ssf-configuration" between the host component and the path
+// component."
+func TestTransmitterConfigurationURL(t *testing.T) {
+	for issuer, want := range map[string]string{
+		"https://tr.example.com":             "https://tr.example.com/.well-known/ssf-configuration",
+		"https://tr.example.com/":            "https://tr.example.com/.well-known/ssf-configuration",
+		"https://tr.example.com/issuer1":     "https://tr.example.com/.well-known/ssf-configuration/issuer1",
+		"https://tr.example.com/issuer1/":    "https://tr.example.com/.well-known/ssf-configuration/issuer1",
+		"https://tr.example.com/a/b":         "https://tr.example.com/.well-known/ssf-configuration/a/b",
+		"http://localhost:8080":              "http://localhost:8080/.well-known/ssf-configuration",
+		"https://TR.example.com:8443/Tenant": "https://TR.example.com:8443/.well-known/ssf-configuration/Tenant",
+	} {
+		if got, err := transmitterConfigurationURL(issuer); err != nil || got != want {
+			t.Errorf("Issuer %q: %q, %v; want %q", issuer, got, err, want)
+		}
+	}
+	for _, issuer := range []string{
+		"", "tr.example.com", "/issuer1", "ftp://tr.example.com", "https://", "https://tr.example.com?tenant=1",
+		"https://tr.example.com/issuer1#fragment", "https://user@tr.example.com",
+	} {
+		if got, err := transmitterConfigurationURL(issuer); err == nil {
+			t.Errorf("%q is not an Issuer, and the URL %q was formed from it", issuer, got)
+		}
+	}
+}
+
+// A Looking Glass session whose Receiver has no stream with the Transmitter
+// is sent no SET by it, so the built-in receiver refuses one pushed for that
+// session with access_denied, and takes it once the session has a stream. The
+// session sees each request the receiver made and what it validated.
+func TestReceiverReadsTheStreamsOfTheSessionADeliveryNames(t *testing.T) {
+	env := startSSFTestEnv(t)
+	sessionID, _ := env.session(t)
+	audience := []string{env.plugin.baseURL + "/receiver"}
+
+	if status, code := pushSignedSET(t, env, sessionID, env.plugin.baseURL, audience, "before-the-stream"); status != http.StatusBadRequest || code != "access_denied" {
+		t.Errorf("SET for a session with no stream: status %d, err %q; want 400 access_denied", status, code)
+	}
+	env.sessionStreamID(t, sessionID)
+	if status, code := pushSignedSET(t, env, sessionID, env.plugin.baseURL, audience, "after-the-stream"); status != http.StatusAccepted {
+		t.Errorf("SET for a session with a stream: status %d, err %q; want 202", status, code)
+	}
+
+	sess, ok := env.lg.GetSession(sessionID)
+	if !ok {
+		t.Fatal("looking glass session missing")
+	}
+	titles := map[string]bool{}
+	for _, ev := range sess.Events {
+		titles[ev.Title] = true
+	}
+	for _, title := range []string{
+		"Receiver: Transmitter Configuration Metadata validated",
+		"Receiver: SET iss matches the Stream Configuration data and the Issuer",
+	} {
+		if !titles[title] {
+			t.Errorf("the session has no %q event", title)
+		}
+	}
+	requested := map[string]bool{}
+	for _, ev := range sess.Events {
+		if exchange, ok := ev.Data["exchange"].(lookingglass.CapturedExchange); ok {
+			requested[exchange.Request.URL] = true
+		}
+	}
+	for _, target := range []string{
+		env.plugin.baseURL + "/.well-known/ssf-configuration",
+		env.plugin.baseURL + "/ssf/jwks",
+		env.plugin.baseURL + "/ssf/stream",
+	} {
+		if !requested[target] {
+			t.Errorf("the session has no exchange for the receiver's request to %s; it has %v", target, requested)
+		}
+	}
+}
+
+// OpenID SSF 1.0 Section 4.1.3 lists what keeps a SET from being taken for
+// another kind of JWT: explicit typing, no sub and no exp. The built-in
+// receiver refuses a JWT that the Transmitter's key signed and that breaks one
+// of them with invalid_request (RFC 8935 Section 2.4), and it refuses a SET
+// whose nbf is still ahead (RFC 7519 Section 4.1.5). A typ that names the
+// application/secevent+jwt media type in another spelling is the same type
+// (RFC 7515 Section 4.1.9).
+func TestPushedJWTOutsideTheSETProfileIsRefused(t *testing.T) {
+	env := startSSFTestEnv(t)
+	sessionID, _ := env.session(t)
+	env.sessionStreamID(t, sessionID)
+	key, kid := env.plugin.keySet.RSASigningKey()
+	serial := 0
+
+	// sign makes a JWT with the claims the Transmitter gives a session-revoked
+	// SET, the typ given (none when typ is nil) and the claims of extra.
+	sign := func(typ interface{}, extra jwt.MapClaims) string {
+		serial++
+		claims := jwt.MapClaims{
+			"iss": env.plugin.baseURL,
+			"aud": []string{env.plugin.baseURL + "/receiver"},
+			"iat": time.Now().Unix(),
+			"jti": fmt.Sprintf("set-profile-%d", serial),
+			"sub_id": map[string]string{
+				"format": SubjectFormatEmail,
+				"email":  "alice@example.com",
+			},
+			"events": map[string]interface{}{
+				EventTypeSessionRevoked: map[string]interface{}{"event_timestamp": time.Now().Unix()},
+			},
+		}
+		for name, value := range extra {
+			claims[name] = value
+		}
+		token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+		token.Header["kid"] = kid
+		if typ == nil {
+			delete(token.Header, "typ")
+		} else {
+			token.Header["typ"] = typ
+		}
+		set, err := token.SignedString(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return set
+	}
+
+	ahead := time.Now().Add(time.Hour).Unix()
+	behind := time.Now().Add(-time.Hour).Unix()
+
+	for _, refused := range []struct {
+		name  string
+		typ   interface{}
+		extra jwt.MapClaims
+	}{
+		{"typ JWT", "JWT", nil},
+		{"no typ", nil, nil},
+		{"typ that is not a string", 7, nil},
+		{"typ secevent", "secevent", nil},
+		{"typ of another media type tree", "text/secevent+jwt", nil},
+		{"typ with a parameter", "secevent+jwt;v=1", nil},
+		{"exp ahead", "secevent+jwt", jwt.MapClaims{"exp": ahead}},
+		{"exp behind", "secevent+jwt", jwt.MapClaims{"exp": behind}},
+		{"sub", "secevent+jwt", jwt.MapClaims{"sub": "alice@example.com"}},
+		{"nbf ahead", "secevent+jwt", jwt.MapClaims{"nbf": ahead}},
+		{"nbf that is not a number", "secevent+jwt", jwt.MapClaims{"nbf": "soon"}},
+	} {
+		status, code := pushSET(t, env, sessionID, sign(refused.typ, refused.extra))
+		if status != http.StatusBadRequest || code != "invalid_request" {
+			t.Errorf("JWT with %s: status %d, err %q; want 400 invalid_request", refused.name, status, code)
+		}
+	}
+
+	for _, accepted := range []struct {
+		name  string
+		typ   interface{}
+		extra jwt.MapClaims
+	}{
+		{"typ secevent+jwt", "secevent+jwt", nil},
+		{"typ application/secevent+jwt", "application/secevent+jwt", nil},
+		{"typ SECEVENT+JWT", "SECEVENT+JWT", nil},
+		{"nbf behind", "secevent+jwt", jwt.MapClaims{"nbf": behind}},
+	} {
+		status, code := pushSET(t, env, sessionID, sign(accepted.typ, accepted.extra))
+		if status != http.StatusAccepted {
+			t.Errorf("SET with %s: status %d, err %q; want 202", accepted.name, status, code)
 		}
 	}
 }

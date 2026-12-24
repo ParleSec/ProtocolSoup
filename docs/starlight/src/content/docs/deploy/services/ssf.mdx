@@ -68,6 +68,8 @@ Lab action `sessions-revoked` emits CAEP `session-revoked` (all sessions).
 | `SSF_AS_JWKS_URI` | No | empty | JWKS URL used to verify Stream Management access tokens |
 | `SSF_AS_INTROSPECT_URI` | No | empty | RFC 7662 introspection URL for revocation checks on the split SSF image |
 | `SSF_AS_INTROSPECT_CLIENT_SECRET` | With `SSF_AS_INTROSPECT_URI` | empty | Secret for authenticating to introspection as the resource server `ssf-transmitter`; equals `SSF_TRANSMITTER_CLIENT_SECRET` on federation |
+| `SSF_AS_TOKEN_URI` | No | `SSF_AS_ISSUER` + `/token` | Token endpoint the receiver requests its `ssf.read` access token at, as the client `ssf-receiver` |
+| `SSF_RECEIVER_CLIENT_SECRET` | With `SSF_AS_JWKS_URI` | empty | Secret of the client `ssf-receiver`; equals `SSF_RECEIVER_CLIENT_SECRET` on federation |
 | `SSF_RESOURCE` | No | `SHOWCASE_BASE_URL` | Expected JWT `aud` for those tokens |
 | `FEDERATION_SERVICE_URL` | No | loopback | Federation base URL for CAEP `revoke-subject` |
 | `SSF_TO_FEDERATION_TOKEN` | No | empty | Shared bearer token with federation |
@@ -89,6 +91,7 @@ docker run -p 8080:8080 -p 8081:8081 \
 - Discovery is `GET /.well-known/ssf-configuration` on the issuer (`spec_version` `"1_0"`). Local/demo issuer may be `http://`. The document includes `authorization_schemes` and `default_subjects` `"ALL"`.
 - Stream Management is `stream_id` addressed. When `SSF_AS_JWKS_URI` is set, those endpoints require an OAuth bearer token (`ssf.read` / `ssf.manage`) or a Looking Glass session header. The Transmitter runs the RFC 9068 §4 checks on each token (`typ` header `at+jwt`, `iss` equal to `SSF_AS_ISSUER`, `aud` containing `SSF_RESOURCE`, signature, expiry) and checks token revocation (in-process MockIdP, or `SSF_AS_INTROSPECT_URI` on this image, authenticated as the resource server `ssf-transmitter` with `SSF_AS_INTROSPECT_CLIENT_SECRET`). Looking Glass remains a presentation-layer filter; it is not a spec Stream identifier. Federation seeds confidential client `ssf-stream-client` for those scopes (`GET /oauth2/demo/clients`).
 - After a verified CAEP `session-revoked` SET, the receiver POSTs to `FEDERATION_SERVICE_URL/oauth2/demo/caep/revoke-subject` so MockIdP sessions and tokens die. The hop is visible on Looking Glass. If federation is unreachable, the SET still succeeds and the glass box shows the failed outbound request.
+- The receiver validates each SET against the Transmitter Configuration Metadata and the Stream Configuration data it reads from this service (OpenID SSF 1.0 Sections 7.2.4, 8.1.1.2 and 4.1.6). For a SET that names no Looking Glass session it reads the stream `default` with an `ssf.read` access token when `SSF_AS_JWKS_URI` is set: it requests the token at `SSF_AS_TOKEN_URI` as the client `ssf-receiver`, with `SSF_RECEIVER_CLIENT_SECRET`. See [SSF](/protocols/ssf/).
 - The receiver validates SETs and executes response actions (session revocation, credential compromise, etc.) via `ReceiverActionExecutor` on this service. RP posture stays in SSF SQLite; OAuth death is the HTTP call above, not shared memory.
 - Looking Glass is the run surface: `/looking-glass?protocol=ssf`. The Flow tab is Looking Glass bus events only. Catalog flow IDs are presets into one durable Looking Glass session. Do not fold this image into federation.
 - Set `SSF_RECEIVER_TOKEN` explicitly in shared environments.

@@ -16,6 +16,9 @@ import (
 // Storage handles persistence for SSF streams, subjects, and events
 type Storage struct {
 	db *sql.DB
+	// defaultStreamReceiver is the Receiver the default stream belongs to:
+	// anonymousReceiverID until the plugin names the receiver's OAuth client.
+	defaultStreamReceiver string
 }
 
 // NewStorage creates a new SSF storage instance
@@ -417,8 +420,20 @@ func (s *Storage) ListStreamsForSession(ctx context.Context, sessionID string) (
 
 // GetDefaultStream gets or creates a default stream for the sandbox
 func (s *Storage) GetDefaultStream(ctx context.Context, issuer string) (*Stream, error) {
+	owner := s.defaultStreamReceiver
+	if owner == "" {
+		owner = anonymousReceiverID
+	}
 	stream, err := s.GetStream(ctx, defaultStreamID)
 	if err == nil {
+		// A stream kept from a run under another Stream Management
+		// configuration is given to the Receiver that can read it now.
+		if stream.ReceiverID != owner {
+			stream.ReceiverID = owner
+			if err := s.UpdateStream(ctx, *stream); err != nil {
+				return nil, err
+			}
+		}
 		return stream, nil
 	}
 
@@ -432,7 +447,7 @@ func (s *Storage) GetDefaultStream(ctx context.Context, issuer string) (*Stream,
 		DeliveryMethod:   DeliveryMethodPush,
 		DeliveryEndpoint: issuer + "/ssf/push",
 		Status:           StreamStatusEnabled,
-		ReceiverID:       "anonymous",
+		ReceiverID:       owner,
 	}
 
 	if err := s.CreateStream(ctx, defaultStream); err != nil {

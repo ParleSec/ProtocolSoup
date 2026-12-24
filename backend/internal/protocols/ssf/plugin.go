@@ -13,6 +13,7 @@ import (
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/plugin"
+	"github.com/ParleSec/ProtocolSoup/pkg/models"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -42,6 +43,45 @@ type Plugin struct {
 	// endpoint as the resource server registration "ssf-transmitter" (RFC
 	// 7662 Section 2.1).
 	introspectSecret string
+}
+
+// clientRegistry is the in-process authorization server, as far as the
+// receiver's own registration goes.
+type clientRegistry interface {
+	GetClient(id string) (*models.Client, bool)
+}
+
+// configureReceiverClient makes the built-in receiver an OAuth 2.0 client
+// where Stream Management requires an access token (SSF_AS_JWKS_URI is set).
+// The receiver then reads the configuration of the default stream as the
+// client the authorization server seeds for it, and the default stream
+// belongs to that client. Elsewhere the receiver reads with no credentials,
+// and the default stream belongs to the Receiver that presents none.
+//
+// The client secret comes from the in-process authorization server, or from
+// SSF_RECEIVER_CLIENT_SECRET on the split SSF image. The token endpoint is
+// SSF_AS_TOKEN_URI, or the authorization server's issuer followed by /token.
+func (p *Plugin) configureReceiverClient(config plugin.PluginConfig) {
+	if p.asJWKSURI == "" {
+		return
+	}
+	p.storage.defaultStreamReceiver = receiverClientID
+
+	secret := strings.TrimSpace(os.Getenv("SSF_RECEIVER_CLIENT_SECRET"))
+	if registry, ok := config.MockIdP.(clientRegistry); ok {
+		if client, found := registry.GetClient(receiverClientID); found && client != nil {
+			secret = client.Secret
+		}
+	}
+	if secret == "" {
+		log.Printf("[SSF] WARNING: SSF_AS_JWKS_URI is set and the receiver has no client secret (SSF_RECEIVER_CLIENT_SECRET); it cannot read the configuration of the default stream, so it will accept no SET that names no Looking Glass session")
+		return
+	}
+	tokenEndpoint := strings.TrimSpace(os.Getenv("SSF_AS_TOKEN_URI"))
+	if tokenEndpoint == "" {
+		tokenEndpoint = p.asIssuer + "/token"
+	}
+	p.receiverService.SetStreamManagementClient(tokenEndpoint, receiverClientID, secret)
 }
 
 // NewPlugin creates a new SSF plugin
@@ -138,6 +178,7 @@ func (p *Plugin) Initialize(ctx context.Context, config plugin.PluginConfig) err
 	// Initialize standalone receiver service on separate port
 	p.receiverService = NewReceiverService(p.receiverPort, p.baseURL, p.receiverToken, p.actionExecutor)
 	p.receiverService.SetGlass(glass)
+	p.configureReceiverClient(config)
 	p.receiverService.SetFederationCAEP(federationServiceURL(), os.Getenv("SSF_TO_FEDERATION_TOKEN"))
 
 	// Start the standalone receiver in a goroutine
