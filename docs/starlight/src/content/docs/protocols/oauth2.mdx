@@ -66,15 +66,15 @@ Resource Owner Password Credentials (`grant_type=password`) is not implemented. 
 - **Client Credentials Demo** -- Independently select shared-secret or browser-held `private_key_jwt` authentication and Bearer or DPoP token protection
 - **Token Refresh Demo** -- Refresh grant with token rotation
 - **Implicit Grant Demo** -- Public client receives an access token in the redirect fragment; no refresh token
-- **Device Authorization Demo** -- Device displays a user_code; Looking Glass opens the Protocol Showcase sign-in window at `/oauth2/device`
+- **Device Authorization Demo** -- Device displays a user_code; Looking Glass opens the Mock IdP sign-in window at `/oauth2/device`
 
 ## Endpoints
 
 | Path | Methods | Purpose |
 |------|---------|---------|
 | `/oauth2/authorize` | GET, POST | Authorization endpoint (`response_type=code` or `token`). The sign-in page it shows cannot be framed (`X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'`), and its form is accepted only from the page itself: a submission a browser marks as coming from another origin is answered `403` (RFC 6749 Sections 10.12 and 10.13) |
-| `/oauth2/device/authorize` | POST | RFC 8628 device authorization endpoint |
-| `/oauth2/device` | GET, POST | RFC 8628 verification URI (user enters `user_code`). The page has the same protections as the `/oauth2/authorize` sign-in page: it cannot be framed, and a form a browser marks as posted from another origin is answered `403` |
+| `/oauth2/device/authorize` | POST | RFC 8628 device authorization endpoint. The authorization server holds the device authorization until its tokens are issued or `expires_in` has passed, whichever is first. The `device_code` carries its expiry, authenticated together with the `client_id`, so `/oauth2/token` still answers `expired_token` to that client after the session is gone; a spent `device_code` is answered `invalid_grant` |
+| `/oauth2/device` | GET, POST | RFC 8628 verification URI (user enters `user_code`). The page has the same protections as the `/oauth2/authorize` sign-in page: it cannot be framed, and a form a browser marks as posted from another origin is answered `403`. Approving and denying both need the sign-in, because the authorization server authenticates the end user before the accept or decline prompt (RFC 8628 Section 1, step D). Attempts at a `user_code` are rate-limited per client network, an IPv4 address or an IPv6 /64 (RFC 8628 Section 5.1): after five that name no pending `user_code` within the 1800 seconds a code is valid, a GET that carries a `user_code` and every POST are answered `429` with `Retry-After`, until the oldest of the five is 1800 seconds old |
 | `/oauth2/token` | POST | Token endpoint |
 | `/oauth2/resource` | GET | Protected resource: accepts a Bearer or DPoP-bound access token whose `aud` names it |
 | `/oauth2/introspect` | POST | Token introspection |
@@ -350,7 +350,9 @@ whose scope does not cover the resource answers `403` with
   access and refresh tokens obtained since by refreshing (RFC 6749 §4.1.2).
   The `Authorization Code Replayed: Tokens Revoked` event lists the revoked
   access token `jti` values.
-- Device code: polling interval, `authorization_pending` vs `slow_down`
+- Device code: polling interval, `authorization_pending` vs `slow_down`, and
+  the answer that ends the polling: `access_denied`, `expired_token`
+  (RFC 8628 §3.5) or `invalid_grant` (RFC 6749 §5.2), each as its own event
 - private_key_jwt: assertion claims, signature algorithm/key binding, and the
   replay-protection event
 - DPoP: proof claims (`htm`, `htu`, `iat`, `jti`), bound token's `cnf.jkt`,

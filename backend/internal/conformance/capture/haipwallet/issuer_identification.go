@@ -66,25 +66,25 @@ func init() {
 			conformance.OutcomeRejected, counterpartyIssuerMismatch)
 	}
 
-	capture.Register("ASM-015", capture.Entry{
+	capture.RegisterWallet("ASM-015", capture.Entry{
 		Passing:     metadataQueried("metadata-queried-with-get", "The wallet queries the metadata document with an HTTP GET request at the well-known location and goes on to push its Authorization Request to the endpoint the document names."),
 		Unavailable: unavailable(conformance.KindFailing, ownRequest),
 	})
-	capture.Register("ASM-016", capture.Entry{
+	capture.RegisterWallet("ASM-016", capture.Entry{
 		Passing: counterparty("identifier-with-a-terminating-slash",
 			"The conformance client asks the hosted wallet to import from the counterparty's asm-016 issuer, whose Credential Issuer metadata lists an authorization server identifier that ends in a slash. The wallet removes that terminating slash before it inserts the well-known string, and queries the one location RFC 8414 gives. The counterparty answers only there, with a document whose issuer is the identifier as listed, and the wallet goes on to build its authorization request.",
 			conformance.OutcomeAccepted, counterpartySlashedIdentifier),
 		Unavailable: unavailable(conformance.KindFailing, ownRequest),
 	})
-	capture.Register("ASM-017", capture.Entry{
+	capture.RegisterWallet("ASM-017", capture.Entry{
 		Passing: metadataQueried("metadata-with-the-identical-issuer", "The issuer value of the metadata document is identical to that identifier, and the wallet uses the document: it pushes its Authorization Request to the endpoint it names."),
 		Failing: []*capture.Scenario{issuerMismatch()},
 	})
-	capture.Register("ASM-018", capture.Entry{
+	capture.RegisterWallet("ASM-018", capture.Entry{
 		Passing: metadataQueried("issuer-equal-code-point-for-code-point", "The issuer value of the metadata document equals that identifier code point for code point, and the wallet uses the document."),
 		Failing: []*capture.Scenario{issuerMismatch()},
 	})
-	capture.Register("ASM-019", capture.Entry{
+	capture.RegisterWallet("ASM-019", capture.Entry{
 		Passing:     metadataQueried("issuer-compared-as-received", "The wallet compares the issuer value of the metadata document with that identifier as each was received, finds them identical and uses the document."),
 		Unavailable: unavailable(conformance.KindFailing, "No issuer identifier in a capture has a character with more than one Unicode form, so no exchange shows two strings that only Unicode Normalization would make equal. The self-test compares a precomposed and a decomposed form of the same text and finds them different."),
 	})
@@ -99,11 +99,11 @@ func init() {
 		}, "does not match authorization server issuer")
 	}
 
-	capture.Register("ISS-007", capture.Entry{
+	capture.RegisterWallet("ISS-007", capture.Entry{
 		Passing: completed("iss-extracted-and-compared", "The response carries iss, percent-encoded in the query. The wallet decodes it, finds it equal to the issuer identifier of the authorization server it sent the request to, and redeems the code."),
 		Failing: []*capture.Scenario{anotherIssuer("iss-of-another-authorization-server", "The response carries a code and the iss of the OAuth 2.0 authorization server at /oauth2, not the server the wallet's request went to. The wallet refuses it.")},
 	})
-	capture.Register("ISS-008", capture.Entry{
+	capture.RegisterWallet("ISS-008", capture.Entry{
 		Passing: completed("iss-equal-character-for-character", "The iss of the response is, character for character, the issuer identifier of the authorization server, and the wallet redeems the code."),
 		Failing: []*capture.Scenario{mixUp("iss-with-a-trailing-slash", "The response carries a code and the authorization server's issuer identifier followed by a slash. A comparison that normalized the two URLs would call them equal; simple string comparison does not, and the wallet refuses the response.",
 			func(issuer string, response url.Values) {
@@ -111,11 +111,11 @@ func init() {
 				response.Set("iss", issuer+"/")
 			}, "does not match authorization server issuer")},
 	})
-	capture.Register("ISS-009", capture.Entry{
+	capture.RegisterWallet("ISS-009", capture.Entry{
 		Passing: completed("matching-iss-proceeds", "The iss of the response matches the expected issuer identifier, and the wallet proceeds with the grant: it sends the Token Request."),
 		Failing: []*capture.Scenario{anotherIssuer("mismatched-iss-stops-the-grant", "The response carries a code and the iss of another authorization server. The wallet refuses the response and sends no Token Request: the code is never presented anywhere.")},
 	})
-	capture.Register("ISS-010", capture.Entry{
+	capture.RegisterWallet("ISS-010", capture.Entry{
 		Failing: []*capture.Scenario{mixUp("error-response-with-another-issuers-iss", "The response is an error response: error=access_denied with an error_description, and the iss of another authorization server. The wallet checks iss before it reads the error parameters, and reports the issuer mismatch, not the error it was handed.",
 			func(issuer string, response url.Values) {
 				response.Set("error", "access_denied")
@@ -124,22 +124,22 @@ func init() {
 			}, "does not match authorization server issuer")},
 		Unavailable: unavailable(conformance.KindPassing, "The Mock IdP's sign-in page offers the End-User no way to refuse a request, so the authorization server sends the wallet no error response in a capture. The self-test delivers one from the expected issuer and shows the wallet reporting its error."),
 	})
-	capture.Register("ISS-011", capture.Entry{
+	capture.RegisterWallet("ISS-011", capture.Entry{
 		Passing: completed("iss-equal-to-the-metadata-issuer", "The wallet compares the iss of the response with the issuer value of the metadata document it fetched before it sent the request. They are the same, and the wallet redeems the code."),
 		Failing: []*capture.Scenario{anotherIssuer("iss-that-is-not-the-metadata-issuer", "The response carries a code and an iss that is not the issuer value of the metadata document the wallet fetched. The wallet refuses it.")},
 	})
 	withoutIss := func(name, sentence string) *capture.Scenario {
 		return mixUp(name, sentence, func(_ string, response url.Values) { response.Set("code", "a-code") }, "missing iss")
 	}
-	capture.Register("ISS-012", capture.Entry{
+	capture.RegisterWallet("ISS-012", capture.Entry{
 		Passing: completed("support-remembered-until-the-response", "The wallet read authorization_response_iss_parameter_supported from the metadata when it built the request and kept it with the pending request. When the response arrives it carries iss, as that server said it would, and the wallet accepts it."),
 		Failing: []*capture.Scenario{withoutIss("response-judged-by-what-the-wallet-kept", "The response carries a code and no iss. The wallet kept, with its pending request, that this authorization server announces the iss parameter, so it refuses a response without one.")},
 	})
-	capture.Register("ISS-013", capture.Entry{
+	capture.RegisterWallet("ISS-013", capture.Entry{
 		Passing: completed("iss-present-as-announced", "The authorization server announces the iss parameter, the response carries it, and the wallet redeems the code."),
 		Failing: []*capture.Scenario{withoutIss("response-without-iss", "The response carries a code and no iss parameter, from an authorization server that announces the parameter. The wallet refuses it and sends no Token Request.")},
 	})
-	capture.Register("ISS-014", capture.Entry{
+	capture.RegisterWallet("ISS-014", capture.Entry{
 		Failing: []*capture.Scenario{counterparty("counterparty-does-not-announce-iss",
 			"The conformance client asks the hosted wallet to import from the counterparty's iss-014 issuer, whose authorization server metadata does not set authorization_response_iss_parameter_supported. The wallet builds its authorization request. The conformance client, as the user agent, then delivers to the wallet's callback a response that carries a code, the state of that request and an iss parameter naming the counterparty's authorization server. The wallet discards the response and sends no Token Request.",
 			conformance.OutcomeRejected, counterpartyUnannouncedIss)},

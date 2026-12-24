@@ -1,9 +1,13 @@
 package mockidp
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"io"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -32,10 +36,11 @@ const (
 	DeviceAuthPending    DeviceAuthorizationStatus = "pending"
 	DeviceAuthAuthorized DeviceAuthorizationStatus = "authorized"
 	DeviceAuthDenied     DeviceAuthorizationStatus = "denied"
-	DeviceAuthConsumed   DeviceAuthorizationStatus = "consumed"
 )
 
-// DeviceAuthorization is one outstanding RFC 8628 device authorization.
+// DeviceAuthorization is one device authorization session of RFC 8628. It is
+// held from the device authorization response until tokens are issued for it
+// or its codes reach the end of their lifetime, whichever is first.
 type DeviceAuthorization struct {
 	DeviceCode     string
 	UserCode       string
@@ -60,24 +65,56 @@ const (
 	DevicePollSlowDown   DevicePollOutcome = "slow_down"
 	DevicePollDenied     DevicePollOutcome = "access_denied"
 	DevicePollExpired    DevicePollOutcome = "expired_token"
-	DevicePollConsumed   DevicePollOutcome = "consumed"
-	DevicePollMismatch   DevicePollOutcome = "client_mismatch"
 	DevicePollAuthorized DevicePollOutcome = "authorized"
 )
 
 // CreateDeviceAuthorization issues a device_code and user_code pair
-// (RFC 8628 Sections 3.1–3.2).
+// (RFC 8628 Sections 3.1 and 3.2). The codes "are valid for a limited time",
+// and expires_in is "The lifetime in seconds of the "device_code" and
+// "user_code"" (Section 3.2), so a session whose lifetime has passed is no
+// longer held: issuing a new one removes those.
 func (idp *MockIdP) CreateDeviceAuthorization(clientID, scope, sessionID string, now time.Time) (*DeviceAuthorization, error) {
 	if clientID == "" {
 		return nil, errors.New("client_id is required")
 	}
-	deviceCode, err := newDeviceCode()
+	// A device_code carries its expiry in whole seconds. The session ends on
+	// that second, never before expires_in has passed.
+	expiresAt := now.Add(DeviceAuthorizationTTL).Truncate(time.Second)
+	if expiresAt.Before(now.Add(DeviceAuthorizationTTL)) {
+		expiresAt = expiresAt.Add(time.Second)
+	}
+
+	idp.mu.Lock()
+	defer idp.mu.Unlock()
+	for deviceCode, held := range idp.deviceAuthByCode {
+		if !now.Before(held.ExpiresAt) {
+			idp.removeDeviceAuthorizationLocked(deviceCode)
+		}
+	}
+
+	if idp.deviceCodeKey == nil {
+		key := make([]byte, sha256.Size)
+		if _, err := rand.Read(key); err != nil {
+			return nil, err
+		}
+		idp.deviceCodeKey = key
+	}
+	deviceCode, err := idp.newDeviceCodeLocked(clientID, expiresAt)
 	if err != nil {
 		return nil, err
 	}
-	userCode, err := newDeviceUserCode()
-	if err != nil {
-		return nil, err
+	userCode := ""
+	for attempt := 0; attempt < 8 && userCode == ""; attempt++ {
+		candidate, err := newDeviceUserCode(rand.Reader)
+		if err != nil {
+			return nil, err
+		}
+		if _, taken := idp.deviceAuthByUserCode[normalizeUserCode(candidate)]; !taken {
+			userCode = candidate
+		}
+	}
+	if userCode == "" {
+		return nil, errors.New("no unused user_code could be drawn")
 	}
 
 	auth := &DeviceAuthorization{
@@ -86,27 +123,27 @@ func (idp *MockIdP) CreateDeviceAuthorization(clientID, scope, sessionID string,
 		ClientID:   clientID,
 		Scope:      scope,
 		Interval:   DeviceAuthorizationInterval,
-		ExpiresAt:  now.Add(DeviceAuthorizationTTL),
+		ExpiresAt:  expiresAt,
 		CreatedAt:  now,
 		Status:     DeviceAuthPending,
 		SessionID:  sessionID,
 	}
-
-	idp.mu.Lock()
-	defer idp.mu.Unlock()
-	for i := 0; i < 8; i++ {
-		if _, exists := idp.deviceAuthByUserCode[normalizeUserCode(auth.UserCode)]; !exists {
-			break
-		}
-		next, genErr := newDeviceUserCode()
-		if genErr != nil {
-			return nil, genErr
-		}
-		auth.UserCode = next
-	}
 	idp.deviceAuthByCode[auth.DeviceCode] = auth
 	idp.deviceAuthByUserCode[normalizeUserCode(auth.UserCode)] = auth
 	return auth, nil
+}
+
+// removeDeviceAuthorizationLocked stops holding the session of deviceCode. The
+// caller must hold idp.mu.
+func (idp *MockIdP) removeDeviceAuthorizationLocked(deviceCode string) {
+	auth, held := idp.deviceAuthByCode[deviceCode]
+	if !held {
+		return
+	}
+	delete(idp.deviceAuthByCode, deviceCode)
+	if userCode := normalizeUserCode(auth.UserCode); idp.deviceAuthByUserCode[userCode] == auth {
+		delete(idp.deviceAuthByUserCode, userCode)
+	}
 }
 
 // LookupDeviceAuthorizationByUserCode finds a pending device authorization
@@ -155,6 +192,46 @@ func (idp *MockIdP) RecordUserCodeFailure(userCode string) int {
 	}
 	auth.FailedAttempts++
 	return auth.FailedAttempts
+}
+
+// AdmitUserCodeAttempt applies the rate limit of RFC 8628 Section 5.1 to one
+// attempt at a user_code from source: "it is recommended that the server
+// rate-limit user code attempts". A source has maxUserCodeFailures attempts
+// that name no pending device authorization in any DeviceAuthorizationTTL,
+// the figure the section works out for a code of this size: "the rate-limiting
+// interval and validity period would need to only allow 5 attempts in order to
+// get the same 2^-32 probability of success by random guessing". Once they are
+// spent, every attempt from the source is refused, a correct one included,
+// until the oldest of them is a validity period old; retryAfter is how long
+// that is. An attempt is forgotten when it is a validity period old, so
+// nothing is kept about a source that has stopped guessing.
+func (idp *MockIdP) AdmitUserCodeAttempt(source, userCode string, now time.Time) (retryAfter time.Duration, admitted bool) {
+	idp.mu.Lock()
+	defer idp.mu.Unlock()
+	cutoff := now.Add(-DeviceAuthorizationTTL)
+	for key, misses := range idp.userCodeMisses {
+		kept := misses[:0]
+		for _, at := range misses {
+			if at.After(cutoff) {
+				kept = append(kept, at)
+			}
+		}
+		if len(kept) == 0 {
+			delete(idp.userCodeMisses, key)
+			continue
+		}
+		idp.userCodeMisses[key] = kept
+	}
+
+	misses := idp.userCodeMisses[source]
+	if len(misses) >= maxUserCodeFailures {
+		return misses[0].Add(DeviceAuthorizationTTL).Sub(now), false
+	}
+	auth := idp.deviceAuthByUserCode[normalizeUserCode(userCode)]
+	if auth == nil || auth.Status != DeviceAuthPending || !now.Before(auth.ExpiresAt) {
+		idp.userCodeMisses[source] = append(misses, now)
+	}
+	return 0, true
 }
 
 // UserCodeLocked reports whether a user_code has exceeded the brute-force budget.
@@ -208,30 +285,38 @@ func (idp *MockIdP) DenyDeviceAuthorization(userCode string, now time.Time) erro
 	return nil
 }
 
-// PollDeviceAuthorization evaluates a token-endpoint poll (RFC 8628 Section 3.5).
-// A successful authorized poll consumes the device_code so it cannot be reused.
+// PollDeviceAuthorization evaluates a token-endpoint poll (RFC 8628 Section
+// 3.5) for the client that presents deviceCode.
+//
+// expired_token means "The "device_code" has expired, and the device
+// authorization session has concluded." That is read from the device_code
+// itself, which carries its expiry, so it is the answer for as long as the
+// code is presented and nothing has to be held about a concluded session.
+//
+// A poll that finds the request approved ends the session: the device_code is
+// spent and its session is removed, so presenting it again is answered as any
+// device_code that names no session is.
 func (idp *MockIdP) PollDeviceAuthorization(deviceCode, clientID string, now time.Time) (DevicePollOutcome, *DeviceAuthorization) {
 	idp.mu.Lock()
 	defer idp.mu.Unlock()
-	auth, exists := idp.deviceAuthByCode[deviceCode]
-	if !exists || auth == nil {
+	expiresAt, issued := idp.deviceCodeExpiryLocked(deviceCode, clientID)
+	if !issued {
 		return DevicePollUnknown, nil
 	}
-	if clientID != "" && auth.ClientID != clientID {
-		return DevicePollMismatch, auth
+	if !now.Before(expiresAt) {
+		idp.removeDeviceAuthorizationLocked(deviceCode)
+		return DevicePollExpired, nil
 	}
-	if !now.Before(auth.ExpiresAt) {
-		return DevicePollExpired, auth
+	auth, held := idp.deviceAuthByCode[deviceCode]
+	if !held {
+		return DevicePollUnknown, nil
 	}
 	switch auth.Status {
 	case DeviceAuthDenied:
 		return DevicePollDenied, auth
-	case DeviceAuthConsumed:
-		return DevicePollConsumed, auth
 	case DeviceAuthAuthorized:
-		auth.Status = DeviceAuthConsumed
-		copy := *auth
-		return DevicePollAuthorized, &copy
+		idp.removeDeviceAuthorizationLocked(deviceCode)
+		return DevicePollAuthorized, auth
 	case DeviceAuthPending:
 		if !auth.LastPollAt.IsZero() && now.Sub(auth.LastPollAt) < auth.Interval {
 			auth.Interval += 5 * time.Second
@@ -243,39 +328,81 @@ func (idp *MockIdP) PollDeviceAuthorization(deviceCode, clientID string, now tim
 		copy := *auth
 		return DevicePollPending, &copy
 	default:
-		return DevicePollUnknown, auth
+		return DevicePollUnknown, nil
 	}
 }
 
-// ExpireDeviceAuthorization forces a device authorization past its expires_in
-// so tests can exercise RFC 8628 Section 3.5 expired_token without waiting.
-func (idp *MockIdP) ExpireDeviceAuthorization(deviceCode string, now time.Time) {
-	idp.mu.Lock()
-	defer idp.mu.Unlock()
-	if auth, exists := idp.deviceAuthByCode[deviceCode]; exists && auth != nil {
-		auth.ExpiresAt = now.Add(-time.Second)
-	}
-}
-
-func newDeviceCode() (string, error) {
+// newDeviceCodeLocked mints a device_code for clientID that expires at
+// expiresAt: 32 random bytes (RFC 8628 Section 5.2: "a very high entropy code
+// SHOULD be used"), the expiry in seconds, and a MAC over both and the
+// client_id. The MAC is what lets the token endpoint answer expired_token from
+// the code alone, and only to the client the code was issued to. The caller
+// must hold idp.mu.
+func (idp *MockIdP) newDeviceCodeLocked(clientID string, expiresAt time.Time) (string, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return "", err
 	}
-	return base64.RawURLEncoding.EncodeToString(raw), nil
+	unsigned := base64.RawURLEncoding.EncodeToString(raw) + "." + strconv.FormatInt(expiresAt.Unix(), 10)
+	return unsigned + "." + base64.RawURLEncoding.EncodeToString(idp.deviceCodeMACLocked(unsigned, clientID)), nil
 }
 
-func newDeviceUserCode() (string, error) {
-	buf := make([]byte, 8)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
+// deviceCodeExpiryLocked returns the expiry deviceCode carries, if this
+// authorization server issued it to clientID. The caller must hold idp.mu.
+func (idp *MockIdP) deviceCodeExpiryLocked(deviceCode, clientID string) (time.Time, bool) {
+	if idp.deviceCodeKey == nil {
+		return time.Time{}, false
 	}
-	out := make([]byte, 0, 9)
-	for i, b := range buf {
-		if i == 4 {
+	separator := strings.LastIndexByte(deviceCode, '.')
+	if separator < 0 {
+		return time.Time{}, false
+	}
+	unsigned := deviceCode[:separator]
+	mac, err := base64.RawURLEncoding.DecodeString(deviceCode[separator+1:])
+	if err != nil || !hmac.Equal(mac, idp.deviceCodeMACLocked(unsigned, clientID)) {
+		return time.Time{}, false
+	}
+	_, seconds, found := strings.Cut(unsigned, ".")
+	if !found {
+		return time.Time{}, false
+	}
+	expiry, err := strconv.ParseInt(seconds, 10, 64)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return time.Unix(expiry, 0), true
+}
+
+func (idp *MockIdP) deviceCodeMACLocked(unsigned, clientID string) []byte {
+	mac := hmac.New(sha256.New, idp.deviceCodeKey)
+	mac.Write([]byte(unsigned))
+	mac.Write([]byte{0})
+	mac.Write([]byte(clientID))
+	return mac.Sum(nil)
+}
+
+// newDeviceUserCode draws the eight characters of a user_code from random,
+// each character of deviceUserCodeAlphabet with the same probability, which is
+// what gives the code the entropy RFC 8628 Section 5.1 counts on. A byte has
+// 256 values and the alphabet 20 characters, so a byte of 240 or more is
+// discarded and drawn again: reduced modulo 20 it would make the first 16
+// characters more likely than the last four.
+func newDeviceUserCode(random io.Reader) (string, error) {
+	const characters = 8
+	unbiased := 256 - 256%len(deviceUserCodeAlphabet)
+	out := make([]byte, 0, characters+1)
+	draw := make([]byte, 1)
+	for len(out) < characters+1 {
+		if _, err := io.ReadFull(random, draw); err != nil {
+			return "", err
+		}
+		if int(draw[0]) >= unbiased {
+			continue
+		}
+		if len(out) == characters/2 {
 			out = append(out, '-')
 		}
-		out = append(out, deviceUserCodeAlphabet[int(b)%len(deviceUserCodeAlphabet)])
+		out = append(out, deviceUserCodeAlphabet[int(draw[0])%len(deviceUserCodeAlphabet)])
 	}
 	return string(out), nil
 }

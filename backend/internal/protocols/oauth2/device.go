@@ -4,9 +4,11 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/ParleSec/ProtocolSoup/internal/gel"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
 	"github.com/ParleSec/ProtocolSoup/pkg/models"
@@ -107,6 +109,12 @@ func (p *Plugin) handleDeviceVerification(w http.ResponseWriter, r *http.Request
 	}
 	sessionID := p.getSessionFromRequest(r)
 	userCode := r.URL.Query().Get("user_code")
+	// A verification_uri_complete carries a user_code, and the page it opens
+	// names the client that code belongs to: opening it is an attempt at a
+	// user_code as much as posting the form is.
+	if strings.TrimSpace(userCode) != "" && !p.admitUserCodeAttempt(w, r, sessionID, userCode) {
+		return
+	}
 	p.emitEvent(sessionID, lookingglass.EventTypeFlowStep, "Device Verification Page", map[string]interface{}{
 		"step":      2,
 		"from":      "End User",
@@ -165,6 +173,9 @@ func (p *Plugin) handleDeviceVerificationSubmit(w http.ResponseWriter, r *http.R
 		p.writeDeviceVerificationPage(w, userCode, sessionID, "user_code is required")
 		return
 	}
+	if !p.admitUserCodeAttempt(w, r, sessionID, userCode) {
+		return
+	}
 
 	if p.mockIdP.UserCodeLocked(userCode) {
 		p.writeDeviceVerificationPage(w, userCode, sessionID, "Too many attempts for this user_code")
@@ -192,6 +203,11 @@ func (p *Plugin) handleDeviceVerificationSubmit(w http.ResponseWriter, r *http.R
 		Reference:   "RFC 8628 Section 3.3",
 	})
 
+	// RFC 8628 Section 1, step (D): "The authorization server authenticates
+	// the end user (via the user agent), and prompts the user to input the
+	// user code provided by the device client." The decision that follows is
+	// the authenticated end user's, so a deny is refused without a sign-in
+	// exactly as an approval is.
 	user, err := p.mockIdP.ValidateCredentials(email, password)
 	if err != nil {
 		p.mockIdP.RecordUserCodeFailure(userCode)
@@ -285,18 +301,48 @@ func (p *Plugin) handleDeviceCodeGrant(w http.ResponseWriter, r *http.Request, s
 		writeOAuth2Error(w, "slow_down", "The authorization request is still pending; increase the polling interval by 5 seconds", "")
 		return
 	case mockidp.DevicePollDenied:
+		p.emitEvent(sessionID, lookingglass.EventTypeFlowStep, "Device Poll Access Denied", map[string]interface{}{
+			"error":       "access_denied",
+			"status":      http.StatusBadRequest,
+			"client_id":   client.ID,
+			"device_code": deviceCode,
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeRFCReference,
+			Title:       "access_denied",
+			Description: "The authorization request was denied. A client that receives an error code other than authorization_pending or slow_down \"MUST stop polling and SHOULD react accordingly, for example, by displaying an error to the user\".",
+			Reference:   "RFC 8628 Section 3.5",
+		})
 		writeOAuth2Error(w, "access_denied", "The authorization request was denied", "")
 		return
 	case mockidp.DevicePollExpired:
+		p.emitEvent(sessionID, lookingglass.EventTypeFlowStep, "Device Code Expired", map[string]interface{}{
+			"error":       "expired_token",
+			"status":      http.StatusBadRequest,
+			"client_id":   client.ID,
+			"device_code": deviceCode,
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeRFCReference,
+			Title:       "expired_token",
+			Description: "The device_code has expired and the device authorization session has concluded. \"The client MAY commence a new device authorization request but SHOULD wait for user interaction before restarting to avoid unnecessary polling.\" The authorization server reads the expiry from the device_code itself, so this is the answer after it has stopped holding the session.",
+			Reference:   "RFC 8628 Section 3.5",
+		})
 		writeOAuth2Error(w, "expired_token", "The device_code has expired, and the device authorization session has concluded", "")
 		return
 	case mockidp.DevicePollUnknown:
-		writeOAuth2Error(w, "invalid_grant", "The provided device_code is invalid", "")
-		return
-	case mockidp.DevicePollConsumed:
-		writeOAuth2Error(w, "invalid_grant", "The provided device_code is invalid", "")
-		return
-	case mockidp.DevicePollMismatch:
+		// A device_code this authorization server did not issue, one issued
+		// to another client, or one whose tokens were already issued.
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Device Code Invalid", map[string]interface{}{
+			"error":       "invalid_grant",
+			"status":      http.StatusBadRequest,
+			"client_id":   client.ID,
+			"device_code": deviceCode,
+		}, lookingglass.Annotation{
+			Type:        lookingglass.AnnotationTypeRFCReference,
+			Title:       "invalid_grant",
+			Description: "\"The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client.\" The device_code was not issued by this authorization server, was issued to another client, or its tokens were already issued. The response does not say which.",
+			Reference:   "RFC 6749 Section 5.2",
+			Severity:    "warning",
+		})
 		writeOAuth2Error(w, "invalid_grant", "The provided device_code is invalid", "")
 		return
 	case mockidp.DevicePollAuthorized:
@@ -334,10 +380,50 @@ func (p *Plugin) handleDeviceCodeGrant(w http.ResponseWriter, r *http.Request, s
 	writeJSON(w, http.StatusOK, tokenResponse)
 }
 
+// admitUserCodeAttempt applies the user_code rate limit of RFC 8628 Section 5.1
+// before anything is read from, or said about, the user_code in a request. It
+// reports false when the network the request came from has spent its attempts,
+// after answering as RFC 6585 Section 4 describes: 429 with a page that says
+// why ("The response representations SHOULD include details explaining the
+// condition, and MAY include a Retry-After header indicating how long to wait
+// before making a new request."). That page is written without the user_code,
+// so it says nothing about whether the code exists.
+func (p *Plugin) admitUserCodeAttempt(w http.ResponseWriter, r *http.Request, sessionID, userCode string) bool {
+	retryAfter, admitted := p.mockIdP.AdmitUserCodeAttempt(p.clients.Network(r), userCode, p.now())
+	if admitted {
+		return true
+	}
+	seconds := int((retryAfter + time.Second - 1) / time.Second)
+	p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Device User Code Attempts Rate Limited", map[string]interface{}{
+		"from":        "User Agent",
+		"to":          "Authorization Server",
+		"endpoint":    "/oauth2/device",
+		"status":      http.StatusTooManyRequests,
+		"retry_after": seconds,
+	}, lookingglass.Annotation{
+		Type:        lookingglass.AnnotationTypeSecurityHint,
+		Title:       "User Code Brute Forcing",
+		Description: "The network this request came from has spent its attempts at a user_code that named no pending device authorization. Every attempt from it, a correct one included, is answered 429 until the oldest of them is as old as the lifetime of a user_code.",
+		Reference:   "RFC 8628 Section 5.1",
+		Severity:    "warning",
+	})
+	wait := strconv.Itoa((seconds+59)/60) + " minutes"
+	if seconds <= 60 {
+		wait = "1 minute"
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	p.writeDeviceVerificationPageStatus(w, http.StatusTooManyRequests, "", sessionID, "Too many user_code attempts from this network. Try again in "+wait+".")
+	return false
+}
+
 func (p *Plugin) writeDeviceVerificationPage(w http.ResponseWriter, userCode, sessionID, errMsg string) {
-	formAction := "/oauth2/device"
+	p.writeDeviceVerificationPageStatus(w, http.StatusOK, userCode, sessionID, errMsg)
+}
+
+func (p *Plugin) writeDeviceVerificationPageStatus(w http.ResponseWriter, status int, userCode, sessionID, errMsg string) {
+	action := url.URL{Path: "/oauth2/device"}
 	if sessionID != "" {
-		formAction += "?lg_session=" + url.QueryEscape(sessionID)
+		action.RawQuery = url.Values{"lg_session": {sessionID}}.Encode()
 	}
 	type demoUser struct {
 		Name     string
@@ -366,22 +452,29 @@ func (p *Plugin) writeDeviceVerificationPage(w http.ResponseWriter, userCode, se
 	}
 
 	p.endUserPages.WriteHeaders(w)
+	w.WriteHeader(status)
 	_ = deviceVerificationTmpl.Execute(w, struct {
-		CSS        template.CSS
-		UserCode   string
-		FormAction string
-		Error      string
-		ClientName string
-		Scopes     []string
-		Users      []demoUser
+		CSS         template.CSS
+		Wordmark    template.HTML
+		IconDanger  template.HTML
+		IconWarning template.HTML
+		UserCode    string
+		FormAction  string
+		Error       string
+		ClientName  string
+		Scopes      []string
+		Users       []demoUser
 	}{
-		CSS:        template.CSS(oauth2ShowcasePageCSS),
-		UserCode:   userCode,
-		FormAction: formAction,
-		Error:      errMsg,
-		ClientName: clientName,
-		Scopes:     scopes,
-		Users:      users,
+		CSS:         gel.PageCSS(),
+		Wordmark:    gel.Wordmark,
+		IconDanger:  gel.IconDanger,
+		IconWarning: gel.IconWarning,
+		UserCode:    userCode,
+		FormAction:  action.String(),
+		Error:       errMsg,
+		ClientName:  clientName,
+		Scopes:      scopes,
+		Users:       users,
 	})
 }
 
@@ -394,165 +487,118 @@ func (p *Plugin) writeDeviceVerificationResultPage(w http.ResponseWriter, approv
 	}
 	p.endUserPages.WriteHeaders(w)
 	_ = deviceVerificationResultTmpl.Execute(w, struct {
-		CSS      template.CSS
-		Title    string
-		Body     string
-		UserCode string
-		Approved bool
+		CSS         template.CSS
+		Wordmark    template.HTML
+		IconSuccess template.HTML
+		IconDanger  template.HTML
+		Title       string
+		Body        string
+		UserCode    string
+		Approved    bool
 	}{
-		CSS:      template.CSS(oauth2ShowcasePageCSS),
-		Title:    title,
-		Body:     body,
-		UserCode: userCode,
-		Approved: approved,
+		CSS:         gel.PageCSS(),
+		Wordmark:    gel.Wordmark,
+		IconSuccess: gel.IconSuccess,
+		IconDanger:  gel.IconDanger,
+		Title:       title,
+		Body:        body,
+		UserCode:    userCode,
+		Approved:    approved,
 	})
 }
 
+// deviceVerificationTmpl is the verification URI page: the sign-in page with
+// the user_code field and a Deny button.
 var deviceVerificationTmpl = template.Must(template.New("device-verify").Parse(`<!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Login - Protocol Showcase</title>
-    <style>
-{{.CSS}}
-        .warn {
-            background: rgba(251, 191, 36, 0.1);
-            border: 1px solid rgba(251, 191, 36, 0.25);
-            color: #fbbf24;
-            padding: 12px;
-            border-radius: 8px;
-            margin-bottom: 20px;
-            font-size: 13px;
-            line-height: 1.45;
-        }
-        input.user-code {
-            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-            letter-spacing: 0.18em;
-            text-transform: uppercase;
-        }
-        button.secondary {
-            background: transparent;
-            border: 1px solid rgba(255, 255, 255, 0.15);
-            color: #d4d4d8;
-            box-shadow: none;
-            margin-top: 8px;
-        }
-        button.secondary:hover {
-            transform: none;
-            background: rgba(239, 68, 68, 0.12);
-            border-color: rgba(239, 68, 68, 0.35);
-            box-shadow: none;
-        }
-    </style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sign in - ProtocolSoup</title>
+<style>{{.CSS}}</style>
 </head>
-<body>
-    <div class="container">
-        <div class="logo">
-            <h1>Protocol Showcase</h1>
-            <p>OAuth 2.0 Device Authorization</p>
-        </div>
+<body class="centered">
+<main class="card">
+  <header>
+    <div class="brand">{{.Wordmark}}</div>
+    <h1>Sign in</h1>
+    <p class="badge protocol-oauth2">OAuth 2.0 Device Authorization</p>
+  </header>
 
-        <div class="client-info">
-            <span>Signing in to <strong>{{.ClientName}}</strong> to authorize a device</span>
-        </div>
+  <div class="subject">Signing in to <strong>{{.ClientName}}</strong> to authorize a device</div>
 
-        <div class="warn">RFC 8628 §5.4: you are authorizing a device. Confirm it is in your possession before signing in. Do not enter a user_code from email or a stranger.</div>
+  <div class="notice status-warning">{{.IconWarning}}<span>RFC 8628 §5.4: you are authorizing a device. Confirm it is in your possession before signing in. Do not enter a user_code from email or a stranger.</span></div>
 
-        {{if .Error}}<div class="error">{{.Error}}</div>{{end}}
+  {{if .Error}}<div class="notice status-danger" role="alert">{{.IconDanger}}<span>{{.Error}}</span></div>{{end}}
 
-        <form method="POST" action="{{.FormAction}}">
-            <div class="form-group">
-                <label for="user_code">User code</label>
-                <input type="text" id="user_code" name="user_code" class="user-code" value="{{.UserCode}}" autocomplete="off" required>
-            </div>
-            <div class="form-group">
-                <label for="email">Email</label>
-                <input type="email" id="email" name="email" placeholder="alice@example.com" required>
-            </div>
-            <div class="form-group">
-                <label for="password">Password</label>
-                <input type="password" id="password" name="password" placeholder="password" required>
-            </div>
-            <button type="submit" name="decision" value="approve">Sign In</button>
-            <button type="submit" name="decision" value="deny" class="secondary">Deny</button>
-        </form>
+  <form method="POST" action="{{.FormAction}}">
+    <label for="user_code">User code</label>
+    <input type="text" id="user_code" name="user_code" class="user-code" value="{{.UserCode}}" autocomplete="off" required>
+    <label for="email">Email</label>
+    <input type="email" id="email" name="email" placeholder="alice@example.com" required>
+    <label for="password">Password</label>
+    <input type="password" id="password" name="password" placeholder="password" required>
+    <button type="submit" name="decision" value="approve">Sign In</button>
+    <button type="submit" name="decision" value="deny" class="quiet">Deny</button>
+  </form>
 
-        {{if .Users}}
-        <div class="demo-users">
-            <h3>Demo Users (click to autofill)</h3>
-            {{range .Users}}
-            <div class="demo-user" data-email="{{.Email}}" data-password="{{.Password}}" onclick="fillCredentials(this.dataset.email || '', this.dataset.password || '')">
-                <div class="name">{{.Name}}</div>
-                <div class="email">{{.Email}}</div>
-            </div>
-            {{end}}
-        </div>
-        {{end}}
+  {{if .Users}}<div class="demo-users">
+    <h2>Demo Users (click to autofill)</h2>
+    {{range .Users}}<button type="button" class="demo-user" data-email="{{.Email}}" data-password="{{.Password}}"><span class="name">{{.Name}}</span><span class="email">{{.Email}}</span></button>
+    {{end}}
+  </div>{{end}}
 
-        {{if .Scopes}}
-        <div class="scopes">
-            Requested scopes: {{range .Scopes}}<span>{{.}}</span>{{end}}
-        </div>
-        {{end}}
-    </div>
-    <script>
-        function fillCredentials(email, password) {
-            document.getElementById('email').value = email;
-            document.getElementById('password').value = password;
-        }
-    </script>
+  {{if .Scopes}}<p class="scopes">Requested scopes: {{range .Scopes}}<span>{{.}}</span>{{end}}</p>{{end}}
+  <p class="note">Mock IdP: sign in with a demo user and never enter real credentials.</p>
+</main>
+<script>
+document.querySelectorAll('.demo-user').forEach(function (button) {
+  button.addEventListener('click', function () {
+    document.getElementById('email').value = button.dataset.email || '';
+    document.getElementById('password').value = button.dataset.password || '';
+  });
+});
+</script>
 </body>
 </html>`))
 
+// deviceVerificationResultTmpl tells the End-User what they decided and, when
+// Looking Glass opened the page, tells its opener and closes.
 var deviceVerificationResultTmpl = template.Must(template.New("device-result").Parse(`<!DOCTYPE html>
-<html data-approved="{{.Approved}}">
+<html lang="en" data-approved="{{.Approved}}">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>{{.Title}} - Protocol Showcase</title>
-    <style>
-{{.CSS}}
-        .result-body {
-            color: #a1a1aa;
-            font-size: 14px;
-            line-height: 1.5;
-            margin-bottom: 16px;
-        }
-        .result-code {
-            color: #71717a;
-            font-size: 12px;
-        }
-        .result-code code {
-            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-            letter-spacing: 0.15em;
-        }
-    </style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{{.Title}} - ProtocolSoup</title>
+<style>{{.CSS}}</style>
 </head>
-<body>
-    <div class="container">
-        <div class="logo">
-            <h1>Protocol Showcase</h1>
-            <p>OAuth 2.0 Device Authorization</p>
-        </div>
-        <div class="client-info">
-            <span>{{.Title}}</span>
-        </div>
-        <p class="result-body">{{.Body}}</p>
-        <p class="result-code">User code: <code>{{.UserCode}}</code></p>
-    </div>
-    <script>
-        (function () {
-            var approved = document.documentElement.getAttribute('data-approved') === 'true';
-            if (window.opener && window.opener !== window) {
-                window.opener.postMessage(
-                    { type: 'oauth_device_complete', approved: approved },
-                    window.location.origin
-                );
-                window.setTimeout(function () { window.close(); }, 400);
-            }
-        })();
-    </script>
+<body class="centered">
+<main class="card">
+  <header>
+    <div class="brand">{{.Wordmark}}</div>
+    <h1>{{.Title}}</h1>
+    <p class="badge protocol-oauth2">OAuth 2.0 Device Authorization</p>
+  </header>
+
+  <div class="panel">
+    {{if .Approved}}<p class="status status-success">{{.IconSuccess}}<span>Approved</span></p>
+    {{else}}<p class="status status-danger">{{.IconDanger}}<span>Denied</span></p>
+    {{end}}<p class="muted">{{.Body}}</p>
+  </div>
+  <p class="note">User code: <code>{{.UserCode}}</code></p>
+</main>
+<script>
+(function () {
+  var approved = document.documentElement.getAttribute('data-approved') === 'true';
+  if (window.opener && window.opener !== window) {
+    window.opener.postMessage(
+      { type: 'oauth_device_complete', approved: approved },
+      window.location.origin
+    );
+    window.setTimeout(function () { window.close(); }, 400);
+  }
+})();
+</script>
 </body>
 </html>`))
 

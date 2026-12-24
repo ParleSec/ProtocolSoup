@@ -817,6 +817,35 @@ func TestSignInPageIsNotFramedAndItsFormRefusesCrossSiteSubmission(t *testing.T)
 	_ = extractLoginRequestID(t, request.Body.String())
 }
 
+// The pages that refuse an Authentication Request without a redirect, and the
+// third-party login initiator, are shown to the End-User as the sign-in page
+// is. They take their headers from the same place: none is stored, and none
+// can be put in a frame.
+func TestPagesThatRefuseOrStartARequestAreNotStoredOrFramed(t *testing.T) {
+	p := newTestPlugin(t)
+	initiator := httptest.NewRecorder()
+	p.handleThirdPartyInitiate(initiator, httptest.NewRequest(http.MethodGet, "/oidc/third-party/initiate", nil))
+	pages := map[string]*httptest.ResponseRecorder{
+		"authorization error page":       doAuthorize(t, p, authenticationRequest(url.Values{"client_id": {"no-such-client"}})),
+		"unsupported response_mode page": doAuthorize(t, p, authenticationRequest(url.Values{"response_mode": {"octopus"}})),
+		"third-party login initiator":    initiator,
+	}
+	for name, page := range pages {
+		if ct := page.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+			t.Fatalf("%s: Content-Type = %q, want text/html", name, ct)
+		}
+		if got := page.Header().Get("X-Frame-Options"); got != "DENY" {
+			t.Errorf("%s: X-Frame-Options = %q, want DENY", name, got)
+		}
+		if got := page.Header().Get("Content-Security-Policy"); got != "frame-ancestors 'none'" {
+			t.Errorf("%s: Content-Security-Policy = %q, want frame-ancestors 'none'", name, got)
+		}
+		if got := page.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("%s: Cache-Control = %q, want no-store", name, got)
+		}
+	}
+}
+
 // Section 6.2: "So that the request is a valid OAuth 2.0 Authorization
 // Request, values for the response_type and client_id parameters MUST be
 // included using the OAuth 2.0 request syntax, since they are REQUIRED by

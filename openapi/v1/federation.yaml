@@ -1204,6 +1204,138 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/OAuthError"
+  /oidc/register:
+    post:
+      tags: [OIDC]
+      summary: OIDC Client Registration Endpoint
+      description: >-
+        Open Dynamic Client Registration (OpenID Connect Dynamic Client
+        Registration 1.0 Section 3). No Initial Access Token is required.
+        Requests are rate-limited per source, and a registration lasts for
+        the configured registration lifetime. Metadata the OP does not
+        understand is ignored; a member name is matched exactly.
+      operationId: oidcRegisterClient
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OIDCClientMetadata"
+      responses:
+        "201":
+          description: >-
+            The Client was registered. The response carries the registered
+            and defaulted Client Metadata, client_id, registration_client_uri
+            and registration_access_token, and for a confidential Client
+            client_secret with client_secret_expires_at (Section 3.2). It is
+            sent with Cache-Control: no-store.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OIDCClientRegistration"
+        "400":
+          description: >-
+            invalid_redirect_uri or invalid_client_metadata (Section 3.3).
+            Nothing is registered. redirect_uris are held to the
+            application_type (Section 2): a native Client registers http
+            loopback URLs or a custom URI scheme built from a reverse domain
+            name (RFC 8252 Sections 7.1 and 8.4). logo_uri and policy_uri
+            have to be on the host of one of the redirect_uris (Section 9.1).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+        "429":
+          description: The registration rate limit for this source was exceeded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+  /oidc/register/{client_id}:
+    parameters:
+      - in: path
+        name: client_id
+        required: true
+        schema:
+          type: string
+        description: >-
+          The client_id of a dynamically registered Client. Use the
+          registration_client_uri of the Client Registration Response as
+          given.
+    get:
+      tags: [OIDC]
+      summary: OIDC Client Configuration Endpoint (read)
+      description: >-
+        Client Read Request (OpenID Connect Dynamic Client Registration 1.0
+        Section 4.2). The Registration Access Token has to be the one issued
+        to the Client the URL names. A read changes nothing.
+      operationId: oidcReadClient
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: >-
+            All registered metadata about the Client, including the values
+            the OP provisioned (Section 4.3). The Registration Access Token
+            is not repeated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OIDCClientRegistration"
+        "401":
+          $ref: "#/components/responses/OIDCClientConfigurationUnauthorized"
+    put:
+      tags: [OIDC]
+      summary: OIDC Client Configuration Endpoint (update)
+      description: >-
+        Client Update Request (RFC 7592 Section 2.2). The body replaces the
+        registered metadata: it carries the same client_id, the current
+        client_secret for a confidential Client, and none of
+        registration_access_token, registration_client_uri,
+        client_secret_expires_at and client_id_issued_at. It is validated as
+        a registration is.
+      operationId: oidcUpdateClient
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OIDCClientMetadata"
+      responses:
+        "200":
+          description: The updated registration, with a new registration_access_token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OIDCClientRegistration"
+        "400":
+          description: >-
+            invalid_redirect_uri or invalid_client_metadata. The registration
+            is left as it was.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+        "401":
+          $ref: "#/components/responses/OIDCClientConfigurationUnauthorized"
+    delete:
+      tags: [OIDC]
+      summary: OIDC Client Configuration Endpoint (delete)
+      description: >-
+        Client Delete Request (RFC 7592 Section 2.3). The client_id, the
+        client_secret and the Registration Access Token stop working, and
+        the authorization codes, refresh tokens and access tokens issued to
+        the Client are invalidated.
+      operationId: oidcDeleteClient
+      security:
+        - bearerAuth: []
+      responses:
+        "204":
+          description: The Client was deleted. The body is empty.
+        "401":
+          $ref: "#/components/responses/OIDCClientConfigurationUnauthorized"
   /saml/idp/metadata:
     get:
       tags: [SAML]
@@ -2145,7 +2277,135 @@ components:
       type: http
       scheme: bearer
       bearerFormat: token
+  responses:
+    OIDCClientConfigurationUnauthorized:
+      description: >-
+        invalid_token in a WWW-Authenticate: Bearer challenge (RFC 6750
+        Section 3.1) when the token is not the Registration Access Token of
+        the Client the URL names, or that Client does not exist, was deleted
+        or was not dynamically registered. The endpoint never answers 404
+        (OpenID Connect Dynamic Client Registration 1.0 Section 4.4). A
+        request with no Bearer token is answered with a challenge that
+        carries a realm, no error code and no body.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/OAuthError"
   schemas:
+    OIDCClientMetadata:
+      type: object
+      description: >-
+        Client Metadata (OpenID Connect Dynamic Client Registration 1.0
+        Section 2). Members not listed here are ignored.
+      required: [redirect_uris]
+      additionalProperties: true
+      properties:
+        redirect_uris:
+          type: array
+          items:
+            type: string
+          description: >-
+            Registered as sent and compared with redirect_uri as a string
+            (Section 2 and Section 6).
+        response_types:
+          type: array
+          items:
+            type: string
+        grant_types:
+          type: array
+          items:
+            type: string
+        application_type:
+          type: string
+          enum: [web, native]
+        contacts:
+          type: array
+          items:
+            type: string
+        client_name:
+          type: string
+        logo_uri:
+          type: string
+          format: uri
+        client_uri:
+          type: string
+          format: uri
+        policy_uri:
+          type: string
+          format: uri
+        tos_uri:
+          type: string
+          format: uri
+        jwks_uri:
+          type: string
+          format: uri
+          description: An https URL. Not used together with jwks.
+        jwks:
+          type: object
+          additionalProperties: true
+          description: A JWK Set of public keys. Not used together with jwks_uri.
+        subject_type:
+          type: string
+          enum: [public, pairwise]
+        sector_identifier_uri:
+          type: string
+          format: uri
+        id_token_signed_response_alg:
+          type: string
+          enum: [RS256]
+        userinfo_signed_response_alg:
+          type: string
+          enum: [RS256]
+        request_object_signing_alg:
+          type: string
+          enum: [none, RS256]
+        token_endpoint_auth_method:
+          type: string
+          enum: [client_secret_basic, client_secret_post, private_key_jwt, none]
+        token_endpoint_auth_signing_alg:
+          type: string
+          enum: [RS256, ES256, EdDSA]
+        default_max_age:
+          type: integer
+        require_auth_time:
+          type: boolean
+        initiate_login_uri:
+          type: string
+          format: uri
+        scope:
+          type: string
+        client_id:
+          type: string
+          description: Sent in a Client Update Request only.
+        client_secret:
+          type: string
+          description: Sent in a confidential Client's Client Update Request only.
+    OIDCClientRegistration:
+      description: >-
+        A Client Registration Response or Client Read Response: the Client
+        Metadata and the values the OP issued, as top-level members.
+      allOf:
+        - $ref: "#/components/schemas/OIDCClientMetadata"
+        - type: object
+          required: [client_id]
+          properties:
+            client_id:
+              type: string
+            client_secret:
+              type: string
+            client_secret_expires_at:
+              type: integer
+              description: >-
+                Present whenever client_secret is: the expiry in seconds
+                since the epoch, or 0 for a secret that does not expire.
+            client_id_issued_at:
+              type: integer
+            registration_client_uri:
+              type: string
+              format: uri
+            registration_access_token:
+              type: string
+              description: Returned by a registration and an update, not by a read.
     ErrorResponse:
       type: object
       required: [error]

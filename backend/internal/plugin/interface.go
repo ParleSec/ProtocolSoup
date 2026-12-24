@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/ParleSec/ProtocolSoup/internal/clientaddr"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -63,6 +64,10 @@ type PluginConfig struct {
 	KeySet       interface{} // Crypto key set
 	MockIdP      interface{} // Mock identity provider
 	LookingGlass interface{} // Looking glass engine
+
+	// ClientAddress tells this deployment's clients apart, for the places that
+	// count requests per client. Nil reads X-Forwarded-For.
+	ClientAddress *clientaddr.Resolver
 
 	// OIDC Dynamic Client Registration controls (RFC 7591 / OIDCR).
 	OIDCDynamicRegistrationEnabled    bool

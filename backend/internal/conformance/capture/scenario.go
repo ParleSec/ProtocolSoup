@@ -3,6 +3,7 @@ package capture
 import (
 	"context"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 	"time"
@@ -87,7 +88,17 @@ func (m Mismatch) String() string {
 // mismatch is recorded truthfully in the set as well as returned, so the
 // caller can fail loudly. An example whose value fails a check is returned
 // as a mismatch and left out of the set.
-func Run(ctx context.Context, env *Env, recorder *Recorder, commit string, only []string) (*conformance.ArtefactSet, []Mismatch, error) {
+//
+// Each requirement and example is reported to progress as it finishes, with
+// the request slots it used, so a run that is stopped has said how far it
+// got and where its time went. A nil progress reports nothing.
+func Run(ctx context.Context, env *Env, recorder *Recorder, commit string, only []string, progress io.Writer) (*conformance.ArtefactSet, []Mismatch, error) {
+	report := func(format string, args ...any) {
+		if progress != nil {
+			fmt.Fprintf(progress, "conformance-capture: "+format+"\n", args...)
+		}
+	}
+	runStarted, runSlots, runRefusals := time.Now(), env.Slots(), env.Refusals()
 	wanted := map[string]bool{}
 	for _, id := range only {
 		wanted[strings.ToUpper(strings.TrimSpace(id))] = true
@@ -115,6 +126,7 @@ func Run(ctx context.Context, env *Env, recorder *Recorder, commit string, only 
 	for _, id := range ids {
 		entry := entries[id]
 		result := conformance.RequirementArtefacts{ID: id}
+		started, slots, scenarios, before := time.Now(), env.Slots(), 0, len(mismatches)
 		if len(entry.Unavailable) > 0 {
 			result.Unavailable = map[conformance.ArtefactKind]string{}
 			for kind, reason := range entry.Unavailable {
@@ -123,6 +135,7 @@ func Run(ctx context.Context, env *Env, recorder *Recorder, commit string, only 
 		}
 		for _, kind := range []conformance.ArtefactKind{conformance.KindPassing, conformance.KindFailing} {
 			for _, scenario := range entry.Scenarios(kind) {
+				scenarios++
 				_ = recorder.Take()
 				outcome, err := scenario.Run(ctx, env)
 				exchanges := recorder.Take()
@@ -153,6 +166,10 @@ func Run(ctx context.Context, env *Env, recorder *Recorder, commit string, only 
 			}
 		}
 		set.Requirements = append(set.Requirements, result)
+		if scenarios > 0 {
+			report("%s: scenarios %d, mismatches %d, request slots %d, %s",
+				id, scenarios, len(mismatches)-before, env.Slots()-slots, time.Since(started).Round(time.Second))
+		}
 	}
 
 	registry, err := conformance.Embedded()
@@ -167,15 +184,26 @@ func Run(ctx context.Context, env *Env, recorder *Recorder, commit string, only 
 		if !registered {
 			continue
 		}
+		started, slots := time.Now(), env.Slots()
 		captured, err := captureExample(ctx, env, recorder, definition, scenario)
 		if ctx.Err() != nil {
 			return nil, mismatches, ctx.Err()
 		}
+		outcome := "captured"
 		if err != nil {
 			mismatches = append(mismatches, Mismatch{ID: definition.ID, Kind: kindExample, Scenario: "value", Reason: err.Error()})
-			continue
+			outcome = "mismatch"
+		} else {
+			set.Examples = append(set.Examples, *captured)
 		}
-		set.Examples = append(set.Examples, *captured)
+		report("example %s: %s, request slots %d, %s",
+			definition.ID, outcome, env.Slots()-slots, time.Since(started).Round(time.Second))
+	}
+	report("requirements %d, examples %d, mismatches %d, request slots %d, %s",
+		len(set.Requirements), len(set.Examples), len(mismatches), env.Slots()-runSlots, time.Since(runStarted).Round(time.Second))
+	if refusals := env.Refusals() - runRefusals; refusals > 0 {
+		report("the request limiter refused %d requests, each sent again after the wait it named: another client is sending from this run's network address",
+			refusals)
 	}
 	set.PublishAfter = env.PublishAfter().UTC()
 	if set.PublishAfter.Before(set.CapturedAt) {

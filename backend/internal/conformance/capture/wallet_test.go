@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -135,5 +136,34 @@ func TestCompletedHopSkipsDPoPNonceChallenges(t *testing.T) {
 	}
 	if result.CompletedHop("Nonce Request") != nil {
 		t.Fatal("a step with no hop has no completed hop")
+	}
+}
+
+// TestCallWalletIsRefusedOutsideTheWalletShard proves a shard that does not
+// hold the wallet's requirements sends the wallet nothing: the wallet acts
+// for every machine from one address, so only one shard may drive it.
+func TestCallWalletIsRefusedOutsideTheWalletShard(t *testing.T) {
+	calls := 0
+	wallet := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer wallet.Close()
+
+	recorder := NewRecorder(nil)
+	env := NewEnv("http://main.example", wallet.URL, "", recorder, 6000)
+	env.shardWithoutWallet = "oidc"
+	_, err := CallWallet(context.Background(), env, WalletCall{Path: "/api/import", Session: NewWalletSession()})
+	if err == nil || !strings.Contains(err.Error(), `shard "oidc" does not drive the hosted wallet`) || !strings.Contains(err.Error(), "RegisterWallet") {
+		t.Fatalf("CallWallet in shard oidc = %v; want the refusal that names RegisterWallet", err)
+	}
+	if calls != 0 || len(recorder.Take()) != 0 {
+		t.Fatalf("the wallet received %d calls; a shard that may not drive it sends none", calls)
+	}
+
+	env.shardWithoutWallet = ""
+	if _, err := CallWallet(context.Background(), env, WalletCall{Path: "/api/import", Session: NewWalletSession()}); err != nil || calls != 1 {
+		t.Fatalf("CallWallet in the wallet shard: %v after %d calls; want one call", err, calls)
 	}
 }

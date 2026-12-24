@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
+	"github.com/ParleSec/ProtocolSoup/internal/gel"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
 	"github.com/ParleSec/ProtocolSoup/pkg/models"
@@ -185,6 +186,18 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	if isOID4VCIRequest && strings.TrimSpace(query.Get("_ps_par_request_uri")) == "" {
 		p.redirectAuthError(w, r, redirectURI, responseType, defaultResponseMode(responseType), state,
 			"invalid_request", "pushed authorization requests are required for OID4VCI", responseIss)
+		return
+	}
+
+	// OAuth 2.0 Form Post Response Mode Section 2: "The action attribute of
+	// the form MUST be the Client's Redirection URI." A user agent sends an
+	// HTTP POST only to an http or https URI, so the response cannot be
+	// posted to a native Client's private-use URI scheme. That request is
+	// refused in the channel its response type defaults to, never rendered
+	// as a form.
+	if responseModeRaw == "form_post" && !isHTTPRedirectionURI(redirectURI) {
+		p.redirectAuthError(w, r, redirectURI, responseType, defaultResponseMode(responseType), state,
+			"invalid_request", "response_mode=form_post needs an http or https redirect_uri", responseIss)
 		return
 	}
 
@@ -1430,7 +1443,7 @@ func (p *Plugin) accessTokenFor(subject, clientID, scope string, claims map[stri
 		Audience: p.userInfoResource(),
 		ClientID: clientID,
 		Scope:    scope,
-		Lifetime: time.Hour,
+		Lifetime: mockidp.AccessTokenLifetime,
 		Claims:   claims,
 	}
 }
@@ -1548,6 +1561,9 @@ func (p *Plugin) issueOIDCTokens(authCode *models.AuthorizationCode) (*models.To
 
 // endUserPage is what the sign-in and Continue pages show the End-User.
 type endUserPage struct {
+	CSS            template.CSS
+	Wordmark       template.HTML
+	IconDanger     template.HTML
 	ClientName     string
 	Client         *models.Client
 	FormAction     string
@@ -1564,6 +1580,9 @@ type endUserPage struct {
 // registered none.
 func newEndUserPage(clientID string, client *models.Client, sessionID, loginRequestID, scope string) endUserPage {
 	page := endUserPage{
+		CSS:            gel.PageCSS(),
+		Wordmark:       gel.Wordmark,
+		IconDanger:     gel.IconDanger,
 		ClientName:     clientID,
 		Client:         client,
 		FormAction:     "/oidc/authorize",
@@ -1580,362 +1599,100 @@ func newEndUserPage(clientID string, client *models.Client, sessionID, loginRequ
 	return page
 }
 
-// endUserPageTemplates holds the "sign_in" and "continue" pages. html/template
-// escapes every value for the place it lands in (element content, attribute
-// value or URL), so callers pass values as they received them. RFC 6749
-// Section 10.14 has the Authorization Server sanitize any value it receives.
+// endUserPageTemplates holds the "sign_in" and "continue" pages, styled by the
+// GEL stylesheet. html/template escapes every value for the place it lands in
+// (element content, attribute value or URL), so callers pass values as they
+// received them. RFC 6749 Section 10.14 has the Authorization Server sanitize
+// any value it receives.
 var endUserPageTemplates = template.Must(template.New("oidc_end_user_pages").Parse(
-	`{{define "client_metadata"}}{{with .Client}}` +
-		`{{if .LogoURI}}<div class="client-branding"><img src="{{.LogoURI}}" alt="Client logo"/></div>{{end}}` +
-		`{{if or .PolicyURI .TosURI .ClientURI}}<div class="client-links">` +
+	`{{define "head"}}<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>{{.CSS}}</style>{{end}}` +
+		`{{define "client_logo"}}{{with .Client}}{{if .LogoURI}}<img src="{{.LogoURI}}" alt="Client logo">{{end}}{{end}}{{end}}` +
+		`{{define "client_links"}}{{with .Client}}{{if or .PolicyURI .TosURI .ClientURI}}<span class="detail">` +
 		`{{if .PolicyURI}}<a href="{{.PolicyURI}}" target="_blank" rel="noopener noreferrer">Privacy Policy</a>{{end}}` +
 		`{{if .TosURI}}<a href="{{.TosURI}}" target="_blank" rel="noopener noreferrer">Terms of Service</a>{{end}}` +
 		`{{if .ClientURI}}<a href="{{.ClientURI}}" target="_blank" rel="noopener noreferrer">Client Home</a>{{end}}` +
-		`</div>{{end}}{{end}}{{end}}` +
-		`{{define "scopes"}}{{range .Scopes}}<span{{if eq . "openid"}} class="openid"{{end}}>{{.}}</span>{{else}}<span>none</span>{{end}}{{end}}` +
-		`{{define "demo_users"}}{{if .DemoUsers}}<div class="demo-users"><h3>Demo Users (click to autofill)</h3>` +
-		`{{range .DemoUsers}}{{if and .Credentials.Email .Credentials.Password}}` +
-		`<div class="demo-user" data-email="{{.Credentials.Email}}" data-password="{{.Credentials.Password}}" onclick="fillCredentials(this.dataset.email || '', this.dataset.password || '')">` +
-		`<div class="name">{{.Name}}</div><div class="email">{{.Credentials.Email}}</div></div>` +
-		`{{end}}{{end}}</div>{{end}}{{end}}` +
+		`</span>{{end}}{{end}}{{end}}` +
+		`{{define "scopes"}}<p class="scopes">Requested scopes: {{range .Scopes}}<span>{{.}}</span>{{else}}<span>none</span>{{end}}</p>{{end}}` +
 		`{{define "continue"}}<!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Continue - OpenID Connect</title>
-    <style>
-        * { box-sizing: border-box; margin: 0; padding: 0; }
-        body {
-            font-family: 'Segoe UI', system-ui, sans-serif;
-            background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
-            min-height: 100vh;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            color: #e4e4e7;
-            padding: 16px;
-        }
-        .container {
-            background: rgba(255, 255, 255, 0.03);
-            backdrop-filter: blur(10px);
-            border: 1px solid rgba(255, 255, 255, 0.1);
-            border-radius: 16px;
-            padding: 28px;
-            width: 100%;
-            max-width: 420px;
-            box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
-        }
-        .logo { text-align: center; margin-bottom: 30px; }
-        .logo h1 { font-size: 24px; font-weight: 600; color: #fff; }
-        .logo .oidc-badge {
-            display: inline-block;
-            background: linear-gradient(135deg, #f97316 0%, #ea580c 100%);
-            color: white;
-            padding: 4px 12px;
-            border-radius: 20px;
-            font-size: 12px;
-            font-weight: 600;
-            margin-top: 8px;
-        }
-        .client-info {
-            background: rgba(249, 115, 22, 0.1);
-            border: 1px solid rgba(249, 115, 22, 0.2);
-            border-radius: 8px;
-            padding: 16px;
-            margin-bottom: 24px;
-            text-align: center;
-        }
-        .client-info span { color: #fdba74; font-size: 14px; }
-        .client-info strong { color: #fff; }
-        .session-info {
-            background: rgba(0, 0, 0, 0.2);
-            border: 1px solid rgba(255, 255, 255, 0.05);
-            border-radius: 8px;
-            padding: 16px;
-            margin-bottom: 24px;
-            text-align: center;
-            color: #d4d4d8;
-            font-size: 14px;
-        }
-        .session-info strong { color: #fff; }
-        button {
-            width: 100%;
-            padding: 14px;
-            background: linear-gradient(135deg, #f97316 0%, #ea580c 100%);
-            border: none;
-            border-radius: 8px;
-            color: #fff;
-            font-size: 16px;
-            font-weight: 600;
-            cursor: pointer;
-            margin-bottom: 12px;
-        }
-        button.cancel {
-            background: transparent;
-            border: 1px solid rgba(255, 255, 255, 0.2);
-            color: #a1a1aa;
-        }
-        .scopes { margin-top: 16px; font-size: 12px; color: #71717a; }
-        .scopes span {
-            display: inline-block;
-            background: rgba(249, 115, 22, 0.1);
-            padding: 4px 8px;
-            border-radius: 4px;
-            margin: 2px;
-        }
-        .scopes .openid { background: rgba(34, 197, 94, 0.2); color: #86efac; }
-    </style>
+{{template "head" .}}
+<title>Continue - ProtocolSoup</title>
 </head>
-<body>
-    <div class="container">
-        <div class="logo">
-            <h1>Protocol Showcase</h1>
-            <div class="oidc-badge">OpenID Connect</div>
-        </div>
-        <div class="client-info">
-            <span>Continue to <strong>{{.ClientName}}</strong></span>
-        </div>
-        {{template "client_metadata" .}}
-        <div class="session-info">Signed in as <strong>{{.DisplayName}}</strong></div>
-        <form method="POST" action="{{.FormAction}}" autocomplete="off">
-            <input type="hidden" name="login_request_id" value="{{.LoginRequestID}}">
-            <button type="submit" name="user_action" value="continue">Continue</button>
-        </form>
-        <form method="POST" action="{{.FormAction}}" autocomplete="off">
-            <input type="hidden" name="login_request_id" value="{{.LoginRequestID}}">
-            <button type="submit" name="user_action" value="cancel" formnovalidate class="cancel">Cancel</button>
-        </form>
-        <div class="scopes">Requested scopes: {{template "scopes" .}}</div>
-    </div>
+<body class="centered">
+<main class="card">
+  <header>
+    <div class="brand">{{.Wordmark}}</div>
+    <h1>Continue</h1>
+    <p class="badge protocol-oidc">OpenID Connect</p>
+  </header>
+
+  <div class="subject">{{template "client_logo" .}}Continue to <strong>{{.ClientName}}</strong>{{template "client_links" .}}</div>
+  <div class="subject">Signed in as <strong>{{.DisplayName}}</strong></div>
+
+  <form method="POST" action="{{.FormAction}}" autocomplete="off">
+    <input type="hidden" name="login_request_id" value="{{.LoginRequestID}}">
+    <button type="submit" name="user_action" value="continue">Continue</button>
+  </form>
+  <form method="POST" action="{{.FormAction}}" autocomplete="off">
+    <input type="hidden" name="login_request_id" value="{{.LoginRequestID}}">
+    <button type="submit" name="user_action" value="cancel" formnovalidate class="quiet">Cancel</button>
+  </form>
+
+  {{template "scopes" .}}
+</main>
 </body>
 </html>{{end}}` +
 		`{{define "sign_in"}}<!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Login - OpenID Connect</title>
-    <style>
-        * { box-sizing: border-box; margin: 0; padding: 0; }
-        body {
-            font-family: 'Segoe UI', system-ui, sans-serif;
-            background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
-            min-height: 100vh;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            color: #e4e4e7;
-            padding: 16px;
-        }
-        .container {
-            background: rgba(255, 255, 255, 0.03);
-            backdrop-filter: blur(10px);
-            border: 1px solid rgba(255, 255, 255, 0.1);
-            border-radius: 16px;
-            padding: 28px;
-            width: 100%;
-            max-width: 420px;
-            box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
-        }
-        @media (min-width: 480px) {
-            body { padding: 0; }
-            .container { padding: 40px; }
-        }
-        .logo {
-            text-align: center;
-            margin-bottom: 30px;
-        }
-        .logo h1 {
-            font-size: 24px;
-            font-weight: 600;
-            color: #fff;
-        }
-        .logo .oidc-badge {
-            display: inline-block;
-            background: linear-gradient(135deg, #f97316 0%, #ea580c 100%);
-            color: white;
-            padding: 4px 12px;
-            border-radius: 20px;
-            font-size: 12px;
-            font-weight: 600;
-            margin-top: 8px;
-        }
-        .client-info {
-            background: rgba(249, 115, 22, 0.1);
-            border: 1px solid rgba(249, 115, 22, 0.2);
-            border-radius: 8px;
-            padding: 16px;
-            margin-bottom: 24px;
-            text-align: center;
-        }
-        .client-info span {
-            color: #fdba74;
-            font-size: 14px;
-        }
-        .client-info strong {
-            color: #fff;
-        }
-        .client-branding { text-align: center; margin-bottom: 16px; }
-        .client-branding img { max-height: 64px; max-width: 100%; border-radius: 8px; }
-        .client-links { margin-top: 8px; font-size: 0.8rem; text-align: center; }
-        .client-links a { color: #93c5fd; margin: 0 8px; }
-        .form-group {
-            margin-bottom: 20px;
-        }
-        label {
-            display: block;
-            font-size: 14px;
-            font-weight: 500;
-            margin-bottom: 8px;
-            color: #d4d4d8;
-        }
-        input[type="email"], input[type="password"] {
-            width: 100%;
-            padding: 12px 16px;
-            border: 1px solid rgba(255, 255, 255, 0.1);
-            border-radius: 8px;
-            background: rgba(0, 0, 0, 0.2);
-            color: #fff;
-            font-size: 16px;
-            transition: all 0.2s;
-        }
-        input:focus {
-            outline: none;
-            border-color: #f97316;
-            box-shadow: 0 0 0 3px rgba(249, 115, 22, 0.2);
-        }
-        button {
-            width: 100%;
-            padding: 14px;
-            background: linear-gradient(135deg, #f97316 0%, #ea580c 100%);
-            border: none;
-            border-radius: 8px;
-            color: #fff;
-            font-size: 16px;
-            font-weight: 600;
-            cursor: pointer;
-            transition: transform 0.2s, box-shadow 0.2s;
-        }
-        button:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 10px 20px -10px rgba(249, 115, 22, 0.5);
-        }
-        .actions {
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
-        }
-        button.cancel {
-            background: transparent;
-            border: 1px solid rgba(255, 255, 255, 0.2);
-            color: #d4d4d8;
-            box-shadow: none;
-        }
-        button.cancel:hover {
-            background: rgba(255, 255, 255, 0.06);
-            border-color: rgba(255, 255, 255, 0.35);
-            box-shadow: none;
-            transform: none;
-        }
-        .error {
-            background: rgba(239, 68, 68, 0.1);
-            border: 1px solid rgba(239, 68, 68, 0.2);
-            color: #fca5a5;
-            padding: 12px;
-            border-radius: 8px;
-            margin-bottom: 20px;
-            font-size: 14px;
-        }
-        .demo-users {
-            margin-top: 24px;
-            padding-top: 24px;
-            border-top: 1px solid rgba(255, 255, 255, 0.1);
-        }
-        .demo-users h3 {
-            font-size: 14px;
-            color: #a1a1aa;
-            margin-bottom: 12px;
-        }
-        .demo-user {
-            background: rgba(0, 0, 0, 0.2);
-            border: 1px solid rgba(255, 255, 255, 0.05);
-            border-radius: 8px;
-            padding: 12px;
-            margin-bottom: 8px;
-            cursor: pointer;
-            transition: all 0.2s;
-        }
-        .demo-user:hover {
-            background: rgba(249, 115, 22, 0.1);
-            border-color: rgba(249, 115, 22, 0.2);
-        }
-        .demo-user .name { font-weight: 500; color: #fff; }
-        .demo-user .email { font-size: 12px; color: #71717a; }
-        .scopes {
-            margin-top: 16px;
-            font-size: 12px;
-            color: #71717a;
-        }
-        .scopes span {
-            display: inline-block;
-            background: rgba(249, 115, 22, 0.1);
-            padding: 4px 8px;
-            border-radius: 4px;
-            margin: 2px;
-        }
-        .scopes .openid { background: rgba(34, 197, 94, 0.2); color: #86efac; }
-    </style>
+{{template "head" .}}
+<title>Sign in - ProtocolSoup</title>
 </head>
-<body>
-    <div class="container">
-        <div class="logo">
-            <h1>Protocol Showcase</h1>
-            <div class="oidc-badge">OpenID Connect</div>
-        </div>
-        
-        <div class="client-info">
-            <span>Signing in to <strong>{{.ClientName}}</strong></span>
-        </div>
-        {{template "client_metadata" .}}
+<body class="centered">
+<main class="card">
+  <header>
+    <div class="brand">{{.Wordmark}}</div>
+    <h1>Sign in</h1>
+    <p class="badge protocol-oidc">OpenID Connect</p>
+  </header>
 
-        {{if .Error}}<div class="error">{{.Error}}</div>{{end}}
+  <div class="subject">{{template "client_logo" .}}Signing in to <strong>{{.ClientName}}</strong>{{template "client_links" .}}</div>
 
-        <form method="POST" action="{{.FormAction}}" autocomplete="off">
-            <input type="hidden" name="login_request_id" value="{{.LoginRequestID}}">
-            
-            <div class="form-group">
-                <label for="email">Email</label>
-                <input type="email" id="email" name="email" value="{{.LoginHint}}" placeholder="alice@example.com" required autocomplete="username">
-            </div>
-            
-            <div class="form-group">
-                <label for="password">Password</label>
-                <input type="password" id="password" name="password" placeholder="password" required autocomplete="current-password">
-            </div>
-            
-            <div class="actions">
-                <button type="submit" name="user_action" value="login">Sign In with OpenID Connect</button>
-            </div>
-        </form>
-        <form method="POST" action="{{.FormAction}}" autocomplete="off">
-            <input type="hidden" name="login_request_id" value="{{.LoginRequestID}}">
-            <button type="submit" name="user_action" value="cancel" formnovalidate class="cancel">Cancel</button>
-        </form>
+  {{if .Error}}<div class="notice status-danger" role="alert">{{.IconDanger}}<span>{{.Error}}</span></div>{{end}}
 
-        {{template "demo_users" .}}
+  <form method="POST" action="{{.FormAction}}" autocomplete="off">
+    <input type="hidden" name="login_request_id" value="{{.LoginRequestID}}">
+    <label for="email">Email</label>
+    <input type="email" id="email" name="email" value="{{.LoginHint}}" placeholder="alice@example.com" required autocomplete="username">
+    <label for="password">Password</label>
+    <input type="password" id="password" name="password" placeholder="password" required autocomplete="current-password">
+    <button type="submit" name="user_action" value="login">Sign In with OpenID Connect</button>
+  </form>
+  <form method="POST" action="{{.FormAction}}" autocomplete="off">
+    <input type="hidden" name="login_request_id" value="{{.LoginRequestID}}">
+    <button type="submit" name="user_action" value="cancel" formnovalidate class="quiet">Cancel</button>
+  </form>
 
-        <div class="scopes">
-            Requested scopes: {{template "scopes" .}}
-        </div>
-    </div>
+  {{if .DemoUsers}}<div class="demo-users">
+    <h2>Demo Users (click to autofill)</h2>
+    {{range .DemoUsers}}{{if and .Credentials.Email .Credentials.Password}}<button type="button" class="demo-user" data-email="{{.Credentials.Email}}" data-password="{{.Credentials.Password}}"><span class="name">{{.Name}}</span><span class="email">{{.Credentials.Email}}</span></button>
+    {{end}}{{end}}
+  </div>{{end}}
 
-    <script>
-        function fillCredentials(email, password) {
-            document.getElementById('email').value = email;
-            document.getElementById('password').value = password;
-        }
-    </script>
+  {{template "scopes" .}}
+  <p class="note">Mock IdP: sign in with a demo user and never enter real credentials.</p>
+</main>
+<script>
+document.querySelectorAll('.demo-user').forEach(function (button) {
+  button.addEventListener('click', function () {
+    document.getElementById('email').value = button.dataset.email || '';
+    document.getElementById('password').value = button.dataset.password || '';
+  });
+});
+</script>
 </body>
 </html>{{end}}`))
 

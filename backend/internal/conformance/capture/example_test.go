@@ -157,6 +157,43 @@ func TestCaptureExampleVerifiesAgainstTheFetchedJWKSet(t *testing.T) {
 	}
 }
 
+// A scenario names the exchange that carried its value by counting the
+// requests it sent. A request the request limiter refused is recorded and sent
+// again, so the example names where the answered attempts were recorded.
+func TestCaptureExampleFindsItsExchangesAfterARefusedRequest(t *testing.T) {
+	issuer := newExampleIssuer(t)
+	limited := behindTheRequestLimiter(t, 1, issuer.server.Config.Handler)
+	recorder := NewRecorder(nil)
+	env := NewEnv(limited.URL, "", "", recorder, 6000)
+
+	// Spend the allowance, so the scenario's first request is refused too.
+	req, err := http.NewRequest(http.MethodGet, limited.URL+"/resource", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Setup(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+
+	captured, err := captureExample(context.Background(), env, recorder, tokenDefinition(), tokenScenario())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var statuses []int
+	for _, exchange := range captured.Exchanges {
+		statuses = append(statuses, exchange.Response.Status)
+	}
+	if fmt.Sprint(statuses) != "[429 200 429 200]" {
+		t.Fatalf("recorded statuses %v; want each request refused once, then answered", statuses)
+	}
+	if captured.Source.Exchange != 1 || captured.Verification.JWKSExchange == nil || *captured.Verification.JWKSExchange != 3 {
+		t.Fatalf("source exchange %d, JWK Set exchange %v; want 1 and 3, the answered attempts", captured.Source.Exchange, captured.Verification.JWKSExchange)
+	}
+	if !strings.Contains(captured.Exchanges[captured.Source.Exchange].Response.Body.Data, captured.Value) {
+		t.Fatal("the captured value must be in the exchange the example names")
+	}
+}
+
 // documentScenario fetches a metadata document from wellKnownPath of a test
 // server and reports issuer as the issuer its URL was built from.
 func documentScenario(wellKnownPath, issuer string) ExampleScenario {

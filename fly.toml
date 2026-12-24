@@ -18,6 +18,9 @@ primary_region = 'syd'
   SHOWCASE_DEBUG = 'false'
   SHOWCASE_ENV = 'production'
   SHOWCASE_LISTEN_ADDR = ':8080'
+  # Fly Proxy writes the client's address in Fly-Client-IP. Requests are counted
+  # per client from this header only; without it every client is counted as one.
+  SHOWCASE_CLIENT_ADDRESS_HEADER = 'Fly-Client-IP'
   SHOWCASE_FRONTEND_ORIGIN = 'http://127.0.0.1:3000'
   BACKEND_ORIGIN = 'http://127.0.0.1:8080'
   WALLET_BACKEND_ORIGIN = 'https://wallet.protocolsoup.com'
@@ -92,6 +95,14 @@ primary_region = 'syd'
 # - OAUTH2_REPLAY_REDIS_URL: rediss:// URL for shared private_key_jwt replay protection;
 #   also backs the RFC 9449 DPoP proof jti replay stores for oauth2 and OID4VCI
 #   (distinct key prefix/instance).
+#
+# Optional, once each app has a static egress address (fly ips allocate-egress):
+# - SHOWCASE_RATE_LIMIT_EXEMPT_NETWORKS: the wallet app's static egress
+#   addresses and this app's own, comma-separated. The wallet sends every
+#   user's issuance and presentation requests from one address, and this app
+#   pushes SSF events to its own public URL; unnamed, each has one client's
+#   allowance of 100 requests a minute for all users. Set the wallet's
+#   WALLET_RATE_LIMIT_EXEMPT_NETWORKS to this app's addresses at the same time.
 #
 # Optional OIDC operational secrets:
 # - OIDC_KEY_ROTATION_TOKEN: enables POST /oidc/admin/rotate-keys. Leave unset to

@@ -533,7 +533,9 @@ curl -X POST http://localhost:8080/oauth2/revoke \
 - In-memory mode requires a single backend instance (or a shared store before horizontal scale).
 - Set `OIDC_PAIRWISE_SUBJECT_SALT` to a durable secret in production so pairwise subject identifiers remain stable across process restarts.
 - Production advertising and `registration_client_uri` generation expect an HTTPS issuer.
-- Configuration `PUT` fully replaces metadata, preserves server-controlled identity fields, and rotates the registration access token. `DELETE` removes the client registration.
+- Configuration `PUT` fully replaces metadata, preserves server-controlled identity fields, and rotates the registration access token. `DELETE` removes the client registration and invalidates the authorization codes, refresh tokens and access tokens issued to the client.
+- A `native` client registers `http` loopback URLs or a custom URI scheme built from a reverse domain name (RFC 8252 Sections 7.1 and 8.4); a scheme with no period is refused. `logo_uri` and `policy_uri` have to be on the host of one of the `redirect_uris` (OIDC Dynamic Client Registration 1.0 Section 9.1).
+- Member names of a registration request are matched exactly, and every other member is ignored.
 
 ## License
 

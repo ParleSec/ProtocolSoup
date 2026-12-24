@@ -132,3 +132,58 @@ func TestWellKnownRoutesReachOwningUpstream(t *testing.T) {
 		}
 	}
 }
+
+// Each upstream counts requests per client address. Whatever the gateway sends
+// an upstream for a client, forwarded or of its own making, names that client:
+// counted under the gateway's address, all clients would share one allowance.
+func TestGatewayNamesTheClientOnEveryRequestItSendsForOne(t *testing.T) {
+	type seen struct{ path, forwardedFor string }
+	var requests []seen
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/protocols" && r.Header.Get("X-Forwarded-For") == "" {
+			_ = json.NewEncoder(w).Encode(protocolListResponse{Protocols: []ProtocolSummary{{ID: "oauth2"}}})
+			return
+		}
+		requests = append(requests, seen{r.Method + " " + r.URL.Path, r.Header.Get("X-Forwarded-For")})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"session_id":"s1","sessions":[]}`))
+	}))
+	t.Cleanup(upstream.Close)
+
+	gw, err := NewGateway(Config{Upstreams: []UpstreamConfig{{Name: "federation", BaseURL: upstream.URL}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gw.RefreshProtocols(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	router := gw.Router()
+
+	for _, call := range []struct{ method, path string }{
+		{http.MethodGet, "/oauth2/authorize"},
+		{http.MethodPost, "/api/protocols/oauth2/demo/authorization_code"},
+		{http.MethodPost, "/api/lookingglass/decode"},
+		{http.MethodGet, "/api/lookingglass/sessions"},
+		{http.MethodGet, "/api/lookingglass/sessions/unresolved"},
+	} {
+		requests = nil
+		// Through the frontend runtime, which names the browser.
+		request := httptest.NewRequest(call.method, call.path, strings.NewReader("{}"))
+		request.RemoteAddr = "172.18.0.5:40000"
+		request.Header.Set("X-Forwarded-For", "203.0.113.7")
+		router.ServeHTTP(httptest.NewRecorder(), request)
+		// From a browser that calls the gateway itself.
+		request = httptest.NewRequest(call.method, call.path, strings.NewReader("{}"))
+		request.RemoteAddr = "198.51.100.20:40000"
+		router.ServeHTTP(httptest.NewRecorder(), request)
+
+		if len(requests) < 2 {
+			t.Fatalf("%s %s: the upstream received %d requests, want at least 2", call.method, call.path, len(requests))
+		}
+		for _, got := range requests {
+			if got.forwardedFor != "203.0.113.7, 172.18.0.5" && got.forwardedFor != "198.51.100.20" {
+				t.Errorf("%s %s: upstream request %s has X-Forwarded-For %q, want the client named first", call.method, call.path, got.path, got.forwardedFor)
+			}
+		}
+	}
+}

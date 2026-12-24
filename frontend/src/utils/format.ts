@@ -1,5 +1,5 @@
 /**
- * Formatting utilities for Protocol Showcase
+ * Formatting utilities for ProtocolSoup
  * 
  * Provides formatters for dates, tokens, durations, and other display values.
  */

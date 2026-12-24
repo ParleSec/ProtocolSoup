@@ -30,16 +30,19 @@ type walletAgentSkill struct {
 
 func (s *walletHarnessServer) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/health", s.handleHealth)
-	mux.HandleFunc("/authorize", s.handleAuthorize)
-	mux.HandleFunc("/submit", s.handleSubmit)
-	mux.HandleFunc("/api/resolve", s.handleAPIResolve)
-	mux.HandleFunc("/api/session", s.handleAPISession)
-	mux.HandleFunc("/api/issue", s.handleAPIIssue)
-	mux.HandleFunc("/api/import", s.handleAPIImport)
-	mux.HandleFunc("/api/refresh", s.handleAPIRefresh)
-	mux.HandleFunc("/api/oid4vci/callback", s.handleAPIOID4VCICallback)
-	mux.HandleFunc("/api/preview", s.handleAPIPreview)
-	mux.HandleFunc("/api/present", s.handleAPIPresent)
+	// The routes on which the wallet acts for a client: each can have it send
+	// an issuer or a verifier requests of its own, so each client network is
+	// allowed a number of them a minute.
+	mux.Handle("/authorize", s.perClient(s.handleAuthorize))
+	mux.Handle("/submit", s.perClient(s.handleSubmit))
+	mux.Handle("/api/resolve", s.perClient(s.handleAPIResolve))
+	mux.Handle("/api/session", s.perClient(s.handleAPISession))
+	mux.Handle("/api/issue", s.perClient(s.handleAPIIssue))
+	mux.Handle("/api/import", s.perClient(s.handleAPIImport))
+	mux.Handle("/api/refresh", s.perClient(s.handleAPIRefresh))
+	mux.Handle("/api/oid4vci/callback", s.perClient(s.handleAPIOID4VCICallback))
+	mux.Handle("/api/preview", s.perClient(s.handleAPIPreview))
+	mux.Handle("/api/present", s.perClient(s.handleAPIPresent))
 	mux.HandleFunc("/.well-known/did.json", s.handleWalletDIDDocument)
 	mux.HandleFunc("/wallet/", s.handleWalletDIDDocument)
 	mux.HandleFunc("/llms.txt", s.handleLLMsTxt)
@@ -49,6 +52,15 @@ func (s *walletHarnessServer) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/.well-known/agent-skills/index.json", s.handleAgentSkillsIndex)
 	mux.HandleFunc("/.well-known/agent-skills/{name}/SKILL.md", s.handleAgentSkill)
 	mux.HandleFunc("/", s.handleWalletApp)
+}
+
+// perClient counts requests to handler per client network. A server that was
+// given no limiter, as in a test of one handler, counts nothing.
+func (s *walletHarnessServer) perClient(handler http.HandlerFunc) http.Handler {
+	if s.requests == nil {
+		return handler
+	}
+	return s.requests.Limit(handler)
 }
 
 func (s *walletHarnessServer) handleLLMsTxt(w http.ResponseWriter, r *http.Request) {

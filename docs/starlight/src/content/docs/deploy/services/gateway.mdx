@@ -66,6 +66,6 @@ docker run -p 8080:8080 \
 
 - Configure at least one upstream service URL. Without upstreams, the protocol inventory will be empty.
 - Set `SHOWCASE_CORS_ORIGINS` to your frontend origin for browser access.
-- Gateway includes rate limiting (100 requests/minute) and security headers.
+- The gateway does not limit requests or add security headers itself; the protocol services behind it do. Each service accepts 100 requests per minute from each client network, so the gateway names the client in `X-Forwarded-For` on every request it sends a service for one.
 - Place behind HTTPS termination for internet-facing deployments.
 - Request timeout is 60 seconds.

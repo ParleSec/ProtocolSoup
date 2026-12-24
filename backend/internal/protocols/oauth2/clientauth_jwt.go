@@ -130,6 +130,13 @@ func (p *Plugin) AuthenticatePrivateKeyJWTWithAudiences(
 	if err != nil {
 		return nil, nil, err
 	}
+	// OpenID Connect Dynamic Client Registration 1.0 Section 2,
+	// token_endpoint_auth_signing_alg: "All Token Requests using these
+	// authentication methods from this Client MUST be rejected, if the JWT is
+	// not signed with this algorithm."
+	if client.TokenEndpointAuthSigningAlg != "" && validated.algorithm != client.TokenEndpointAuthSigningAlg {
+		return nil, nil, assertionError("alg_not_registered_for_client")
+	}
 
 	jwk, err := p.clientKeyResolver.resolve(client, validated.keyID, validated.algorithm)
 	if err != nil {

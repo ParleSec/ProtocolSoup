@@ -106,9 +106,15 @@ func TestPKCES256ChallengeGeneration(t *testing.T) {
 		}
 	}
 	// RFC 7636 Section 4.2: a client that can use S256 MUST use it, so the
-	// wallet never falls back to plain.
-	if _, _, err := buildPKCES256Pair([]string{"plain"}); err == nil {
+	// wallet never falls back to plain. The conformance capture recognises
+	// this refusal by its text (counterpartyWithoutS256 in
+	// internal/conformance/capture/haipwallet), so the two change together.
+	_, _, err := buildPKCES256Pair([]string{"plain"})
+	if err == nil {
 		t.Fatal("an authorization server that advertises only plain must be refused")
+	}
+	if want := "code_challenge_methods_supported does not include S256"; !strings.Contains(err.Error(), want) {
+		t.Fatalf("refusal %q does not name the check the capture looks for, %q", err, want)
 	}
 }
 

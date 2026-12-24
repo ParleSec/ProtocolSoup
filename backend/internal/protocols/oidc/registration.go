@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -87,7 +86,9 @@ func (p *Plugin) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	source := registrationSourceKey(r)
+	// Registrations are counted per client network. The request's peer is this
+	// deployment's proxy, which every client would share.
+	source := p.clients.Network(r)
 	if p.registrationLimiter != nil && !p.registrationLimiter.allow(source, time.Now()) {
 		writeRegistrationError(w, http.StatusTooManyRequests, "invalid_client_metadata", "Registration rate limit exceeded")
 		return
@@ -180,7 +181,7 @@ func (p *Plugin) handleRegisterClient(w http.ResponseWriter, r *http.Request) {
 func (p *Plugin) authenticateRegistrationManagement(w http.ResponseWriter, r *http.Request, clientID string) (*models.Client, bool) {
 	token, ok := bearerToken(r.Header.Get("Authorization"))
 	if !ok {
-		writeBearerError(w, http.StatusUnauthorized, "invalid_token", "Registration Access Token required")
+		p.challengeRegistrationManagement(w, r)
 		return nil, false
 	}
 	client, exists := p.mockIdP.GetClient(clientID)
@@ -193,6 +194,34 @@ func (p *Plugin) authenticateRegistrationManagement(w http.ResponseWriter, r *ht
 		return nil, false
 	}
 	return client, true
+}
+
+// challengeRegistrationManagement answers a Client Configuration Endpoint
+// request that carries no Registration Access Token. OpenID Connect Dynamic
+// Client Registration 1.0 Section 4.4 has the server "respond with an error as
+// described in OAuth Bearer Token Usage", and RFC 6750 Section 3.1 says of a
+// request with no credentials: "If the request lacks any authentication
+// information (e.g., the client was unaware that authentication is necessary
+// or attempted using an unsupported authentication method), the resource
+// server SHOULD NOT include an error code or other error information."
+// Section 3 requires at least one auth-param after the scheme ("This scheme
+// MUST be followed by one or more auth-param values."), so the challenge
+// carries the realm.
+func (p *Plugin) challengeRegistrationManagement(w http.ResponseWriter, r *http.Request) {
+	challenge := `Bearer realm="` + strings.TrimRight(p.mockIdP.GetIssuer(), "/") + `/oidc/register"`
+	p.emitEvent(p.getSessionFromRequest(r), lookingglass.EventTypeSecurityWarning, "Client Configuration Endpoint Challenges The Client", map[string]interface{}{
+		"endpoint":         r.URL.Path,
+		"status":           http.StatusUnauthorized,
+		"www_authenticate": challenge,
+	}, lookingglass.Annotation{
+		Type:        lookingglass.AnnotationTypeExplanation,
+		Title:       "A Challenge With No Error Code",
+		Description: `The request carried no Registration Access Token. "If the request lacks any authentication information (e.g., the client was unaware that authentication is necessary or attempted using an unsupported authentication method), the resource server SHOULD NOT include an error code or other error information." The answer is 401 with a Bearer challenge and no error.`,
+		Reference:   "RFC 6750 Section 3.1",
+	})
+	w.Header().Set("WWW-Authenticate", challenge)
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusUnauthorized)
 }
 
 func (p *Plugin) handleUpdateRegisterClient(w http.ResponseWriter, r *http.Request, client *models.Client) {
@@ -267,7 +296,7 @@ func (p *Plugin) handleDeleteRegisterClient(w http.ResponseWriter, r *http.Reque
 	}, lookingglass.Annotation{
 		Type:        lookingglass.AnnotationTypeExplanation,
 		Title:       "Dynamic Client Registration Deleted",
-		Description: "The authenticated client configuration endpoint deprovisioned this dynamic client. Its client ID, secret, and registration access token are no longer usable.",
+		Description: "The authenticated client configuration endpoint deprovisioned this dynamic client. Its client ID, secret, and registration access token are no longer usable, and its authorization codes, refresh tokens and access tokens were invalidated with it.",
 		Reference:   "RFC 7592 Section 2.3",
 	})
 	w.Header().Set("Cache-Control", "no-store")
@@ -315,7 +344,9 @@ func (p *Plugin) issueDynamicClient(req *registrationRequest) (*models.Client, s
 // as required by RFC 7592 Section 2.2. Server-issued identity and registration
 // management fields remain untouched.
 func applyRegistrationMetadata(client *models.Client, req *registrationRequest) error {
-	client.Name = strings.TrimSpace(req.ClientName)
+	// OpenID Connect Dynamic Client Registration 1.0 Section 2.1: "the string
+	// value MUST be used as-is wherever it is presented in a user interface."
+	client.Name = req.ClientName
 	if client.Name == "" {
 		client.Name = "Dynamically Registered Client"
 	}
@@ -399,9 +430,14 @@ func buildRegistrationResponse(client *models.Client, registrationAccessToken st
 	}
 	if client.Secret != "" {
 		resp["client_secret"] = client.Secret
+		// client_secret_expires_at: "REQUIRED if client_secret is issued.
+		// Time at which the client_secret will expire or 0 if it will not
+		// expire." (Section 3.2)
+		var expiresAt int64
 		if client.ClientSecretExpiresAt != nil {
-			resp["client_secret_expires_at"] = *client.ClientSecretExpiresAt
+			expiresAt = *client.ClientSecretExpiresAt
 		}
+		resp["client_secret_expires_at"] = expiresAt
 	}
 	if len(client.Contacts) > 0 {
 		resp["contacts"] = client.Contacts
@@ -519,12 +555,4 @@ func randomURLString(nbytes int) (string, error) {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(buf), nil
-}
-
-func registrationSourceKey(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
 }

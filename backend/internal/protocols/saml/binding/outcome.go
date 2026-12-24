@@ -59,6 +59,7 @@ var outcomeTemplate = template.Must(template.New("outcome").Parse(`<!DOCTYPE htm
 </head>
 <body>
 <main>
+<div class="brand">{{.Wordmark}}</div>
 <h1>{{.Outcome.Title}}</h1>
 <p class="muted">Processed by {{.Outcome.Entity}} &middot; {{.Outcome.Reference}}</p>
 <div class="panel">
@@ -124,6 +125,7 @@ func (e Events) WriteOutcome(w http.ResponseWriter, r *http.Request, eventType l
 	w.WriteHeader(status)
 	_ = outcomeTemplate.Execute(w, map[string]interface{}{
 		"CSS":         gel.PageCSS(),
+		"Wordmark":    gel.Wordmark,
 		"IconSuccess": gel.IconSuccess,
 		"IconDanger":  gel.IconDanger,
 		"Outcome":     outcome,

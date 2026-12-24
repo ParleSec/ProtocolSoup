@@ -66,6 +66,12 @@ specifications:
     version: 1.0 incorporating errata set 2
     url: https://openid.net/specs/openid-connect-discovery-1_0.html
     section_anchor: "#rfc.section.{section}"
+  - id: oidc-registration
+    title: OpenID Connect Dynamic Client Registration 1.0
+    short_title: OIDC Registration 1.0
+    version: 1.0 incorporating errata set 2
+    url: https://openid.net/specs/openid-connect-registration-1_0.html
+    section_anchor: "#rfc.section.{section}"
   - id: rfc9449
     title: OAuth 2.0 Demonstrating Proof of Possession
     short_title: RFC 9449
@@ -9100,6 +9106,1003 @@ requirements:
       - package: ./internal/protocols/oidc
         file: backend/internal/protocols/oidc/core_test.go
         name: TestIDTokenCarriesTheClaimsSection2Requires
+
+  - id: OIDR-001
+    specification: oidc-registration
+    section: "2"
+    level: REQUIRED
+    title: redirect_uris is required in a registration
+    question: "Must a Client Registration Request carry redirect_uris?"
+    statement: >-
+      redirect_uris REQUIRED. Array of Redirection URI values used by the
+      Client.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration_validate.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestRegistrationWithoutRedirectURIsIsRefused
+    notes: >-
+      The sentence binds the Client. This row records that the Client
+      Registration Endpoint at /oidc/register refuses a registration that
+      breaks it.
+
+  - id: OIDR-002
+    specification: oidc-registration
+    section: "2"
+    level: MUST
+    title: redirect_uri exactly matches a registered redirect_uris value
+    question: "How is redirect_uri compared with the values a Client registered in redirect_uris?"
+    statement: >-
+      One of these registered Redirection URI values MUST exactly match the
+      redirect_uri parameter value used in each Authorization Request, with
+      the matching performed as described in Section 6.2.1 of [RFC3986]
+      (Simple String Comparison).
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/mockidp/provider.go
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/registration_validate.go
+      - backend/internal/protocols/oidc/registration.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestAuthorizationRequestRedirectURIMustExactlyMatchARegisteredValue
+
+  - id: OIDR-003
+    specification: oidc-registration
+    section: "2"
+    level: MUST
+    title: grant_types cover the registered response_types
+    question: "Which grant_types must a Client register for the response_types it will use?"
+    statement: >-
+      The following table lists the correspondence between response_type
+      values that the Client will use and grant_type values that MUST be
+      included in the registered grant_types list:
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration_validate.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestRegisteredGrantTypesCoverTheRegisteredResponseTypes
+    notes: >-
+      The table that follows the sentence: code needs authorization_code;
+      id_token and id_token token need implicit; code id_token, code token and
+      code id_token token need authorization_code and implicit.
+
+  - id: OIDR-004
+    specification: oidc-registration
+    section: "2"
+    level: MUST
+    title: Web Clients using the implicit grant register https, not localhost
+    question: "Which redirect_uris may a web Client that uses the Implicit Grant Type register?"
+    statement: >-
+      Web Clients using the OAuth Implicit Grant Type MUST only register URLs
+      using the https scheme as redirect_uris; they MUST NOT use localhost as
+      the hostname.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration_validate.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestRegisteredRedirectURIsConformToTheApplicationType
+    notes: >-
+      The sentence binds the Client. This row records that the Client
+      Registration Endpoint at /oidc/register refuses a registration that
+      breaks it.
+
+  - id: OIDR-005
+    specification: oidc-registration
+    section: "2"
+    level: MUST
+    title: Native Clients register custom URI schemes or http loopback URLs
+    question: "Which redirect_uris may a native Client register?"
+    statement: >-
+      Native Clients MUST only register redirect_uris using custom URI schemes
+      or loopback URLs using the http scheme; loopback URLs use localhost or
+      the IP loopback literals 127.0.0.1 or [::1] as the hostname.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration_validate.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestNativeClientRegistersOnlyPrivateUseSchemesOrLoopbackURLs
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestRegisteredRedirectURIsConformToTheApplicationType
+    notes: >-
+      The sentence binds the Client. This row records that the Client
+      Registration Endpoint at /oidc/register refuses a registration that
+      breaks it. The custom URI scheme is held to RFC 8252 Section 8.4, "At a
+      minimum, any private-use URI scheme that doesn't contain a period
+      character (".") SHOULD be rejected.", which Section 2 allows:
+      "Authorization Servers MAY place additional constraints on Native
+      Clients."
+
+  - id: OIDR-006
+    specification: oidc-registration
+    section: "2"
+    level: MUST
+    title: Every registered redirect_uri is verified against application_type
+    question: "Must an OpenID Provider check every redirect_uri a Client registers?"
+    statement: >-
+      The Authorization Server MUST verify that all the registered
+      redirect_uris conform to these constraints.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration_validate.go
+      - backend/internal/protocols/oidc/registration.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestEveryRegisteredRedirectURIIsVerifiedOnRegistrationAndUpdate
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestRegisteredRedirectURIsConformToTheApplicationType
+
+  - id: OIDR-007
+    specification: oidc-registration
+    section: "2"
+    level: SHOULD
+    title: logo_uri is displayed to the End-User during approval
+    question: "Should an OpenID Provider show a Client's registered logo to the End-User?"
+    statement: >-
+      logo_uri OPTIONAL. URL that references a logo for the Client
+      application. If present, the server SHOULD display this image to the
+      End-User during approval.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/registration_validate.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestSignInPageShowsTheRegisteredLogoAndLinks
+
+  - id: OIDR-008
+    specification: oidc-registration
+    section: "2"
+    level: SHOULD
+    title: client_uri is displayed as a link the End-User can follow
+    question: "Should an OpenID Provider show a Client's home page URL to the End-User?"
+    statement: >-
+      client_uri OPTIONAL. URL of the home page of the Client. [...] If
+      present, the server SHOULD display this URL to the End-User in a
+      followable fashion.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/registration_validate.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestSignInPageShowsTheRegisteredLogoAndLinks
+
+  - id: OIDR-009
+    specification: oidc-registration
+    section: "2"
+    level: SHOULD
+    title: policy_uri is displayed to the End-User
+    question: "Should an OpenID Provider show a Client's privacy policy URL to the End-User?"
+    statement: >-
+      policy_uri OPTIONAL. URL that the Relying Party Client provides to the
+      End-User to read about how the profile data will be used. [...] The
+      OpenID Provider SHOULD display this URL to the End-User if it is given.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/registration_validate.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestSignInPageShowsTheRegisteredLogoAndLinks
+
+  - id: OIDR-010
+    specification: oidc-registration
+    section: "2"
+    level: SHOULD
+    title: tos_uri is displayed to the End-User
+    question: "Should an OpenID Provider show a Client's terms of service URL to the End-User?"
+    statement: >-
+      tos_uri OPTIONAL. URL that the Relying Party Client provides to the
+      End-User to read about the Relying Party's terms of service. [...] The
+      OpenID Provider SHOULD display this URL to the End-User if it is given.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/registration_validate.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestSignInPageShowsTheRegisteredLogoAndLinks
+
+  - id: OIDR-011
+    specification: oidc-registration
+    section: "2"
+    level: MUST
+    title: jwks_uri uses the https scheme
+    question: "Which scheme must a Client's registered jwks_uri use?"
+    statement: >-
+      jwks_uri OPTIONAL. URL for the Client's JWK Set [JWK] document, which
+      MUST use the https scheme.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration_validate.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestRegisteredJWKSURIMustUseHTTPS
+    notes: >-
+      The sentence binds the Client. This row records that the Client
+      Registration Endpoint at /oidc/register refuses a registration that
+      breaks it.
+
+  - id: OIDR-012
+    specification: oidc-registration
+    section: "2"
+    level: MUST NOT
+    title: A Client's JWK Set holds no private or symmetric key values
+    question: "May a Client's registered JWK Set contain private or symmetric keys?"
+    statement: >-
+      The JWK Set MUST NOT contain private or symmetric key values.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration_validate.go
+      - backend/internal/protocols/oauth2/clientauth_jwt.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestRegisteredJWKSetWithPrivateOrSymmetricKeyValuesIsRefused
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/clientauth_jwt_test.go
+        name: TestRemoteClientJWKSRejectsEveryPrivateMember
+    notes: >-
+      The sentence binds the Client. This row records that the Client
+      Registration Endpoint at /oidc/register refuses a registration that
+      breaks it.
+
+  - id: OIDR-013
+    specification: oidc-registration
+    section: "2"
+    level: MUST NOT
+    title: jwks_uri and jwks are not used together
+    question: "May a Client register both jwks_uri and jwks?"
+    statement: >-
+      The jwks_uri and jwks parameters MUST NOT be used together.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration_validate.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestRegistrationWithBothJWKSAndJWKSURIIsRefused
+    notes: >-
+      The sentence binds the Client. This row records that the Client
+      Registration Endpoint at /oidc/register refuses a registration that
+      breaks it.
+
+  - id: OIDR-014
+    specification: oidc-registration
+    section: "2"
+    level: SHOULD
+    title: sector_identifier_uri is used to calculate pairwise sub values
+    question: "Should a pairwise sub be calculated from the Client's sector_identifier_uri?"
+    statement: >-
+      Providers that use pairwise sub (subject) values SHOULD utilize the
+      sector_identifier_uri value provided in the Subject Identifier
+      calculation for pairwise identifiers.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/mockidp/provider.go
+      - backend/internal/protocols/oidc/registration_validate.go
+    tests:
+      - package: ./internal/mockidp
+        file: backend/internal/mockidp/provider_test.go
+        name: TestPairwiseSubjectIsCalculatedFromTheRegisteredSectorIdentifierURI
+
+  - id: OIDR-015
+    specification: oidc-registration
+    section: "2"
+    level: MUST NOT
+    title: none is not the ID Token alg for the Authorization Endpoint
+    question: "May a Client register none as its id_token_signed_response_alg?"
+    statement: >-
+      The value none MUST NOT be used as the ID Token alg value unless the
+      Client uses only Response Types that return no ID Token from the
+      Authorization Endpoint (such as when only using the Authorization Code
+      Flow).
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration_validate.go
+      - backend/internal/crypto/jwt.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestIDTokenSignedResponseAlgNoneIsNotRegistered
+
+  - id: OIDR-016
+    specification: oidc-registration
+    section: "2"
+    level: MUST
+    title: Request Objects not signed with the registered alg are rejected
+    question: "What happens to a Request Object signed with another algorithm than the Client registered?"
+    statement: >-
+      All Request Objects from this Client MUST be rejected, if not signed
+      with this algorithm.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/request_uri.go
+      - backend/internal/protocols/oidc/registration_validate.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/metadata_behaviour_test.go
+        name: TestUnsignedRequestObjectIsAcceptedOnlyFromAClientRegisteredForNone
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestRequestObjectSigningAlgRS256Registers
+
+  - id: OIDR-017
+    specification: oidc-registration
+    section: "2"
+    level: SHOULD
+    title: RS256 is supported for signing Request Objects
+    question: "Which request_object_signing_alg should an OpenID Provider support?"
+    statement: >-
+      Servers SHOULD support RS256. The value none MAY be used.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration_validate.go
+      - backend/internal/protocols/oidc/request_uri.go
+      - backend/internal/protocols/oidc/discovery.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestRequestObjectSigningAlgRS256Registers
+    notes: >-
+      The sentences are in the definition of request_object_signing_alg.
+
+  - id: OIDR-018
+    specification: oidc-registration
+    section: "2"
+    level: MUST
+    title: Client assertions not signed with the registered alg are rejected
+    question: "What happens to a Token Request whose client assertion uses another alg than registered?"
+    statement: >-
+      All Token Requests using these authentication methods from this Client
+      MUST be rejected, if the JWT is not signed with this algorithm.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oauth2/clientauth_jwt.go
+      - backend/internal/protocols/oidc/clientauth.go
+      - backend/internal/protocols/oidc/registration_validate.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestTokenEndpointRefusesAClientAssertionNotSignedWithTheRegisteredAlgorithm
+      - package: ./internal/protocols/oauth2
+        file: backend/internal/protocols/oauth2/clientauth_jwt_test.go
+        name: TestClientAssertionIsRefusedWhenNotSignedWithTheRegisteredAlgorithm
+
+  - id: OIDR-019
+    specification: oidc-registration
+    section: "2"
+    level: MUST NOT
+    title: RS256 is supported for client assertions and none is not used
+    question: "May a Client register none as its token_endpoint_auth_signing_alg?"
+    statement: >-
+      Servers SHOULD support RS256. The value none MUST NOT be used.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration_validate.go
+      - backend/internal/protocols/oauth2/clientauth_jwt.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestTokenEndpointAuthSigningAlgRS256RegistersAndNoneIsRefused
+    notes: >-
+      The sentences are in the definition of token_endpoint_auth_signing_alg.
+
+  - id: OIDR-020
+    specification: oidc-registration
+    section: "2"
+    level: MUST
+    title: default_max_age bounds the age of the End-User's authentication
+    question: "What does a registered default_max_age make the OpenID Provider do?"
+    statement: >-
+      default_max_age OPTIONAL. Default Maximum Authentication Age. Specifies
+      that the End-User MUST be actively authenticated if the End-User was
+      authenticated longer ago than the specified number of seconds. The
+      max_age request parameter overrides this default value.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/userinfo.go
+      - backend/internal/protocols/oidc/registration_validate.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestDefaultMaxAgeBoundsTheSessionWhenTheRequestCarriesNoMaxAge
+
+  - id: OIDR-021
+    specification: oidc-registration
+    section: "2"
+    level: REQUIRED
+    title: require_auth_time makes auth_time required in the ID Token
+    question: "What does a registered require_auth_time of true do to the ID Token?"
+    statement: >-
+      require_auth_time OPTIONAL. Boolean value specifying whether the
+      auth_time Claim in the ID Token is REQUIRED. It is REQUIRED when the
+      value is true.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/crypto/jwt.go
+      - backend/internal/protocols/oidc/registration_validate.go
+      - backend/internal/protocols/oidc/registration.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestRequireAuthTimePutsAuthTimeInTheIDToken
+
+  - id: OIDR-022
+    specification: oidc-registration
+    section: "2.1"
+    level: MUST
+    title: Human-readable metadata without a language tag is used as-is
+    question: "How must an OpenID Provider treat a client_name sent without a language tag?"
+    statement: >-
+      If such a human-readable field is sent without a language tag, parties
+      using it MUST NOT make any assumptions about the language, character
+      set, or script of the string value, and the string value MUST be used
+      as-is wherever it is presented in a user interface.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration.go
+      - backend/internal/protocols/oidc/userinfo.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestClientNameIsUsedAsSentWhereverItIsShown
+
+  - id: OIDR-023
+    specification: oidc-registration
+    section: "3"
+    level: SHOULD
+    title: The Client Registration Endpoint supports CORS
+    question: "Should the Client Registration Endpoint answer a browser-based Client's cross-origin request?"
+    statement: >-
+      The Client Registration Endpoint SHOULD support the use of Cross-Origin
+      Resource Sharing (CORS) [CORS] and/or other methods as appropriate to
+      enable JavaScript Clients and other Browser-Based Clients to access it.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/corspolicy/corspolicy.go
+      - backend/internal/core/server.go
+      - backend/internal/gateway/gateway.go
+    tests:
+      - package: ./internal/core
+        file: backend/internal/core/metadata_locations_test.go
+        name: TestClientRegistrationAndConfigurationEndpointsSupportCORS
+
+  - id: OIDR-024
+    specification: oidc-registration
+    section: "3"
+    level: SHOULD
+    title: Registration requests without an Access Token are accepted
+    question: "Should the Client Registration Endpoint accept a request that carries no Access Token?"
+    statement: >-
+      To support open Dynamic Registration, the Client Registration Endpoint
+      SHOULD accept registration requests without OAuth 2.0 Access Tokens.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestRegistrationRequestWithoutAnAccessTokenIsAccepted
+
+  - id: OIDR-025
+    specification: oidc-registration
+    section: "3.2"
+    level: MUST
+    title: Values the server substituted are stated in the registration response
+    question: "Must the Client Registration Response state the values the server chose for the Client?"
+    statement: >-
+      The Authorization Server MAY reject or replace any of the Client's
+      requested field values, other than the redirect_uris value, and
+      substitute them with suitable values. If this happens, the Authorization
+      Server MUST include these fields in the response to the Client.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration.go
+      - backend/internal/protocols/oidc/registration_validate.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestRegistrationResponseIncludesTheValuesTheServerSubstituted
+
+  - id: OIDR-026
+    specification: oidc-registration
+    section: "3.2"
+    level: MUST
+    title: Fields the server does not understand are ignored
+    question: "What does the Client Registration Endpoint do with a field it does not understand?"
+    statement: >-
+      An Authorization Server MAY ignore values provided by the client and
+      MUST ignore any fields sent by the Client that it does not understand.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration_validate.go
+      - backend/internal/protocols/oidc/registration.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestRegistrationIgnoresFieldsItDoesNotUnderstand
+
+  - id: OIDR-027
+    specification: oidc-registration
+    section: "3.2"
+    level: SHOULD
+    title: A successful registration answers 201 with a JSON document
+    question: "What status and content type does a successful Client Registration Response have?"
+    statement: >-
+      A successful response SHOULD use the HTTP 201 Created status code and
+      return a JSON document [RFC8259] using the application/json content type
+      with the following fields and the Client Metadata parameters as
+      top-level members of the root JSON object:
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestSuccessfulRegistrationAnswers201WithAJSONDocument
+
+  - id: OIDR-028
+    specification: oidc-registration
+    section: "3.2"
+    level: MUST NOT
+    title: client_id is unique to one registered Client
+    question: "May two registered Clients have the same client_id?"
+    statement: >-
+      client_id REQUIRED. Unique Client Identifier. It MUST NOT be currently
+      valid for any other registered Client.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestEveryRegistrationIssuesItsOwnClientIDAndSecret
+
+  - id: OIDR-029
+    specification: oidc-registration
+    section: "3.2"
+    level: MUST NOT
+    title: A client_secret is assigned to one Client only
+    question: "May two Clients be given the same client_secret?"
+    statement: >-
+      The same Client Secret value MUST NOT be assigned to multiple Clients.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestEveryRegistrationIssuesItsOwnClientIDAndSecret
+
+  - id: OIDR-030
+    specification: oidc-registration
+    section: "3.2"
+    level: MUST
+    title: registration_client_uri is https and comes with its token
+    question: "Must a Client Registration Response carry registration_client_uri and its token together?"
+    statement: >-
+      This URL MUST use the https scheme. Implementations MUST either return
+      both a Client Configuration Endpoint and a Registration Access Token or
+      neither of them.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestRegistrationResponseReturnsTheConfigurationEndpointWithItsToken
+    notes: >-
+      The sentences are in the definition of registration_client_uri. The URL
+      is built from the Issuer, which is https in production; a local run on
+      http has an http Issuer.
+
+  - id: OIDR-031
+    specification: oidc-registration
+    section: "3.2"
+    level: REQUIRED
+    title: client_secret_expires_at accompanies every issued client_secret
+    question: "When must a Client Registration Response carry client_secret_expires_at?"
+    statement: >-
+      client_secret_expires_at REQUIRED if client_secret is issued. Time at
+      which the client_secret will expire or 0 if it will not expire.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestClientSecretExpiresAtAccompaniesEveryIssuedSecret
+
+  - id: OIDR-032
+    specification: oidc-registration
+    section: "4"
+    level: SHOULD
+    title: The Client Configuration Endpoint supports CORS
+    question: "Should the Client Configuration Endpoint answer a browser-based Client's cross-origin request?"
+    statement: >-
+      The Client Configuration Endpoint SHOULD support the use of Cross-Origin
+      Resource Sharing (CORS) [CORS] and/or other methods as appropriate to
+      enable JavaScript Clients and other Browser-Based Clients to access it.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/corspolicy/corspolicy.go
+      - backend/internal/core/server.go
+      - backend/internal/gateway/gateway.go
+    tests:
+      - package: ./internal/core
+        file: backend/internal/core/metadata_locations_test.go
+        name: TestClientRegistrationAndConfigurationEndpointsSupportCORS
+
+  - id: OIDR-033
+    specification: oidc-registration
+    section: "4.1"
+    level: MUST
+    title: registration_client_uri is the fully qualified endpoint URL
+    question: "Must the OpenID Provider give a Client the whole URL of its Client Configuration Endpoint?"
+    statement: >-
+      If a Client Configuration Endpoint and a Registration Access Token are
+      returned by the initial registration of the Client, the Authorization
+      Server MUST provide the Client with the fully qualified URL in the
+      registration_client_uri element of the Client Registration Response, per
+      Section 3.2. The Authorization Server MUST NOT expect the Client to
+      construct or discover this URL on its own.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestRegistrationResponseReturnsTheConfigurationEndpointWithItsToken
+
+  - id: OIDR-034
+    specification: oidc-registration
+    section: "4.1"
+    level: MUST
+    title: A Registration Access Token opens only the Client it was issued to
+    question: "May a Registration Access Token be used on another Client's configuration endpoint?"
+    statement: >-
+      These common patterns can help the Server to more easily determine the
+      Client to which the request pertains, which MUST be matched against the
+      Client to which the Registration Access Token was issued.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestRegistrationAccessTokenOpensOnlyItsOwnClient
+
+  - id: OIDR-035
+    specification: oidc-registration
+    section: "4.2"
+    level: SHOULD
+    title: A Client Read Request is idempotent
+    question: "Does reading a Client's registration change it?"
+    statement: >-
+      This operation SHOULD be idempotent -- not causing changes to the Client
+      configuration.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestClientReadIsIdempotentAndReturnsAllRegisteredMetadata
+
+  - id: OIDR-036
+    specification: oidc-registration
+    section: "4.3"
+    level: SHOULD
+    title: A read returns all registered metadata about the Client
+    question: "What does a Client Read Response contain?"
+    statement: >-
+      Upon a successful read operation, the Authorization Server SHOULD return
+      all registered Metadata about this Client, including any fields
+      provisioned by the Authorization Server itself.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestClientReadIsIdempotentAndReturnsAllRegisteredMetadata
+
+  - id: OIDR-037
+    specification: oidc-registration
+    section: "4.3"
+    level: SHOULD NOT
+    title: A read does not change the Client's registered metadata
+    question: "May a Client Read Request change the Client's registered metadata?"
+    statement: >-
+      However, since Read operations are intended to be idempotent, the Client
+      Read Request itself SHOULD NOT cause changes to the Client's registered
+      Metadata values.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestClientReadIsIdempotentAndReturnsAllRegisteredMetadata
+
+  - id: OIDR-038
+    specification: oidc-registration
+    section: "4.3"
+    level: SHOULD
+    title: A successful read answers 200 with a JSON document
+    question: "What status and content type does a successful Client Read Response have?"
+    statement: >-
+      A successful response SHOULD use the HTTP 200 OK status code and return
+      a JSON document [RFC8259] using the application/json content type with
+      the Client Metadata values as top-level members of the root JSON object.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestClientReadIsIdempotentAndReturnsAllRegisteredMetadata
+
+  - id: OIDR-039
+    specification: oidc-registration
+    section: "4.4"
+    level: MUST
+    title: An invalid Registration Access Token gets an RFC 6750 error
+    question: "How does the Client Configuration Endpoint answer an invalid Registration Access Token?"
+    statement: >-
+      If the Registration Access Token used to make this request is not valid,
+      the server MUST respond with an error as described in OAuth Bearer Token
+      Usage [RFC6750].
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestClientConfigurationEndpointAnswers401WithABearerErrorAndNever404
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestClientConfigurationRequestWithNoTokenIsChallengedWithoutAnErrorCode
+
+  - id: OIDR-040
+    specification: oidc-registration
+    section: "4.4"
+    level: MUST
+    title: An unknown Client or an invalid token is answered 401
+    question: "Which status answers a read for a Client that does not exist or a token that is invalid?"
+    statement: >-
+      If the Client does not exist on this server, the Client is invalid, or
+      the Registration Access Token used is invalid, the server MUST respond
+      with the HTTP 401 Unauthorized status code.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestClientConfigurationEndpointAnswers401WithABearerErrorAndNever404
+
+  - id: OIDR-041
+    specification: oidc-registration
+    section: "4.4"
+    level: MUST NOT
+    title: The Client Configuration Endpoint never answers 404
+    question: "May the Client Configuration Endpoint answer 404 for a Client that does not exist?"
+    statement: >-
+      Note that for security reasons, to inhibit brute force attacks,
+      endpoints MUST NOT return the HTTP 404 Not Found status code.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestClientConfigurationEndpointAnswers401WithABearerErrorAndNever404
+
+  - id: OIDR-042
+    specification: oidc-registration
+    section: "5"
+    level: MUST
+    title: sector_identifier_uri is an https URL of a JSON array
+    question: "What must a sector_identifier_uri be?"
+    statement: >-
+      The value of the sector_identifier_uri MUST be a URL using the https
+      scheme that references a JSON file containing an array of redirect_uri
+      values.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration_validate.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestSectorIdentifierURIMustBeAnHTTPSURLOfAJSONArray
+    notes: >-
+      The sentence binds the Client. This row records that the Client
+      Registration Endpoint at /oidc/register refuses a registration that
+      breaks it.
+
+  - id: OIDR-043
+    specification: oidc-registration
+    section: "5"
+    level: MUST
+    title: Every registered redirect_uri is in the sector identifier array
+    question: "What happens when a registered redirect_uri is missing from the sector identifier file?"
+    statement: >-
+      The values registered in redirect_uris MUST be included in the elements
+      of the array, or registration MUST fail.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration_validate.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestSectorIdentifierDocumentMustListEveryRegisteredRedirectURI
+
+  - id: OIDR-044
+    specification: oidc-registration
+    section: "5"
+    level: MUST
+    title: The sector identifier file is validated at registration time
+    question: "When does the OpenID Provider validate a sector_identifier_uri?"
+    statement: >-
+      This MUST be validated at registration time; there is no requirement for
+      the OP to retain the contents of this JSON file or to retrieve or
+      revalidate its contents in the future.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration_validate.go
+      - backend/internal/protocols/oidc/registration.go
+      - backend/internal/protocols/oidc/outbound.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestRegistrationFailsWhenTheSectorIdentifierDocumentIsNotValidated
+
+  - id: OIDR-045
+    specification: oidc-registration
+    section: "6"
+    level: MUST NOT
+    title: Unicode Normalization is not applied before a comparison
+    question: "May an OpenID Provider normalise Unicode strings before it compares them?"
+    statement: >-
+      Unicode Normalization [USA15] MUST NOT be applied at any point to either
+      the JSON string or to the string it is to be compared against.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/mockidp/provider.go
+      - backend/internal/protocols/oidc/registration_validate.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestRedirectURIComparisonIsCodePointForCodePointWithNoNormalization
+
+  - id: OIDR-046
+    specification: oidc-registration
+    section: "6"
+    level: MUST
+    title: Strings are compared code point by code point
+    question: "How must an OpenID Provider compare a JSON string with a known value?"
+    statement: >-
+      Comparisons between the two strings MUST be performed as a Unicode code
+      point to code point equality comparison.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/mockidp/provider.go
+      - backend/internal/protocols/oidc/registration_validate.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestRedirectURIComparisonIsCodePointForCodePointWithNoNormalization
+
+  - id: OIDR-047
+    specification: oidc-registration
+    section: "7"
+    level: MUST
+    title: A failed validation aborts the operation and its data is not used
+    question: "What happens to a registration when one of its values fails validation?"
+    statement: >-
+      If any of the validation procedures defined in this specification fail,
+      any operations requiring the information that failed to correctly
+      validate MUST be aborted and the information that failed to validate
+      MUST NOT be used.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration.go
+      - backend/internal/protocols/oidc/registration_validate.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestFailedValidationRegistersNothingAndChangesNothing
+
+  - id: OIDR-048
+    specification: oidc-registration
+    section: "9.1"
+    level: SHOULD
+    title: logo_uri and policy_uri share a host with the redirect_uris
+    question: "Should logo_uri and policy_uri be on the same host as a registered redirect_uri?"
+    statement: >-
+      The Authorization Server SHOULD check to see if the logo_uri and
+      policy_uri have the same host as the hosts defined in the array of
+      redirect_uris.
+    roles: [openid_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oidc/registration_validate.go
+    tests:
+      - package: ./internal/protocols/oidc
+        file: backend/internal/protocols/oidc/registration_test.go
+        name: TestLogoAndPolicyURIMustShareAHostWithARedirectURI
+    notes: >-
+      The specification asks for the check and does not say what follows a
+      mismatch. This OpenID Provider refuses the registration, which Section
+      3.2 allows: "The Authorization Server MAY reject or replace any of the
+      Client's requested field values".
 
 examples:
   - id: dpop-proof
