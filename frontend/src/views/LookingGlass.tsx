@@ -1283,6 +1283,40 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
     }
   }, [selectedProtocol, selectedFlow, clearWireEvents, surface])
 
+  /**
+   * Whether the server no longer has this page's session. A page left open
+   * across a backend restart, or past the removal of its session, holds an id
+   * the server does not know: the server refuses the session's WebSocket and
+   * answers 404 for the session. While the WebSocket is open the session
+   * exists, so the server is asked only when it is not.
+   */
+  const wireSessionEnded = useCallback(async () => {
+    if (!wireSessionId || wireConnected) {
+      return false
+    }
+    try {
+      const response = await fetch(`/api/lookingglass/sessions/${encodeURIComponent(wireSessionId)}`, {
+        headers: wireSessionToken ? { 'X-Looking-Glass-Session-Token': wireSessionToken } : undefined,
+      })
+      return response.status === 404
+    } catch {
+      return false
+    }
+  }, [wireSessionId, wireSessionToken, wireConnected])
+
+  /**
+   * Replaces a session the server no longer has and runs the flow in the new
+   * one. The run is queued only once the new session is held, so it cannot
+   * start in the one that ended.
+   */
+  const executeInNewSession = useCallback(async () => {
+    const created = await startWireSession()
+    if (created) {
+      setPendingExecute(true)
+    }
+    return created
+  }, [startWireSession])
+
   const handleExecute = useCallback(async () => {
     if (isOID4VPFlow && !canExecuteOID4VPRequest) {
       const message = oid4vpDCQLValidationError || oid4vpScopeAliasValidationError || 'OID4VP request configuration is invalid.'
@@ -1316,6 +1350,10 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
       }
       return
     }
+    if (await wireSessionEnded()) {
+      await executeInNewSession()
+      return
+    }
     executeFlow()
   }, [
     isOID4VPFlow,
@@ -1326,6 +1364,8 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
     wireSessionId,
     resetClientCredentialsCapture,
     startWireSession,
+    wireSessionEnded,
+    executeInNewSession,
     executeFlow,
     surface,
     ssfReady,
@@ -1346,8 +1386,14 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
       }
       return
     }
+    if (await wireSessionEnded()) {
+      if (!await executeInNewSession()) {
+        updateSSFLab({ intent: 'fire' })
+      }
+      return
+    }
     executeFlow()
-  }, [status, wireSessionId, startWireSession, executeFlow])
+  }, [status, wireSessionId, startWireSession, wireSessionEnded, executeInNewSession, executeFlow])
 
   useEffect(() => {
     if (!surface?.session.accumulateWire) return
@@ -1399,7 +1445,24 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
   useEffect(() => {
     if (protocolsLoading || protocols.length === 0) return
     const pair = parseFlowDeepLink(searchParams)
-    if (!pair) return
+    if (!pair) {
+      // A link that names a protocol and no flow selects the protocol, as the
+      // protocol selector does: the stream lab for SSF, no flow for the others.
+      const protocolId = (searchParams.get('protocol') ?? '').trim()
+      const protocol = protocolId && !(searchParams.get('flow') ?? '').trim()
+        ? protocols.find(candidate => candidate.id === protocolId)
+        : undefined
+      if (!protocol || lastHandledPairRef.current === protocolId) return
+      lastHandledPairRef.current = protocolId
+      const labFlow = protocol.id === 'ssf' ? pickSSFLabFlow(protocol) : undefined
+      if (labFlow) {
+        handleQuickSelect(protocol.id, labFlow.id)
+        router.replace(pathname || '/looking-glass', { scroll: false })
+      } else {
+        handleProtocolSelect(protocol)
+      }
+      return
+    }
     const key = [
       pair.protocolId,
       pair.flowId,
@@ -1426,7 +1489,7 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
     // Consume-and-clear: strip the deep-link params so they don't
     // re-trigger on remount after navigating away and back.
     router.replace(pathname || '/looking-glass', { scroll: false })
-  }, [searchParams, protocols, protocolsLoading, handleQuickSelect, router, pathname])
+  }, [searchParams, protocols, protocolsLoading, handleQuickSelect, handleProtocolSelect, router, pathname])
 
   const copyShareableLink = useCallback(() => {
     if (!selectedProtocol || !selectedFlow) return
