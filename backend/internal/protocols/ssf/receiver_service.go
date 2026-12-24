@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rsa"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -54,9 +55,13 @@ type ReceiverService struct {
 	// JWKS cache
 	jwksCache *JWKSCache
 
-	// JTI replay detection per RFC 8935 §2 step 4 / RFC 8417 §2.2
-	seenJTIs   map[string]time.Time
-	seenJTIsMu sync.RWMutex
+	// sets holds the SETs the receiver has accepted, so that it acts on each
+	// after it has answered for it, and acts once on a SET that is
+	// transmitted again (RFC 8935 Section 2, RFC 8417 Section 2.2).
+	sets receivedSETs
+	// acting is held shared while the receiver acts on a SET it has
+	// accepted. Taking it exclusively waits for those actions to end.
+	acting sync.RWMutex
 
 	// Event and action logs
 	receivedEvents  []ReceivedEvent
@@ -131,6 +136,17 @@ func (c *JWKSCache) key(source, keyID string) (*rsa.PublicKey, bool) {
 	}
 	key, ok := c.keys[keyID]
 	return key, ok
+}
+
+// keyIDs returns the kid of each key held.
+func (c *JWKSCache) keyIDs() []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	ids := make([]string, 0, len(c.keys))
+	for id := range c.keys {
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 // replace keeps the RSA keys of a JWK Set retrieved from source in place of
@@ -296,6 +312,13 @@ func (rs *ReceiverService) transmitterKey(ctx context.Context, metadata transmit
 	if err := rs.jwksCache.replace(metadata.JWKSURI, document); err != nil {
 		return nil, false, exchange, err
 	}
+	// A SET signed by a key this JWK Set does not hold can no longer be
+	// accepted, so the receiver no longer needs to know it acted on it.
+	if forgotten, err := rs.sets.ForgetReceivedSETsSignedByOtherKeys(ctx, rs.jwksCache.keyIDs()); err != nil {
+		log.Printf("[SSF Receiver] Failed to forget the SETs signed by keys the Transmitter no longer publishes: %v", err)
+	} else if forgotten > 0 {
+		log.Printf("[SSF Receiver] Forgot %d SETs signed by keys the Transmitter no longer publishes", forgotten)
+	}
 	key, found = rs.jwksCache.key(metadata.JWKSURI, keyID)
 	return key, found, exchange, nil
 }
@@ -402,8 +425,39 @@ func parseRSAPublicKeyFromJWK(nBase64, eBase64 string) (*rsa.PublicKey, error) {
 	}, nil
 }
 
+// receivedSETs is where the receiver keeps the SETs it has accepted.
+//
+// RFC 8935 Section 2: "The SET Recipient persists the SET in a way that is
+// sufficient to meet the SET Recipient's own reliability requirements. The
+// level and method of retention of SETs by SET Recipients is out of scope of
+// this specification." This receiver's requirements are that it acts on every
+// SET it has answered for, and that a SET changes the state it keeps once,
+// however often the SET is transmitted. So a SET is stored, in the store
+// that keeps that state, before the receiver answers for it, and stays there
+// until the receiver has acted on it and for as long after as a
+// retransmission of it could be accepted: while the Transmitter's JWK Set
+// holds the key that signed it. A SET signed by a key the JWK Set no longer
+// holds is refused with invalid_key before this store is consulted, so the
+// SETs of such keys are forgotten when the receiver replaces its copy of the
+// JWK Set.
+type receivedSETs interface {
+	PersistReceivedSET(ctx context.Context, set ReceivedSET) (firstReceivedAt time.Time, repeated bool, err error)
+	MarkReceivedSETActedOn(ctx context.Context, jti string, at time.Time) error
+	ReceivedSETsNotActedOn(ctx context.Context) ([]ReceivedSET, error)
+	ForgetReceivedSETsSignedByOtherKeys(ctx context.Context, kids []string) (int64, error)
+}
+
+// acceptedSET is a SET the receiver has validated and stored, and has yet to
+// act on.
+type acceptedSET struct {
+	set            *DecodedSET
+	sessionID      string
+	deliveryMethod string
+	receivedAt     time.Time
+}
+
 // NewReceiverService creates a new standalone SSF receiver
-func NewReceiverService(port int, transmitterURL, bearerToken string, executor ActionExecutor) *ReceiverService {
+func NewReceiverService(port int, transmitterURL, bearerToken string, executor ActionExecutor, sets receivedSETs) *ReceiverService {
 	return &ReceiverService{
 		port:           port,
 		transmitterURL: transmitterURL,
@@ -416,7 +470,7 @@ func NewReceiverService(port int, transmitterURL, bearerToken string, executor A
 			},
 		},
 		jwksCache:       NewJWKSCache(transmitterDataTTL),
-		seenJTIs:        make(map[string]time.Time),
+		sets:            sets,
 		receivedEvents:  make([]ReceivedEvent, 0),
 		responseActions: make([]ResponseAction, 0),
 		actionExecutor:  executor,
@@ -599,7 +653,8 @@ func (rs *ReceiverService) handlePush(w http.ResponseWriter, r *http.Request) {
 	authHeader := r.Header.Get("Authorization")
 	if rs.bearerToken != "" {
 		expectedAuth := "Bearer " + rs.bearerToken
-		if authHeader != expectedAuth {
+		// Compared in constant time: the token is a secret of the deployment.
+		if subtle.ConstantTimeCompare([]byte(authHeader), []byte(expectedAuth)) != 1 {
 			log.Printf("[SSF Receiver] Authentication failed: invalid bearer token")
 			writeReceiverSSFError(w, http.StatusUnauthorized, "authentication_failed", "Invalid bearer token")
 			return
@@ -634,14 +689,15 @@ func (rs *ReceiverService) handlePush(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("[SSF Receiver] Received push delivery: %d bytes (session: %s)", len(body), sessionID)
 
-	status := rs.processSET(r.Context(), setToken, sessionID)
+	status, accepted := rs.acceptSET(r.Context(), setToken, sessionID, DeliveryMethodPush)
 
 	if status.Status == "not_validated" {
 		// RFC 8935 Section 2.3: "In the event of a general HTTP error
 		// condition, the SET Recipient responds with the applicable HTTP
 		// Status Code, as defined in Section 6 of [RFC7231]." The receiver
 		// found nothing wrong with the SET: it could not obtain what it
-		// validates a SET against, so it names no SET error code.
+		// validates a SET against, or could not store the SET, so it names
+		// no SET error code.
 		http.Error(w, status.Description, http.StatusServiceUnavailable)
 		return
 	}
@@ -655,35 +711,114 @@ func (rs *ReceiverService) handlePush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// RFC 8935 §2.2: 202 Accepted on success
-	w.WriteHeader(http.StatusAccepted)
-}
-
-// ProcessPollResponse handles events retrieved via poll delivery (RFC 8936).
-// sessionIDs maps JTI -> session ID (from the stored event metadata, not from the SET).
-func (rs *ReceiverService) ProcessPollResponse(ctx context.Context, sets map[string]string, sessionIDs map[string]string) []SetStatus {
-	var statuses []SetStatus
-	for _, setToken := range sets {
-		// For poll, we pass the token directly; session ID comes from stored metadata
-		jti := ""
-		for k, v := range sets {
-			if v == setToken {
-				jti = k
-				break
-			}
-		}
-		sessionID := sessionIDs[jti]
-		status := rs.processSET(ctx, setToken, sessionID)
-		statuses = append(statuses, status)
+	// RFC 8935 Section 2.2: "If the SET is determined to be valid, the SET
+	// Recipient SHALL acknowledge successful transmission by responding with
+	// HTTP Response Status Code 202 (Accepted) (see Section 6.3.3 of
+	// [RFC7231]). The body of the response MUST be empty."
+	//
+	// The response is sent before the receiver acts on the SET. RFC 8935
+	// Section 2: "Once the SET has been validated and persisted, the SET
+	// Recipient SHOULD immediately return a response indicating that the SET
+	// was successfully delivered. The SET Recipient SHOULD NOT perform
+	// further processing of the SET beyond the required validation steps
+	// prior to sending this response. Any additional steps SHOULD be
+	// executed asynchronously from delivery to minimize the time the SET
+	// Transmitter is waiting for a response."
+	if accepted != nil {
+		rs.acting.RLock()
+		defer rs.acting.RUnlock()
 	}
-	return statuses
+	w.Header().Set("Content-Length", "0")
+	w.WriteHeader(http.StatusAccepted)
+	if accepted == nil {
+		return
+	}
+	if err := http.NewResponseController(w).Flush(); err != nil {
+		log.Printf("[SSF Receiver] Failed to send the response before acting on SET %s: %v", accepted.set.JTI, err)
+	}
+	// The request ends with the response; acting on the SET does not.
+	rs.actOnSET(context.WithoutCancel(r.Context()), accepted)
 }
 
-// processSET processes a single raw SET token.
-// The JTI is extracted from the decoded token per RFC 8935 (push delivers a single raw SET).
-// sessionID is passed via the X-Looking-Glass-Session delivery header, not from the SET itself.
-func (rs *ReceiverService) processSET(ctx context.Context, setToken, sessionID string) SetStatus {
+// ActOnAcknowledgedSETs validates, stores and acts on SETs a Receiver that
+// polls has acknowledged. sessionID is the Looking Glass session of the
+// stream each was held for, which comes from the stored event and never from
+// the SET. RFC 8936 Section 2.4: "SET Recipients SHOULD acknowledge receipt
+// before taking any local actions based on the SETs to avoid unnecessary
+// delay in acknowledgement, where possible." A SET the Receiver named in
+// "setErrs" is not acknowledged, so it is not acted on.
+func (rs *ReceiverService) ActOnAcknowledgedSETs(ctx context.Context, acknowledged []StoredEvent) {
+	rs.acting.RLock()
+	defer rs.acting.RUnlock()
+	for _, event := range acknowledged {
+		if _, accepted := rs.acceptSET(ctx, event.SETToken, event.SessionID, DeliveryMethodPoll); accepted != nil {
+			rs.actOnSET(ctx, accepted)
+		}
+	}
+}
+
+// ActOnStoredSETs acts on the SETs the receiver stored and answered for and
+// had not acted on when it stopped.
+func (rs *ReceiverService) ActOnStoredSETs(ctx context.Context) {
+	rs.acting.RLock()
+	defer rs.acting.RUnlock()
+	stored, err := rs.sets.ReceivedSETsNotActedOn(ctx)
+	if err != nil {
+		log.Printf("[SSF Receiver] Failed to read the stored SETs it has yet to act on: %v", err)
+		return
+	}
+	for _, set := range stored {
+		// The SET was validated before it was stored.
+		token, _, err := new(jwt.Parser).ParseUnverified(set.Token, jwt.MapClaims{})
+		if err != nil {
+			log.Printf("[SSF Receiver] Stored SET %s does not parse: %v", set.JTI, err)
+			continue
+		}
+		log.Printf("[SSF Receiver] Acting on SET %s, stored at %s and not acted on", set.JTI, set.ReceivedAt.Format(time.RFC3339))
+		rs.actOnSET(ctx, &acceptedSET{
+			set:            buildDecodedSETFromClaims(token.Claims.(jwt.MapClaims), token.Header, set.Token),
+			sessionID:      set.SessionID,
+			deliveryMethod: set.DeliveryMethod,
+			receivedAt:     set.ReceivedAt,
+		})
+	}
+}
+
+// acceptSET validates one SET and stores it, and reports every refusal to
+// the Looking Glass session of the delivery. accepted is the SET to act on:
+// it is nil for a SET that was not accepted and for one the receiver already
+// holds. deliveryMethod is the delivery method the SET arrived by:
+// DeliveryMethodPush or DeliveryMethodPoll. sessionID is the Looking Glass
+// session of the delivery, which comes from the delivery header of a push
+// and from the stored event of a poll, never from the SET.
+func (rs *ReceiverService) acceptSET(ctx context.Context, setToken, sessionID, deliveryMethod string) (SetStatus, *acceptedSET) {
 	receivedAt := time.Now()
+	status, accepted := rs.validateAndStoreSET(ctx, setToken, sessionID, deliveryMethod, receivedAt)
+	if status.Status == "failed" {
+		rs.addReceivedEvent(ReceivedEvent{
+			ReceivedAt:     receivedAt,
+			DeliveryMethod: deliveryMethod,
+			Verified:       false,
+			VerifyError:    status.Description,
+		})
+		jti, _, _ := peekSET(setToken)
+		rs.broadcast(ReceiverEvent{
+			Type:      ReceiverEventRefused,
+			Timestamp: time.Now(),
+			EventID:   jti,
+			SessionID: sessionID,
+			Data: map[string]interface{}{
+				"delivery_method": deliveryMethod,
+				"err":             status.Err,
+				"description":     status.Description,
+			},
+		})
+	}
+	return status, accepted
+}
+
+// validateAndStoreSET is acceptSET without the report of a refusal.
+func (rs *ReceiverService) validateAndStoreSET(ctx context.Context, setToken, sessionID, deliveryMethod string, receivedAt time.Time) (SetStatus, *acceptedSET) {
 	jtiPeek, eventURIs, claimsPeek := peekSET(setToken)
 
 	// Broadcast: Event Received — carry the SET, not only token_length
@@ -693,7 +828,7 @@ func (rs *ReceiverService) processSET(ctx context.Context, setToken, sessionID s
 		EventID:   jtiPeek,
 		SessionID: sessionID,
 		Data: map[string]interface{}{
-			"delivery_method": "push",
+			"delivery_method": deliveryMethod,
 			"token_length":    len(setToken),
 			"set_token":       setToken,
 			"jti":             jtiPeek,
@@ -708,7 +843,7 @@ func (rs *ReceiverService) processSET(ctx context.Context, setToken, sessionID s
 	token, _, err := new(jwt.Parser).ParseUnverified(setToken, jwt.MapClaims{})
 	if err != nil {
 		log.Printf("[SSF Receiver] Failed to parse SET header: %v", err)
-		return failedSET("invalid_request", "Invalid SET format")
+		return failedSET("invalid_request", "Invalid SET format"), nil
 	}
 
 	// OpenID SSF 1.0 Section 4.1: a JWT outside the Security Event Token
@@ -716,14 +851,20 @@ func (rs *ReceiverService) processSET(ctx context.Context, setToken, sessionID s
 	if unverified, ok := token.Claims.(jwt.MapClaims); ok {
 		if violation := setProfileViolation(token.Header, unverified); violation != "" {
 			log.Printf("[SSF Receiver] Not a SET of the SSF profile: %s", violation)
-			return failedSET("invalid_request", violation)
+			return failedSET("invalid_request", violation), nil
+		}
+		// RFC 8417 Sections 2 and 2.2: jti, events and iat are in every SET.
+		// The age of the SET is not examined: see setRequiredClaimViolation.
+		if violation := setRequiredClaimViolation(unverified); violation != "" {
+			log.Printf("[SSF Receiver] Not a SET: %s", violation)
+			return failedSET("invalid_request", violation), nil
 		}
 	}
 
 	keyID, ok := token.Header["kid"].(string)
 	if !ok {
 		log.Printf("[SSF Receiver] SET missing kid header")
-		return failedSET("invalid_key", "Missing key ID")
+		return failedSET("invalid_key", "Missing key ID"), nil
 	}
 
 	// OpenID SSF 1.0 Section 7.2: the receiver has its Transmitter's jwks_uri
@@ -732,7 +873,7 @@ func (rs *ReceiverService) processSET(ctx context.Context, setToken, sessionID s
 	metadata, metadataExchange, err := rs.transmitterMetadata(ctx)
 	rs.broadcastExchange(metadataExchange, sessionID)
 	if err != nil {
-		return rs.notValidated(sessionID, jtiPeek, err)
+		return rs.notValidated(sessionID, jtiPeek, err), nil
 	}
 	if metadataExchange != nil {
 		rs.broadcast(ReceiverEvent{
@@ -751,11 +892,11 @@ func (rs *ReceiverService) processSET(ctx context.Context, setToken, sessionID s
 	publicKey, keyFound, jwksExchange, err := rs.transmitterKey(ctx, metadata, keyID)
 	rs.broadcastExchange(jwksExchange, sessionID)
 	if err != nil {
-		return rs.notValidated(sessionID, jtiPeek, err)
+		return rs.notValidated(sessionID, jtiPeek, err), nil
 	}
 	if !keyFound {
 		log.Printf("[SSF Receiver] The Transmitter's JWK Set holds no key %s", keyID)
-		return failedSET("invalid_key", fmt.Sprintf("The Transmitter's JWK Set holds no RSA key with the kid %q", keyID))
+		return failedSET("invalid_key", fmt.Sprintf("The Transmitter's JWK Set holds no RSA key with the kid %q", keyID)), nil
 	}
 
 	// Verify the SET signature
@@ -775,29 +916,11 @@ func (rs *ReceiverService) processSET(ctx context.Context, setToken, sessionID s
 		// requires that the current date/time MUST be after or equal to the
 		// not-before date/time listed in the "nbf" claim."
 		log.Printf("[SSF Receiver] SET not accepted for processing: %v", err)
-		return failedSET("invalid_request", fmt.Sprintf("The SET's nbf does not allow it to be processed now (RFC 7519 Section 4.1.5): %v", err))
+		return failedSET("invalid_request", fmt.Sprintf("The SET's nbf does not allow it to be processed now (RFC 7519 Section 4.1.5): %v", err)), nil
 	}
 	if err != nil {
 		log.Printf("[SSF Receiver] SET signature verification failed: %v", err)
-		rs.addReceivedEvent(ReceivedEvent{
-			ID:             "",
-			ReceivedAt:     receivedAt,
-			DeliveryMethod: "push",
-			Verified:       false,
-			VerifyError:    err.Error(),
-		})
-
-		// Broadcast: Verify Failed
-		rs.broadcast(ReceiverEvent{
-			Type:      ReceiverEventVerifyFailed,
-			Timestamp: time.Now(),
-			SessionID: sessionID,
-			Data: map[string]interface{}{
-				"error": err.Error(),
-			},
-		})
-
-		return failedSET("invalid_key", fmt.Sprintf("Signature verification failed: %v", err))
+		return failedSET("invalid_key", fmt.Sprintf("Signature verification failed: %v", err)), nil
 	}
 
 	log.Printf("[SSF Receiver] SET signature verified successfully")
@@ -806,7 +929,7 @@ func (rs *ReceiverService) processSET(ctx context.Context, setToken, sessionID s
 	// instead of re-parsing via DecodeWithoutValidation (which would be a redundant third parse).
 	claims, ok := parsedToken.Claims.(jwt.MapClaims)
 	if !ok {
-		return failedSET("invalid_request", "Invalid claims format")
+		return failedSET("invalid_request", "Invalid claims format"), nil
 	}
 
 	// ── OpenID SSF 1.0 Section 4.1.6: Validate issuer ─────────────────
@@ -817,20 +940,20 @@ func (rs *ReceiverService) processSET(ctx context.Context, setToken, sessionID s
 	// Configuration data only for a SET of its Transmitter.
 	if errCode, violation := setIssuerViolation(claims["iss"], metadata.Issuer, nil); violation != "" {
 		log.Printf("[SSF Receiver] %s", violation)
-		return failedSET(errCode, violation)
+		return failedSET(errCode, violation), nil
 	}
 	streams, streamExchange, err := rs.streamConfigurations(ctx, metadata, sessionID)
 	rs.broadcastExchange(streamExchange, sessionID)
 	if err != nil {
-		return rs.notValidated(sessionID, jtiPeek, err)
+		return rs.notValidated(sessionID, jtiPeek, err), nil
 	}
 	if len(streams) == 0 {
 		log.Printf("[SSF Receiver] No stream of this receiver for the delivery (session: %s)", sessionID)
-		return failedSET("access_denied", fmt.Sprintf("The Transmitter lists no stream whose aud holds this receiver's identifier, %q, so there is no stream the SET could have been sent on", rs.audience))
+		return failedSET("access_denied", fmt.Sprintf("The Transmitter lists no stream whose aud holds this receiver's identifier, %q, so there is no stream the SET could have been sent on", rs.audience)), nil
 	}
 	if errCode, violation := setIssuerViolation(claims["iss"], metadata.Issuer, streams); violation != "" {
 		log.Printf("[SSF Receiver] %s", violation)
-		return failedSET(errCode, violation)
+		return failedSET(errCode, violation), nil
 	}
 	streamIDs := make([]string, 0, len(streams))
 	for _, stream := range streams {
@@ -855,19 +978,7 @@ func (rs *ReceiverService) processSET(ctx context.Context, setToken, sessionID s
 	// is identified as an intended audience of the SET." A SET whose aud does
 	// not hold this receiver's identifier is for another recipient.
 	if !slices.Contains(audienceValues(claims["aud"]), rs.audience) {
-		return failedSET("invalid_audience", fmt.Sprintf("The SET's aud does not identify this SET Recipient, %q", rs.audience))
-	}
-
-	// ── RFC 7519 §4.1.6: Validate issued-at (reject tokens > 5 min old) ──
-	if iatFloat, ok := claims["iat"].(float64); ok {
-		iat := time.Unix(int64(iatFloat), 0)
-		maxAge := 5 * time.Minute
-		if time.Since(iat) > maxAge {
-			log.Printf("[SSF Receiver] SET too old: issued at %v (%.0fs ago)", iat, time.Since(iat).Seconds())
-			return failedSET("invalid_request", "SET expired: issued-at too old")
-		}
-	} else {
-		return failedSET("invalid_request", "Missing required 'iat' claim")
+		return failedSET("invalid_audience", fmt.Sprintf("The SET's aud does not identify this SET Recipient, %q", rs.audience)), nil
 	}
 
 	decoded := buildDecodedSETFromClaims(claims, parsedToken.Header, setToken)
@@ -891,25 +1002,81 @@ func (rs *ReceiverService) processSET(ctx context.Context, setToken, sessionID s
 		},
 	})
 
-	// RFC 8935 §2 step 4 / RFC 8417 §2.2: Reject replayed SETs by tracking seen JTIs
-	if jti != "" {
-		rs.seenJTIsMu.RLock()
-		_, seen := rs.seenJTIs[jti]
-		rs.seenJTIsMu.RUnlock()
-		if seen {
-			log.Printf("[SSF Receiver] Duplicate SET rejected (jti %s already processed)", jti)
-			return failedSET("invalid_request", fmt.Sprintf("duplicate SET rejected (jti %s already processed)", jti))
-		}
+	// Store the SET before answering for it. RFC 8935 Section 2: "The SET
+	// Recipient persists the SET in a way that is sufficient to meet the SET
+	// Recipient's own reliability requirements."
+	firstReceivedAt, repeated, err := rs.sets.PersistReceivedSET(ctx, ReceivedSET{
+		JTI:            jti,
+		KeyID:          keyID,
+		Token:          setToken,
+		SessionID:      sessionID,
+		DeliveryMethod: deliveryMethod,
+		ReceivedAt:     receivedAt,
+	})
+	if err != nil {
+		// The SET is valid and the receiver cannot keep it, so it neither
+		// answers for it nor refuses it (RFC 8935 Section 2.3).
+		log.Printf("[SSF Receiver] Failed to store SET %s: %v", jti, err)
+		return notValidatedSET("The receiver could not store the SET, so it does not answer for it"), nil
 	}
 
-	// Broadcast: Processing
+	// RFC 8935 Section 2: "The SET Transmitter MAY transmit the same SET to
+	// the SET Recipient multiple times, regardless of the response from the
+	// SET Recipient. The SET Recipient MUST respond as it would if the SET
+	// had not been previously received by the SET Recipient." RFC 8936
+	// Section 2.4 has the same for a polled SET: "The SET Recipient SHOULD
+	// accept repeat SETs and acknowledge the SETs regardless of whether the
+	// Recipient believes it has already acknowledged the SETs previously."
+	// A SET this receiver holds passed every check above again, so it is
+	// answered as its first delivery was. The receiver acts on it once.
+	if repeated {
+		log.Printf("[SSF Receiver] SET %s received again; it was first received at %s", jti, firstReceivedAt.Format(time.RFC3339))
+		rs.broadcast(ReceiverEvent{
+			Type:      ReceiverEventRepeated,
+			Timestamp: time.Now(),
+			EventID:   jti,
+			SessionID: sessionID,
+			Data: map[string]interface{}{
+				"jti":               jti,
+				"delivery_method":   deliveryMethod,
+				"first_received_at": firstReceivedAt.Format(time.RFC3339),
+			},
+		})
+		return SetStatus{Status: "success", Description: "SET received again: the receiver holds it from its first delivery"}, nil
+	}
+
+	rs.broadcast(ReceiverEvent{
+		Type:      ReceiverEventPersisted,
+		Timestamp: time.Now(),
+		EventID:   jti,
+		SessionID: sessionID,
+		Data: map[string]interface{}{
+			"jti":             jti,
+			"delivery_method": deliveryMethod,
+			"key_id":          keyID,
+		},
+	})
+	return SetStatus{Status: "success", Description: "SET validated and stored"}, &acceptedSET{
+		set:            decoded,
+		sessionID:      sessionID,
+		deliveryMethod: deliveryMethod,
+		receivedAt:     receivedAt,
+	}
+}
+
+// actOnSET takes the receiver's response actions for a SET it has accepted
+// and records that it has.
+func (rs *ReceiverService) actOnSET(ctx context.Context, accepted *acceptedSET) {
+	decoded, sessionID, jti := accepted.set, accepted.sessionID, accepted.set.JTI
+
 	rs.broadcast(ReceiverEvent{
 		Type:      ReceiverEventProcessing,
 		Timestamp: time.Now(),
 		EventID:   jti,
 		SessionID: sessionID,
 		Data: map[string]interface{}{
-			"event_count": len(decoded.Events),
+			"delivery_method": accepted.deliveryMethod,
+			"event_count":     len(decoded.Events),
 		},
 	})
 
@@ -917,23 +1084,17 @@ func (rs *ReceiverService) processSET(ctx context.Context, setToken, sessionID s
 	processedAt := time.Now()
 	rs.addReceivedEvent(ReceivedEvent{
 		ID:             jti,
-		ReceivedAt:     receivedAt,
-		DeliveryMethod: "push",
+		ReceivedAt:     accepted.receivedAt,
+		DeliveryMethod: accepted.deliveryMethod,
 		SET:            decoded,
 		Verified:       true,
 		Processed:      true,
 		ProcessedAt:    &processedAt,
 	})
 
-	// Extract subject email from the decoded SET
 	var subjectEmail string
 	if decoded.Subject != nil {
 		subjectEmail = decoded.Subject.EmailAddress()
-	}
-
-	// Session ID comes from X-Looking-Glass-Session delivery header (not the SET)
-	if sessionID != "" {
-		log.Printf("[SSF Receiver] Session ID from delivery header: %s", sessionID)
 	}
 
 	// Initialize session states if this is a session-scoped event
@@ -941,7 +1102,6 @@ func (rs *ReceiverService) processSET(ctx context.Context, setToken, sessionID s
 		rs.actionExecutor.InitSessionUserStates(sessionID)
 	}
 
-	// Process events and execute response actions
 	for _, event := range decoded.Events {
 		log.Printf("[SSF Receiver] Processing event: %s for subject: %s (session: %s)", event.Type, subjectEmail, sessionID)
 		rs.executeResponseActions(ctx, jti, event, subjectEmail, sessionID, decoded.Subject)
@@ -950,14 +1110,10 @@ func (rs *ReceiverService) processSET(ctx context.Context, setToken, sessionID s
 		}
 	}
 
-	// Record JTI as seen for replay detection
-	if jti != "" {
-		rs.seenJTIsMu.Lock()
-		rs.seenJTIs[jti] = time.Now()
-		rs.seenJTIsMu.Unlock()
+	if err := rs.sets.MarkReceivedSETActedOn(ctx, jti, time.Now()); err != nil {
+		log.Printf("[SSF Receiver] Failed to record that SET %s was acted on: %v", jti, err)
 	}
 
-	// Broadcast: Event Processed
 	finalAt := time.Now()
 	rs.broadcast(ReceiverEvent{
 		Type:      ReceiverEventProcessed,
@@ -965,12 +1121,12 @@ func (rs *ReceiverService) processSET(ctx context.Context, setToken, sessionID s
 		EventID:   jti,
 		SessionID: sessionID,
 		Data: map[string]interface{}{
-			"processing_time_ms": finalAt.Sub(receivedAt).Milliseconds(),
+			"delivery_method":    accepted.deliveryMethod,
+			"processing_time_ms": finalAt.Sub(accepted.receivedAt).Milliseconds(),
 		},
 	})
 
 	log.Printf("[SSF Receiver] SET processed successfully: %s", jti)
-	return SetStatus{Status: "success", Description: "Event processed and actions executed"}
 }
 
 // executeResponseActions delegates to the shared EventProcessor
@@ -1157,7 +1313,9 @@ func (rs *ReceiverService) handleClearLogs(w http.ResponseWriter, r *http.Reques
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// ClearLogs clears received events, response actions, and JTI replay cache
+// ClearLogs clears the logs of received events and response actions. The
+// record of processed SETs is not a log and is kept: the state those SETs
+// changed is kept too.
 func (rs *ReceiverService) ClearLogs() {
 	rs.eventsMu.Lock()
 	rs.receivedEvents = make([]ReceivedEvent, 0)
@@ -1166,15 +1324,16 @@ func (rs *ReceiverService) ClearLogs() {
 	rs.actionsMu.Lock()
 	rs.responseActions = make([]ResponseAction, 0)
 	rs.actionsMu.Unlock()
-
-	rs.seenJTIsMu.Lock()
-	rs.seenJTIs = make(map[string]time.Time)
-	rs.seenJTIsMu.Unlock()
 }
 
-// writeReceiverSSFError writes an error response per RFC 8935 §2.3.
+// writeReceiverSSFError writes an error response per RFC 8935 Section 2.3:
+// "The response MUST include a "Content-Language" header field whose value
+// indicates the language of the error descriptions included in the response
+// body." The receiver has its descriptions in English only, the language the
+// same section has a SET Recipient fall back to.
 func writeReceiverSSFError(w http.ResponseWriter, status int, errCode, description string) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Language", "en")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(map[string]string{
 		"err":         errCode,
@@ -1182,8 +1341,18 @@ func writeReceiverSSFError(w http.ResponseWriter, status int, errCode, descripti
 	})
 }
 
-// GetReceivedEvents returns the received events (for backward compat)
+// AwaitActions returns once the receiver has acted on every SET it had
+// accepted when the call was made.
+func (rs *ReceiverService) AwaitActions() {
+	rs.acting.Lock()
+	//nolint:staticcheck // SA2001: the lock is taken only to wait for its holders.
+	rs.acting.Unlock()
+}
+
+// GetReceivedEvents returns the SETs the receiver has received, the latest
+// first, after it has acted on those it had accepted.
 func (rs *ReceiverService) GetReceivedEvents() []ReceivedEvent {
+	rs.AwaitActions()
 	rs.eventsMu.RLock()
 	defer rs.eventsMu.RUnlock()
 
@@ -1254,8 +1423,10 @@ func buildDecodedSETFromClaims(claims jwt.MapClaims, header map[string]interface
 	return decoded
 }
 
-// GetResponseActions returns the response actions (for backward compat)
+// GetResponseActions returns the receiver's response actions, the latest
+// first, after it has acted on the SETs it had accepted.
 func (rs *ReceiverService) GetResponseActions() []ResponseAction {
+	rs.AwaitActions()
 	rs.actionsMu.RLock()
 	defer rs.actionsMu.RUnlock()
 

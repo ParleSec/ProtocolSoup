@@ -53,7 +53,23 @@ func (p *Plugin) handleInfo(w http.ResponseWriter, r *http.Request) {
 // handleSSFConfiguration returns transmitter metadata per OpenID SSF 1.0 Final §7.1.
 // spec_version is "1_0". events_supported belongs on the stream, not here.
 // critical_subject_members are Complex Subject member names (SSF §3).
+//
+// OpenID SSF 1.0 Section 7.2: "Transmitters supporting Discovery MUST make a
+// JSON document available at the path formed by inserting the string
+// "/.well-known/ssf-configuration" into the Issuer between the host component
+// and the path component, if any." The plugin's routes are also mounted under
+// /ssf. A document at /ssf/.well-known/ssf-configuration is at the path of no
+// Issuer this Transmitter has, so nothing is served there.
 func (p *Plugin) handleSSFConfiguration(w http.ResponseWriter, r *http.Request) {
+	published, err := transmitterConfigurationURL(p.baseURL)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if location, err := url.Parse(published); err != nil || r.URL.Path != location.Path {
+		http.NotFound(w, r)
+		return
+	}
 	config := map[string]interface{}{
 		"spec_version": "1_0",
 		"issuer":       p.baseURL,
@@ -907,7 +923,19 @@ func (p *Plugin) handlePoll(w http.ResponseWriter, r *http.Request) {
 		returnImmediately = *req.ReturnImmediately
 	}
 
-	sets, sessionIDs, moreAvailable, err := p.transmitter.GetPendingEventsForPoll(r.Context(), stream.ID, maxEvents, req.Ack, req.SetErrs)
+	acknowledged, err := p.transmitter.RecordPollAcknowledgements(r.Context(), stream.ID, req.Ack, req.SetErrs)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	// The session's RP state is kept by the built-in receiver, which acts on
+	// a SET once the Receiver that polls has acknowledged it (RFC 8936
+	// Section 2.4), and never on one it reported in "setErrs".
+	if len(acknowledged) > 0 && strings.HasPrefix(ident.ID, "session:") {
+		p.receiverService.ActOnAcknowledgedSETs(r.Context(), acknowledged)
+	}
+
+	sets, moreAvailable, err := p.transmitter.GetPendingEventsForPoll(r.Context(), stream.ID, maxEvents)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -922,7 +950,7 @@ func (p *Plugin) handlePoll(w http.ResponseWriter, r *http.Request) {
 				return
 			case <-time.After(50 * time.Millisecond):
 			}
-			sets, sessionIDs, moreAvailable, err = p.transmitter.GetPendingEventsForPoll(r.Context(), stream.ID, maxEvents, nil, nil)
+			sets, moreAvailable, err = p.transmitter.GetPendingEventsForPoll(r.Context(), stream.ID, maxEvents)
 			if err != nil {
 				writeError(w, http.StatusInternalServerError, err.Error())
 				return
@@ -931,10 +959,6 @@ func (p *Plugin) handlePoll(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 		}
-	}
-
-	if len(sets) > 0 && strings.HasPrefix(ident.ID, "session:") {
-		p.receiverService.ProcessPollResponse(r.Context(), sets, sessionIDs)
 	}
 
 	writeJSON(w, http.StatusOK, PollResponse{
@@ -1313,6 +1337,9 @@ func (p *Plugin) handleReceiverActions(w http.ResponseWriter, r *http.Request) {
 // handleGetSecurityStates returns all user security states
 func (p *Plugin) handleGetSecurityStates(w http.ResponseWriter, r *http.Request) {
 	sessionID := getSessionID(r)
+	// The receiver acts on a SET after it has answered for it: read the
+	// state those actions leave.
+	p.receiverService.AwaitActions()
 
 	if p.actionExecutor != nil {
 		p.actionExecutor.InitSessionUserStates(sessionID)
@@ -1346,6 +1373,9 @@ func (p *Plugin) handleGetSecurityState(w http.ResponseWriter, r *http.Request) 
 		p.actionExecutor.InitSessionUserStates(sessionID)
 	}
 
+	// The receiver acts on a SET after it has answered for it: read the
+	// state those actions leave.
+	p.receiverService.AwaitActions()
 	state, err := p.actionExecutor.GetUserStateForSession(sessionID, decodedEmail)
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())

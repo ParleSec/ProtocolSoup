@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -130,7 +131,22 @@ func (s *Storage) initSchema() error {
 		FOREIGN KEY (stream_id) REFERENCES streams(id) ON DELETE CASCADE
 	);
 
+	-- The SETs the built-in receiver has accepted. A SET is stored before the
+	-- receiver answers for it, and acted_at is set once the receiver has
+	-- acted on it. A row is kept while the Transmitter publishes the key that
+	-- signed the SET (kid).
+	CREATE TABLE IF NOT EXISTS receiver_sets (
+		jti TEXT PRIMARY KEY,
+		kid TEXT NOT NULL,
+		set_token TEXT NOT NULL,
+		session_id TEXT NOT NULL DEFAULT '',
+		delivery_method TEXT NOT NULL,
+		received_at INTEGER NOT NULL,
+		acted_at INTEGER
+	);
+
 	-- Indexes
+	CREATE INDEX IF NOT EXISTS idx_receiver_sets_kid ON receiver_sets(kid);
 	CREATE INDEX IF NOT EXISTS idx_events_stream ON events(stream_id);
 	CREATE INDEX IF NOT EXISTS idx_events_status ON events(status);
 	CREATE INDEX IF NOT EXISTS idx_events_created ON events(created_at);
@@ -235,6 +251,9 @@ type StreamDelivery struct {
 	AuthorizationHeader string `json:"authorization_header,omitempty"`
 }
 
+// streamWire holds the members of a Stream Configuration (OpenID SSF 1.0
+// Section 8.1.1). A stream's status is not one of them: it is read and
+// updated at the status_endpoint (Section 8.1.2).
 type streamWire struct {
 	StreamID                string         `json:"stream_id"`
 	Iss                     string         `json:"iss"`
@@ -243,7 +262,6 @@ type streamWire struct {
 	EventsRequested         []string       `json:"events_requested"`
 	EventsDelivered         []string       `json:"events_delivered"`
 	Delivery                StreamDelivery `json:"delivery"`
-	Status                  string         `json:"status"`
 	Description             string         `json:"description,omitempty"`
 	MinVerificationInterval int            `json:"min_verification_interval,omitempty"`
 	InactivityTimeout       int            `json:"inactivity_timeout,omitempty"`
@@ -285,7 +303,6 @@ func (s Stream) MarshalJSON() ([]byte, error) {
 			EndpointURL:         s.DeliveryEndpoint,
 			AuthorizationHeader: s.AuthorizationHeader,
 		},
-		Status:                  s.Status,
 		Description:             s.Description,
 		MinVerificationInterval: int(MinVerificationInterval / time.Second),
 		InactivityTimeout:       s.inactivityTimeoutSeconds(),
@@ -305,7 +322,6 @@ func (s *Stream) UnmarshalJSON(data []byte) error {
 	s.DeliveryMethod = wire.Delivery.Method
 	s.DeliveryEndpoint = wire.Delivery.EndpointURL
 	s.AuthorizationHeader = wire.Delivery.AuthorizationHeader
-	s.Status = wire.Status
 	s.Description = wire.Description
 	return nil
 }
@@ -1137,6 +1153,92 @@ func (s *Storage) AddStreamSubject(ctx context.Context, streamID string, claim s
 		}
 	}
 	return nil
+}
+
+// ReceivedSET is a SET the built-in receiver has validated and stored.
+type ReceivedSET struct {
+	JTI            string
+	KeyID          string
+	Token          string
+	SessionID      string
+	DeliveryMethod string
+	ReceivedAt     time.Time
+}
+
+// PersistReceivedSET stores a SET the built-in receiver has validated. When
+// the receiver already holds a SET with this jti, that SET is left as it is:
+// repeated is true and firstReceivedAt is when it was stored.
+func (s *Storage) PersistReceivedSET(ctx context.Context, set ReceivedSET) (firstReceivedAt time.Time, repeated bool, err error) {
+	result, err := s.db.ExecContext(ctx, `
+		INSERT OR IGNORE INTO receiver_sets (jti, kid, set_token, session_id, delivery_method, received_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, set.JTI, set.KeyID, set.Token, set.SessionID, set.DeliveryMethod, set.ReceivedAt.Unix())
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	stored, err := result.RowsAffected()
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	if stored == 1 {
+		return set.ReceivedAt, false, nil
+	}
+	var at int64
+	if err := s.db.QueryRowContext(ctx, `SELECT received_at FROM receiver_sets WHERE jti = ?`, set.JTI).Scan(&at); err != nil {
+		return time.Time{}, false, err
+	}
+	return time.Unix(at, 0), true, nil
+}
+
+// MarkReceivedSETActedOn records that the built-in receiver has acted on the
+// SET with this jti.
+func (s *Storage) MarkReceivedSETActedOn(ctx context.Context, jti string, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE receiver_sets SET acted_at = ? WHERE jti = ?`, at.Unix(), jti)
+	return err
+}
+
+// ReceivedSETsNotActedOn returns the SETs the built-in receiver has stored
+// and has not acted on, oldest first.
+func (s *Storage) ReceivedSETsNotActedOn(ctx context.Context) ([]ReceivedSET, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT jti, kid, set_token, session_id, delivery_method, received_at
+		FROM receiver_sets WHERE acted_at IS NULL ORDER BY received_at, jti
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var sets []ReceivedSET
+	for rows.Next() {
+		var set ReceivedSET
+		var at int64
+		if err := rows.Scan(&set.JTI, &set.KeyID, &set.Token, &set.SessionID, &set.DeliveryMethod, &at); err != nil {
+			return nil, err
+		}
+		set.ReceivedAt = time.Unix(at, 0)
+		sets = append(sets, set)
+	}
+	return sets, rows.Err()
+}
+
+// ForgetReceivedSETsSignedByOtherKeys deletes every SET the built-in receiver
+// has acted on that was signed by a key that is not one of kids, and returns
+// how many it deleted. A SET the receiver has yet to act on is kept.
+func (s *Storage) ForgetReceivedSETsSignedByOtherKeys(ctx context.Context, kids []string) (int64, error) {
+	query := `DELETE FROM receiver_sets WHERE acted_at IS NOT NULL`
+	args := make([]any, 0, len(kids))
+	if len(kids) > 0 {
+		query += ` AND kid NOT IN (?` + strings.Repeat(`, ?`, len(kids)-1) + `)`
+		for _, kid := range kids {
+			args = append(args, kid)
+		}
+	}
+	result, err := s.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 func (s *Storage) RemoveStreamSubject(ctx context.Context, streamID string, claim subjectClaim) error {

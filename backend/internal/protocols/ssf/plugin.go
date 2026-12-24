@@ -176,7 +176,10 @@ func (p *Plugin) Initialize(ctx context.Context, config plugin.PluginConfig) err
 	p.actionExecutor = NewReceiverActionExecutor(storage, p.baseURL, p.receiverEndpoint, p.receiverToken)
 
 	// Initialize standalone receiver service on separate port
-	p.receiverService = NewReceiverService(p.receiverPort, p.baseURL, p.receiverToken, p.actionExecutor)
+	p.receiverService = NewReceiverService(p.receiverPort, p.baseURL, p.receiverToken, p.actionExecutor, storage)
+	// The receiver answers for a SET once it has stored it, and acts on it
+	// afterwards: act on the SETs it had stored when it last stopped.
+	go p.receiverService.ActOnStoredSETs(context.Background())
 	p.receiverService.SetGlass(glass)
 	p.configureReceiverClient(config)
 	p.receiverService.SetFederationCAEP(federationServiceURL(), os.Getenv("SSF_TO_FEDERATION_TOKEN"))
@@ -215,7 +218,6 @@ func (p *Plugin) Initialize(ctx context.Context, config plugin.PluginConfig) err
 	log.Printf("[SSF] Plugin initialized with storage at %s", dataDir)
 	log.Printf("[SSF] Transmitter: %s", p.baseURL+"/ssf")
 	log.Printf("[SSF] Standalone Receiver: http://localhost:%d/ssf", p.receiverPort)
-	log.Printf("[SSF] Bearer Token: %s...", p.receiverToken[:20])
 	return nil
 }
 
@@ -374,9 +376,9 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 				{Order: 1, Name: "Security Event Occurs", Description: "A security-relevant event occurs at the Transmitter (IdP)", From: "Transmitter", To: "Transmitter", Type: "internal", Parameters: map[string]string{"event_source": "User action, admin action, policy, or system"}},
 				{Order: 2, Name: "Generate SET", Description: "Transmitter creates a Security Event Token (SET) - a signed JWT containing the event data (RFC 8417)", From: "Transmitter", To: "Transmitter", Type: "internal", Parameters: map[string]string{"iss": "Transmitter issuer URL (REQUIRED)", "aud": "Receiver identifier (REQUIRED)", "iat": "Issued-at timestamp (REQUIRED)", "jti": "Unique token identifier (REQUIRED)", "events": "Object with event type URI key and payload value"}},
 				{Order: 3, Name: "Push Delivery Request", Description: "Transmitter POSTs the SET to the Receiver's push endpoint (RFC 8935 §2)", From: "Transmitter", To: "Receiver", Type: "request", Parameters: map[string]string{"method": "POST", "Content-Type": "application/secevent+jwt", "Accept": "application/json"}},
-				{Order: 4, Name: "Receiver Validates SET", Description: "Receiver validates the SET: verify signature, check claims, detect replay", From: "Receiver", To: "Receiver", Type: "internal", Parameters: map[string]string{"signature": "Verify using Transmitter's JWKS", "iss": "Must match expected Transmitter", "aud": "Must include this Receiver", "jti": "Must not have been seen before (replay check)"}},
-				{Order: 5, Name: "Process Event", Description: "Receiver processes the validated event and takes appropriate action", From: "Receiver", To: "Receiver", Type: "internal", Parameters: map[string]string{"action": "Terminate sessions, invalidate tokens, etc."}},
-				{Order: 6, Name: "Acknowledgment Response", Description: "Receiver acknowledges receipt per RFC 8935 §2.2", From: "Receiver", To: "Transmitter", Type: "response", Parameters: map[string]string{"202 Accepted": "SET received and will be processed", "400 Bad Request": "Invalid SET format", "401 Unauthorized": "Authentication required", "403 Forbidden": "Not authorized for this subject"}},
+				{Order: 4, Name: "Receiver Validates And Stores SET", Description: "Receiver validates the SET and stores it: verify signature, check claims, recognize a SET it already holds (RFC 8935 §2)", From: "Receiver", To: "Receiver", Type: "internal", Parameters: map[string]string{"signature": "Verify using Transmitter's JWKS", "iss": "Must match expected Transmitter", "aud": "Must include this Receiver", "jti": "A SET the Receiver already holds is acknowledged again and acted on once (RFC 8935 §2)"}},
+				{Order: 5, Name: "Acknowledgment Response", Description: "Receiver acknowledges the SET once it is validated and stored, before it acts on it (RFC 8935 §2, §2.2)", From: "Receiver", To: "Transmitter", Type: "response", Parameters: map[string]string{"202 Accepted": "SET validated and stored; the body is empty", "400 Bad Request": "SET refused; the body carries err and description, with a Content-Language header (RFC 8935 §2.3)"}},
+				{Order: 6, Name: "Process Event", Description: "Receiver acts on the event after the response is sent (RFC 8935 §2)", From: "Receiver", To: "Receiver", Type: "internal", Parameters: map[string]string{"action": "Terminate sessions, invalidate tokens, etc."}},
 			},
 		},
 		{
@@ -389,8 +391,8 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 				{Order: 1, Name: "Poll Request", Description: "Receiver sends a poll request to retrieve pending SETs (RFC 8936 §2)", From: "Receiver", To: "Transmitter", Type: "request", Parameters: map[string]string{"method": "POST", "Content-Type": "application/json", "Authorization": "Bearer {access_token}", "maxEvents": "Maximum number of SETs to return (optional)", "returnImmediately": "If false, long-poll until events available"}},
 				{Order: 2, Name: "Poll Response with SETs", Description: "Transmitter returns pending SETs and indicates if more events are available", From: "Transmitter", To: "Receiver", Type: "response", Parameters: map[string]string{"sets": "Object mapping jti to SET (compact JWT string)", "moreAvailable": "true if additional events pending"}},
 				{Order: 3, Name: "Validate Each SET", Description: "Receiver validates each SET in the response", From: "Receiver", To: "Receiver", Type: "internal", Parameters: map[string]string{"signature": "Verify using Transmitter's JWKS", "iss": "Must match expected Transmitter", "jti": "Track for acknowledgment"}},
-				{Order: 4, Name: "Process Events", Description: "Receiver processes all validated events", From: "Receiver", To: "Receiver", Type: "internal", Parameters: map[string]string{"batch": "May process multiple events in single poll", "idempotency": "Handle potential duplicate delivery"}},
-				{Order: 5, Name: "Acknowledge Events", Description: "Receiver acknowledges processed events in the next poll request (RFC 8936 §2.4)", From: "Receiver", To: "Transmitter", Type: "request", Parameters: map[string]string{"acks": "Array of jti values successfully processed", "setErrs": "Object mapping jti to error for failed SETs"}},
+				{Order: 4, Name: "Acknowledge Events", Description: "Receiver acknowledges the SETs it validated in its next poll request, before it acts on them (RFC 8936 §2.4)", From: "Receiver", To: "Transmitter", Type: "request", Parameters: map[string]string{"ack": "Array of the jti values of the SETs received and validated", "setErrs": "Object mapping jti to err and description for each SET that failed validation"}},
+				{Order: 5, Name: "Process Events", Description: "Receiver acts on the SETs it acknowledged", From: "Receiver", To: "Receiver", Type: "internal", Parameters: map[string]string{"batch": "May process multiple events in single poll", "idempotency": "A repeated SET is acknowledged again and acted on once"}},
 			},
 		},
 		{

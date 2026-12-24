@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,6 +36,11 @@ type ssfTestEnv struct {
 
 func startSSFTestEnv(t *testing.T) *ssfTestEnv {
 	t.Helper()
+	return startSSFTestEnvWithReceiverToken(t, "ssf-test-receiver-token")
+}
+
+func startSSFTestEnvWithReceiverToken(t *testing.T, receiverToken string) *ssfTestEnv {
+	t.Helper()
 
 	recvLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -45,7 +53,7 @@ func startSSFTestEnv(t *testing.T) *ssfTestEnv {
 
 	t.Setenv("SSF_DATA_DIR", t.TempDir())
 	t.Setenv("SSF_RECEIVER_PORT", strconv.Itoa(recvPort))
-	t.Setenv("SSF_RECEIVER_TOKEN", "ssf-test-receiver-token")
+	t.Setenv("SSF_RECEIVER_TOKEN", receiverToken)
 	if os.Getenv("FEDERATION_SERVICE_URL") == "" {
 		t.Setenv("FEDERATION_SERVICE_URL", "http://127.0.0.1:1")
 	}
@@ -457,47 +465,612 @@ func TestPollSetErrsStopsRetransmit(t *testing.T) {
 	}
 }
 
-func TestJTIReplayRejected(t *testing.T) {
+// signSETWithClaims signs a session-revoked SET for alice with the
+// Transmitter's key, as the Transmitter addresses one to the built-in
+// receiver. The claims of with replace or add to it, and a claim whose value
+// there is nil is left out of the SET.
+func signSETWithClaims(t *testing.T, env *ssfTestEnv, jti string, with jwt.MapClaims) string {
+	t.Helper()
+	key, kid := env.plugin.keySet.RSASigningKey()
+	claims := jwt.MapClaims{
+		"iss": env.plugin.baseURL,
+		"aud": []string{env.plugin.baseURL + "/receiver"},
+		"iat": time.Now().Unix(),
+		"jti": jti,
+		"sub_id": map[string]string{
+			"format": SubjectFormatEmail,
+			"email":  "alice@example.com",
+		},
+		"events": map[string]interface{}{
+			EventTypeSessionRevoked: map[string]interface{}{"event_timestamp": time.Now().Unix()},
+		},
+	}
+	for name, value := range with {
+		if value == nil {
+			delete(claims, name)
+			continue
+		}
+		claims[name] = value
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+	token.Header["kid"] = kid
+	token.Header["typ"] = "secevent+jwt"
+	set, err := token.SignedString(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return set
+}
+
+// responseActionsFor counts the response actions the built-in receiver
+// recorded for the SET with this jti.
+func responseActionsFor(env *ssfTestEnv, jti string) int {
+	count := 0
+	for _, action := range env.plugin.receiverService.GetResponseActions() {
+		if action.EventID == jti {
+			count++
+		}
+	}
+	return count
+}
+
+// RFC 8935 Section 2: "The SET Transmitter MAY transmit the same SET to the
+// SET Recipient multiple times, regardless of the response from the SET
+// Recipient. The SET Recipient MUST respond as it would if the SET had not
+// been previously received by the SET Recipient." A SET the built-in receiver
+// has processed is answered 202 again, and the receiver does not act on it a
+// second time. A SET it refused is refused again with the same code.
+func TestRetransmittedSETIsAnsweredAsItsFirstDeliveryWas(t *testing.T) {
 	env := startSSFTestEnv(t)
 	sessionID, _ := env.session(t)
+	env.sessionStreamID(t, sessionID)
+	const repeated = "RFC 8935 Section 2"
+	const repeatedTitle = "Receiver: SET received again, answered as its first delivery was"
 
-	status, body := env.doJSON(t, http.MethodPost, "/ssf/actions/session-revoked", sessionID, map[string]string{
-		"subject_identifier": "alice@example.com",
-	})
-	if status != http.StatusOK {
-		t.Fatalf("action %d: %s", status, body)
+	set := signSETWithClaims(t, env, "retransmitted-set", nil)
+	if status, code := pushSET(t, env, sessionID, set); status != http.StatusAccepted {
+		t.Fatalf("first delivery: status %d, err %q; want 202", status, code)
+	}
+	acted := responseActionsFor(env, "retransmitted-set")
+	if acted == 0 {
+		t.Fatal("the receiver recorded no response action for the SET it accepted")
+	}
+	received := len(env.plugin.receiverService.GetReceivedEvents())
+
+	for attempt := 2; attempt <= 3; attempt++ {
+		if status, code := pushSET(t, env, sessionID, set); status != http.StatusAccepted || code != "" {
+			t.Errorf("delivery %d of the same SET: status %d, err %q; want 202 as for the first", attempt, status, code)
+		}
+	}
+	if again := responseActionsFor(env, "retransmitted-set"); again != acted {
+		t.Errorf("the receiver recorded %d response actions for the SET after its retransmissions, and %d after its first delivery", again, acted)
+	}
+	if now := len(env.plugin.receiverService.GetReceivedEvents()); now != received {
+		t.Errorf("the receiver's log holds %d received SETs after the retransmissions, and held %d before them", now, received)
 	}
 
 	sess, ok := env.lg.GetSession(sessionID)
 	if !ok {
 		t.Fatal("looking glass session missing")
 	}
-	var token string
+	shown := 0
 	for _, ev := range sess.Events {
-		if raw, ok := ev.Data["token"].(string); ok && raw != "" {
-			token = raw
-			break
+		if ev.Title != repeatedTitle || ev.Type != lookingglass.EventTypeSecurityInfo {
+			continue
+		}
+		shown++
+		if ev.Data["jti"] != "retransmitted-set" || ev.Data["first_processed_at"] == "" {
+			t.Errorf("the event for the retransmitted SET carries %v", ev.Data)
+		}
+		if len(ev.Annotations) == 0 || ev.Annotations[0].Reference != repeated {
+			t.Errorf("the event for the retransmitted SET is not annotated with %s: %v", repeated, ev.Annotations)
 		}
 	}
-	if token == "" {
-		t.Fatal("missing SET token")
+	if shown != 2 {
+		t.Errorf("the session holds %d events for the two retransmissions, want 2", shown)
 	}
 
-	req, err := http.NewRequest(http.MethodPost, env.server.URL+"/ssf/receiver/push", strings.NewReader(token))
+	// A retransmitted SET is validated like any other: one that fails a
+	// check is refused on every delivery.
+	other := signSETWithClaims(t, env, "retransmitted-for-another", jwt.MapClaims{"aud": []string{"https://other.example.com/receiver"}})
+	for attempt := 1; attempt <= 2; attempt++ {
+		if status, code := pushSET(t, env, sessionID, other); status != http.StatusBadRequest || code != "invalid_audience" {
+			t.Errorf("delivery %d of a SET for another audience: status %d, err %q; want 400 invalid_audience", attempt, status, code)
+		}
+	}
+	// The jti is remembered only for a SET that was processed, so the jti of
+	// a refused SET does not make a later valid SET a retransmission.
+	valid := signSETWithClaims(t, env, "retransmitted-for-another", nil)
+	if status, code := pushSET(t, env, sessionID, valid); status != http.StatusAccepted {
+		t.Fatalf("valid SET with the jti of a refused one: status %d, err %q; want 202", status, code)
+	}
+	if responseActionsFor(env, "retransmitted-for-another") == 0 {
+		t.Error("the receiver did not act on a valid SET whose jti a refused SET had carried")
+	}
+}
+
+// RFC 8935 Section 2: "Once the SET has been validated and persisted, the SET
+// Recipient SHOULD immediately return a response indicating that the SET was
+// successfully delivered. The SET Recipient SHOULD NOT perform further
+// processing of the SET beyond the required validation steps prior to sending
+// this response. Any additional steps SHOULD be executed asynchronously from
+// delivery to minimize the time the SET Transmitter is waiting for a
+// response." The built-in receiver stores the SET, answers 202, and acts on
+// the SET afterwards.
+func TestReceiverAnswersForASETBeforeItActsOnIt(t *testing.T) {
+	acting, release := make(chan struct{}), make(chan struct{})
+	var startActing, stopHolding sync.Once
+	fed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		startActing.Do(func() { close(acting) })
+		<-release
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(fed.Close)
+	t.Cleanup(func() { stopHolding.Do(func() { close(release) }) })
+	t.Setenv("FEDERATION_SERVICE_URL", fed.URL)
+
+	env := startSSFTestEnv(t)
+	sessionID, _ := env.session(t)
+	env.sessionStreamID(t, sessionID)
+	ctx := t.Context()
+
+	// The receiver's action for a session-revoked SET includes a request to
+	// the federation service, which is held open here.
+	if status, code := pushSET(t, env, sessionID, signSETWithClaims(t, env, "answered-first", nil)); status != http.StatusAccepted {
+		t.Fatalf("pushed SET: status %d, err %q; want 202", status, code)
+	}
+	select {
+	case <-acting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the receiver did not act on the SET it answered 202 for")
+	}
+	if _, processed := lookingGlassEvent(t, env, sessionID, "Receiver: SET processed"); processed {
+		t.Fatal("the receiver had finished acting on the SET when it answered for it")
+	}
+	if _, stored := lookingGlassEvent(t, env, sessionID, "Receiver: SET validated and stored"); !stored {
+		t.Error("the session was not shown that the receiver stored the SET before answering")
+	}
+	pending, err := env.plugin.storage.ReceivedSETsNotActedOn(ctx)
+	if err != nil || len(pending) != 1 || pending[0].JTI != "answered-first" || pending[0].SessionID != sessionID || pending[0].DeliveryMethod != DeliveryMethodPush {
+		t.Fatalf("the SETs stored and not acted on are %+v (err %v), want the SET just answered for", pending, err)
+	}
+
+	// The SET is transmitted again while the receiver is still acting on it.
+	if status, code := pushSET(t, env, sessionID, pending[0].Token); status != http.StatusAccepted {
+		t.Errorf("retransmission while the receiver acts: status %d, err %q; want 202", status, code)
+	}
+
+	stopHolding.Do(func() { close(release) })
+	if acted := responseActionsFor(env, "answered-first"); acted == 0 {
+		t.Error("the receiver recorded no response action for the SET")
+	}
+	if pending, err := env.plugin.storage.ReceivedSETsNotActedOn(ctx); err != nil || len(pending) != 0 {
+		t.Errorf("after acting, the SETs stored and not acted on are %+v (err %v)", pending, err)
+	}
+	if processed := lookingGlassEventIDs(t, env, sessionID, "Receiver: SET processed", "answered-first"); len(processed) != 1 {
+		t.Errorf("the receiver processed the SET %d times, want 1", len(processed))
+	}
+}
+
+// A receiver that stopped after it answered for a SET and before it acted on
+// it acts on the SET when it starts again, once.
+func TestReceiverActsOnTheSETsItStoredAndHadNotActedOn(t *testing.T) {
+	env := startSSFTestEnv(t)
+	sessionID, _ := env.session(t)
+	env.sessionStreamID(t, sessionID)
+	ctx := t.Context()
+	storage := env.plugin.storage
+	_, kid := env.plugin.keySet.RSASigningKey()
+
+	set := signSETWithClaims(t, env, "stored-not-acted-on", nil)
+	if _, repeated, err := storage.PersistReceivedSET(ctx, ReceivedSET{
+		JTI: "stored-not-acted-on", KeyID: kid, Token: set, SessionID: sessionID,
+		DeliveryMethod: DeliveryMethodPush, ReceivedAt: time.Now(),
+	}); err != nil || repeated {
+		t.Fatalf("store the SET: repeated %v, err %v", repeated, err)
+	}
+
+	restarted := NewReceiverService(0, env.plugin.baseURL, env.plugin.receiverToken, env.plugin.actionExecutor, storage)
+	restarted.ActOnStoredSETs(ctx)
+	acted := len(restarted.GetResponseActions())
+	if acted == 0 {
+		t.Fatal("the receiver did not act on the SET it had stored and not acted on")
+	}
+	if pending, err := storage.ReceivedSETsNotActedOn(ctx); err != nil || len(pending) != 0 {
+		t.Errorf("after acting, the SETs stored and not acted on are %+v (err %v)", pending, err)
+	}
+	restarted.ActOnStoredSETs(ctx)
+	if again := len(restarted.GetResponseActions()); again != acted {
+		t.Errorf("the receiver acted a second time on a stored SET: %d actions, then %d", acted, again)
+	}
+
+	// The SET is transmitted again: answered, and not acted on again.
+	status, accepted := restarted.acceptSET(ctx, set, sessionID, DeliveryMethodPush)
+	if status.Status != "success" || accepted != nil {
+		t.Errorf("retransmission of a SET the store holds: status %+v, to act on %v; want success and nothing to act on", status, accepted != nil)
+	}
+}
+
+// The built-in receiver keeps a SET it has acted on while the Transmitter's
+// JWK Set holds the key that signed it: after that a retransmission can no
+// longer be accepted (invalid_key), and the SET is forgotten when the receiver
+// next retrieves the JWK Set. Clearing the receiver's logs does not forget it.
+func TestReceiverKeepsASETWhileItsKeyIsPublished(t *testing.T) {
+	env := startSSFTestEnv(t)
+	sessionID, _ := env.session(t)
+	env.sessionStreamID(t, sessionID)
+	ctx := t.Context()
+	storage := env.plugin.storage
+	_, kid := env.plugin.keySet.RSASigningKey()
+	held := func(jti string) bool {
+		t.Helper()
+		_, repeated, err := storage.PersistReceivedSET(ctx, ReceivedSET{JTI: jti, KeyID: "probe", Token: "probe", DeliveryMethod: DeliveryMethodPush, ReceivedAt: time.Now()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !repeated {
+			// The probe stored a row: remove it again.
+			if err := storage.MarkReceivedSETActedOn(ctx, jti, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := storage.ForgetReceivedSETsSignedByOtherKeys(ctx, []string{kid, "retired-key"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return repeated
+	}
+	store := func(jti, signedBy string, actedOn bool) {
+		t.Helper()
+		if _, _, err := storage.PersistReceivedSET(ctx, ReceivedSET{JTI: jti, KeyID: signedBy, Token: "set", DeliveryMethod: DeliveryMethodPush, ReceivedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if actedOn {
+			if err := storage.MarkReceivedSETActedOn(ctx, jti, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	set := signSETWithClaims(t, env, "kept-set", nil)
+	if status, code := pushSET(t, env, sessionID, set); status != http.StatusAccepted {
+		t.Fatalf("first delivery: status %d, err %q", status, code)
+	}
+	env.plugin.receiverService.AwaitActions()
+	if !held("kept-set") {
+		t.Fatal("the store does not hold the SET the receiver accepted")
+	}
+	if held("never-delivered") {
+		t.Error("the store holds a SET that was never delivered")
+	}
+
+	// Clearing the logs is not forgetting the SET.
+	env.plugin.receiverService.ClearLogs()
+	if status, code := pushSET(t, env, sessionID, set); status != http.StatusAccepted || code != "" {
+		t.Errorf("retransmission after the logs were cleared: status %d, err %q; want 202", status, code)
+	}
+	if acted := responseActionsFor(env, "kept-set"); acted != 0 {
+		t.Errorf("the receiver acted %d times on a retransmitted SET after its logs were cleared", acted)
+	}
+
+	// Forgotten: acted on, and signed by a key that is not published. Kept:
+	// signed by a published key, or not acted on yet.
+	store("acted-on-retired-key", "retired-key", true)
+	store("not-acted-on-retired-key", "retired-key", false)
+	if forgotten, err := storage.ForgetReceivedSETsSignedByOtherKeys(ctx, []string{"unrelated-key", kid}); err != nil || forgotten != 1 {
+		t.Fatalf("forgot %d SETs (err %v), want the 1 acted on and signed by a key that is not published", forgotten, err)
+	}
+	if held("acted-on-retired-key") {
+		t.Error("a SET acted on and signed by a key that is not published was kept")
+	}
+	if !held("not-acted-on-retired-key") {
+		t.Error("a SET the receiver has yet to act on was forgotten")
+	}
+	if !held("kept-set") {
+		t.Error("a SET signed by a published key was forgotten")
+	}
+
+	// The receiver forgets them itself when it replaces its copy of the
+	// JWK Set, which it does for a SET whose kid it holds no key for.
+	store("acted-on-retired-key", "retired-key", true)
+	unknown := signSETWithKid(t, env, "signed-by-an-unpublished-key", "unpublished-key")
+	if status, code := pushSET(t, env, sessionID, unknown); status != http.StatusBadRequest || code != "invalid_key" {
+		t.Fatalf("SET naming a key the JWK Set does not hold: status %d, err %q; want 400 invalid_key", status, code)
+	}
+	if held("acted-on-retired-key") {
+		t.Error("the receiver retrieved the JWK Set and kept a SET signed by a key that is not in it")
+	}
+	if !held("kept-set") {
+		t.Error("the receiver retrieved the JWK Set and forgot a SET signed by a key that is in it")
+	}
+
+	// With no key published, no SET can be accepted again: only those not
+	// acted on are kept.
+	if _, err := storage.ForgetReceivedSETsSignedByOtherKeys(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := storage.ReceivedSETsNotActedOn(ctx)
+	if err != nil || len(pending) != 1 || pending[0].JTI != "not-acted-on-retired-key" {
+		t.Errorf("with no key published the SETs not acted on are %+v (err %v), want the one stored above", pending, err)
+	}
+	if held("kept-set") {
+		t.Error("with no key published, a SET the receiver had acted on was kept")
+	}
+}
+
+// A refusal is shown to the Looking Glass session of the delivery, with the
+// error code the receiver answered with.
+func TestReceiverShowsTheSessionEverySETItRefuses(t *testing.T) {
+	env := startSSFTestEnv(t)
+	sessionID, _ := env.session(t)
+	env.sessionStreamID(t, sessionID)
+
+	for name, refusal := range map[string]struct {
+		set  string
+		code string
+	}{
+		"another audience":   {signSETWithClaims(t, env, "refused-audience", jwt.MapClaims{"aud": "https://other.example/receiver"}), "invalid_audience"},
+		"no events":          {signSETWithClaims(t, env, "refused-events", jwt.MapClaims{"events": nil}), "invalid_request"},
+		"an unpublished key": {signSETWithKid(t, env, "refused-key", "unpublished-key"), "invalid_key"},
+	} {
+		if status, code := pushSET(t, env, sessionID, refusal.set); status != http.StatusBadRequest || code != refusal.code {
+			t.Fatalf("SET with %s: status %d, err %q; want 400 %s", name, status, code, refusal.code)
+		}
+		shown, ok := lookingGlassEvent(t, env, sessionID, "Receiver: SET refused")
+		if !ok {
+			t.Fatalf("SET with %s: the session was shown no refusal", name)
+		}
+		if shown.Data["err"] != refusal.code || fmt.Sprint(shown.Data["description"]) == "" || shown.Data["delivery_method"] != DeliveryMethodPush {
+			t.Errorf("SET with %s: the session was shown %v", name, shown.Data)
+		}
+	}
+	for _, received := range env.plugin.receiverService.GetReceivedEvents() {
+		if received.Verified || received.VerifyError == "" {
+			t.Errorf("the receiver's log holds %+v for a refused SET", received)
+		}
+	}
+}
+
+// signSETWithKid signs a session-revoked SET with the Transmitter's key and
+// names kid as the key in its header.
+func signSETWithKid(t *testing.T, env *ssfTestEnv, jti, kid string) string {
+	t.Helper()
+	key, _ := env.plugin.keySet.RSASigningKey()
+	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+		"iss": env.plugin.baseURL,
+		"aud": []string{env.plugin.baseURL + "/receiver"},
+		"iat": time.Now().Unix(),
+		"jti": jti,
+		"events": map[string]interface{}{
+			EventTypeSessionRevoked: map[string]interface{}{"event_timestamp": time.Now().Unix()},
+		},
+	})
+	token.Header["kid"] = kid
+	token.Header["typ"] = "secevent+jwt"
+	set, err := token.SignedString(key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("Content-Type", "application/secevent+jwt")
-	req.Header.Set("Authorization", "Bearer "+env.plugin.receiverToken)
-	req.Header.Set(lookingGlassSessionHeader, sessionID)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
+	return set
+}
+
+// RFC 8417 has jti and events in every SET: Section 2.2 has jti REQUIRED, and
+// Section 2 has "The "events" claim value MUST be a JSON object that contains
+// at least one member." A JWT without them does not parse as a SET (RFC 8935
+// Section 2), so the built-in receiver refuses it with invalid_request and
+// does not act on it.
+func TestPushedJWTWithoutTheClaimsOfASETIsRefused(t *testing.T) {
+	env := startSSFTestEnv(t)
+	sessionID, _ := env.session(t)
+	env.sessionStreamID(t, sessionID)
+	payload := map[string]interface{}{"event_timestamp": time.Now().Unix()}
+	actions := len(env.plugin.receiverService.GetResponseActions())
+
+	for name, with := range map[string]jwt.MapClaims{
+		"no jti":                               {"jti": nil},
+		"an empty jti":                         {"jti": ""},
+		"a jti that is a number":               {"jti": 7},
+		"a jti that is an array":               {"jti": []string{"a"}},
+		"no events":                            {"events": nil},
+		"events with no member":                {"events": map[string]interface{}{}},
+		"events that is an array":              {"events": []interface{}{payload}},
+		"events that is a string":              {"events": EventTypeSessionRevoked},
+		"an event identifier that is no URI":   {"events": map[string]interface{}{"session-revoked": payload}},
+		"an event payload that is a string":    {"events": map[string]interface{}{EventTypeSessionRevoked: "revoked"}},
+		"an event payload that is an array":    {"events": map[string]interface{}{EventTypeSessionRevoked: []interface{}{}}},
+		"one event payload that is not object": {"events": map[string]interface{}{EventTypeSessionRevoked: payload, EventTypeCredentialChange: 1}},
+	} {
+		set := signSETWithClaims(t, env, "required "+name, with)
+		if status, code := pushSET(t, env, sessionID, set); status != http.StatusBadRequest || code != "invalid_request" {
+			t.Errorf("JWT with %s: status %d, err %q; want 400 invalid_request", name, status, code)
+		}
 	}
-	defer resp.Body.Close()
-	replayBody, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode == http.StatusAccepted {
-		t.Fatalf("replayed SET was accepted: %s", replayBody)
+	if now := len(env.plugin.receiverService.GetResponseActions()); now != actions {
+		t.Errorf("the receiver recorded %d response actions for JWTs that are not SETs", now-actions)
+	}
+
+	// RFC 8417 Section 2.2: "The JSON object MAY be an empty object". An
+	// event identifier is any URI, a URN included.
+	for name, events := range map[string]interface{}{
+		"an empty event payload":        map[string]interface{}{EventTypeSessionRevoked: map[string]interface{}{}},
+		"a URN as the event identifier": map[string]interface{}{"urn:example:event:unknown": map[string]interface{}{}},
+	} {
+		set := signSETWithClaims(t, env, "required "+name, jwt.MapClaims{"events": events})
+		if status, code := pushSET(t, env, sessionID, set); status != http.StatusAccepted {
+			t.Errorf("SET with %s: status %d, err %q; want 202", name, status, code)
+		}
+	}
+}
+
+// RFC 8936 Section 2.4: "SET Recipients SHOULD acknowledge receipt before
+// taking any local actions based on the SETs to avoid unnecessary delay in
+// acknowledgement, where possible." The state of a session's RP is kept by
+// the built-in receiver, which acts on a polled SET once the Receiver that
+// polls has acknowledged it, and never on one it reported in "setErrs".
+func TestPolledSETIsActedOnOnceItIsAcknowledged(t *testing.T) {
+	env := startSSFTestEnv(t)
+	sessionID, _ := env.session(t)
+	// Listing the subjects gives the session its demo subjects and their
+	// state, as the lab does before it fires an event.
+	if status, body := env.doJSON(t, http.MethodGet, "/ssf/subjects", sessionID, nil); status != http.StatusOK {
+		t.Fatalf("subjects %d: %s", status, body)
+	}
+	streamID := pollStreamWithHeldSET(t, env, sessionID)
+	enabled := func() bool {
+		t.Helper()
+		status, body := env.doJSON(t, http.MethodGet, "/ssf/security-state/alice@example.com", sessionID, nil)
+		var state UserSecurityState
+		if err := json.Unmarshal(body, &state); status != http.StatusOK || err != nil {
+			t.Fatalf("security state %d: %s (%v)", status, body, err)
+		}
+		return state.AccountEnabled
+	}
+	// The event is also transmitted over the default stream, which is no
+	// session's: what the receiver does with that SET is not this session's.
+	sessionActions := func(jti string) (count int) {
+		for _, action := range env.plugin.receiverService.GetResponseActions() {
+			if action.SessionID == sessionID && (jti == "" || action.EventID == jti) {
+				count++
+			}
+		}
+		return count
+	}
+	poll := func(body map[string]any) {
+		t.Helper()
+		if status, response := env.doJSON(t, http.MethodPost, "/ssf/poll/"+streamID, sessionID, body); status != http.StatusOK {
+			t.Fatalf("poll %d: %s", status, response)
+		}
+	}
+
+	var refused string
+	for jti := range pollSETs(t, env, sessionID, streamID) {
+		refused = jti
+	}
+	if refused == "" {
+		t.Fatal("the poll returned no SET")
+	}
+	if !enabled() || sessionActions("") != 0 {
+		t.Fatal("the receiver acted on a polled SET that has not been acknowledged")
+	}
+	if _, received := lookingGlassEvent(t, env, sessionID, "Receiver: SET received"); received {
+		t.Error("the built-in receiver was given a polled SET before its acknowledgement")
+	}
+
+	// The Receiver reports an error for the SET: it is never acted on.
+	poll(map[string]any{
+		"maxEvents": 0, "returnImmediately": true,
+		"setErrs": map[string]any{refused: map[string]string{"err": "invalid_key", "description": "refused by the test"}},
+	})
+	if !enabled() || sessionActions("") != 0 {
+		t.Fatal("the receiver acted on a SET the Receiver reported in setErrs")
+	}
+
+	// A second SET is acknowledged: it is acted on, by poll.
+	acknowledged := fireAccountDisabled(t, env, sessionID)
+	if sets := pollSETs(t, env, sessionID, streamID); sets[acknowledged] == "" {
+		t.Fatalf("the poll did not return the SET %s: %v", acknowledged, sets)
+	}
+	if !enabled() {
+		t.Fatal("the receiver acted on the second SET before its acknowledgement")
+	}
+	poll(map[string]any{"maxEvents": 0, "returnImmediately": true, "ack": []string{acknowledged}})
+	if enabled() || sessionActions(acknowledged) == 0 {
+		t.Fatal("the receiver did not act on the SET the Receiver acknowledged")
+	}
+	if sessionActions(refused) != 0 {
+		t.Error("the receiver acted on the SET reported in setErrs")
+	}
+
+	// Acknowledging it again changes nothing: the Transmitter no longer
+	// holds the SET.
+	actions := sessionActions("")
+	poll(map[string]any{"maxEvents": 0, "returnImmediately": true, "ack": []string{acknowledged}})
+	if now := sessionActions(""); now != actions {
+		t.Errorf("a second acknowledgement of the SET was acted on: %d actions, then %d", actions, now)
+	}
+
+	methods := map[string]string{}
+	for _, received := range env.plugin.receiverService.GetReceivedEvents() {
+		methods[received.ID] = received.DeliveryMethod
+	}
+	if methods[acknowledged] != DeliveryMethodPoll {
+		t.Errorf("the receiver recorded the delivery methods %v, want %s for the polled SET", methods, DeliveryMethodPoll)
+	}
+	for title, reference := range map[string]string{
+		"Receiver: SET received":             "RFC 8936 Section 2",
+		"Receiver: SET validated and stored": "RFC 8936 Section 2",
+		"Receiver: SET processed":            "RFC 8936 Section 2.4",
+	} {
+		shown, ok := lookingGlassEvent(t, env, sessionID, title)
+		if !ok || shown.Data["delivery_method"] != DeliveryMethodPoll || len(shown.Annotations) == 0 || shown.Annotations[0].Reference != reference {
+			t.Errorf("%q for the polled SET: shown %v, data %v, annotations %+v; want reference %s", title, ok, shown.Data, shown.Annotations, reference)
+		}
+	}
+}
+
+// The built-in receiver records that a pushed SET arrived by
+// "urn:ietf:rfc:8935", in its log and in what it shows the session.
+func TestReceiverRecordsThatASETWasPushed(t *testing.T) {
+	env := startSSFTestEnv(t)
+	sessionID, _ := env.session(t)
+	env.sessionStreamID(t, sessionID)
+
+	if status, code := pushSET(t, env, sessionID, signSETWithClaims(t, env, "delivered-by-push", nil)); status != http.StatusAccepted {
+		t.Fatalf("pushed SET: status %d, err %q", status, code)
+	}
+	for _, received := range env.plugin.receiverService.GetReceivedEvents() {
+		if received.ID == "delivered-by-push" && received.DeliveryMethod != DeliveryMethodPush {
+			t.Errorf("the receiver recorded the delivery method %q for a pushed SET", received.DeliveryMethod)
+		}
+	}
+	for title, reference := range map[string]string{
+		"Receiver: SET received":             "RFC 8935 Section 2",
+		"Receiver: SET validated and stored": "RFC 8935 Section 2",
+		"Receiver: SET processed":            "RFC 8935 Section 2",
+	} {
+		shown, ok := lookingGlassEvent(t, env, sessionID, title)
+		if !ok || shown.Data["delivery_method"] != DeliveryMethodPush || len(shown.Annotations) == 0 || shown.Annotations[0].Reference != reference {
+			t.Errorf("%q for the pushed SET: shown %v, data %v, annotations %+v; want reference %s", title, ok, shown.Data, shown.Annotations, reference)
+		}
+	}
+}
+
+// RFC 8417 Section 2.2 has iat in every SET ("This claim is REQUIRED."), and
+// RFC 7519 Section 4.1.6 has it a number. Neither gives a SET an age after
+// which it is not accepted: a SET held for a paused stream (OpenID SSF 1.0
+// Section 8.1.2.1) or retransmitted (RFC 8935 Section 2) arrives long after
+// it was issued, and the built-in receiver accepts it and acts on it.
+func TestSETIssuedAtIsRequiredAndItsAgeIsNotLimited(t *testing.T) {
+	env := startSSFTestEnv(t)
+	sessionID, _ := env.session(t)
+	env.sessionStreamID(t, sessionID)
+
+	for i, age := range []time.Duration{0, 6 * time.Minute, 26 * time.Hour, 400 * 24 * time.Hour} {
+		jti := fmt.Sprintf("issued-%d", i)
+		set := signSETWithClaims(t, env, jti, jwt.MapClaims{"iat": time.Now().Add(-age).Unix()})
+		if status, code := pushSET(t, env, sessionID, set); status != http.StatusAccepted {
+			t.Errorf("SET issued %s ago: status %d, err %q; want 202", age, status, code)
+			continue
+		}
+		if responseActionsFor(env, jti) == 0 {
+			t.Errorf("SET issued %s ago: the receiver accepted it and recorded no response action", age)
+		}
+	}
+
+	for name, iat := range map[string]interface{}{
+		"no iat":                  nil,
+		"an iat that is a string": "2026-12-24T00:00:00Z",
+		"an iat in a string":      fmt.Sprint(time.Now().Unix()),
+		"an iat that is true":     true,
+		"an iat that is an array": []int64{time.Now().Unix()},
+	} {
+		jti := "issued-at " + name
+		set := signSETWithClaims(t, env, jti, jwt.MapClaims{"iat": iat})
+		if status, code := pushSET(t, env, sessionID, set); status != http.StatusBadRequest || code != "invalid_request" {
+			t.Errorf("SET with %s: status %d, err %q; want 400 invalid_request", name, status, code)
+		}
+		if responseActionsFor(env, jti) != 0 {
+			t.Errorf("SET with %s: the receiver acted on it", name)
+		}
 	}
 }
 
@@ -538,6 +1111,56 @@ func pushSET(t *testing.T, env *ssfTestEnv, sessionID, set string) (int, string)
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&refused)
 	return resp.StatusCode, refused.Err
+}
+
+// RFC 8935 Section 2.3: "The response MUST include a "Content-Language" header
+// field whose value indicates the language of the error descriptions included
+// in the response body."
+func TestRefusedPushStatesTheLanguageOfItsDescription(t *testing.T) {
+	env := startSSFTestEnv(t)
+	sessionID, _ := env.session(t)
+	env.sessionStreamID(t, sessionID)
+
+	push := func(authorization, body string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, env.server.URL+"/ssf/receiver/push", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/secevent+jwt")
+		req.Header.Set("Authorization", authorization)
+		req.Header.Set(lookingGlassSessionHeader, sessionID)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		return resp
+	}
+	token := "Bearer " + env.plugin.receiverToken
+	for name, resp := range map[string]*http.Response{
+		"a JWT that is not a SET":    push(token, signSETWithClaims(t, env, "no-events", map[string]interface{}{"events": nil})),
+		"a body that is not a JWT":   push(token, "not-a-jwt"),
+		"a push with another token":  push(token+"x", signSETWithClaims(t, env, "another-token", nil)),
+		"a push with a token prefix": push(token[:len(token)-1], signSETWithClaims(t, env, "token-prefix", nil)),
+	} {
+		var refused struct {
+			Err         string `json:"err"`
+			Description string `json:"description"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&refused); err != nil || refused.Err == "" || refused.Description == "" {
+			t.Errorf("%s: status %d with err %q and description %q (%v), want a SET error response", name, resp.StatusCode, refused.Err, refused.Description, err)
+		}
+		if resp.StatusCode < http.StatusBadRequest {
+			t.Errorf("%s was answered %d", name, resp.StatusCode)
+		}
+		if language := resp.Header.Get("Content-Language"); language != "en" {
+			t.Errorf("%s: Content-Language is %q, want en", name, language)
+		}
+		if contentType := resp.Header.Get("Content-Type"); contentType != "application/json" {
+			t.Errorf("%s: Content-Type is %q, want application/json", name, contentType)
+		}
+	}
 }
 
 // The built-in receiver takes a SET only from its Transmitter. OpenID SSF 1.0
@@ -676,7 +1299,12 @@ func (s *transmitterStub) push(sessionID, issuer string, audience []string) (int
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	receiver := NewReceiverService(0, s.issuer, "stub-receiver-token", nil)
+	processed, err := NewStorage(s.t.TempDir())
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.t.Cleanup(func() { _ = processed.Close() })
+	receiver := NewReceiverService(0, s.issuer, "stub-receiver-token", nil, processed)
 	req := httptest.NewRequest(http.MethodPost, "/ssf/push", strings.NewReader(set))
 	req.Header.Set("Content-Type", "application/secevent+jwt")
 	req.Header.Set("Authorization", "Bearer stub-receiver-token")
@@ -1159,6 +1787,72 @@ func TestLookingGlassSessionIsolation(t *testing.T) {
 	}
 }
 
+// OpenID SSF 1.0 Section 7.2 puts the Transmitter Configuration Metadata at
+// one path, formed from the Issuer. The plugin's routes are also mounted
+// under /ssf, and the document is not served from there.
+// lockedBuffer collects log output that several goroutines write.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// The bearer token of the push endpoint is a secret of the deployment. The
+// plugin starts with one of any length and writes no part of it to its log.
+func TestReceiverTokenIsNotWrittenToTheLog(t *testing.T) {
+	logged := &lockedBuffer{}
+	previous := log.Writer()
+	log.SetOutput(logged)
+	t.Cleanup(func() { log.SetOutput(previous) })
+
+	const receiverToken = "tk-7Qz"
+	startSSFTestEnvWithReceiverToken(t, receiverToken)
+
+	output := logged.String()
+	if !strings.Contains(output, "[SSF] Plugin initialized") {
+		t.Fatalf("the plugin's startup lines were not captured:\n%s", output)
+	}
+	for length := 4; length <= len(receiverToken); length++ {
+		if strings.Contains(output, receiverToken[:length]) {
+			t.Fatalf("the log holds %q of the receiver token:\n%s", receiverToken[:length], output)
+		}
+	}
+}
+
+func TestTransmitterConfigurationIsServedOnlyAtThePathOfItsIssuer(t *testing.T) {
+	env := startSSFTestEnv(t)
+	for path, want := range map[string]int{
+		"/.well-known/ssf-configuration":     http.StatusOK,
+		"/ssf/.well-known/ssf-configuration": http.StatusNotFound,
+	} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			req, err := http.NewRequest(method, env.server.URL+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != want {
+				t.Errorf("%s %s: status %d, want %d", method, path, resp.StatusCode, want)
+			}
+		}
+	}
+}
+
 func TestWellKnownSpecVersionAndIssuer(t *testing.T) {
 	env := startSSFTestEnv(t)
 	status, body := env.doJSON(t, http.MethodGet, "/.well-known/ssf-configuration", "", nil)
@@ -1343,6 +2037,8 @@ func TestFederationCAEPHopAfterSessionRevoked(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("action %d: %s", status, body)
 	}
+	// The receiver acts on the SET after it has answered the push.
+	env.plugin.receiverService.AwaitActions()
 	if gotEmail != "alice@example.com" {
 		t.Fatalf("federation email %q", gotEmail)
 	}
@@ -1975,6 +2671,13 @@ func TestDisabledStreamTransmitsNothingAndHoldsNoEvents(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("patch %d: %s", status, body)
 	}
+	var configuration map[string]json.RawMessage
+	if err := json.Unmarshal(body, &configuration); err != nil || configuration["stream_id"] == nil {
+		t.Fatalf("the PATCH response is not a stream configuration: %v %s", err, body)
+	}
+	if _, has := configuration["status"]; has {
+		t.Fatalf("the stream configuration carries a status member, which Section 8.1.1 does not list: %s", body)
+	}
 	status, body = env.doJSON(t, http.MethodGet, "/ssf/status?stream_id="+streamID, sessionID, nil)
 	var current map[string]string
 	if err := json.Unmarshal(body, &current); status != http.StatusOK || err != nil {
@@ -2013,37 +2716,85 @@ func TestPushedSETIsNotKeptOnceTheRecipientAcceptsIt(t *testing.T) {
 	}
 }
 
+// RFC 8935 Section 2.2: "If the SET is determined to be valid, the SET
+// Recipient SHALL acknowledge successful transmission by responding with HTTP
+// Response Status Code 202 (Accepted) (see Section 6.3.3 of [RFC7231])."
+//
 // RFC 8935 Section 2: "The SET Transmitter should not retransmit a SET unless
 // the SET Transmitter suspects that previous transmissions may have failed due
 // to potentially recoverable errors (such as network outage or temporary
-// service interruption at either the SET Transmitter or SET Recipient)."
-func TestPushedSETIsNotKeptOnceTheTransmitterGivesUpOnIt(t *testing.T) {
-	env := startSSFTestEnv(t)
-	sessionID, _ := env.session(t)
-	streamID := env.sessionStreamID(t, sessionID)
+// service interruption at either the SET Transmitter or SET Recipient). In all
+// other cases, the SET Transmitter SHOULD NOT retransmit a SET."
+func TestPushedSETIsAcknowledgedBy202AndRetransmittedOnlyAfterARecoverableError(t *testing.T) {
+	cases := []struct {
+		name      string
+		status    int
+		body      string
+		pushes    int32
+		exhausted bool
+		reference string
+		quoted    string
+	}{
+		{"a 400 reports the SET in error", http.StatusBadRequest, `{"err":"invalid_request","description":"refused by the test"}`, 1, false, "RFC 8935 Section 2.3", "400 (Bad Request)"},
+		{"a 200 acknowledges nothing", http.StatusOK, "", 1, false, "RFC 8935 Section 2.2", "202 (Accepted)"},
+		{"a 204 acknowledges nothing", http.StatusNoContent, "", 1, false, "RFC 8935 Section 2.2", "202 (Accepted)"},
+		{"a 403 is not answered differently a second time", http.StatusForbidden, "", 1, false, "RFC 8935 Section 2.3", "general HTTP error condition"},
+		{"a 503 is a temporary service interruption", http.StatusServiceUnavailable, "", maxDeliveryRetries, true, "RFC 8935 Section 2.3", "general HTTP error condition"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := startSSFTestEnv(t)
+			sessionID, _ := env.session(t)
+			streamID := env.sessionStreamID(t, sessionID)
 
-	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`{"err":"invalid_request","description":"refused by the test"}`))
-	}))
-	t.Cleanup(refusing.Close)
-	stream, err := env.plugin.storage.GetStream(t.Context(), streamID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stream.DeliveryEndpoint = refusing.URL
-	if err := env.plugin.storage.UpdateStream(t.Context(), *stream); err != nil {
-		t.Fatal(err)
-	}
+			var pushes atomic.Int32
+			recipient := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				pushes.Add(1)
+				if tc.body != "" {
+					w.Header().Set("Content-Type", "application/json")
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(recipient.Close)
+			stream, err := env.plugin.storage.GetStream(t.Context(), streamID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream.DeliveryEndpoint = recipient.URL
+			if err := env.plugin.storage.UpdateStream(t.Context(), *stream); err != nil {
+				t.Fatal(err)
+			}
 
-	jti := fireAccountDisabled(t, env, sessionID)
-	failed, emitted := lookingGlassEvent(t, env, sessionID, "Transmitter: push delivery failed")
-	if !emitted || failed.Data["event_id"] != jti || failed.Data["retries_exhausted"] != true {
-		t.Fatalf("final push failure for %s not reported: %+v", jti, failed.Data)
-	}
-	if held := heldEventIDs(t, env, streamID); len(held) != 0 {
-		t.Fatalf("the Transmitter still holds %v after giving up on the push", held)
+			jti := fireAccountDisabled(t, env, sessionID)
+			if got := pushes.Load(); got != tc.pushes {
+				t.Fatalf("the SET was pushed %d time(s) to a Recipient answering %d, want %d", got, tc.status, tc.pushes)
+			}
+			if accepted := lookingGlassEventIDs(t, env, sessionID, "Transmitter: push delivery succeeded", jti); len(accepted) != 0 {
+				t.Fatalf("a %d response was taken as the acknowledgement of %s", tc.status, jti)
+			}
+			failed, emitted := lookingGlassEvent(t, env, sessionID, "Transmitter: push delivery failed")
+			if !emitted || failed.Data["event_id"] != jti || failed.Data["retries_exhausted"] != tc.exhausted {
+				t.Fatalf("final push failure for %s not reported with retries_exhausted=%v: %+v", jti, tc.exhausted, failed.Data)
+			}
+			sess, _ := env.lg.GetSession(sessionID)
+			annotated := false
+			for _, event := range sess.Events {
+				if event.Title != "Transmitter: push delivery failed" || len(event.Annotations) == 0 {
+					continue
+				}
+				annotated = true
+				if got := event.Annotations[0]; got.Reference != tc.reference || !strings.Contains(got.Description, tc.quoted) {
+					t.Fatalf("a %d response is shown with %s %q, want %s quoting %q", tc.status, got.Reference, got.Description, tc.reference, tc.quoted)
+				}
+			}
+			if !annotated {
+				t.Fatal("the failed push is shown with no statement of the specification")
+			}
+			if held := heldEventIDs(t, env, streamID); len(held) != 0 {
+				t.Fatalf("the Transmitter still holds %v after it stopped transmitting the SET", held)
+			}
+		})
 	}
 }
 

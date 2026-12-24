@@ -108,7 +108,7 @@ Lab action `sessions-revoked` emits CAEP `session-revoked` for all sessions (RIS
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/ssf/info` | GET | Plugin information |
-| `/.well-known/ssf-configuration` | GET | SSF transmitter metadata (issuer insertion, SSF §7.2) |
+| `/.well-known/ssf-configuration` | GET | SSF transmitter metadata (issuer insertion, SSF §7.2). Served at this path only; `/ssf/.well-known/ssf-configuration` answers **404** |
 | `/ssf/jwks` | GET | Public keys for SET verification |
 
 Local/demo `issuer` may be `http://` (SSF §7.1 wants `https`). Same lab TLS story as other ProtocolSoup services.
@@ -120,7 +120,7 @@ When `SSF_AS_JWKS_URI` is set, these endpoints require `Authorization: Bearer` w
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/ssf/stream` | POST | Create a new stream (**201**; nested `delivery`; default method poll if omitted) |
-| `/ssf/stream` | GET | List this Receiver's streams, or one stream with `?stream_id=` |
+| `/ssf/stream` | GET | List this Receiver's streams, or one stream with `?stream_id=`. A stream configuration holds the members of SSF §8.1.1; its status is read at `/ssf/status` |
 | `/ssf/stream` | PUT | Replace Receiver-Supplied properties (`stream_id` required) |
 | `/ssf/stream` | PATCH | Update a stream (`stream_id` required) |
 | `/ssf/stream` | DELETE | Delete a stream (`stream_id` query required; **204**) |
@@ -131,7 +131,7 @@ Every stream a Receiver creates carries `inactivity_timeout` `86400` ([SSF] §8.
 
 A SET is signed once, when it is issued. A poll returns an unacknowledged SET only while the key its `kid` names is in `/ssf/jwks`; after that the Transmitter discards it (RFC 8936 §2). The package declares the timeout as a signed lifetime (`crypto.DeclareSignedLifetime`), so a retired key stays in the JWK Set at least that long.
 
-The Transmitter keeps a SET only until its delivery is settled and then deletes the row (RFC 8936 §2 and §2.2, RFC 8935 §2). A pushed SET is settled when the SET Recipient accepts it or the three attempts fail. A polled SET is settled when its Recipient names it in `ack` or `setErrs` on that stream's own poll URL. `GET /ssf/events` lists the SETs still held, and `POST /ssf/actions/{action}` returns the SET it made as `set_token`. A SET still held on an enabled push stream is one whose push was cut off, by the process stopping for one; the hourly pass pushes it again (`Transmitter.RetransmitInterruptedPushes`), which settles it either way.
+The Transmitter keeps a SET only until its delivery is settled and then deletes the row (RFC 8936 §2 and §2.2, RFC 8935 §2). A pushed SET is settled when the SET Recipient acknowledges it with **202**, or when the Transmitter stops transmitting it: after a response it does not transmit again for, or after three attempts. It transmits a SET again only after no response, a 5xx, a 408 or a 429 (RFC 8935 §2); a 400 or any other response ends the delivery. A polled SET is settled when its Recipient names it in `ack` or `setErrs` on that stream's own poll URL. `GET /ssf/events` lists the SETs still held, and `POST /ssf/actions/{action}` returns the SET it made as `set_token`. A SET still held on an enabled push stream is one whose push was cut off, by the process stopping for one; the hourly pass pushes it again (`Transmitter.RetransmitInterruptedPushes`), which settles it either way.
 
 ### Stream Status & Verification (SSF §8.1.4)
 
@@ -213,7 +213,7 @@ streams, are included.
 ```
 ssf/
 ├── plugin.go           # Main plugin, registers routes, manages lifecycle
-├── storage.go          # SQLite persistence for streams, subjects, events
+├── storage.go          # SQLite persistence for streams, subjects, events, received SETs
 ├── transmitter.go      # Event generation and delivery
 ├── receiver.go         # Shared receiver types, constants, and event processing
 ├── receiver_service.go # Standalone receiver service (real HTTP, JWKS fetch, signature verification)
@@ -260,6 +260,9 @@ deleted, err := storage.DeleteInactiveStreams(ctx, time.Now())
 
 // Stop holding SETs of a stream whose delivery is settled
 settled, err := storage.DeleteEvents(ctx, streamID, []string{jti})
+
+// Receiver: store a validated SET, or learn it is a retransmission
+firstReceivedAt, repeated, err := storage.PersistReceivedSET(ctx, received)
 ```
 
 ### Transmitter (`transmitter.go`)
@@ -279,11 +282,13 @@ event, err := transmitter.TriggerSessionsRevokedWithSession(
 
 ### Receiver (`receiver.go`, `receiver_service.go`)
 
-Validates and processes incoming SETs:
+Validates and stores each SET, answers for it, then acts on it:
 
 ```go
-// Process push delivery (session ID passed via X-Looking-Glass-Session header)
-response, err := receiver.ProcessPushDelivery(ctx, setToken, sessionID)
+// Pushed SET (RFC 8935): POST /ssf/push on the receiver listener, with the
+// session ID in the X-Looking-Glass-Session header.
+// Polled SET (RFC 8936): the SETs a session's poller acknowledged.
+receiver.ActOnAcknowledgedSETs(ctx, acknowledged)
 
 // RFC 8935 §2 validation, each failure answered with its registered error code:
 // typ secevent+jwt and no sub or exp, per the profile of OpenID SSF 1.0 §4.1,
@@ -304,8 +309,26 @@ response, err := receiver.ProcessPushDelivery(ctx, setToken, sessionID)
 // is answered with 503 and no SET error code; no stream of this receiver with
 // access_denied. Requests go only to the Issuer's origin, with no redirects.
 
-// JTI replay detection per RFC 8935 §2 / RFC 8417 §2.2
-// Duplicate SETs are rejected automatically
+// jti, iat and events are REQUIRED (RFC 8417 §2 and §2.2; invalid_request):
+// jti a string, iat a number (RFC 7519 §4.1.6), events a JSON object with at
+// least one member, each named by a URI and holding a JSON object.
+// The age of a SET is not limited: a SET held for a paused stream or
+// retransmitted arrives long after it was issued.
+
+// A validated SET is stored in the receiver_sets table before the receiver
+// answers 202, and acted on after the response is sent (RFC 8935 §2). A polled
+// SET is acted on once its poller has acknowledged it (RFC 8936 §2.4), never
+// one it reported in setErrs. SETs stored and not acted on when the service
+// stopped are acted on at the next start.
+receiver.ActOnStoredSETs(ctx)
+
+// A SET the receiver already holds is answered 202 again, as RFC 8935 §2 has
+// a retransmitted SET answered, and is acted on once. The receiver tells one
+// by its jti (RFC 8417 §2.2). It keeps a SET while the key its kid names is in
+// the Transmitter's JWK Set, the period in which the SET can be retransmitted.
+
+// Reads of the receiver's logs and of RP state wait for the actions under way
+receiver.AwaitActions()
 
 // Execute real actions
 actionExecutor.RevokeUserSessionsForSession(ctx, sessionID, email)
@@ -388,10 +411,11 @@ curl -H "X-Looking-Glass-Session: $SESSION_ID" \
 2. **SET Generation** → Encoder creates a spec-compliant SET (no custom claims)
 3. **Push Delivery** → HTTP POST to `/ssf/receiver/push` with `X-Looking-Glass-Session` header
 4. **SET Verification** → Receiver retrieves the Transmitter Configuration Metadata, verifies the signature with the JWK Set at its `jwks_uri`, reads its Stream Configuration data, then validates `iss` and `aud`
-5. **Replay Detection** → Receiver checks JTI against seen-set to reject duplicates
-6. **Session Extraction** → Session ID extracted from `X-Looking-Glass-Session` delivery header
-7. **Action Execution** → ActionExecutor updates session-scoped state
-8. **State Query** → Frontend fetches updated state with session header
+5. **Storage and response** → Receiver stores the SET and answers **202** with an empty body
+6. **Retransmission** → Receiver answers a SET it already holds, by `jti`, as it answered the first delivery, and does not act on it again
+7. **Session Extraction** → Session ID extracted from `X-Looking-Glass-Session` delivery header
+8. **Action Execution** → After the response, ActionExecutor updates session-scoped state
+9. **State Query** → Frontend fetches updated state with session header
 
 ## Specifications
 

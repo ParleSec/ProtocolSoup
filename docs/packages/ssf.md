@@ -58,13 +58,13 @@
 ### Discovery And Metadata
 
 - `GET /ssf/info`
-- `GET /.well-known/ssf-configuration`
+- `GET /.well-known/ssf-configuration` (served at this path only)
 - `GET /ssf/jwks`
 
 ### Stream, Subject, And Delivery APIs
 
 - `POST|GET|PUT|PATCH|DELETE /ssf/stream` (nested `delivery`; GET without `stream_id` returns that Receiver's stream list, including `[]`; PUT is full replace)
-- `GET|POST /ssf/status` (`stream_id` required; status body includes `stream_id`)
+- `GET|POST /ssf/status` (`stream_id` required; status body includes `stream_id`; a stream configuration holds no `status` member)
 - `POST /ssf/verify` (`stream_id` required; `state` optional; 204 empty)
 - `GET /ssf/subjects` (Looking Glass demo identities)
 - `POST /ssf/subjects/add` (SSF §8.1.3.1; `stream_id` + RFC 9493 `subject`; 200 empty)
@@ -133,7 +133,7 @@ services:
 
 ## Troubleshooting
 
-- **No push events are processed:** verify receiver token alignment and `SSF_RECEIVER_PORT`.
+- **No push events are processed:** verify receiver token alignment and `SSF_RECEIVER_PORT`. A push endpoint of your own must answer **202** with an empty body (RFC 8935 §2.2); any other response is a failed delivery.
 - **Looking Glass appears empty:** mint a session with `POST /api/protocols/ssf/demo/ssf-stream-lab` and send `X-Looking-Glass-Session` on `/ssf/*` requests. The engine drops events for unknown sessions. Fire event mutates RP state; Verify stream does not.
 - **Stream Management returns 401 without a Looking Glass session:** obtain a bearer token from federation using seeded client `ssf-stream-client` (`GET /oauth2/demo/clients`) with scope `ssf.read` or `ssf.manage`.
 - **State resets after restart:** mount persistent storage and set `SSF_DATA_DIR`.

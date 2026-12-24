@@ -1,13 +1,9 @@
 import type { LookingGlassEvent } from '../types'
 import type { DecodedToken, FlowEvent } from '../flows/base'
 
-function rfcFromEvent(event: LookingGlassEvent): string | undefined {
-  const annotations = event.annotations || []
-  for (const annotation of annotations) {
-    if (annotation.reference) return annotation.reference
-    if (annotation.title) return annotation.title
-  }
-  return undefined
+/** The annotation that names the specification section an event belongs to. */
+function specAnnotation(event: LookingGlassEvent) {
+  return (event.annotations || []).find((annotation) => annotation.reference || annotation.title)
 }
 
 function flowTypeFor(event: LookingGlassEvent): FlowEvent['type'] {
@@ -47,16 +43,20 @@ export function mapLookingGlassEventsToFlowEvents(events: LookingGlassEvent[]): 
   return [...events]
     .filter((event) => event.type !== 'http.exchange')
     .reverse()
-    .map((event) => ({
-      id: event.id,
-      timestamp: event.timestamp,
-      type: flowTypeFor(event),
-      title: event.title,
-      description: event.description || '',
-      rfcReference: rfcFromEvent(event),
-      data: event.data,
-      phase: phaseFor(event),
-    }))
+    .map((event) => {
+      // The step shows the section and the sentence the server quoted from it.
+      const spec = specAnnotation(event)
+      return {
+        id: event.id,
+        timestamp: event.timestamp,
+        type: flowTypeFor(event),
+        title: event.title,
+        description: event.description || spec?.description || '',
+        rfcReference: spec?.reference || spec?.title,
+        data: event.data,
+        phase: phaseFor(event),
+      }
+    })
 }
 
 function decodeCompactJwt(raw: string): DecodedToken {

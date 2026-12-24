@@ -297,6 +297,65 @@ async function signatureVerifies(set: string, key: TransmitterKey): Promise<bool
   }
 }
 
+/** A string that begins with a URI scheme (RFC 3986 Section 3.1), which a relative reference does not. */
+const EVENT_IDENTIFIER = /^[A-Za-z][A-Za-z0-9+.-]*:/
+
+/**
+ * Says which claim RFC 8417 has in every SET is missing from these claims or
+ * is not what the RFC has it be, or null when none is.
+ *
+ * jti. RFC 8417 Section 2.2: "As defined by Section 4.1.7 of [RFC7519], this
+ * claim contains a unique identifier for the SET." and "This claim is
+ * REQUIRED." RFC 7519 Section 4.1.7: "The "jti" value is a case-sensitive
+ * string." An empty string identifies nothing.
+ *
+ * events. RFC 8417 Section 2: "The "events" claim value MUST be a JSON object
+ * that contains at least one member." Section 1.2 defines the Event
+ * Identifier, "This member name MUST be a URI.", and Section 2.2 has "For each
+ * name present, the corresponding value MUST be a JSON object."
+ *
+ * iat. RFC 8417 Section 2.2: "As defined by Section 4.1.6 of [RFC7519], this
+ * claim contains a value representing when the SET was issued. This claim is
+ * REQUIRED." RFC 7519 Section 4.1.6: "Its value MUST be a number containing a
+ * NumericDate value." How long ago that was is not examined: no specification
+ * gives a SET a time after which it is not accepted.
+ */
+function requiredClaimViolation(claims: Record<string, unknown>): { violation: string; reference: string } | null {
+  const isObject = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value)
+
+  if (!('jti' in claims)) {
+    return { violation: 'it has no jti claim, which is REQUIRED in a SET', reference: 'RFC 8417 Section 2.2' }
+  }
+  if (typeof claims.jti !== 'string' || claims.jti === '') {
+    return { violation: `its jti is ${JSON.stringify(claims.jti)}, which is not a string that identifies the SET`, reference: 'RFC 7519 Section 4.1.7' }
+  }
+
+  if (!('events' in claims)) {
+    return { violation: 'it has no events claim, so it is not a SET', reference: 'RFC 8417 Section 2' }
+  }
+  const events = claims.events
+  if (!isObject(events) || Object.keys(events).length === 0) {
+    return { violation: 'its events claim is not a JSON object that contains at least one member', reference: 'RFC 8417 Section 2' }
+  }
+  for (const [identifier, payload] of Object.entries(events)) {
+    if (!EVENT_IDENTIFIER.test(identifier)) {
+      return { violation: `its events claim has the member name ${JSON.stringify(identifier)}, which is not a URI`, reference: 'RFC 8417 Section 1.2' }
+    }
+    if (!isObject(payload)) {
+      return { violation: `the value of ${JSON.stringify(identifier)} in its events claim is not a JSON object`, reference: 'RFC 8417 Section 2.2' }
+    }
+  }
+
+  if (!('iat' in claims)) {
+    return { violation: 'it has no iat claim, which is REQUIRED in a SET', reference: 'RFC 8417 Section 2.2' }
+  }
+  if (typeof claims.iat !== 'number' || !Number.isFinite(claims.iat)) {
+    return { violation: `its iat is ${JSON.stringify(claims.iat)}, which is not a number`, reference: 'RFC 7519 Section 4.1.6' }
+  }
+  return null
+}
+
 /**
  * Validates a SET the lab is given and returns its claims. RFC 8935 Section
  * 2: "Upon receipt of a SET, the SET Recipient SHALL validate that all of the
@@ -309,7 +368,8 @@ async function signatureVerifies(set: string, key: TransmitterKey): Promise<bool
  *   present, as described in Section 4.1.2.", "SSF SETs MUST use explicit
  *   typing, as described in Section 4.1.1." and "The "exp" claim MUST NOT be
  *   present, as described in Section 4.1.7." A JWT that breaks one of them is
- *   not a SET of the profile.
+ *   not a SET of the profile. Nor is one without the claims RFC 8417 has in
+ *   every SET: jti, events and iat (requiredClaimViolation).
  * - The issuer is the Transmitter's. OpenID SSF 1.0 Section 4.1.6: "Receivers
  *   MUST validate that this claim matches the "iss" in the Stream
  *   Configuration data, as well as the Issuer from which the Receiver
@@ -344,6 +404,10 @@ export async function validateSET(set: string, context: SETContext): Promise<Rec
   }
   if ('exp' in claims) {
     throw new SETRejected('SET rejected: it holds an exp claim, which a SET MUST NOT hold', 'invalid_request', 'OpenID SSF 1.0 Section 4.1.7')
+  }
+  const missing = requiredClaimViolation(claims)
+  if (missing) {
+    throw new SETRejected(`SET rejected: ${missing.violation}`, 'invalid_request', missing.reference)
   }
 
   if (claims.iss !== context.configuration.issuer) {

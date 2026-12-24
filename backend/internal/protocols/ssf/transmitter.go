@@ -325,7 +325,34 @@ const (
 	retryBackoffMultiplier = 2
 )
 
-// deliverEvent attempts to deliver an event via push with exponential backoff retry.
+// pushAcknowledged reports whether a SET Recipient's response acknowledges a
+// pushed SET. RFC 8935 Section 2.2: "If the SET is determined to be valid, the
+// SET Recipient SHALL acknowledge successful transmission by responding with
+// HTTP Response Status Code 202 (Accepted) (see Section 6.3.3 of [RFC7231])."
+// No other response is an acknowledgement, another 2xx included.
+func pushAcknowledged(statusCode int) bool {
+	return statusCode == http.StatusAccepted
+}
+
+// pushMayBeRetransmitted reports whether a push that was not acknowledged is
+// one the Transmitter transmits again. RFC 8935 Section 2: "The SET
+// Transmitter should not retransmit a SET unless the SET Transmitter suspects
+// that previous transmissions may have failed due to potentially recoverable
+// errors (such as network outage or temporary service interruption at either
+// the SET Transmitter or SET Recipient). In all other cases, the SET
+// Transmitter SHOULD NOT retransmit a SET."
+//
+// A push with no response, a server error (5xx), 408 (Request Timeout) and
+// 429 (Too Many Requests) are such errors. A 400 is the SET Recipient's report
+// that the SET is in error (Section 2.3), and any other response is one the
+// same request would be given again.
+func pushMayBeRetransmitted(err error, statusCode int) bool {
+	return err != nil || statusCode >= http.StatusInternalServerError ||
+		statusCode == http.StatusRequestTimeout || statusCode == http.StatusTooManyRequests
+}
+
+// deliverEvent pushes a SET, and transmits it again, with exponential backoff,
+// only after a failure pushMayBeRetransmitted allows.
 func (t *Transmitter) deliverEvent(ctx context.Context, stream *Stream, event *StoredEvent) {
 	if _, pushing := t.inFlight.LoadOrStore(event.ID, struct{}{}); pushing {
 		return
@@ -366,7 +393,7 @@ func (t *Transmitter) deliverEvent(ctx context.Context, stream *Stream, event *S
 			})
 		}
 
-		if err == nil && statusCode >= 200 && statusCode < 300 {
+		if err == nil && pushAcknowledged(statusCode) {
 			// Success
 			t.release(ctx, event)
 
@@ -394,7 +421,7 @@ func (t *Transmitter) deliverEvent(ctx context.Context, stream *Stream, event *S
 			errorMsg = fmt.Sprintf("HTTP %d: %s", statusCode, respBody)
 		}
 
-		if attempt < maxDeliveryRetries {
+		if attempt < maxDeliveryRetries && pushMayBeRetransmitted(err, statusCode) {
 			// Broadcast: Retry scheduled
 			t.broadcast(TransmitterEvent{
 				Type:      TransmitterEventDeliveryFailed,
@@ -427,8 +454,9 @@ func (t *Transmitter) deliverEvent(ctx context.Context, stream *Stream, event *S
 				backoff = maxRetryBackoff
 			}
 		} else {
-			// All retries exhausted
+			// Not an error to transmit again after, or the last attempt.
 			t.handleDeliveryFailure(ctx, event, statusCode, respBody, errorMsg, attempt)
+			return
 		}
 	}
 }
@@ -455,8 +483,12 @@ func (t *Transmitter) attemptDelivery(ctx context.Context, stream *Stream, event
 	}
 
 	// Looking Glass session is a presentation-layer header for the internal
-	// receiver only. Never send it to an external conformance push URL.
-	if event.SessionID != "" && isInternalPushEndpoint(t.baseURL, stream.DeliveryEndpoint) {
+	// receiver only. Never send it to an external conformance push URL. It
+	// names the session only on a push over that session's own stream: an
+	// event a session fires is also transmitted over the streams of no
+	// session, and a SET sent over one of those is not the session's, so the
+	// receiver does not act on it for the session.
+	if event.SessionID != "" && stream.SessionID == event.SessionID && isInternalPushEndpoint(t.baseURL, stream.DeliveryEndpoint) {
 		req.Header.Set(lookingGlassSessionHeader, event.SessionID)
 	}
 
@@ -512,12 +544,10 @@ func (t *Transmitter) release(ctx context.Context, event *StoredEvent) {
 	}
 }
 
-// handleDeliveryFailure handles final delivery failure after all retries are
-// exhausted. The SET is not pushed again, so it is not kept. RFC 8935 Section
-// 2: "The SET Transmitter should not retransmit a SET unless the SET
-// Transmitter suspects that previous transmissions may have failed due to
-// potentially recoverable errors (such as network outage or temporary service
-// interruption at either the SET Transmitter or SET Recipient)."
+// handleDeliveryFailure records that the Transmitter has stopped transmitting
+// a SET that was not acknowledged: after a failure it does not transmit again
+// for (pushMayBeRetransmitted), or after its last attempt. The SET is not
+// pushed again, so it is not kept.
 func (t *Transmitter) handleDeliveryFailure(ctx context.Context, event *StoredEvent, statusCode int, respBody, errorMsg string, attempts int) {
 	t.release(ctx, event)
 
@@ -536,17 +566,15 @@ func (t *Transmitter) handleDeliveryFailure(ctx context.Context, event *StoredEv
 			"status_code":       statusCode,
 			"error":             errorMsg,
 			"attempts":          attempts,
-			"retries_exhausted": true,
+			"retries_exhausted": attempts >= maxDeliveryRetries,
 		},
 	})
 
 	log.Printf("SSF delivery failed for event %s after %d attempt(s): %s", event.ID, attempts, errorMsg)
 }
 
-// GetPendingEventsForPoll returns events pending for poll delivery.
-// RFC 8936: unacknowledged SETs MUST be retransmitted — do not mark delivered
-// on first poll. maxEvents 0 is acknowledge-only (no SETs in the response).
-// Returns: sets (JTI -> SET token), sessionIDs (JTI -> session ID), moreAvailable, error.
+// RecordPollAcknowledgements takes in the "ack" and "setErrs" of a poll
+// request and returns the SETs the Receiver acknowledged.
 //
 // A SET named in "ack" or "setErrs" stops being held, and only if it is held
 // for this stream. RFC 8936 Section 2.2, of "ack": "Once a SET has been
@@ -554,7 +582,7 @@ func (t *Transmitter) handleDeliveryFailure(ctx context.Context, event *StoredEv
 // the SET." A SET the Recipient reported an error for is not transmitted
 // again (Section 2.4: "A SET Transmitter MAY limit the number of times it
 // attempts to deliver a SET."), so it is not kept either.
-func (t *Transmitter) GetPendingEventsForPoll(ctx context.Context, streamID string, maxEvents int, ack []string, setErrs map[string]SETError) (map[string]string, map[string]string, bool, error) {
+func (t *Transmitter) RecordPollAcknowledgements(ctx context.Context, streamID string, ack []string, setErrs map[string]SETError) ([]StoredEvent, error) {
 	if len(setErrs) > 0 {
 		jtis := make([]string, 0, len(setErrs))
 		for jti := range setErrs {
@@ -562,7 +590,7 @@ func (t *Transmitter) GetPendingEventsForPoll(ctx context.Context, streamID stri
 		}
 		dropped, err := t.storage.DeleteEvents(ctx, streamID, jtis)
 		if err != nil {
-			return nil, nil, false, fmt.Errorf("failed to record setErrs: %w", err)
+			return nil, fmt.Errorf("failed to record setErrs: %w", err)
 		}
 		for _, event := range dropped {
 			t.broadcast(TransmitterEvent{
@@ -579,10 +607,12 @@ func (t *Transmitter) GetPendingEventsForPoll(ctx context.Context, streamID stri
 			})
 		}
 	}
+	var acknowledged []StoredEvent
 	if len(ack) > 0 {
-		acknowledged, err := t.storage.DeleteEvents(ctx, streamID, ack)
+		var err error
+		acknowledged, err = t.storage.DeleteEvents(ctx, streamID, ack)
 		if err != nil {
-			return nil, nil, false, fmt.Errorf("failed to acknowledge events: %w", err)
+			return nil, fmt.Errorf("failed to acknowledge events: %w", err)
 		}
 		for _, event := range acknowledged {
 			t.broadcast(TransmitterEvent{
@@ -597,14 +627,21 @@ func (t *Transmitter) GetPendingEventsForPoll(ctx context.Context, streamID stri
 			})
 		}
 	}
+	return acknowledged, nil
+}
 
+// GetPendingEventsForPoll returns events pending for poll delivery.
+// RFC 8936: unacknowledged SETs MUST be retransmitted — do not mark delivered
+// on first poll. maxEvents 0 is acknowledge-only (no SETs in the response).
+// Returns: sets (JTI -> SET token), moreAvailable, error.
+func (t *Transmitter) GetPendingEventsForPoll(ctx context.Context, streamID string, maxEvents int) (map[string]string, bool, error) {
 	if maxEvents == 0 {
-		return map[string]string{}, map[string]string{}, false, nil
+		return map[string]string{}, false, nil
 	}
 
 	events, err := t.transmittablePendingEvents(ctx, streamID, maxEvents+1)
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("failed to get pending events: %w", err)
+		return nil, false, fmt.Errorf("failed to get pending events: %w", err)
 	}
 
 	moreAvailable := len(events) > maxEvents
@@ -613,15 +650,11 @@ func (t *Transmitter) GetPendingEventsForPoll(ctx context.Context, streamID stri
 	}
 
 	sets := make(map[string]string)
-	sessionIDs := make(map[string]string)
 	for _, event := range events {
 		sets[event.ID] = event.SETToken
-		if event.SessionID != "" {
-			sessionIDs[event.ID] = event.SessionID
-		}
 	}
 
-	return sets, sessionIDs, moreAvailable, nil
+	return sets, moreAvailable, nil
 }
 
 // transmittablePendingEvents returns up to limit SETs held for the stream,

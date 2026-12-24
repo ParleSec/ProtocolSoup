@@ -245,7 +245,8 @@ async function verifySET() {
   const keys = [{ ...jwk(another), kid: 'retired' }, { ...jwk(transmitter), kid: 'current' }]
   const context = { configuration, keys, stream: { iss: issuer, aud: [receiver], deliveryEndpoint: '' }, receiver }
   const header = { typ: 'secevent+jwt', alg: 'RS256', kid: 'current' }
-  const claims = { iss: issuer, jti: '756E69717565206964656E746966696572', iat: 1520364019, aud: receiver }
+  const eventType = 'https://schemas.openid.net/secevent/caep/event-type/session-revoked'
+  const claims = { iss: issuer, jti: '756E69717565206964656E746966696572', iat: 1520364019, aud: receiver, events: { [eventType]: { event_timestamp: 1520364019 } } }
   const ahead = Math.floor(Date.now() / 1000) + 3600
   const behind = Math.floor(Date.now() / 1000) - 3600
 
@@ -291,6 +292,42 @@ async function verifySET() {
     const result = await setRejectedWith(signedSET(transmitter.privateKey, header, { ...claims, ...extra }), context)
     check(`SET rejected: it holds ${name}`, result === `invalid_request, ${reference}`, result)
   }
+
+  // RFC 8417 has jti, events and iat in every SET. A claim given as undefined
+  // is left out of the SET.
+  const payload = { event_timestamp: 1520364019 }
+  for (const [name, extra, reference] of [
+    ['no jti', { jti: undefined }, 'RFC 8417 Section 2.2'],
+    ['an empty jti', { jti: '' }, 'RFC 7519 Section 4.1.7'],
+    ['a jti that is a number', { jti: 7 }, 'RFC 7519 Section 4.1.7'],
+    ['a jti that is null', { jti: null }, 'RFC 7519 Section 4.1.7'],
+    ['no events', { events: undefined }, 'RFC 8417 Section 2'],
+    ['events with no member', { events: {} }, 'RFC 8417 Section 2'],
+    ['events that is an array', { events: [payload] }, 'RFC 8417 Section 2'],
+    ['events that is a string', { events: eventType }, 'RFC 8417 Section 2'],
+    ['events that is null', { events: null }, 'RFC 8417 Section 2'],
+    ['an event identifier that is no URI', { events: { 'session-revoked': payload } }, 'RFC 8417 Section 1.2'],
+    ['an event payload that is a string', { events: { [eventType]: 'revoked' } }, 'RFC 8417 Section 2.2'],
+    ['an event payload that is an array', { events: { [eventType]: [] } }, 'RFC 8417 Section 2.2'],
+    ['an event payload that is null', { events: { [eventType]: null } }, 'RFC 8417 Section 2.2'],
+    ['no iat', { iat: undefined }, 'RFC 8417 Section 2.2'],
+    ['an iat that is a string', { iat: '1520364019' }, 'RFC 7519 Section 4.1.6'],
+    ['an iat that is null', { iat: null }, 'RFC 7519 Section 4.1.6'],
+  ]) {
+    const result = await setRejectedWith(signedSET(transmitter.privateKey, header, { ...claims, ...extra }), context)
+    check(`SET rejected: it has ${name}`, result === `invalid_request, ${reference}`, result)
+  }
+  for (const [name, extra] of [
+    ['an empty event payload', { events: { [eventType]: {} } }],
+    ['a URN as the event identifier', { events: { 'urn:example:event:unknown': {} } }],
+    ['an iat of long ago', { iat: 1 }],
+    ['an iat a second ago', { iat: Math.floor(Date.now() / 1000) - 1 }],
+  ]) {
+    const result = await setRejectedWith(signedSET(transmitter.privateKey, header, { ...claims, ...extra }), context)
+    check(`SET accepted: it has ${name}`, result.startsWith('accepted '), result)
+  }
+  const unsignedFirst = await setRejectedWith(signedSET(another.privateKey, header, { ...claims, jti: undefined, iss: 'https://other.example.com' }), context)
+  check('JWT with no jti is rejected for that before its iss is compared', unsignedFirst === 'invalid_request, RFC 8417 Section 2.2', unsignedFirst)
 
   for (const [name, set] of [
     ['not a string', undefined],

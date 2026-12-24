@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -45,23 +46,26 @@ func (g *glassBox) emitTransmitter(ev TransmitterEvent) {
 			b.EmitHTTPExchange(exchangeLabel(ev.Data, "Transmitter HTTP"), *exchange)
 		}
 		b.Emit(lookingglass.EventTypeFlowStep, "Transmitter: SET delivery hop", withActors(data, "Transmitter", "Receiver"),
-			rfcAnnotation("RFC 8935 Section 2", "The SET Transmitter sends (pushes) SETs to the SET Recipient's endpoint via HTTP POST."))
+			rfcAnnotation("RFC 8935 Section 2.1", `"The "Content-Type" header field of this request MUST be "application/secevent+jwt" as defined in Sections 2.3 and 7.2 of [RFC8417], and the "Accept" header field MUST be "application/json"."`))
 	case TransmitterEventActionTriggered:
 		b.Emit(lookingglass.EventTypeFlowStep, "Transmitter: security event triggered", withActors(data, "Transmitter", "Transmitter"),
-			rfcAnnotation("OpenID SSF 1.0 Section 8", "A Transmitter emits security events for subjects on a configured stream."))
+			rfcAnnotation("OpenID SSF 1.0 Section 8", `"The Event Stream also keeps track of what Subjects are of interest to the Receiver, and only events with those Subjects are transmitted on the stream."`))
 	case TransmitterEventSETGenerated:
 		b.Emit(lookingglass.EventTypeTokenIssued, "Transmitter: SET created", data,
-			rfcAnnotation("RFC 8417 Section 2.2", "A SET is a JSON Web Token (JWT). REQUIRED claims: iss, iat, jti, aud, events."))
+			rfcAnnotation("RFC 8417 Section 2", `"A SET is a JWT [RFC7519] data structure that represents one or more related aspects of a security event that occurred to a subject."`))
 		b.Emit(lookingglass.EventTypeFlowStep, "Transmitter: SET generated", withActors(data, "Transmitter", "Transmitter"),
-			rfcAnnotation("RFC 8417 Section 2", "A SET is a JSON Web Token (JWT)."))
+			rfcAnnotation("RFC 8417 Section 2.2", `"The value of the "events" claim is a JSON object whose members are name/value pairs whose names are URIs identifying the event statements being expressed."`))
 	case TransmitterEventSETSigned:
 		b.Emit(lookingglass.EventTypeCryptoOperation, "Transmitter: SET signed (RS256)", data,
-			rfcAnnotation("RFC 7515", "JSON Web Signature (JWS) compact serialization."))
+			rfcAnnotation("OpenID SSF 1.0 Section 7.1", `"This contains the signing key(s) the Receiver uses to validate signatures from the Transmitter."`))
 		b.Emit(lookingglass.EventTypeFlowStep, "Transmitter: SET signed", withActors(data, "Transmitter", "Transmitter"),
-			rfcAnnotation("RFC 8417 Section 2", "A SET is a JSON Web Token (JWT)."))
+			rfcAnnotation("OpenID SSF 1.0 Section 4.1.4", `"The signature key can be obtained through "jwks_uri", see Section 7."`))
 	case TransmitterEventQueued:
-		b.Emit(lookingglass.EventTypeFlowStep, "Transmitter: SET queued for delivery", withActors(data, "Transmitter", "Transmitter"),
-			rfcAnnotation("RFC 8936 Section 2", "The Transmitter holds undelivered SETs until the Receiver polls or push delivery succeeds."))
+		queued := rfcAnnotation("RFC 8935 Section 2.1", `"To transmit a SET to a SET Recipient, the SET Transmitter makes an HTTP POST request to a TLS-enabled HTTP endpoint provided by the SET Recipient."`)
+		if deliveryMethodOf(ev.Data) == DeliveryMethodPoll {
+			queued = rfcAnnotation("RFC 8936 Section 2", `"When a SET is available for a SET Recipient, the SET Transmitter queues the SET in a buffer so that a SET Recipient can poll for SETs using HTTP POST."`)
+		}
+		b.Emit(lookingglass.EventTypeFlowStep, "Transmitter: SET queued for delivery", withActors(data, "Transmitter", "Transmitter"), queued)
 	case TransmitterEventHeld:
 		b.Emit(lookingglass.EventTypeFlowStep, "Transmitter: SET held while the stream is paused", withActors(data, "Transmitter", "Transmitter"),
 			rfcAnnotation("OpenID SSF 1.0 Section 8.1.2.1", `"The Transmitter SHOULD hold any events it would have transmitted while paused, and SHOULD transmit them when the stream's status becomes "enabled"."`))
@@ -82,14 +86,26 @@ func (g *glassBox) emitTransmitter(ev TransmitterEvent) {
 		b.Emit(lookingglass.EventTypeFlowStep, "Transmitter: undelivered SET discarded", withActors(data, "Transmitter", "Transmitter"))
 	case TransmitterEventDeliveryStarted:
 		b.Emit(lookingglass.EventTypeFlowStep, "Transmitter: push delivery started", withActors(data, "Transmitter", "Receiver"),
-			rfcAnnotation("RFC 8935 Section 2", "The SET Transmitter sends (pushes) SETs to the SET Recipient's endpoint via HTTP POST."))
+			rfcAnnotation("RFC 8935 Section 2.1", `"To transmit a SET to a SET Recipient, the SET Transmitter makes an HTTP POST request to a TLS-enabled HTTP endpoint provided by the SET Recipient."`))
 	case TransmitterEventDeliverySuccess:
-		status := deliveryStatusCode(ev.Data)
 		b.Emit(lookingglass.EventTypeFlowStep, "Transmitter: push delivery succeeded", withActors(data, "Receiver", "Transmitter"),
-			rfcAnnotation("RFC 8935 Section 2.2", fmt.Sprintf("%d %s -- SET Recipient response.", status, httpStatusText(status))))
+			rfcAnnotation("RFC 8935 Section 2.2", `"If the SET is determined to be valid, the SET Recipient SHALL acknowledge successful transmission by responding with HTTP Response Status Code 202 (Accepted) (see Section 6.3.3 of [RFC7231])."`))
 	case TransmitterEventDeliveryFailed:
-		b.Emit(lookingglass.EventTypeSecurityWarning, "Transmitter: push delivery failed", data,
-			rfcAnnotation("RFC 8935 Section 2.2", "The SET Recipient SHALL validate the SET and return an error status when it cannot."))
+		// What the SET Recipient answered decides which statement applies: a
+		// 400 is its report of an invalid SET, another error status is a
+		// general HTTP error, a response that is no error is still not the 202
+		// that acknowledges a SET, and with no response the SET may be
+		// transmitted again.
+		failed := rfcAnnotation("RFC 8935 Section 2.3", `"In the event of a general HTTP error condition, the SET Recipient responds with the applicable HTTP Status Code, as defined in Section 6 of [RFC7231]."`)
+		switch status := deliveryStatusCode(ev.Data); {
+		case status == http.StatusBadRequest:
+			failed = rfcAnnotation("RFC 8935 Section 2.3", `"When the SET Recipient detects an error parsing, validating, or authenticating a SET transmitted in a SET Transmission Request, the SET Recipient SHALL respond with an HTTP Response Status Code of 400 (Bad Request)."`)
+		case status == 0:
+			failed = rfcAnnotation("RFC 8935 Section 2", `"The SET Transmitter MAY transmit the same SET to the SET Recipient multiple times, regardless of the response from the SET Recipient."`)
+		case status < http.StatusBadRequest:
+			failed = rfcAnnotation("RFC 8935 Section 2.2", `"If the SET is determined to be valid, the SET Recipient SHALL acknowledge successful transmission by responding with HTTP Response Status Code 202 (Accepted) (see Section 6.3.3 of [RFC7231])."`)
+		}
+		b.Emit(lookingglass.EventTypeSecurityWarning, "Transmitter: push delivery failed", data, failed)
 		b.Emit(lookingglass.EventTypeFlowStep, "Transmitter: push delivery failed", withActors(data, "Transmitter", "Receiver"))
 	default:
 		b.Emit(lookingglass.EventTypeFlowStep, "Transmitter: "+ev.Type, withActors(data, "Transmitter", "Transmitter"))
@@ -149,6 +165,8 @@ func (g *glassBox) emitReceiver(ev ReceiverEvent) {
 	data["session_in_set"] = false
 	data["session_header"] = lookingGlassSessionHeader
 
+	polled := deliveryMethodOf(ev.Data) == DeliveryMethodPoll
+
 	switch ev.Type {
 	case ReceiverEventHTTPExchange:
 		if exchange := captureToLGExchange(ev.EventID, ev.SessionID, ev.Data); exchange != nil {
@@ -158,8 +176,11 @@ func (g *glassBox) emitReceiver(ev ReceiverEvent) {
 		b.Emit(lookingglass.EventTypeFlowStep, "Receiver: HTTP hop", withActors(data, "Receiver", "Transmitter"),
 			rfcAnnotation(ref, desc))
 	case ReceiverEventReceived:
-		b.Emit(lookingglass.EventTypeFlowStep, "Receiver: SET received", withActors(data, "Transmitter", "Receiver"),
-			rfcAnnotation("RFC 8935 Section 2", "The SET Recipient SHALL validate the SET."))
+		received := rfcAnnotation("RFC 8935 Section 2", `"Upon receipt of a SET, the SET Recipient SHALL validate that all of the following are true:"`)
+		if polled {
+			received = rfcAnnotation("RFC 8936 Section 2", `"Upon receiving a SET, the SET Recipient reads the SET and validates it in the manner described in Section 2 of [RFC8935]."`)
+		}
+		b.Emit(lookingglass.EventTypeFlowStep, "Receiver: SET received", withActors(data, "Transmitter", "Receiver"), received)
 	case ReceiverEventTransmitterValidated:
 		b.Emit(lookingglass.EventTypeSecurityInfo, "Receiver: Transmitter Configuration Metadata validated", data,
 			rfcAnnotation("OpenID SSF 1.0 Section 7.2.4", `"The "issuer" value returned MUST be identical to the Issuer URL that was directly used to retrieve the configuration information."`))
@@ -174,24 +195,40 @@ func (g *glassBox) emitReceiver(ev ReceiverEvent) {
 		b.Emit(lookingglass.EventTypeFlowStep, "Receiver: SET not validated, the Transmitter's data could not be obtained", withActors(data, "Receiver", "Receiver"))
 	case ReceiverEventVerified:
 		b.Emit(lookingglass.EventTypeSecurityInfo, "Receiver: SET signature verified", data,
-			rfcAnnotation("RFC 7515 Section 5.2", "Message signature or MAC validation."))
+			rfcAnnotation("RFC 7515 Section 5.2", `"Validate the JWS Signature against the JWS Signing Input ASCII(BASE64URL(UTF8(JWS Protected Header)) || '.' || BASE64URL(JWS Payload)) in the manner defined for the algorithm being used, which MUST be accurately represented by the value of the "alg" (algorithm) Header Parameter, which MUST be present."`))
 		b.Emit(lookingglass.EventTypeTokenValidated, "Receiver: SET validated", data)
 		b.Emit(lookingglass.EventTypeFlowStep, "Receiver: SET verified", withActors(data, "Receiver", "Receiver"),
-			rfcAnnotation("RFC 8417 Section 2.2", "jti MUST be unique to prevent replays."))
-	case ReceiverEventVerifyFailed:
-		b.Emit(lookingglass.EventTypeSecurityWarning, "Receiver: SET verification failed", data,
-			rfcAnnotation("RFC 8935 Section 2", "The SET Recipient SHALL validate the SET."))
-		b.Emit(lookingglass.EventTypeFlowStep, "Receiver: SET verification failed", withActors(data, "Receiver", "Receiver"))
+			rfcAnnotation("RFC 8417 Section 2.2", `"The identifier MUST be unique within a particular event feed and MAY be used by clients to track whether a particular SET has already been received."`))
+	case ReceiverEventRepeated:
+		b.Emit(lookingglass.EventTypeSecurityInfo, "Receiver: SET received again, answered as its first delivery was", data,
+			rfcAnnotation("RFC 8935 Section 2", `"The SET Recipient MUST respond as it would if the SET had not been previously received by the SET Recipient."`))
+		b.Emit(lookingglass.EventTypeFlowStep, "Receiver: SET received again, answered as its first delivery was", withActors(data, "Receiver", "Receiver"))
+	case ReceiverEventPersisted:
+		persisted := rfcAnnotation("RFC 8935 Section 2", `"Once the SET has been validated and persisted, the SET Recipient SHOULD immediately return a response indicating that the SET was successfully delivered."`)
+		if polled {
+			persisted = rfcAnnotation("RFC 8936 Section 2", `"Once a SET is acknowledged, the SET Recipient SHALL be responsible for retention, if needed."`)
+		}
+		b.Emit(lookingglass.EventTypeFlowStep, "Receiver: SET validated and stored", withActors(data, "Receiver", "Receiver"), persisted)
+	case ReceiverEventRefused:
+		refused := rfcAnnotation("RFC 8935 Section 2.3", `"When the SET Recipient detects an error parsing, validating, or authenticating a SET transmitted in a SET Transmission Request, the SET Recipient SHALL respond with an HTTP Response Status Code of 400 (Bad Request)."`)
+		if polled {
+			refused = rfcAnnotation("RFC 8936 Section 2", `"Upon receiving a SET, the SET Recipient reads the SET and validates it in the manner described in Section 2 of [RFC8935]."`)
+		}
+		b.Emit(lookingglass.EventTypeSecurityWarning, "Receiver: SET refused", data, refused)
+		b.Emit(lookingglass.EventTypeFlowStep, "Receiver: SET refused", withActors(data, "Receiver", "Receiver"))
 	case ReceiverEventProcessing:
 		b.Emit(lookingglass.EventTypeFlowStep, "Receiver: processing SET events", withActors(data, "Receiver", "Receiver"),
-			rfcAnnotation("RFC 8417 Section 2.2", "events claim is a JSON object where keys are event type URIs."))
+			rfcAnnotation("RFC 8417 Section 2.2", `"The value of the "events" claim is a JSON object whose members are name/value pairs whose names are URIs identifying the event statements being expressed."`))
 	case ReceiverEventProcessed:
-		b.Emit(lookingglass.EventTypeFlowStep, "Receiver: SET processed", withActors(data, "Receiver", "Receiver"),
-			rfcAnnotation("RFC 8935 Section 2.2", "The Recipient processes a verified SET after acknowledging receipt."))
+		processed := rfcAnnotation("RFC 8935 Section 2", `"Any additional steps SHOULD be executed asynchronously from delivery to minimize the time the SET Transmitter is waiting for a response."`)
+		if polled {
+			processed = rfcAnnotation("RFC 8936 Section 2.4", `"SET Recipients SHOULD acknowledge receipt before taking any local actions based on the SETs to avoid unnecessary delay in acknowledgement, where possible."`)
+		}
+		b.Emit(lookingglass.EventTypeFlowStep, "Receiver: SET processed", withActors(data, "Receiver", "Receiver"), processed)
 	case ReceiverEventResponseAction:
 		b.Emit(lookingglass.EventTypeSecurityInfo, "Receiver: response action", data)
 		b.Emit(lookingglass.EventTypeFlowStep, "Receiver: RP response action", withActors(data, "Receiver", "Receiver"),
-			rfcAnnotation("OpenID CAEP 1.0", "RP policy after a verified SET. This hop is not an SSF SET field."))
+			rfcAnnotation("RFC 8417 Section 1", `"Subsequently, a SET recipient, having received a SET, validates and interprets the received SET and takes its own independent actions, if any."`))
 	default:
 		b.Emit(lookingglass.EventTypeFlowStep, "Receiver: "+ev.Type, withActors(data, "Receiver", "Receiver"))
 	}
@@ -369,24 +406,30 @@ func httpStatusText(code int) string {
 	return ""
 }
 
+// deliveryStatusCode returns the HTTP status code of a push delivery's
+// response, or 0 when the delivery got no response.
 func deliveryStatusCode(raw interface{}) int {
-	data, ok := raw.(map[string]interface{})
-	if !ok {
-		return 202
-	}
+	data, _ := raw.(map[string]interface{})
 	switch v := data["status_code"].(type) {
 	case int:
 		return v
 	case float64:
 		return int(v)
 	}
-	return 202
+	return 0
+}
+
+// deliveryMethodOf returns the delivery method an event's data names.
+func deliveryMethodOf(raw interface{}) string {
+	data, _ := raw.(map[string]interface{})
+	method, _ := data["delivery_method"].(string)
+	return method
 }
 
 func receiverHopAnnotation(raw interface{}) (string, string) {
 	label := strings.ToLower(exchangeLabel(raw, ""))
 	if strings.Contains(label, "jwks") {
-		return "RFC 7517", "The Receiver fetches the Transmitter JSON Web Key Set to verify the SET signature."
+		return "OpenID SSF 1.0 Section 4.1.4", `"The signature key can be obtained through "jwks_uri", see Section 7."`
 	}
 	if strings.Contains(label, "transmitter configuration") {
 		return "OpenID SSF 1.0 Section 7.2.1", `"A Transmitter Configuration Document MUST be queried using an HTTP "GET" request at the previously specified path."`
@@ -395,7 +438,7 @@ func receiverHopAnnotation(raw interface{}) (string, string) {
 		return "OpenID SSF 1.0 Section 8.1.1.2", `"The Receiver MUST check the response and confirm that the iss value matches the Issuer from which it received the Transmitter Configuration data."`
 	}
 	if strings.Contains(label, "caep") || strings.Contains(label, "federation") || strings.Contains(label, "revoke-subject") {
-		return "OpenID CAEP 1.0", "RP policy after a verified session-revoked SET. This HTTP hop is not an SSF SET field."
+		return "RFC 8417 Section 1", `"While SET recipients will often take actions upon receiving SETs, security events cannot be assumed to be commands or requests."`
 	}
-	return "RFC 8935 Section 2", "The SET Recipient exchanges HTTP with the Transmitter or an RP backend."
+	return "RFC 8935 Section 2", `"Upon receipt of a SET, the SET Recipient SHALL validate that all of the following are true:"`
 }

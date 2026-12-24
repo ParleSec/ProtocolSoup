@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -62,7 +63,6 @@ type ReceiverEvent struct {
 const (
 	ReceiverEventReceived       = "event_received"
 	ReceiverEventVerified       = "event_verified"
-	ReceiverEventVerifyFailed   = "event_verify_failed"
 	ReceiverEventProcessing     = "event_processing"
 	ReceiverEventProcessed      = "event_processed"
 	ReceiverEventResponseAction = "response_action"
@@ -77,6 +77,13 @@ const (
 	// The receiver could not obtain validated data from its Transmitter, so
 	// it neither accepted the SET nor found it invalid.
 	ReceiverEventNotValidated = "event_not_validated"
+	// The receiver was given a SET it has already processed.
+	ReceiverEventRepeated = "event_repeated"
+	// ReceiverEventPersisted: the receiver validated a SET and stored it,
+	// which is when it answers for the SET.
+	ReceiverEventPersisted = "set_persisted"
+	// ReceiverEventRefused: the receiver found a SET invalid.
+	ReceiverEventRefused = "set_refused"
 )
 
 // SetStatus represents the processing status of a SET
@@ -123,6 +130,76 @@ func setProfileViolation(header, claims map[string]interface{}) string {
 	}
 	if _, present := claims["exp"]; present {
 		return "The SET holds an exp claim, which a SET MUST NOT hold (OpenID SSF 1.0 Section 4.1.7)"
+	}
+	return ""
+}
+
+// eventIdentifier matches a string that begins with a URI scheme (RFC 3986
+// Section 3.1), which a relative reference does not.
+var eventIdentifier = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.\-]*:`)
+
+// setRequiredClaimViolation says which claim RFC 8417 has in every SET is
+// missing from these claims or is not what the RFC has it be, or "" when none
+// is. RFC 8935 Section 2 has the recipient validate that "The SET Recipient
+// can parse the SET.", and a JWT without these claims does not parse as one.
+//
+// jti. RFC 8417 Section 2.2: "As defined by Section 4.1.7 of [RFC7519], this
+// claim contains a unique identifier for the SET." and "This claim is
+// REQUIRED." RFC 7519 Section 4.1.7: "The "jti" value is a case-sensitive
+// string." An empty string identifies nothing.
+//
+// events. RFC 8417 Section 2: "The "events" claim value MUST be a JSON object
+// that contains at least one member." Section 1.2 defines the Event
+// Identifier, "This member name MUST be a URI.", and Section 2.2 has "For
+// each name present, the corresponding value MUST be a JSON object."
+//
+// iat. RFC 8417 Section 2.2: "As defined by Section 4.1.6 of [RFC7519], this
+// claim contains a value representing when the SET was issued. This claim is
+// REQUIRED." RFC 7519 Section 4.1.6: "Its value MUST be a number containing a
+// NumericDate value."
+//
+// How long ago that was is not a reason to refuse a SET. No specification
+// gives a SET a time after which it is not accepted: RFC 8417 Section 2.2
+// says of exp that "In the context of a SET, however, this notion does not
+// typically apply, since a SET represents something that has already occurred
+// and is historical in nature." A SET can be any age when it arrives: a
+// Transmitter holds the SETs of a paused stream (OpenID SSF 1.0 Section
+// 8.1.2.1: "The Transmitter SHOULD hold any events it would have transmitted
+// while paused, and SHOULD transmit them when the stream's status becomes
+// "enabled".") and retransmits one whose delivery may have failed (RFC 8935
+// Section 2).
+func setRequiredClaimViolation(claims map[string]interface{}) string {
+	jti, present := claims["jti"]
+	if !present {
+		return "The SET has no jti claim, which is REQUIRED in a SET (RFC 8417 Section 2.2)"
+	}
+	if identifier, isString := jti.(string); !isString || identifier == "" {
+		return fmt.Sprintf("The SET's jti is %#v, which is not a string that identifies the SET (RFC 7519 Section 4.1.7)", jti)
+	}
+
+	events, present := claims["events"]
+	if !present {
+		return "The JWT has no events claim, so it is not a SET (RFC 8417 Section 2)"
+	}
+	statements, isObject := events.(map[string]interface{})
+	if !isObject || len(statements) == 0 {
+		return "The SET's events claim is not a JSON object that contains at least one member (RFC 8417 Section 2)"
+	}
+	for identifier, payload := range statements {
+		if !eventIdentifier.MatchString(identifier) {
+			return fmt.Sprintf("The SET's events claim has the member name %q, which is not a URI (RFC 8417 Section 1.2)", identifier)
+		}
+		if _, isObject := payload.(map[string]interface{}); !isObject {
+			return fmt.Sprintf("The value of %q in the SET's events claim is not a JSON object (RFC 8417 Section 2.2)", identifier)
+		}
+	}
+
+	iat, present := claims["iat"]
+	if !present {
+		return "The SET has no iat claim, which is REQUIRED in a SET (RFC 8417 Section 2.2)"
+	}
+	if _, isNumber := iat.(float64); !isNumber {
+		return fmt.Sprintf("The SET's iat is %v, which is not a number (RFC 7519 Section 4.1.6)", iat)
 	}
 	return ""
 }
