@@ -103,6 +103,12 @@ func (p *Plugin) handleGetStream(w http.ResponseWriter, r *http.Request) {
 
 	streamID := strings.TrimSpace(r.URL.Query().Get("stream_id"))
 	if streamID == "" {
+		// The response carries the configuration of every stream of the
+		// Receiver, so the request references each of them (see ownedStream).
+		if err := p.storage.RecordReceiverActivityOnAllStreams(r.Context(), ident.ID, time.Now()); err != nil {
+			writeError(w, http.StatusInternalServerError, "Failed to record Receiver activity on the streams")
+			return
+		}
 		streams, err := p.storage.ListStreamsForReceiver(r.Context(), ident.ID)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "Failed to list streams")
@@ -124,7 +130,6 @@ type streamConfigBody struct {
 	EventsRequested []string        `json:"events_requested"`
 	Delivery        *StreamDelivery `json:"delivery"`
 	Description     string          `json:"description"`
-	Status          string          `json:"status"`
 }
 
 func requestStreamID(r *http.Request, bodyID string) string {
@@ -134,6 +139,14 @@ func requestStreamID(r *http.Request, bodyID string) string {
 	return strings.TrimSpace(bodyID)
 }
 
+// ownedStream resolves the stream a Stream Management or poll request names
+// and checks that it belongs to the Receiver making the request. Every such
+// request is eligible Receiver activity under OpenID SSF 1.0 Section 8.1.1
+// ("The Receiver polls the Transmitter for events in the stream." and "The
+// Receiver calls any endpoint in the Event Stream Management API that
+// references the stream (Section 8)."), so it restarts the stream's
+// inactivity timeout: "If the Transmitter observes any of these activities
+// from the Receiver, it MUST restart the inactivity timeout counter."
 func (p *Plugin) ownedStream(ctx context.Context, ident receiverIdentity, streamID string, w http.ResponseWriter) (*Stream, error) {
 	stream, err := p.storage.GetStreamByID(ctx, streamID)
 	if err != nil {
@@ -144,7 +157,69 @@ func (p *Plugin) ownedStream(ctx context.Context, ident receiverIdentity, stream
 		p.writeBearerError(w, http.StatusForbidden, "insufficient_scope", "the Event Receiver is not allowed to access this stream")
 		return nil, fmt.Errorf("forbidden")
 	}
+	if err := p.storage.RecordReceiverActivity(ctx, stream.ID, time.Now()); err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to record Receiver activity on the stream")
+		return nil, err
+	}
 	return stream, nil
+}
+
+// transmitterSuppliedMismatch names the first Transmitter-Supplied property of
+// a PATCH or PUT body whose value is not the stream's, or returns "". OpenID
+// SSF 1.0 Sections 8.1.1.3 and 8.1.1.4: "Transmitter-Supplied properties
+// besides the stream_id MAY be present, but they MUST match the expected
+// value. Missing Transmitter-Supplied properties MUST be ignored by the
+// Transmitter. The events_delivered property, if present, MUST match the
+// Transmitter's expected value before any updates are applied." Section 8.1.1
+// marks six properties besides stream_id as Transmitter-Supplied: iss, aud,
+// events_supported, events_delivered, min_verification_interval and
+// inactivity_timeout. Of aud it adds "A string or an array of strings" and
+// "This property cannot be updated."
+func transmitterSuppliedMismatch(raw map[string]json.RawMessage, stream *Stream) string {
+	if value, ok := raw["iss"]; ok {
+		var iss string
+		if err := json.Unmarshal(value, &iss); err != nil || iss != stream.Issuer {
+			return "iss"
+		}
+	}
+	if value, ok := raw["aud"]; ok {
+		var one string
+		var aud []string
+		if err := json.Unmarshal(value, &one); err == nil {
+			aud = []string{one}
+		} else if err := json.Unmarshal(value, &aud); err != nil {
+			return "aud"
+		}
+		if !equalStringSlices(aud, stream.Audience) {
+			return "aud"
+		}
+	}
+	if value, ok := raw["events_supported"]; ok {
+		var supported []string
+		if err := json.Unmarshal(value, &supported); err != nil || !equalStringSlices(supported, stream.EventsSupported) {
+			return "events_supported"
+		}
+	}
+	if value, ok := raw["events_delivered"]; ok {
+		var delivered []string
+		if err := json.Unmarshal(value, &delivered); err != nil ||
+			!equalStringSlices(delivered, eventsDelivered(stream.EventsSupported, stream.EventsRequested)) {
+			return "events_delivered"
+		}
+	}
+	if value, ok := raw["min_verification_interval"]; ok {
+		var interval int
+		if err := json.Unmarshal(value, &interval); err != nil || interval != int(MinVerificationInterval/time.Second) {
+			return "min_verification_interval"
+		}
+	}
+	if value, ok := raw["inactivity_timeout"]; ok {
+		var timeout int
+		if err := json.Unmarshal(value, &timeout); err != nil || timeout != stream.inactivityTimeoutSeconds() {
+			return "inactivity_timeout"
+		}
+	}
+	return ""
 }
 
 func (p *Plugin) pollEndpointURL(streamID string) string {
@@ -200,8 +275,18 @@ func (p *Plugin) handleUpdateStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
 	var update streamConfigBody
-	if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
+	if err := json.Unmarshal(body, &update); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
@@ -217,6 +302,11 @@ func (p *Plugin) handleUpdateStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if property := transmitterSuppliedMismatch(raw, stream); property != "" {
+		writeError(w, http.StatusBadRequest, "Transmitter-Supplied "+property+" MUST match the expected value")
+		return
+	}
+
 	if update.Delivery != nil {
 		if !p.applyDelivery(stream, update.Delivery, ident, w) {
 			return
@@ -227,9 +317,6 @@ func (p *Plugin) handleUpdateStream(w http.ResponseWriter, r *http.Request) {
 	}
 	if update.Description != "" {
 		stream.Description = update.Description
-	}
-	if update.Status != "" {
-		stream.Status = update.Status
 	}
 
 	if err := p.storage.UpdateStream(r.Context(), *stream); err != nil {
@@ -275,24 +362,9 @@ func (p *Plugin) handleReplaceStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if issRaw, ok := raw["iss"]; ok {
-		var iss string
-		if err := json.Unmarshal(issRaw, &iss); err != nil || iss != stream.Issuer {
-			writeError(w, http.StatusBadRequest, "Transmitter-Supplied iss MUST match the expected value")
-			return
-		}
-	}
-	if deliveredRaw, ok := raw["events_delivered"]; ok {
-		var delivered []string
-		if err := json.Unmarshal(deliveredRaw, &delivered); err != nil {
-			writeError(w, http.StatusBadRequest, "Invalid events_delivered")
-			return
-		}
-		expected := eventsDelivered(stream.EventsSupported, stream.EventsRequested)
-		if !equalStringSlices(delivered, expected) {
-			writeError(w, http.StatusBadRequest, "events_delivered MUST match the value before the replace")
-			return
-		}
+	if property := transmitterSuppliedMismatch(raw, stream); property != "" {
+		writeError(w, http.StatusBadRequest, "Transmitter-Supplied "+property+" MUST match the expected value")
+		return
 	}
 
 	if _, ok := raw["delivery"]; !ok {
@@ -370,17 +442,16 @@ func (p *Plugin) handleCreateStream(w http.ResponseWriter, r *http.Request) {
 
 	streamID := generateStreamID()
 	stream := Stream{
-		ID:                  streamID,
-		Issuer:              p.baseURL,
-		Audience:            audience,
-		EventsSupported:     GetSupportedEventURIs(),
-		EventsRequested:     eventsRequested,
-		BearerToken:         bearer,
-		Status:              StreamStatusEnabled,
-		ReceiverID:          ident.ID,
-		SessionID:           getSessionID(r),
-		Description:         req.Description,
-		MinVerificationSecs: p.minVerifyInt,
+		ID:              streamID,
+		Issuer:          p.baseURL,
+		Audience:        audience,
+		EventsSupported: GetSupportedEventURIs(),
+		EventsRequested: eventsRequested,
+		BearerToken:     bearer,
+		Status:          StreamStatusEnabled,
+		ReceiverID:      ident.ID,
+		SessionID:       getSessionID(r),
+		Description:     req.Description,
 	}
 	if !p.applyDelivery(&stream, req.Delivery, ident, w) {
 		return
@@ -609,6 +680,7 @@ func (p *Plugin) handleTriggerAction(w http.ResponseWriter, r *http.Request) {
 	metadata := GetEventMetadata(primary.EventType)
 	writeJSON(w, http.StatusOK, ActionResponse{
 		EventID:          primary.ID,
+		SETToken:         primary.SETToken,
 		EventType:        primary.EventType,
 		EventName:        metadata.Name,
 		Category:         string(metadata.Category),
@@ -759,6 +831,7 @@ type ActionRequest struct {
 // ActionResponse represents the response after triggering an action
 type ActionResponse struct {
 	EventID          string   `json:"event_id"`
+	SETToken         string   `json:"set_token"`
 	EventType        string   `json:"event_type"`
 	EventName        string   `json:"event_name"`
 	Category         string   `json:"category"`
@@ -817,6 +890,16 @@ func (p *Plugin) handlePoll(w http.ResponseWriter, r *http.Request) {
 		} else if *req.MaxEvents > 0 {
 			maxEvents = *req.MaxEvents
 		}
+	}
+
+	// OpenID SSF 1.0 Section 8.1.2.1, of a paused stream: "The Transmitter
+	// MUST NOT transmit events over the stream." Of a disabled one: "The
+	// Transmitter MUST NOT transmit events over the stream and will not hold
+	// any events for later transmission." The acknowledgements in the request
+	// are still recorded.
+	if stream.Status == StreamStatusPaused || stream.Status == StreamStatusDisabled {
+		maxEvents = 0
+		p.transmitter.glass.emitNotTransmitted(getSessionID(r), *stream)
 	}
 
 	returnImmediately := true
@@ -899,16 +982,23 @@ func (p *Plugin) handleVerification(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	interval := stream.MinVerificationSecs
-	if interval <= 0 {
-		interval = p.minVerifyInt
+	// A disabled stream carries no events and holds none (OpenID SSF 1.0
+	// Section 8.1.2.1), so a Verification Event can be neither sent now nor
+	// kept for later, and 204 would say it will be: "A successful response
+	// from a POST to the Verification Endpoint does not indicate that the
+	// Verification Event was transmitted successfully, only that the Event
+	// Transmitter has transmitted the event or will do so at some point in
+	// the future." (Section 8.1.4.2). The section's error table has 400 "if
+	// the request body cannot be parsed or if the request is otherwise
+	// invalid".
+	if stream.Status == StreamStatusDisabled {
+		writeSSFError(w, http.StatusBadRequest, "invalid_request", "the stream is disabled: the Transmitter transmits no events over it and holds none for later")
+		return
 	}
-	if interval > 0 && stream.LastVerificationAt != nil {
-		elapsed := time.Since(*stream.LastVerificationAt)
-		if elapsed < time.Duration(interval)*time.Second {
-			writeError(w, http.StatusTooManyRequests, "verification requests exceed min_verification_interval")
-			return
-		}
+
+	if stream.LastVerificationAt != nil && time.Since(*stream.LastVerificationAt) < MinVerificationInterval {
+		writeError(w, http.StatusTooManyRequests, "verification requests exceed min_verification_interval")
+		return
 	}
 
 	if _, err := p.transmitter.TriggerVerification(r.Context(), stream.ID, req.State, getSessionID(r)); err != nil {
@@ -986,8 +1076,7 @@ func (p *Plugin) handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stream.Status = req.Status
-	if err := p.storage.UpdateStream(r.Context(), *stream); err != nil {
+	if err := p.transmitter.SetStreamStatus(r.Context(), stream, req.Status); err != nil {
 		writeError(w, http.StatusInternalServerError, "Failed to update stream status")
 		return
 	}
@@ -999,10 +1088,11 @@ func (p *Plugin) handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 // ====================
-// Event History & Logs
+// Held SETs & Logs
 // ====================
 
-// handleGetEvents returns the event history
+// handleGetEvents returns the SETs the Transmitter holds for delivery on the
+// stream. A SET whose delivery is settled is no longer among them.
 func (p *Plugin) handleGetEvents(w http.ResponseWriter, r *http.Request) {
 	sessionID := getSessionID(r)
 	var stream *Stream

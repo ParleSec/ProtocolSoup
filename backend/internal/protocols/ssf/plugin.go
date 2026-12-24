@@ -42,7 +42,6 @@ type Plugin struct {
 	// endpoint as the resource server registration "ssf-transmitter" (RFC
 	// 7662 Section 2.1).
 	introspectSecret string
-	minVerifyInt     int // seconds; SSF §8.1.1 min_verification_interval
 }
 
 // NewPlugin creates a new SSF plugin
@@ -116,7 +115,6 @@ func (p *Plugin) Initialize(ctx context.Context, config plugin.PluginConfig) err
 	if p.introspectURL != "" && p.introspectSecret == "" {
 		log.Printf("[SSF] WARNING: SSF_AS_INTROSPECT_URI is set without SSF_AS_INTROSPECT_CLIENT_SECRET; the Transmitter cannot authenticate to the introspection endpoint, so every Stream Management bearer token will be refused")
 	}
-	p.minVerifyInt = 10
 	if strings.EqualFold(config.Environment, "production") && p.asJWKSURI == "" {
 		log.Printf("[SSF] WARNING: SSF_AS_JWKS_URI is unset in production; Stream Management will not require bearer tokens")
 	}
@@ -150,19 +148,13 @@ func (p *Plugin) Initialize(ctx context.Context, config plugin.PluginConfig) err
 		}
 	}()
 
-	// Start session cleanup goroutine (runs every hour, removes sessions older than 24h)
+	// Every hour, delete the streams whose inactivity_timeout has passed.
 	go func() {
 		ticker := time.NewTicker(1 * time.Hour)
 		defer ticker.Stop()
 		for range ticker.C {
-			maxAge := 24 * time.Hour
-			dbCount, err := p.storage.CleanupOldSessions(context.Background(), maxAge)
-			memCount := p.actionExecutor.CleanupOldSessions(maxAge)
-			if err != nil {
-				log.Printf("[SSF] Session cleanup error: %v", err)
-			} else if dbCount > 0 || memCount > 0 {
-				log.Printf("[SSF] Cleaned up %d old database sessions and %d memory states", dbCount, memCount)
-			}
+			p.deleteInactiveStreams(context.Background(), time.Now())
+			p.transmitter.RetransmitInterruptedPushes(context.Background())
 		}
 	}()
 
@@ -184,6 +176,28 @@ func (p *Plugin) Initialize(ctx context.Context, config plugin.PluginConfig) err
 	log.Printf("[SSF] Standalone Receiver: http://localhost:%d/ssf", p.receiverPort)
 	log.Printf("[SSF] Bearer Token: %s...", p.receiverToken[:20])
 	return nil
+}
+
+// deleteInactiveStreams deletes the streams whose inactivity_timeout has
+// passed at now and returns how many it deleted. OpenID SSF 1.0 Section 8.1.1:
+// "After the timeout duration passes with no eligible activity from the
+// Receiver, as defined below, the Transmitter MAY either pause, disable, or
+// delete the stream." A Stream Updated Event is owed only for the other two:
+// "If the Transmitter decides to pause or disable the stream, it MUST send a
+// Stream Updated Event to the Receiver as described in Section 8.1.2."
+func (p *Plugin) deleteInactiveStreams(ctx context.Context, now time.Time) int {
+	deleted, err := p.storage.DeleteInactiveStreams(ctx, now)
+	if err != nil {
+		log.Printf("[SSF] Failed to delete inactive streams: %v", err)
+		return 0
+	}
+	for _, stream := range deleted {
+		p.transmitter.glass.emitStreamDeleted(stream)
+	}
+	if len(deleted) > 0 {
+		log.Printf("[SSF] Deleted %d stream(s) after their inactivity_timeout of %s", len(deleted), StreamInactivityTimeout)
+	}
+	return len(deleted)
 }
 
 // Shutdown cleans up plugin resources

@@ -95,6 +95,17 @@ type EventPayload struct {
 	StreamStatus     string                 `json:"status,omitempty"` // SSF §8.1.5 stream-updated
 }
 
+// A SET has no expiry of its own (OpenID SSF 1.0 Section 4.1.7: "The "exp"
+// claim MUST NOT be used in SETs."), so what bounds its use is how long the
+// Transmitter holds it for delivery. A stream whose Receiver does nothing is
+// kept, with the SETs held for it, for StreamInactivityTimeout, and the key
+// that signed those SETs has to stay in the JWK Set at least that long. Past
+// that, a held SET is transmitted only while its key is still published
+// (Transmitter.transmittablePendingEvents).
+func init() {
+	crypto.DeclareSignedLifetime("Security Event Token held for a stream until its inactivity_timeout", StreamInactivityTimeout)
+}
+
 // SETEncoder handles encoding security events into SET tokens
 type SETEncoder struct {
 	issuer string
@@ -207,6 +218,24 @@ func (e *SETEncoder) Encode(event SecurityEvent, audience []string, jti string) 
 	}
 
 	return signedToken, nil
+}
+
+// SigningKeyPublished reports whether the key that signed a SET is in the
+// Transmitter's JWK Set, with the "kid" the SET names. That is where a Receiver
+// gets the key (OpenID SSF 1.0 Section 4.1.4: "The signature key can be
+// obtained through "jwks_uri", see Section 7."), so a SET whose key has left
+// the JWK Set can no longer be validated by any Receiver.
+func (e *SETEncoder) SigningKeyPublished(setToken string) (kid string, published bool) {
+	parsed, _, err := jwt.NewParser().ParseUnverified(setToken, jwt.MapClaims{})
+	if err != nil {
+		return "", false
+	}
+	kid, _ = parsed.Header["kid"].(string)
+	if e.keySet == nil {
+		return kid, false
+	}
+	_, err = e.keySet.VerificationKey(parsed.Header)
+	return kid, err == nil
 }
 
 // claimsFromCompactSET returns the decoded JWT payload of a compact SET.

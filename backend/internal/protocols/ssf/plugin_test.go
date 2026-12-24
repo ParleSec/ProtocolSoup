@@ -3,6 +3,7 @@ package ssf
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,12 +11,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
+	"github.com/ParleSec/ProtocolSoup/internal/crypto/keystoretest"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/plugin"
 	"github.com/go-chi/chi/v5"
@@ -830,4 +833,848 @@ func headerFirst(h map[string][]string, key string) string {
 		}
 	}
 	return ""
+}
+
+// pollStreamWithHeldSET gives the session a poll stream that holds one SET the
+// Receiver has not acknowledged, and returns the stream's ID.
+func pollStreamWithHeldSET(t *testing.T, env *ssfTestEnv, sessionID string) string {
+	t.Helper()
+	streamID := env.sessionStreamID(t, sessionID)
+	status, body := env.doJSON(t, http.MethodPatch, "/ssf/stream?stream_id="+streamID, sessionID, map[string]any{
+		"stream_id": streamID,
+		"delivery":  map[string]string{"method": DeliveryMethodPoll},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("patch stream %d: %s", status, body)
+	}
+	fireAccountDisabled(t, env, sessionID)
+	return streamID
+}
+
+// fireAccountDisabled fires a RISC account-disabled event in the session and
+// returns the jti of the SET made for the session's stream, if one was.
+func fireAccountDisabled(t *testing.T, env *ssfTestEnv, sessionID string) string {
+	t.Helper()
+	status, body := env.doJSON(t, http.MethodPost, "/ssf/actions/account-disabled", sessionID, map[string]string{
+		"subject_identifier": "alice@example.com",
+		"reason":             AccountDisabledReasonHijacking,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("action %d: %s", status, body)
+	}
+	var fired ActionResponse
+	if err := json.Unmarshal(body, &fired); err != nil {
+		t.Fatalf("decode action response: %v", err)
+	}
+	return fired.EventID
+}
+
+// setStreamStatus has the session's Receiver update the status of its stream.
+func setStreamStatus(t *testing.T, env *ssfTestEnv, sessionID, streamID, streamStatus string) {
+	t.Helper()
+	status, body := env.doJSON(t, http.MethodPost, "/ssf/status", sessionID, map[string]string{
+		"stream_id": streamID,
+		"status":    streamStatus,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("set status %s: %d: %s", streamStatus, status, body)
+	}
+}
+
+// heldEventIDs returns the IDs of the SETs held for the stream, oldest first.
+func heldEventIDs(t *testing.T, env *ssfTestEnv, streamID string) []string {
+	t.Helper()
+	events, err := env.plugin.storage.GetPendingEvents(t.Context(), streamID, 50)
+	if err != nil {
+		t.Fatalf("held events: %v", err)
+	}
+	ids := make([]string, 0, len(events))
+	for _, event := range events {
+		ids = append(ids, event.ID)
+	}
+	return ids
+}
+
+// heldSETCount returns how many SETs the Transmitter holds over all streams.
+func heldSETCount(t *testing.T, env *ssfTestEnv) int {
+	t.Helper()
+	var count int
+	if err := env.plugin.storage.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM events`).Scan(&count); err != nil {
+		t.Fatalf("count held SETs: %v", err)
+	}
+	return count
+}
+
+// lookingGlassEventIDs returns which of the named SETs the events of the
+// session with the title are about, oldest event first. A session also sees
+// the SETs its events put on the Transmitter's own stream; naming the SETs
+// leaves those out.
+func lookingGlassEventIDs(t *testing.T, env *ssfTestEnv, sessionID, title string, of ...string) []string {
+	t.Helper()
+	sess, ok := env.lg.GetSession(sessionID)
+	if !ok {
+		t.Fatal("looking glass session missing")
+	}
+	var ids []string
+	for _, event := range sess.Events {
+		id := fmt.Sprint(event.Data["event_id"])
+		if event.Title == title && strings.Contains(" "+strings.Join(of, " ")+" ", " "+id+" ") {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// pollSETs polls the stream without acknowledging anything and returns the
+// SETs of the response, keyed by jti.
+func pollSETs(t *testing.T, env *ssfTestEnv, sessionID, streamID string) map[string]string {
+	t.Helper()
+	status, body := env.doJSON(t, http.MethodPost, "/ssf/poll/"+streamID, sessionID, map[string]any{
+		"maxEvents":         10,
+		"returnImmediately": true,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("poll %d: %s", status, body)
+	}
+	var poll PollResponse
+	if err := json.Unmarshal(body, &poll); err != nil {
+		t.Fatalf("decode poll: %v", err)
+	}
+	return poll.Sets
+}
+
+// lookingGlassEvent returns the newest event of the session with the title.
+func lookingGlassEvent(t *testing.T, env *ssfTestEnv, sessionID, title string) (lookingglass.Event, bool) {
+	t.Helper()
+	sess, ok := env.lg.GetSession(sessionID)
+	if !ok {
+		t.Fatal("looking glass session missing")
+	}
+	for i := len(sess.Events) - 1; i >= 0; i-- {
+		if sess.Events[i].Title == title {
+			return sess.Events[i], true
+		}
+	}
+	return lookingglass.Event{}, false
+}
+
+// OpenID SSF 1.0 Section 8.1.1, inactivity_timeout: "Transmitter-Supplied,
+// OPTIONAL. The refreshable inactivity timeout of the stream in seconds."
+// Sections 8.1.1.3 and 8.1.1.4: "Transmitter-Supplied properties besides the
+// stream_id MAY be present, but they MUST match the expected value."
+func TestStreamConfigurationCarriesItsTransmitterSuppliedProperties(t *testing.T) {
+	env := startSSFTestEnv(t)
+	sessionID, _ := env.session(t)
+	want := float64(StreamInactivityTimeout / time.Second)
+	wantInterval := float64(MinVerificationInterval / time.Second)
+
+	status, body := env.doJSON(t, http.MethodPost, "/ssf/stream", sessionID, map[string]any{
+		"delivery": map[string]string{"method": DeliveryMethodPoll},
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create stream %d: %s", status, body)
+	}
+	var created map[string]interface{}
+	if err := json.Unmarshal(body, &created); err != nil {
+		t.Fatalf("decode created stream: %v", err)
+	}
+	if created["inactivity_timeout"] != want {
+		t.Fatalf("created stream inactivity_timeout = %v, want %v; body = %s", created["inactivity_timeout"], want, body)
+	}
+	if created["min_verification_interval"] != wantInterval {
+		t.Fatalf("created stream min_verification_interval = %v, want %v; body = %s", created["min_verification_interval"], wantInterval, body)
+	}
+	streamID, _ := created["stream_id"].(string)
+
+	status, body = env.doJSON(t, http.MethodGet, "/ssf/stream?stream_id="+streamID, sessionID, nil)
+	var read map[string]interface{}
+	if err := json.Unmarshal(body, &read); status != http.StatusOK || err != nil {
+		t.Fatalf("read stream %d: %v %s", status, err, body)
+	}
+	if read["inactivity_timeout"] != want {
+		t.Errorf("read stream inactivity_timeout = %v, want %v", read["inactivity_timeout"], want)
+	}
+	if read["min_verification_interval"] != wantInterval {
+		t.Errorf("read stream min_verification_interval = %v, want %v", read["min_verification_interval"], wantInterval)
+	}
+
+	status, body = env.doJSON(t, http.MethodGet, "/ssf/stream", sessionID, nil)
+	var listed []map[string]interface{}
+	if err := json.Unmarshal(body, &listed); status != http.StatusOK || err != nil || len(listed) == 0 {
+		t.Fatalf("list streams %d: %v %s", status, err, body)
+	}
+	for _, stream := range listed {
+		if stream["inactivity_timeout"] != want {
+			t.Errorf("listed stream %v inactivity_timeout = %v, want %v", stream["stream_id"], stream["inactivity_timeout"], want)
+		}
+		if stream["min_verification_interval"] != wantInterval {
+			t.Errorf("listed stream %v min_verification_interval = %v, want %v", stream["stream_id"], stream["min_verification_interval"], wantInterval)
+		}
+	}
+
+	for _, method := range []string{http.MethodPatch, http.MethodPut} {
+		status, body = env.doJSON(t, method, "/ssf/stream?stream_id="+streamID, sessionID, map[string]any{
+			"stream_id":          streamID,
+			"delivery":           map[string]string{"method": DeliveryMethodPoll},
+			"inactivity_timeout": want,
+		})
+		if status != http.StatusOK {
+			t.Errorf("%s with the Transmitter's inactivity_timeout: status %d, want 200: %s", method, status, body)
+		}
+		status, body = env.doJSON(t, method, "/ssf/stream?stream_id="+streamID, sessionID, map[string]any{
+			"stream_id":          streamID,
+			"delivery":           map[string]string{"method": DeliveryMethodPoll},
+			"inactivity_timeout": want + 1,
+		})
+		if status != http.StatusBadRequest || !strings.Contains(string(body), "inactivity_timeout") {
+			t.Errorf("%s with another inactivity_timeout: status %d, want 400 naming the property: %s", method, status, body)
+		}
+	}
+
+	// The same sentence covers every Transmitter-Supplied property besides
+	// stream_id: the value the Transmitter gave is accepted, another is not.
+	// The PUT requests above left the stream with no events_requested, so the
+	// configuration is read again: events_delivered "MUST match the
+	// Transmitter's expected value before any updates are applied".
+	status, body = env.doJSON(t, http.MethodGet, "/ssf/stream?stream_id="+streamID, sessionID, nil)
+	var current map[string]interface{}
+	if err := json.Unmarshal(body, &current); status != http.StatusOK || err != nil {
+		t.Fatalf("read stream %d: %v %s", status, err, body)
+	}
+	aud, _ := current["aud"].([]interface{})
+	if len(aud) != 1 {
+		t.Fatalf("stream aud = %v, want one value", current["aud"])
+	}
+	for _, c := range []struct {
+		property string
+		other    any
+	}{
+		{"iss", "https://another-transmitter.example"},
+		{"aud", []string{"https://another-receiver.example"}},
+		{"events_supported", []string{"https://schemas.example/not-supported"}},
+		{"events_delivered", []string{"https://schemas.example/not-delivered"}},
+		{"min_verification_interval", wantInterval + 1},
+		{"inactivity_timeout", want + 1},
+	} {
+		for _, method := range []string{http.MethodPatch, http.MethodPut} {
+			request := func(value any) (int, []byte) {
+				return env.doJSON(t, method, "/ssf/stream?stream_id="+streamID, sessionID, map[string]any{
+					"stream_id":        streamID,
+					"delivery":         map[string]string{"method": DeliveryMethodPoll},
+					"events_requested": current["events_requested"],
+					c.property:         value,
+				})
+			}
+			if status, body := request(current[c.property]); status != http.StatusOK {
+				t.Errorf("%s with the Transmitter's %s: status %d, want 200: %s", method, c.property, status, body)
+			}
+			if status, body := request(c.other); status != http.StatusBadRequest || !strings.Contains(string(body), c.property) {
+				t.Errorf("%s with another %s: status %d, want 400 naming the property: %s", method, c.property, status, body)
+			}
+		}
+	}
+	// aud is "A string or an array of strings".
+	if status, body := env.doJSON(t, http.MethodPatch, "/ssf/stream?stream_id="+streamID, sessionID, map[string]any{
+		"stream_id": streamID,
+		"aud":       aud[0],
+	}); status != http.StatusOK {
+		t.Errorf("PATCH with the Transmitter's aud as a string: status %d, want 200: %s", status, body)
+	}
+
+	// The interval every stream configuration states is the one enforced.
+	if status, body := env.doJSON(t, http.MethodPost, "/ssf/verify", sessionID, map[string]string{"stream_id": streamID}); status != http.StatusNoContent {
+		t.Fatalf("first verification request: status %d, want 204: %s", status, body)
+	}
+	if status, body := env.doJSON(t, http.MethodPost, "/ssf/verify", sessionID, map[string]string{"stream_id": streamID}); status != http.StatusTooManyRequests {
+		t.Errorf("second verification request inside min_verification_interval: status %d, want 429: %s", status, body)
+	}
+
+	// The Transmitter's own stream to its built-in Receiver has no Receiver
+	// whose activity could be timed, and declares no timeout.
+	own, err := env.plugin.storage.GetDefaultStream(t.Context(), env.plugin.baseURL)
+	if err != nil {
+		t.Fatalf("default stream: %v", err)
+	}
+	raw, err := json.Marshal(own)
+	if err != nil {
+		t.Fatalf("encode default stream: %v", err)
+	}
+	if strings.Contains(string(raw), "inactivity_timeout") {
+		t.Errorf("the Transmitter's own stream declares an inactivity_timeout: %s", raw)
+	}
+}
+
+// OpenID SSF 1.0 Section 8.1.1: "After the timeout duration passes with no
+// eligible activity from the Receiver, as defined below, the Transmitter MAY
+// either pause, disable, or delete the stream." and "If the Transmitter
+// observes any of these activities from the Receiver, it MUST restart the
+// inactivity timeout counter." The activities for a poll stream: "The Receiver
+// polls the Transmitter for events in the stream." and "The Receiver calls any
+// endpoint in the Event Stream Management API that references the stream
+// (Section 8)."
+func TestStreamIsDeletedAfterItsInactivityTimeout(t *testing.T) {
+	env := startSSFTestEnv(t)
+	ctx := t.Context()
+	sessionID, _ := env.session(t)
+	streamID := pollStreamWithHeldSET(t, env, sessionID)
+	storage := env.plugin.storage
+
+	// nearlyTimedOut puts the Receiver's last activity on the stream one
+	// minute short of the timeout.
+	nearlyTimedOut := func() {
+		t.Helper()
+		if err := storage.RecordReceiverActivity(ctx, streamID, time.Now().Add(time.Minute-StreamInactivityTimeout)); err != nil {
+			t.Fatalf("date the Receiver's last activity: %v", err)
+		}
+	}
+	// twoMinutesOn deletes what has timed out two minutes from now: the
+	// stream as nearlyTimedOut leaves it, and not a stream whose counter has
+	// restarted since.
+	twoMinutesOn := func() int {
+		return env.plugin.deleteInactiveStreams(ctx, time.Now().Add(2*time.Minute))
+	}
+
+	nearlyTimedOut()
+	if deleted := env.plugin.deleteInactiveStreams(ctx, time.Now()); deleted != 0 {
+		t.Fatalf("%d stream(s) deleted a minute before the timeout passed", deleted)
+	}
+
+	activities := []struct {
+		name   string
+		method string
+		path   string
+		body   any
+	}{
+		{"a poll", http.MethodPost, "/ssf/poll/" + streamID, map[string]any{"maxEvents": 0, "returnImmediately": true}},
+		{"reading the stream configuration", http.MethodGet, "/ssf/stream?stream_id=" + streamID, nil},
+		{"listing the Receiver's streams", http.MethodGet, "/ssf/stream", nil},
+		{"reading the stream status", http.MethodGet, "/ssf/status?stream_id=" + streamID, nil},
+		{"updating the stream configuration", http.MethodPatch, "/ssf/stream?stream_id=" + streamID,
+			map[string]any{"stream_id": streamID, "description": "still in use"}},
+		{"adding a subject", http.MethodPost, "/ssf/subjects/add",
+			map[string]any{"stream_id": streamID, "subject": map[string]string{"format": "email", "email": "alice@example.com"}}},
+	}
+	for _, activity := range activities {
+		nearlyTimedOut()
+		if status, body := env.doJSON(t, activity.method, activity.path, sessionID, activity.body); status >= 300 {
+			t.Fatalf("%s: status %d: %s", activity.name, status, body)
+		}
+		if deleted := twoMinutesOn(); deleted != 0 {
+			t.Errorf("%s did not restart the inactivity timeout: the stream was deleted", activity.name)
+		}
+	}
+
+	nearlyTimedOut()
+	if deleted := twoMinutesOn(); deleted != 1 {
+		t.Fatalf("%d stream(s) deleted after the timeout passed with no Receiver activity, want 1", deleted)
+	}
+	if status, body := env.doJSON(t, http.MethodGet, "/ssf/stream?stream_id="+streamID, sessionID, nil); status != http.StatusNotFound {
+		t.Errorf("read of the deleted stream: status %d, want 404: %s", status, body)
+	}
+	held, err := storage.GetPendingEvents(ctx, streamID, 10)
+	if err != nil {
+		t.Fatalf("pending events: %v", err)
+	}
+	if len(held) != 0 {
+		t.Errorf("%d SET(s) still held for the deleted stream", len(held))
+	}
+	event, emitted := lookingGlassEvent(t, env, sessionID, "Transmitter: stream deleted after its inactivity_timeout")
+	if !emitted {
+		t.Fatal("the deletion was not reported to the stream's Looking Glass session")
+	}
+	if event.Data["stream_id"] != streamID {
+		t.Errorf("deletion event stream_id = %v, want %s", event.Data["stream_id"], streamID)
+	}
+
+	env.plugin.deleteInactiveStreams(ctx, time.Now().Add(10*StreamInactivityTimeout))
+	if _, err := storage.GetStream(ctx, defaultStreamID); err != nil {
+		t.Errorf("the Transmitter's own stream was deleted for inactivity: %v", err)
+	}
+}
+
+// A SET held for polling is transmitted for as long as a Receiver can get the
+// key that signed it (OpenID SSF 1.0 Section 4.1.4: "The signature key can be
+// obtained through "jwks_uri", see Section 7."), and discarded once that key
+// has left the JWK Set (RFC 8936 Section 2: "Transmitters may also discard
+// undelivered SETs under deployment-specific conditions, such as if they have
+// not been polled for over too long a period of time or if an excessive amount
+// of storage is needed to retain them.").
+func TestHeldSETIsDiscardedOnceItsSigningKeyLeavesTheJWKSet(t *testing.T) {
+	retention, _ := crypto.RetiredKeyRetention()
+	if retention < StreamInactivityTimeout {
+		t.Fatalf("a retired key is held for %s, less than the %s a stream with a quiet Receiver is kept", retention, StreamInactivityTimeout)
+	}
+
+	env := startSSFTestEnv(t)
+	dir := t.TempDir()
+	// useKeySet gives the Transmitter and its JWK Set endpoint a key set.
+	useKeySet := func(keySet *crypto.KeySet) {
+		env.plugin.keySet = keySet
+		env.plugin.transmitter.encoder.keySet = keySet
+	}
+	keySet, err := crypto.LoadOrCreateKeySet(dir)
+	if err != nil {
+		t.Fatalf("LoadOrCreateKeySet: %v", err)
+	}
+	useKeySet(keySet)
+
+	sessionID, _ := env.session(t)
+	streamID := pollStreamWithHeldSET(t, env, sessionID)
+	signedWith := keySet.RSAKeyID()
+	sets := pollSETs(t, env, sessionID, streamID)
+	if len(sets) != 1 {
+		t.Fatalf("%d SET(s) held before the rotation, want 1", len(sets))
+	}
+	var jti, heldSET string
+	for jti, heldSET = range sets {
+	}
+
+	if err := keySet.Rotate(); err != nil {
+		t.Fatalf("Rotate: %v", err)
+	}
+	if sets = pollSETs(t, env, sessionID, streamID); sets[jti] != heldSET {
+		t.Fatal("the SET signed before the rotation is not retransmitted while its key is in the JWK Set")
+	}
+
+	// The key set a restart finds a minute before the retired key leaves it.
+	useKeySet(keystoretest.ReloadWithKeysRetired(t, dir, retention-time.Minute))
+	if sets = pollSETs(t, env, sessionID, streamID); sets[jti] != heldSET {
+		t.Fatal("the SET is not retransmitted a minute before its key leaves the JWK Set")
+	}
+
+	// And the one it finds once the key has left.
+	current := keystoretest.ReloadWithKeysRetired(t, dir, retention+time.Second)
+	useKeySet(current)
+	if _, published := current.GetJWKByID(signedWith); published {
+		t.Fatal("the retired key is still in the JWK Set after the retention period")
+	}
+	if sets = pollSETs(t, env, sessionID, streamID); len(sets) != 0 {
+		t.Fatalf("the Transmitter transmitted %d SET(s) whose key is not in its JWK Set", len(sets))
+	}
+	if held := heldEventIDs(t, env, streamID); len(held) != 0 {
+		t.Errorf("the Transmitter still holds %v after discarding the SET %s", held, jti)
+	}
+	event, emitted := lookingGlassEvent(t, env, sessionID, "Transmitter: undelivered SET discarded")
+	if !emitted {
+		t.Fatal("the discard was not reported to the Looking Glass session")
+	}
+	if event.Data["kid"] != signedWith || event.Data["token"] != heldSET {
+		t.Errorf("discard event names kid %v and token %v, want kid %s and the SET as it was held", event.Data["kid"], event.Data["token"], signedWith)
+	}
+
+	// A SET signed now carries the current key and is held as usual.
+	fireAccountDisabled(t, env, sessionID)
+	if sets = pollSETs(t, env, sessionID, streamID); len(sets) != 1 {
+		t.Fatalf("%d SET(s) held after a new event, want 1", len(sets))
+	}
+}
+
+// OpenID SSF 1.0 Section 8.1.2.1, paused: "The Transmitter MUST NOT transmit
+// events over the stream. The Transmitter SHOULD hold any events it would have
+// transmitted while paused, and SHOULD transmit them when the stream's status
+// becomes "enabled"."
+func TestPausedPollStreamTransmitsNothingAndHoldsItsEvents(t *testing.T) {
+	env := startSSFTestEnv(t)
+	sessionID, _ := env.session(t)
+	streamID := pollStreamWithHeldSET(t, env, sessionID)
+	before := pollSETs(t, env, sessionID, streamID)
+	if len(before) != 1 {
+		t.Fatalf("%d SET(s) held before the pause, want 1", len(before))
+	}
+	var heldBefore string
+	for heldBefore = range before {
+	}
+
+	setStreamStatus(t, env, sessionID, streamID, StreamStatusPaused)
+	if sets := pollSETs(t, env, sessionID, streamID); len(sets) != 0 {
+		t.Fatalf("a poll on the paused stream returned %d SET(s)", len(sets))
+	}
+	if _, emitted := lookingGlassEvent(t, env, sessionID, "Transmitter: no SET transmitted, the stream is paused"); !emitted {
+		t.Error("the empty poll response was not explained to the Looking Glass session")
+	}
+
+	// An event fired and a Verification Event requested while paused are held.
+	heldEvent := fireAccountDisabled(t, env, sessionID)
+	if _, emitted := lookingGlassEvent(t, env, sessionID, "Transmitter: SET held while the stream is paused"); !emitted {
+		t.Error("the held SET was not reported to the Looking Glass session")
+	}
+	status, body := env.doJSON(t, http.MethodPost, "/ssf/verify", sessionID, map[string]string{
+		"stream_id": streamID,
+		"state":     "held-while-paused",
+	})
+	if status != http.StatusNoContent {
+		t.Fatalf("verification request on the paused stream: status %d, want 204: %s", status, body)
+	}
+	if pending := heldEventIDs(t, env, streamID); len(pending) != 3 {
+		t.Fatalf("%d SET(s) held while paused, want 3", len(pending))
+	}
+
+	// An acknowledgement is not an event the Transmitter transmits: it is
+	// still recorded, and the response still carries no SET.
+	status, body = env.doJSON(t, http.MethodPost, "/ssf/poll/"+streamID, sessionID, map[string]any{
+		"ack":               []string{heldBefore},
+		"maxEvents":         10,
+		"returnImmediately": true,
+	})
+	var acked PollResponse
+	if err := json.Unmarshal(body, &acked); status != http.StatusOK || err != nil {
+		t.Fatalf("poll with ack on the paused stream %d: %v %s", status, err, body)
+	}
+	if len(acked.Sets) != 0 {
+		t.Fatalf("a poll with ack on the paused stream returned %d SET(s)", len(acked.Sets))
+	}
+
+	setStreamStatus(t, env, sessionID, streamID, StreamStatusEnabled)
+	sets := pollSETs(t, env, sessionID, streamID)
+	if len(sets) != 2 {
+		t.Fatalf("%d SET(s) transmitted once the stream was enabled, want the 2 held while paused", len(sets))
+	}
+	if _, ok := sets[heldEvent]; !ok {
+		t.Errorf("the event fired while paused was not transmitted once the stream was enabled")
+	}
+	if _, ok := sets[heldBefore]; ok {
+		t.Errorf("the SET acknowledged while paused was transmitted again")
+	}
+}
+
+// OpenID SSF 1.0 Section 8.1.2.1, paused: "If a Transmitter holds successive
+// events that affect the same Subject Principal, then the Transmitter MUST
+// make sure that those events are transmitted in the order of time that they
+// were generated OR the Transmitter MUST send only the last events that do not
+// require the previous events affecting the same Subject Principal to be
+// processed by the Receiver, because the previous events are either cancelled
+// by the later events or the previous events are outdated."
+func TestPausedPushStreamIsSentItsHeldEventsInOrderOnceEnabled(t *testing.T) {
+	env := startSSFTestEnv(t)
+	sessionID, _ := env.session(t)
+	streamID := env.sessionStreamID(t, sessionID)
+
+	// attempts returns the SETs the Transmitter has pushed over the stream,
+	// in the order it pushed them.
+	var generated []string
+	attempts := func() []string {
+		t.Helper()
+		return lookingGlassEventIDs(t, env, sessionID, "Transmitter: push delivery started", generated...)
+	}
+
+	setStreamStatus(t, env, sessionID, streamID, StreamStatusPaused)
+	generated = []string{
+		fireAccountDisabled(t, env, sessionID),
+		fireAccountDisabled(t, env, sessionID),
+		fireAccountDisabled(t, env, sessionID),
+	}
+	if pushed := attempts(); len(pushed) != 0 {
+		t.Fatalf("%d SET(s) pushed over the paused stream", len(pushed))
+	}
+	if pending := heldEventIDs(t, env, streamID); len(pending) != len(generated) {
+		t.Fatalf("%d SET(s) held while paused, want %d", len(pending), len(generated))
+	}
+
+	setStreamStatus(t, env, sessionID, streamID, StreamStatusEnabled)
+	pushed := attempts()
+	if strings.Join(pushed, " ") != strings.Join(generated, " ") {
+		t.Fatalf("SETs pushed once enabled = %v, want the held SETs in the order they were generated, %v", pushed, generated)
+	}
+	if accepted := lookingGlassEventIDs(t, env, sessionID, "Transmitter: push delivery succeeded", generated...); len(accepted) != len(generated) {
+		t.Errorf("%d of the %d held SETs were accepted by the Receiver", len(accepted), len(generated))
+	}
+	if held := heldEventIDs(t, env, streamID); len(held) != 0 {
+		t.Errorf("the Transmitter still holds %v after the Receiver accepted them", held)
+	}
+}
+
+// OpenID SSF 1.0 Section 8.1.2.1, disabled: "The Transmitter MUST NOT transmit
+// events over the stream and will not hold any events for later transmission."
+func TestDisabledStreamTransmitsNothingAndHoldsNoEvents(t *testing.T) {
+	env := startSSFTestEnv(t)
+	sessionID, _ := env.session(t)
+	streamID := pollStreamWithHeldSET(t, env, sessionID)
+	held := heldEventIDs(t, env, streamID)
+	if len(held) != 1 {
+		t.Fatalf("%d SET(s) held before the stream was disabled, want 1", len(held))
+	}
+
+	setStreamStatus(t, env, sessionID, streamID, StreamStatusDisabled)
+	if still := heldEventIDs(t, env, streamID); len(still) != 0 {
+		t.Fatalf("the Transmitter still holds %v for the disabled stream", still)
+	}
+	if _, emitted := lookingGlassEvent(t, env, sessionID, "Transmitter: held SET dropped, the stream is disabled"); !emitted {
+		t.Error("the dropped SET was not reported to the Looking Glass session")
+	}
+	if sets := pollSETs(t, env, sessionID, streamID); len(sets) != 0 {
+		t.Fatalf("a poll on the disabled stream returned %d SET(s)", len(sets))
+	}
+
+	// Nothing is made or held for the stream while it is disabled.
+	fireAccountDisabled(t, env, sessionID)
+	if pending := heldEventIDs(t, env, streamID); len(pending) != 0 {
+		t.Fatalf("%d SET(s) held for the disabled stream", len(pending))
+	}
+	status, body := env.doJSON(t, http.MethodPost, "/ssf/verify", sessionID, map[string]string{"stream_id": streamID})
+	if status != http.StatusBadRequest {
+		t.Errorf("verification request on the disabled stream: status %d, want 400: %s", status, body)
+	}
+
+	// The status is not a member of the stream configuration (Section 8.1.1):
+	// a PATCH of the configuration does not change it.
+	status, body = env.doJSON(t, http.MethodPatch, "/ssf/stream?stream_id="+streamID, sessionID, map[string]string{
+		"stream_id": streamID,
+		"status":    StreamStatusEnabled,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("patch %d: %s", status, body)
+	}
+	status, body = env.doJSON(t, http.MethodGet, "/ssf/status?stream_id="+streamID, sessionID, nil)
+	var current map[string]string
+	if err := json.Unmarshal(body, &current); status != http.StatusOK || err != nil {
+		t.Fatalf("read status %d: %v %s", status, err, body)
+	}
+	if current["status"] != StreamStatusDisabled {
+		t.Errorf("status after a configuration PATCH = %q, want %q", current["status"], StreamStatusDisabled)
+	}
+
+	setStreamStatus(t, env, sessionID, streamID, StreamStatusEnabled)
+	if sets := pollSETs(t, env, sessionID, streamID); len(sets) != 0 {
+		t.Fatalf("%d SET(s) transmitted once the stream was enabled again, want none: nothing was held", len(sets))
+	}
+	fired := fireAccountDisabled(t, env, sessionID)
+	if sets := pollSETs(t, env, sessionID, streamID); len(sets) != 1 || sets[fired] == "" {
+		t.Fatalf("SETs after an event on the enabled stream = %d, want the one just fired", len(sets))
+	}
+}
+
+// RFC 8935 Section 2: "The SET Recipient MUST NOT expect or depend on a SET
+// Transmitter to retransmit a SET or otherwise make a SET available to the SET
+// Recipient once the SET Recipient acknowledges that it was received
+// successfully."
+func TestPushedSETIsNotKeptOnceTheRecipientAcceptsIt(t *testing.T) {
+	env := startSSFTestEnv(t)
+	sessionID, _ := env.session(t)
+	env.sessionStreamID(t, sessionID)
+
+	// The event goes to the session's stream and to the Transmitter's own.
+	jti := fireAccountDisabled(t, env, sessionID)
+	if accepted := lookingGlassEventIDs(t, env, sessionID, "Transmitter: push delivery succeeded", jti); len(accepted) != 1 {
+		t.Fatalf("the Receiver accepted the SET %s %d time(s), want 1", jti, len(accepted))
+	}
+	if held := heldSETCount(t, env); held != 0 {
+		t.Fatalf("the Transmitter holds %d SET(s) after every push was accepted", held)
+	}
+}
+
+// RFC 8935 Section 2: "The SET Transmitter should not retransmit a SET unless
+// the SET Transmitter suspects that previous transmissions may have failed due
+// to potentially recoverable errors (such as network outage or temporary
+// service interruption at either the SET Transmitter or SET Recipient)."
+func TestPushedSETIsNotKeptOnceTheTransmitterGivesUpOnIt(t *testing.T) {
+	env := startSSFTestEnv(t)
+	sessionID, _ := env.session(t)
+	streamID := env.sessionStreamID(t, sessionID)
+
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"err":"invalid_request","description":"refused by the test"}`))
+	}))
+	t.Cleanup(refusing.Close)
+	stream, err := env.plugin.storage.GetStream(t.Context(), streamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream.DeliveryEndpoint = refusing.URL
+	if err := env.plugin.storage.UpdateStream(t.Context(), *stream); err != nil {
+		t.Fatal(err)
+	}
+
+	jti := fireAccountDisabled(t, env, sessionID)
+	failed, emitted := lookingGlassEvent(t, env, sessionID, "Transmitter: push delivery failed")
+	if !emitted || failed.Data["event_id"] != jti || failed.Data["retries_exhausted"] != true {
+		t.Fatalf("final push failure for %s not reported: %+v", jti, failed.Data)
+	}
+	if held := heldEventIDs(t, env, streamID); len(held) != 0 {
+		t.Fatalf("the Transmitter still holds %v after giving up on the push", held)
+	}
+}
+
+// RFC 8936 Section 2.2, "ack": "Once a SET has been acknowledged, the SET
+// Transmitter is released from any obligation to retain the SET." Section 2.3,
+// "sets": "Note that both SETs being transmitted for the first time and SETs
+// that are being retransmitted after not having been acknowledged are
+// communicated here."
+func TestPolledSETIsHeldUntilItsRecipientSettlesIt(t *testing.T) {
+	env := startSSFTestEnv(t)
+	sessionID, _ := env.session(t)
+	streamID := pollStreamWithHeldSET(t, env, sessionID)
+	held := heldEventIDs(t, env, streamID)
+	if len(held) != 1 {
+		t.Fatalf("%d SET(s) held for the poll stream, want 1", len(held))
+	}
+	jti := held[0]
+
+	// Transmitting it does not settle it.
+	if sets := pollSETs(t, env, sessionID, streamID); sets[jti] == "" {
+		t.Fatalf("the poll did not return the held SET %s", jti)
+	}
+	if sets := pollSETs(t, env, sessionID, streamID); sets[jti] == "" {
+		t.Fatalf("the unacknowledged SET %s was not retransmitted", jti)
+	}
+
+	// Another stream's Receiver cannot settle it.
+	otherSession, _ := env.session(t)
+	otherStream := pollStreamWithHeldSET(t, env, otherSession)
+	status, body := env.doJSON(t, http.MethodPost, "/ssf/poll/"+otherStream, otherSession, map[string]any{
+		"ack":       []string{jti},
+		"maxEvents": 0,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("poll on the other stream %d: %s", status, body)
+	}
+	if still := heldEventIDs(t, env, streamID); len(still) != 1 || still[0] != jti {
+		t.Fatalf("an acknowledgement on another stream changed the SETs held: %v", still)
+	}
+
+	// Its own Receiver acknowledges it.
+	status, body = env.doJSON(t, http.MethodPost, "/ssf/poll/"+streamID, sessionID, map[string]any{
+		"ack":       []string{jti},
+		"maxEvents": 0,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("acknowledge %d: %s", status, body)
+	}
+	if still := heldEventIDs(t, env, streamID); len(still) != 0 {
+		t.Fatalf("the Transmitter still holds %v after the acknowledgement", still)
+	}
+	if acknowledged := lookingGlassEventIDs(t, env, sessionID, "Transmitter: acknowledged SET no longer held", jti); len(acknowledged) != 1 {
+		t.Errorf("the acknowledgement of %s was reported to the Looking Glass session %d time(s), want 1", jti, len(acknowledged))
+	}
+
+	// A SET the Recipient reports an error for is not transmitted again.
+	refused := fireAccountDisabled(t, env, sessionID)
+	status, body = env.doJSON(t, http.MethodPost, "/ssf/poll/"+streamID, sessionID, map[string]any{
+		"setErrs":   map[string]SETError{refused: {Err: "invalid_key", Description: "refused by the test"}},
+		"maxEvents": 0,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("setErrs %d: %s", status, body)
+	}
+	if still := heldEventIDs(t, env, streamID); len(still) != 0 {
+		t.Fatalf("the Transmitter still holds %v after the Recipient's setErrs", still)
+	}
+	reported, emitted := lookingGlassEvent(t, env, sessionID, "Transmitter: SET no longer held, the Receiver reported an error for it")
+	if !emitted || reported.Data["event_id"] != refused || reported.Data["err"] != "invalid_key" {
+		t.Errorf("setErrs for %s not reported to the Looking Glass session: %+v", refused, reported.Data)
+	}
+	if sets := pollSETs(t, env, sessionID, streamID); len(sets) != 0 {
+		t.Errorf("a poll returned %d SET(s) after every held SET was settled", len(sets))
+	}
+}
+
+// A SET still held on an enabled push stream is one whose push was cut off.
+// RFC 8935 Section 2 keeps retransmission for that case; see
+// Transmitter.RetransmitInterruptedPushes.
+func TestInterruptedPushIsRetransmittedAndSettled(t *testing.T) {
+	env := startSSFTestEnv(t)
+	sessionID, _ := env.session(t)
+	streamID := env.sessionStreamID(t, sessionID)
+
+	// Leave a SET held on the stream and then write the stream as enabled,
+	// which is the state a push cut off by the process stopping leaves behind.
+	setStreamStatus(t, env, sessionID, streamID, StreamStatusPaused)
+	jti := fireAccountDisabled(t, env, sessionID)
+	stream, err := env.plugin.storage.GetStream(t.Context(), streamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream.Status = StreamStatusEnabled
+	if err := env.plugin.storage.UpdateStream(t.Context(), *stream); err != nil {
+		t.Fatal(err)
+	}
+	if held := heldEventIDs(t, env, streamID); len(held) != 1 || held[0] != jti {
+		t.Fatalf("SETs held before retransmission = %v, want %s", held, jti)
+	}
+
+	env.plugin.transmitter.RetransmitInterruptedPushes(t.Context())
+	if accepted := lookingGlassEventIDs(t, env, sessionID, "Transmitter: push delivery succeeded", jti); len(accepted) != 1 {
+		t.Fatalf("the Receiver accepted the SET %s %d time(s), want 1", jti, len(accepted))
+	}
+	if held := heldSETCount(t, env); held != 0 {
+		t.Fatalf("the Transmitter holds %d SET(s) after the retransmission", held)
+	}
+}
+
+// A database written before the Transmitter stopped keeping settled SETs is
+// brought to the same state when it is opened.
+func TestStorageDropsTheSettledSETsOfAnEarlierDatabase(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "ssf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`
+		CREATE TABLE events (
+			id TEXT PRIMARY KEY,
+			stream_id TEXT NOT NULL,
+			subject_id TEXT,
+			event_type TEXT NOT NULL,
+			event_data TEXT NOT NULL,
+			set_token TEXT,
+			session_id TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'pending',
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+			delivered_at DATETIME,
+			acknowledged_at DATETIME
+		);
+		CREATE TABLE delivery_attempts (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			event_id TEXT NOT NULL,
+			attempt_number INTEGER NOT NULL,
+			status TEXT NOT NULL,
+			response_code INTEGER,
+			response_body TEXT,
+			error_message TEXT,
+			attempted_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		);
+		INSERT INTO events (id, stream_id, event_type, event_data, set_token, status, delivered_at) VALUES
+			('delivered-1', 'default', 'e', '{}', 'set', 'delivered', CURRENT_TIMESTAMP),
+			('acknowledged-1', 'default', 'e', '{}', 'set', 'acknowledged', NULL),
+			('failed-1', 'default', 'e', '{}', 'set', 'failed', NULL),
+			('discarded-1', 'default', 'e', '{}', 'set', 'discarded', NULL),
+			('pending-1', 'default', 'e', '{}', 'set', 'pending', NULL),
+			('delivering-1', 'default', 'e', '{}', 'set', 'delivering', NULL);
+		INSERT INTO delivery_attempts (event_id, attempt_number, status) VALUES ('delivered-1', 1, '202');`)
+	if err != nil {
+		t.Fatalf("write the earlier database: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	storage, err := NewStorage(dir)
+	if err != nil {
+		t.Fatalf("open the earlier database: %v", err)
+	}
+	t.Cleanup(func() { _ = storage.Close() })
+
+	held, err := storage.GetPendingEvents(t.Context(), defaultStreamID, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, event := range held {
+		ids = append(ids, event.ID)
+	}
+	if strings.Join(ids, " ") != "pending-1 delivering-1" {
+		t.Errorf("SETs kept = %v, want the two whose delivery was not settled", ids)
+	}
+	var total int
+	if err := storage.db.QueryRow(`SELECT COUNT(*) FROM events`).Scan(&total); err != nil || total != 2 {
+		t.Errorf("%d event rows kept (%v), want 2", total, err)
+	}
+	var leftover int
+	err = storage.db.QueryRow(`
+		SELECT (SELECT COUNT(*) FROM sqlite_master WHERE name = 'delivery_attempts')
+			+ (SELECT COUNT(*) FROM pragma_table_info('events') WHERE name IN ('delivered_at', 'acknowledged_at'))`).Scan(&leftover)
+	if err != nil || leftover != 0 {
+		t.Errorf("%d superseded table(s) or column(s) left (%v), want none", leftover, err)
+	}
 }

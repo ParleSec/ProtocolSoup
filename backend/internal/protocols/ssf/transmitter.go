@@ -27,6 +27,10 @@ type Transmitter struct {
 	httpClient *http.Client
 	glass      *glassBox
 
+	// inFlight names the SETs being pushed now, so that one SET is never
+	// pushed by two callers at once.
+	inFlight sync.Map
+
 	// Event broadcast channels
 	eventListeners []chan<- TransmitterEvent
 	listenerMu     sync.RWMutex
@@ -36,14 +40,12 @@ type Transmitter struct {
 // fan-out to other Receivers.
 var (
 	ErrStreamDisabled    = errors.New("stream is disabled")
-	ErrStreamPaused      = errors.New("stream is paused")
 	ErrEventNotRequested = errors.New("event type not requested by receiver")
 )
 
 func skippableDeliveryErr(err error) bool {
 	return errors.Is(err, ErrSubjectNotInStream) ||
 		errors.Is(err, ErrStreamDisabled) ||
-		errors.Is(err, ErrStreamPaused) ||
 		errors.Is(err, ErrEventNotRequested)
 }
 
@@ -68,6 +70,11 @@ const (
 	TransmitterEventDeliveryFailed  = "delivery_failed"
 	TransmitterEventQueued          = "event_queued"
 	TransmitterEventHTTPExchange    = "http_exchange"
+	TransmitterEventSETDiscarded    = "set_discarded"
+	TransmitterEventHeld            = "event_held"
+	TransmitterEventSETNotHeld      = "set_not_held"
+	TransmitterEventSETAcknowledged = "set_acknowledged"
+	TransmitterEventSETErrReported  = "set_err_reported"
 )
 
 // NewTransmitter creates a new SSF transmitter
@@ -127,20 +134,23 @@ func (t *Transmitter) GenerateEvent(ctx context.Context, streamID string, event 
 		return nil, fmt.Errorf("stream not found: %w", err)
 	}
 
-	// SSF §6: Enforce stream status. Disabled/paused streams MUST NOT generate
-	// events. Verification and stream-updated are framework events: verification
-	// is always permitted ([SSF] §8.1.4), and stream-updated MUST be sent before
-	// the Transmitter pauses or disables the stream ([SSF] §8.1.5).
-	frameworkEvent := event.EventType == EventTypeVerification || event.EventType == EventTypeStreamUpdated
-	if !frameworkEvent {
-		switch stream.Status {
-		case StreamStatusDisabled:
-			return nil, ErrStreamDisabled
-		case StreamStatusPaused:
-			return nil, ErrStreamPaused
-		case StreamStatusEnabled, "":
-		}
+	// OpenID SSF 1.0 Section 8.1.2.1 on the status of a stream. disabled: "The
+	// Transmitter MUST NOT transmit events over the stream and will not hold
+	// any events for later transmission." No SET is made for a disabled
+	// stream. paused: "The Transmitter MUST NOT transmit events over the
+	// stream. The Transmitter SHOULD hold any events it would have transmitted
+	// while paused, and SHOULD transmit them when the stream's status becomes
+	// "enabled"." The SET is made, signed and held, and SetStreamStatus
+	// transmits it. Both sentences say "events", so they cover the Verification
+	// and Stream Updated events too.
+	if stream.Status == StreamStatusDisabled {
+		return nil, ErrStreamDisabled
 	}
+	held := stream.Status == StreamStatusPaused
+
+	// Verification and stream-updated are framework events ([SSF] §8.1.4,
+	// §8.1.5).
+	frameworkEvent := event.EventType == EventTypeVerification || event.EventType == EventTypeStreamUpdated
 
 	// Check if event type is requested by receiver.
 	// Framework events MAY be sent even when not listed in events_requested ([SSF] §8.1.5).
@@ -268,6 +278,22 @@ func (t *Transmitter) GenerateEvent(ctx context.Context, streamID string, event 
 		return nil, fmt.Errorf("failed to store event: %w", err)
 	}
 
+	if held {
+		t.broadcast(TransmitterEvent{
+			Type:      TransmitterEventHeld,
+			Timestamp: time.Now(),
+			EventID:   eventID,
+			SubjectID: event.Subject.Email,
+			EventType: event.EventType,
+			SessionID: event.SessionID,
+			Data: map[string]interface{}{
+				"delivery_method": stream.DeliveryMethod,
+				"stream_status":   stream.Status,
+			},
+		})
+		return &storedEvent, nil
+	}
+
 	// Broadcast: Event Queued
 	t.broadcast(TransmitterEvent{
 		Type:      TransmitterEventQueued,
@@ -301,6 +327,11 @@ const (
 
 // deliverEvent attempts to deliver an event via push with exponential backoff retry.
 func (t *Transmitter) deliverEvent(ctx context.Context, stream *Stream, event *StoredEvent) {
+	if _, pushing := t.inFlight.LoadOrStore(event.ID, struct{}{}); pushing {
+		return
+	}
+	defer t.inFlight.Delete(event.ID)
+
 	// Broadcast: Delivery Started
 	t.broadcast(TransmitterEvent{
 		Type:      TransmitterEventDeliveryStarted,
@@ -337,9 +368,7 @@ func (t *Transmitter) deliverEvent(ctx context.Context, stream *Stream, event *S
 
 		if err == nil && statusCode >= 200 && statusCode < 300 {
 			// Success
-			_ = t.storage.RecordDeliveryAttempt(ctx, event.ID, attempt,
-				fmt.Sprintf("%d", statusCode), statusCode, respBody, "")
-			_ = t.storage.UpdateEventStatus(ctx, event.ID, EventStatusDelivered)
+			t.release(ctx, event)
 
 			// Broadcast: Delivery Success
 			t.broadcast(TransmitterEvent{
@@ -364,10 +393,6 @@ func (t *Transmitter) deliverEvent(ctx context.Context, stream *Stream, event *S
 		} else {
 			errorMsg = fmt.Sprintf("HTTP %d: %s", statusCode, respBody)
 		}
-
-		// Record the failed attempt
-		_ = t.storage.RecordDeliveryAttempt(ctx, event.ID, attempt,
-			"failed", statusCode, respBody, errorMsg)
 
 		if attempt < maxDeliveryRetries {
 			// Broadcast: Retry scheduled
@@ -478,9 +503,23 @@ func (t *Transmitter) attemptDelivery(ctx context.Context, stream *Stream, event
 	return resp.StatusCode, string(respBody), exchange, nil
 }
 
-// handleDeliveryFailure handles final delivery failure after all retries are exhausted.
+// release stops holding a SET whose delivery is settled: the SET Recipient
+// accepted it, or the Transmitter has given up on it. The request that began
+// the delivery may be over by then, so its cancellation does not stop this.
+func (t *Transmitter) release(ctx context.Context, event *StoredEvent) {
+	if _, err := t.storage.DeleteEvents(context.WithoutCancel(ctx), event.StreamID, []string{event.ID}); err != nil {
+		log.Printf("SSF failed to stop holding event %s: %v", event.ID, err)
+	}
+}
+
+// handleDeliveryFailure handles final delivery failure after all retries are
+// exhausted. The SET is not pushed again, so it is not kept. RFC 8935 Section
+// 2: "The SET Transmitter should not retransmit a SET unless the SET
+// Transmitter suspects that previous transmissions may have failed due to
+// potentially recoverable errors (such as network outage or temporary service
+// interruption at either the SET Transmitter or SET Recipient)."
 func (t *Transmitter) handleDeliveryFailure(ctx context.Context, event *StoredEvent, statusCode int, respBody, errorMsg string, attempts int) {
-	_ = t.storage.UpdateEventStatus(ctx, event.ID, EventStatusFailed)
+	t.release(ctx, event)
 
 	if errorMsg == "" {
 		errorMsg = fmt.Sprintf("HTTP %d: %s", statusCode, respBody)
@@ -508,15 +547,54 @@ func (t *Transmitter) handleDeliveryFailure(ctx context.Context, event *StoredEv
 // RFC 8936: unacknowledged SETs MUST be retransmitted — do not mark delivered
 // on first poll. maxEvents 0 is acknowledge-only (no SETs in the response).
 // Returns: sets (JTI -> SET token), sessionIDs (JTI -> session ID), moreAvailable, error.
+//
+// A SET named in "ack" or "setErrs" stops being held, and only if it is held
+// for this stream. RFC 8936 Section 2.2, of "ack": "Once a SET has been
+// acknowledged, the SET Transmitter is released from any obligation to retain
+// the SET." A SET the Recipient reported an error for is not transmitted
+// again (Section 2.4: "A SET Transmitter MAY limit the number of times it
+// attempts to deliver a SET."), so it is not kept either.
 func (t *Transmitter) GetPendingEventsForPoll(ctx context.Context, streamID string, maxEvents int, ack []string, setErrs map[string]SETError) (map[string]string, map[string]string, bool, error) {
 	if len(setErrs) > 0 {
-		if err := t.storage.RecordSETErrors(ctx, setErrs); err != nil {
+		jtis := make([]string, 0, len(setErrs))
+		for jti := range setErrs {
+			jtis = append(jtis, jti)
+		}
+		dropped, err := t.storage.DeleteEvents(ctx, streamID, jtis)
+		if err != nil {
 			return nil, nil, false, fmt.Errorf("failed to record setErrs: %w", err)
+		}
+		for _, event := range dropped {
+			t.broadcast(TransmitterEvent{
+				Type:      TransmitterEventSETErrReported,
+				Timestamp: time.Now(),
+				EventID:   event.ID,
+				EventType: event.EventType,
+				SessionID: event.SessionID,
+				Data: map[string]interface{}{
+					"token":       event.SETToken,
+					"err":         setErrs[event.ID].Err,
+					"description": setErrs[event.ID].Description,
+				},
+			})
 		}
 	}
 	if len(ack) > 0 {
-		if err := t.storage.AcknowledgeEvents(ctx, ack); err != nil {
+		acknowledged, err := t.storage.DeleteEvents(ctx, streamID, ack)
+		if err != nil {
 			return nil, nil, false, fmt.Errorf("failed to acknowledge events: %w", err)
+		}
+		for _, event := range acknowledged {
+			t.broadcast(TransmitterEvent{
+				Type:      TransmitterEventSETAcknowledged,
+				Timestamp: time.Now(),
+				EventID:   event.ID,
+				EventType: event.EventType,
+				SessionID: event.SessionID,
+				Data: map[string]interface{}{
+					"token": event.SETToken,
+				},
+			})
 		}
 	}
 
@@ -524,7 +602,7 @@ func (t *Transmitter) GetPendingEventsForPoll(ctx context.Context, streamID stri
 		return map[string]string{}, map[string]string{}, false, nil
 	}
 
-	events, err := t.storage.GetPendingEvents(ctx, streamID, maxEvents+1)
+	events, err := t.transmittablePendingEvents(ctx, streamID, maxEvents+1)
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("failed to get pending events: %w", err)
 	}
@@ -544,6 +622,51 @@ func (t *Transmitter) GetPendingEventsForPoll(ctx context.Context, streamID stri
 	}
 
 	return sets, sessionIDs, moreAvailable, nil
+}
+
+// transmittablePendingEvents returns up to limit SETs held for the stream,
+// oldest first, after discarding the held SETs that no Receiver can validate
+// any more because the key that signed them has left the JWK Set. RFC 8936
+// Section 2: "Transmitters may also discard undelivered SETs under
+// deployment-specific conditions, such as if they have not been polled for
+// over too long a period of time or if an excessive amount of storage is
+// needed to retain them."
+func (t *Transmitter) transmittablePendingEvents(ctx context.Context, streamID string, limit int) ([]StoredEvent, error) {
+	for {
+		events, err := t.storage.GetPendingEvents(ctx, streamID, limit)
+		if err != nil {
+			return nil, err
+		}
+
+		discarded := false
+		for _, event := range events {
+			kid, published := t.encoder.SigningKeyPublished(event.SETToken)
+			if published {
+				continue
+			}
+			if _, err := t.storage.DeleteEvents(ctx, streamID, []string{event.ID}); err != nil {
+				return nil, err
+			}
+			discarded = true
+
+			t.broadcast(TransmitterEvent{
+				Type:      TransmitterEventSETDiscarded,
+				Timestamp: time.Now(),
+				EventID:   event.ID,
+				EventType: event.EventType,
+				SessionID: event.SessionID,
+				Data: map[string]interface{}{
+					"token":  event.SETToken,
+					"kid":    kid,
+					"reason": "the key that signed this SET is no longer in the Transmitter's JWK Set",
+				},
+			})
+			log.Printf("SSF discarded undelivered event %s: its signing key %q is no longer in the JWK Set", event.ID, kid)
+		}
+		if !discarded {
+			return events, nil
+		}
+	}
 }
 
 // TriggerVerification sends a verification SET per SSF §7.
@@ -907,18 +1030,92 @@ func (t *Transmitter) TriggerStreamUpdated(ctx context.Context, streamID, status
 	return t.GenerateEvent(ctx, streamID, event)
 }
 
-// UpdateStatusAsTransmitter sends stream-updated, then writes the new status.
-// Receiver-initiated POST /status does not use this path ([SSF] §8.1.2).
-func (t *Transmitter) UpdateStatusAsTransmitter(ctx context.Context, streamID, status, reason, sessionID string) error {
-	if _, err := t.TriggerStreamUpdated(ctx, streamID, status, reason, sessionID); err != nil {
+// SetStreamStatus writes the status a Receiver asked for and does what OpenID
+// SSF 1.0 Section 8.1.2.1 attaches to it. A stream that becomes disabled
+// loses the SETs held for it: "The Transmitter MUST NOT transmit events over
+// the stream and will not hold any events for later transmission." A paused
+// or disabled push stream that becomes enabled is sent the SETs held for it,
+// oldest first: "If a Transmitter holds successive events that affect the same
+// Subject Principal, then the Transmitter MUST make sure that those events are
+// transmitted in the order of time that they were generated OR the Transmitter
+// MUST send only the last events that do not require the previous events
+// affecting the same Subject Principal to be processed by the Receiver, because
+// the previous events are either cancelled by the later events or the previous
+// events are outdated." A poll stream needs nothing done here: its next poll
+// returns them.
+func (t *Transmitter) SetStreamStatus(ctx context.Context, stream *Stream, status string) error {
+	previous := stream.Status
+	stream.Status = status
+	if err := t.storage.UpdateStream(ctx, *stream); err != nil {
 		return err
 	}
-	stream, err := t.storage.GetStream(ctx, streamID)
+
+	switch {
+	case status == StreamStatusDisabled:
+		dropped, err := t.storage.DeleteHeldEvents(ctx, stream.ID)
+		if err != nil {
+			return err
+		}
+		for _, event := range dropped {
+			t.broadcast(TransmitterEvent{
+				Type:      TransmitterEventSETNotHeld,
+				Timestamp: time.Now(),
+				EventID:   event.ID,
+				EventType: event.EventType,
+				SessionID: event.SessionID,
+				Data: map[string]interface{}{
+					"token":         event.SETToken,
+					"stream_status": status,
+				},
+			})
+		}
+	case status == StreamStatusEnabled && previous != StreamStatusEnabled && previous != "" &&
+		stream.DeliveryMethod == DeliveryMethodPush && stream.DeliveryEndpoint != "":
+		return t.pushHeldEvents(ctx, stream)
+	}
+	return nil
+}
+
+// pushHeldEvents pushes the SETs held for a push stream, oldest first.
+func (t *Transmitter) pushHeldEvents(ctx context.Context, stream *Stream) error {
+	// A limit of -1 is no limit.
+	heldEvents, err := t.transmittablePendingEvents(ctx, stream.ID, -1)
 	if err != nil {
 		return err
 	}
-	stream.Status = status
-	return t.storage.UpdateStream(ctx, *stream)
+	for i := range heldEvents {
+		t.deliverEvent(ctx, stream, &heldEvents[i])
+	}
+	return nil
+}
+
+// RetransmitInterruptedPushes pushes the SETs still held for the enabled push
+// streams. A push is settled inside the request that fired the event, so a
+// SET found here is one whose push was cut off, by the process stopping for
+// one. That is the case RFC 8935 Section 2 keeps retransmission for: "The SET
+// Transmitter should not retransmit a SET unless the SET Transmitter suspects
+// that previous transmissions may have failed due to potentially recoverable
+// errors (such as network outage or temporary service interruption at either
+// the SET Transmitter or SET Recipient)." The push settles the SET either
+// way, so none is held without end.
+func (t *Transmitter) RetransmitInterruptedPushes(ctx context.Context) {
+	streams, err := t.storage.ListStreams(ctx)
+	if err != nil {
+		log.Printf("SSF failed to list streams for retransmission: %v", err)
+		return
+	}
+	for i := range streams {
+		stream := &streams[i]
+		if stream.Status == StreamStatusPaused || stream.Status == StreamStatusDisabled {
+			continue
+		}
+		if stream.DeliveryMethod != DeliveryMethodPush || stream.DeliveryEndpoint == "" {
+			continue
+		}
+		if err := t.pushHeldEvents(ctx, stream); err != nil {
+			log.Printf("SSF failed to retransmit the SETs held for stream %s: %v", stream.ID, err)
+		}
+	}
 }
 
 func isInternalPushEndpoint(baseURL, endpoint string) bool {

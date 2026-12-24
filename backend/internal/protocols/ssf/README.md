@@ -125,13 +125,26 @@ When `SSF_AS_JWKS_URI` is set, these endpoints require `Authorization: Bearer` w
 | `/ssf/stream` | PATCH | Update a stream (`stream_id` required) |
 | `/ssf/stream` | DELETE | Delete a stream (`stream_id` query required; **204**) |
 
+Every stream configuration states `min_verification_interval` `10` ([SSF] §8.1.1, `MinVerificationInterval`), the interval the Verification Endpoint enforces. `PATCH` and `PUT` on `/ssf/stream` answer **400** when the body carries a Transmitter-Supplied property (`iss`, `aud`, `events_supported`, `events_delivered`, `min_verification_interval` or `inactivity_timeout`) with a value other than the stream's ([SSF] §8.1.1.3 and §8.1.1.4, `transmitterSuppliedMismatch`).
+
+Every stream a Receiver creates carries `inactivity_timeout` `86400` ([SSF] §8.1.1). A poll on the stream, or a Stream Management request that names it (a `GET /ssf/stream` list counts for each stream it returns), restarts the timer. An hourly pass deletes the streams whose timer has passed, with their subjects, RP state and held SETs. The stream `default`, which the Transmitter configures for its built-in Receiver, has no `inactivity_timeout` and is not deleted. `PATCH` and `PUT` answer **400** when `iss`, `events_delivered` or `inactivity_timeout` is present with a value other than the stream's ([SSF] §8.1.1.3, §8.1.1.4).
+
+A SET is signed once, when it is issued. A poll returns an unacknowledged SET only while the key its `kid` names is in `/ssf/jwks`; after that the Transmitter discards it (RFC 8936 §2). The package declares the timeout as a signed lifetime (`crypto.DeclareSignedLifetime`), so a retired key stays in the JWK Set at least that long.
+
+The Transmitter keeps a SET only until its delivery is settled and then deletes the row (RFC 8936 §2 and §2.2, RFC 8935 §2). A pushed SET is settled when the SET Recipient accepts it or the three attempts fail. A polled SET is settled when its Recipient names it in `ack` or `setErrs` on that stream's own poll URL. `GET /ssf/events` lists the SETs still held, and `POST /ssf/actions/{action}` returns the SET it made as `set_token`. A SET still held on an enabled push stream is one whose push was cut off, by the process stopping for one; the hourly pass pushes it again (`Transmitter.RetransmitInterruptedPushes`), which settles it either way.
+
 ### Stream Status & Verification (SSF §8.1.4)
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/ssf/status` | GET | Get stream status (`stream_id` required; `{stream_id, status}`) |
 | `/ssf/status` | POST | Update stream status (enabled/paused/disabled) |
-| `/ssf/verify` | POST | Trigger verification SET (`stream_id` required; `state` optional; **204**) |
+| `/ssf/verify` | POST | Trigger verification SET (`stream_id` required; `state` optional; **204**; **400** on a disabled stream; **429** inside `min_verification_interval`) |
+
+`POST /ssf/status` is the only place the status is set; `status` in a `PATCH /ssf/stream` body is ignored. What the Transmitter does in each status follows [SSF] §8.1.2.1 (`Transmitter.GenerateEvent`, `Transmitter.SetStreamStatus`, `handlePoll`):
+
+- `paused`: nothing is pushed, and a poll is answered with an empty `sets` (its `ack` / `setErrs` are still recorded). Events fired and Verification Events requested meanwhile are signed and held. When the stream is enabled again a push stream is sent the held SETs oldest first, and a poll stream returns them on its next poll.
+- `disabled`: the SETs held for the stream are dropped, no SET is made for it, a poll is answered with an empty `sets`, and a verification request is answered **400**.
 
 ### Subject Management
 
@@ -149,7 +162,8 @@ When `SSF_AS_JWKS_URI` is set, these endpoints require `Authorization: Bearer` w
 
 A security event is a Transmitter-wide fact. POST `/ssf/actions/{action}`
 delivers a SET to every **enabled** stream that listed the event in
-`events_requested` and has not removed the subject. Looking Glass sessions
+`events_requested` and has not removed the subject, and holds one for every
+**paused** stream that did. Looking Glass sessions
 are not mixed: a Fire in session A does not queue SETs on session B's stream.
 OAuth Stream Management Receivers (empty `session_id`), including OIDF poll
 streams, are included.
@@ -171,11 +185,11 @@ streams, are included.
 | `/ssf/receiver/push` | POST | Push delivery endpoint (RFC 8935; **202**) |
 | `/ssf/poll/{stream_id}` | POST | Poll for pending events (RFC 8936; Transmitter-supplied URL) |
 
-### Event History & Logs
+### Held SETs & Logs
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/ssf/events` | GET | Get event history |
+| `/ssf/events` | GET | SETs the Transmitter holds for delivery on the stream |
 | `/ssf/received-events` | GET | Get received events log |
 | `/ssf/response-actions` | GET | Get response actions log |
 
@@ -231,13 +245,19 @@ SQLite-based persistence with session support:
 
 ```go
 // Session-specific stream
-stream, err := storage.GetSessionStream(ctx, sessionID, baseURL)
+stream, err := storage.GetSessionStream(ctx, sessionID, baseURL, deliveryEndpoint, bearerToken)
 
 // Seed demo data for a session
-storage.SeedSessionDemoData(ctx, sessionID, baseURL)
+storage.SeedSessionDemoData(ctx, sessionID, baseURL, deliveryEndpoint, bearerToken)
 
-// Cleanup old sessions
-storage.CleanupOldSessions(24 * time.Hour)
+// Restart a stream's inactivity timeout on Receiver activity
+storage.RecordReceiverActivity(ctx, streamID, time.Now())
+
+// Delete the streams whose inactivity_timeout has passed
+deleted, err := storage.DeleteInactiveStreams(ctx, time.Now())
+
+// Stop holding SETs of a stream whose delivery is settled
+settled, err := storage.DeleteEvents(ctx, streamID, []string{jti})
 ```
 
 ### Transmitter (`transmitter.go`)

@@ -67,15 +67,11 @@ func TestCAEPInteropTransmitterMetadata(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("action %d: %s", status, body)
 	}
-	stream, err := env.plugin.storage.GetDefaultStream(t.Context(), env.plugin.baseURL)
-	if err != nil {
-		t.Fatal(err)
+	var fired ActionResponse
+	if err := json.Unmarshal(body, &fired); err != nil {
+		t.Fatalf("decode action response: %v", err)
 	}
-	events, err := env.plugin.storage.GetEvents(t.Context(), stream.ID, "", 1)
-	if err != nil || len(events) == 0 {
-		t.Fatalf("stored events: %v len=%d", err, len(events))
-	}
-	decoded, err := DecodeWithoutValidation(events[0].SETToken)
+	decoded, err := DecodeWithoutValidation(fired.SETToken)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,7 +479,6 @@ func TestPushDeliveryToReceiverEndpointURL(t *testing.T) {
 		t.Fatalf("state %q", decoded.Events[0].Payload.State)
 	}
 
-	env.plugin.minVerifyInt = 60
 	status, _ = env.doJSON(t, http.MethodPost, "/ssf/verify", "", map[string]string{
 		"stream_id": stream.ID,
 		"state":     "again",

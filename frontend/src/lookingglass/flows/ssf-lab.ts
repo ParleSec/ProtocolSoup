@@ -149,7 +149,9 @@ export class SSFLabExecutor extends FlowExecutorBase {
       const err = (data as { error?: string })?.error || `HTTP ${response.status}`
       throw new Error(err)
     }
-    const token = await this.latestSetToken()
+    // The Transmitter keeps a SET only until its delivery is settled, so the
+    // SET comes from the response that made it.
+    const token = (data as { set_token?: string })?.set_token
     if (token) {
       const decoded = this.decodeJwt(token, 'set')
       this.updateState({
@@ -157,15 +159,6 @@ export class SSFLabExecutor extends FlowExecutorBase {
         tokens: { ...this.state.tokens, idToken: token },
       })
     }
-  }
-
-  private async latestSetToken(): Promise<string | null> {
-    const { data } = await this.jsonRequest('GET', `${this.config.baseUrl}/events`, {
-      step: 'Fetch stored SETs',
-      rfcReference: 'RFC 8417 Section 2',
-    })
-    const events = (data as { events?: Array<{ set_token?: string }> })?.events || []
-    return events[0]?.set_token || null
   }
 
   private async pollAndAck(): Promise<void> {

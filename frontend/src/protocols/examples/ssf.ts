@@ -49,6 +49,11 @@ const stream = await fetch(config.configuration_endpoint, {
 console.log('Stream ID:', stream.stream_id);
 console.log('Status:', stream.status);               // "enabled"
 console.log('Events delivered:', stream.events_delivered);
+console.log('Inactivity timeout:', stream.inactivity_timeout); // 86400 (seconds)
+// A Stream Management call that names the stream restarts this timeout, and
+// on a poll stream so does a poll. Once it passes with neither, the
+// Transmitter may pause, disable, or delete the stream (SSF §8.1.1). This one
+// deletes it.
 
 // Step 3: Fetch JWKS for verifying incoming SETs
 const jwks = await fetch(config.jwks_uri).then(r => r.json());

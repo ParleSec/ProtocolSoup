@@ -62,6 +62,24 @@ func (g *glassBox) emitTransmitter(ev TransmitterEvent) {
 	case TransmitterEventQueued:
 		b.Emit(lookingglass.EventTypeFlowStep, "Transmitter: SET queued for delivery", withActors(data, "Transmitter", "Transmitter"),
 			rfcAnnotation("RFC 8936 Section 2", "The Transmitter holds undelivered SETs until the Receiver polls or push delivery succeeds."))
+	case TransmitterEventHeld:
+		b.Emit(lookingglass.EventTypeFlowStep, "Transmitter: SET held while the stream is paused", withActors(data, "Transmitter", "Transmitter"),
+			rfcAnnotation("OpenID SSF 1.0 Section 8.1.2.1", `"The Transmitter SHOULD hold any events it would have transmitted while paused, and SHOULD transmit them when the stream's status becomes "enabled"."`))
+	case TransmitterEventSETNotHeld:
+		b.Emit(lookingglass.EventTypeSecurityWarning, "Transmitter: held SET dropped, the stream is disabled", data,
+			rfcAnnotation("OpenID SSF 1.0 Section 8.1.2.1", `"The Transmitter MUST NOT transmit events over the stream and will not hold any events for later transmission."`))
+		b.Emit(lookingglass.EventTypeFlowStep, "Transmitter: held SET dropped, the stream is disabled", withActors(data, "Transmitter", "Transmitter"))
+	case TransmitterEventSETAcknowledged:
+		b.Emit(lookingglass.EventTypeFlowStep, "Transmitter: acknowledged SET no longer held", withActors(data, "Receiver", "Transmitter"),
+			rfcAnnotation("RFC 8936 Section 2.2", `"Once a SET has been acknowledged, the SET Transmitter is released from any obligation to retain the SET."`))
+	case TransmitterEventSETErrReported:
+		b.Emit(lookingglass.EventTypeSecurityWarning, "Transmitter: SET no longer held, the Receiver reported an error for it", data,
+			rfcAnnotation("RFC 8936 Section 2.4", `"A SET Transmitter MAY limit the number of times it attempts to deliver a SET." This Transmitter does not transmit a SET again once the SET Recipient has named it in "setErrs".`))
+		b.Emit(lookingglass.EventTypeFlowStep, "Transmitter: SET no longer held, the Receiver reported an error for it", withActors(data, "Receiver", "Transmitter"))
+	case TransmitterEventSETDiscarded:
+		b.Emit(lookingglass.EventTypeSecurityWarning, "Transmitter: undelivered SET discarded", data,
+			rfcAnnotation("RFC 8936 Section 2", `"Transmitters may also discard undelivered SETs under deployment-specific conditions, such as if they have not been polled for over too long a period of time or if an excessive amount of storage is needed to retain them." The condition here: the key that signed the SET has left the Transmitter's JWK Set, so no Receiver can validate it.`))
+		b.Emit(lookingglass.EventTypeFlowStep, "Transmitter: undelivered SET discarded", withActors(data, "Transmitter", "Transmitter"))
 	case TransmitterEventDeliveryStarted:
 		b.Emit(lookingglass.EventTypeFlowStep, "Transmitter: push delivery started", withActors(data, "Transmitter", "Receiver"),
 			rfcAnnotation("RFC 8935 Section 2", "The SET Transmitter sends (pushes) SETs to the SET Recipient's endpoint via HTTP POST."))
@@ -76,6 +94,46 @@ func (g *glassBox) emitTransmitter(ev TransmitterEvent) {
 	default:
 		b.Emit(lookingglass.EventTypeFlowStep, "Transmitter: "+ev.Type, withActors(data, "Transmitter", "Transmitter"))
 	}
+}
+
+// emitStreamDeleted tells the Looking Glass session a stream belongs to that
+// the Transmitter deleted it after its inactivity_timeout.
+func (g *glassBox) emitStreamDeleted(stream Stream) {
+	if g == nil || g.engine == nil || stream.SessionID == "" {
+		return
+	}
+	data := map[string]interface{}{
+		"ssf_source":         "transmitter",
+		"ssf_stage":          "stream_deleted",
+		"stream_id":          stream.ID,
+		"delivery_method":    stream.DeliveryMethod,
+		"inactivity_timeout": stream.inactivityTimeoutSeconds(),
+	}
+	g.engine.NewEventBroadcaster(stream.SessionID).Emit(lookingglass.EventTypeFlowStep,
+		"Transmitter: stream deleted after its inactivity_timeout", withActors(data, "Transmitter", "Transmitter"),
+		rfcAnnotation("OpenID SSF 1.0 Section 8.1.1", `"After the timeout duration passes with no eligible activity from the Receiver, as defined below, the Transmitter MAY either pause, disable, or delete the stream."`))
+}
+
+// emitNotTransmitted tells a Looking Glass session that a poll on its paused
+// or disabled stream was answered without SETs.
+func (g *glassBox) emitNotTransmitted(sessionID string, stream Stream) {
+	if g == nil || g.engine == nil || sessionID == "" {
+		return
+	}
+	sentence := `"The Transmitter MUST NOT transmit events over the stream."`
+	if stream.Status == StreamStatusDisabled {
+		sentence = `"The Transmitter MUST NOT transmit events over the stream and will not hold any events for later transmission."`
+	}
+	data := map[string]interface{}{
+		"ssf_source":      "transmitter",
+		"ssf_stage":       "not_transmitted",
+		"stream_id":       stream.ID,
+		"stream_status":   stream.Status,
+		"delivery_method": stream.DeliveryMethod,
+	}
+	g.engine.NewEventBroadcaster(sessionID).Emit(lookingglass.EventTypeFlowStep,
+		"Transmitter: no SET transmitted, the stream is "+stream.Status, withActors(data, "Transmitter", "Receiver"),
+		rfcAnnotation("OpenID SSF 1.0 Section 8.1.2.1", sentence))
 }
 
 func (g *glassBox) emitReceiver(ev ReceiverEvent) {
