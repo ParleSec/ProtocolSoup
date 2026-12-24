@@ -120,3 +120,27 @@ func TestMergeShardsJoinsTheShardFiles(t *testing.T) {
 		t.Fatal("a set was written from a capture with a shard missing")
 	}
 }
+
+// TestMergeShardsReadsOnlyInsideTheDirectory proves a shard file that is a
+// symbolic link to a file outside the directory is refused, not followed.
+func TestMergeShardsReadsOnlyInsideTheDirectory(t *testing.T) {
+	name := shardNames()[0] + ".json"
+	outside := filepath.Join(t.TempDir(), name)
+	set := conformance.ArtefactSet{SchemaVersion: conformance.ArtefactSchemaVersion, Commit: "0123abcd"}
+	if err := writeJSONFile(outside, set); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(dir, name)); err != nil {
+		t.Skipf("this machine does not let the test make a symbolic link: %v", err)
+	}
+
+	unwritten := filepath.Join(t.TempDir(), "artefacts.json")
+	err := mergeShards(dir, unwritten)
+	if err == nil || !strings.Contains(err.Error(), "path escapes from parent") {
+		t.Fatalf("merge of a shard file linked from outside the directory = %v; want the read refused", err)
+	}
+	if _, statErr := os.Stat(unwritten); !os.IsNotExist(statErr) {
+		t.Fatal("a set was written from a file outside the shard directory")
+	}
+}

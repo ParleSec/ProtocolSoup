@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -39,13 +40,18 @@ func behindTheRequestLimiter(t *testing.T, limit int, handler http.Handler) *htt
 // sends the same request again, and the artefact keeps both attempts.
 func TestARequestTheRequestLimiterRefusesIsSentAgain(t *testing.T) {
 	var received []string
+	answers := 0
 	server := behindTheRequestLimiter(t, 2, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		received = append(received, string(body))
-		_, _ = w.Write(append([]byte("answered "), body...))
+		// The route numbers its answers, so an answer says how many requests
+		// reached the route before it.
+		answers++
+		_, _ = w.Write([]byte("answer " + strconv.Itoa(answers)))
 	}))
 	recorder := NewRecorder(nil)
 	env := NewEnv(server.URL, "", "", recorder, 6000)
+	posted := 0
 	post := func(send func(context.Context, *http.Request) (*Response, error), body string) {
 		t.Helper()
 		req, err := http.NewRequest(http.MethodPost, server.URL+"/route", strings.NewReader(body))
@@ -56,8 +62,9 @@ func TestARequestTheRequestLimiterRefusesIsSentAgain(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if resp.Status != http.StatusOK || string(resp.Body) != "answered "+body {
-			t.Fatalf("request %q was answered %d %q; the scenario is given the route's answer, not the refusal", body, resp.Status, resp.Body)
+		posted++
+		if want := "answer " + strconv.Itoa(posted); resp.Status != http.StatusOK || string(resp.Body) != want {
+			t.Fatalf("request %q was answered %d %q, want %q: the scenario is given the route's answer, not the refusal", body, resp.Status, resp.Body, want)
 		}
 	}
 

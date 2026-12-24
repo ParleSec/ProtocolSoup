@@ -175,15 +175,22 @@ func shardNames() []string {
 }
 
 // mergeShards joins the shard files in dir, one <shard>.json per shard, into
-// the artefact set at outputPath.
+// the artefact set at outputPath. The files are read through dir opened as a
+// root, so no file name and no symbolic link inside the directory leads to a
+// file outside it.
 func mergeShards(dir, outputPath string) error {
 	registry, err := conformance.Embedded()
 	if err != nil {
 		return fmt.Errorf("embedded registry: %w", err)
 	}
+	shards, err := os.OpenRoot(dir)
+	if err != nil {
+		return fmt.Errorf("open the shard directory: %w", err)
+	}
+	defer shards.Close()
 	sets := map[string]*conformance.ArtefactSet{}
 	for _, name := range shardNames() {
-		data, err := os.ReadFile(filepath.Join(dir, name+".json"))
+		data, err := shards.ReadFile(name + ".json")
 		if os.IsNotExist(err) {
 			continue // MergeShards names the shard that is missing
 		}
