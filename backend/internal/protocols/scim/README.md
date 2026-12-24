@@ -109,6 +109,7 @@ When running standalone, set `SHOWCASE_BASE_URL` to the public URL you want SCIM
 | `handlers.go` | HTTP request handlers for all SCIM endpoints (Users, Groups, Bulk, Search) |
 | `storage.go` | SQLite storage layer with migrations, CRUD operations, and query building |
 | `resources.go` | SCIM resource type definitions (User, Group, EnterpriseUser extension) |
+| `resource_metadata.go` | OAuth 2.0 Protected Resource Metadata (RFC 9728) |
 | `discovery.go` | Schema discovery endpoints (ServiceProviderConfig, ResourceTypes, Schemas) |
 | `filter.go` | RFC 7644 filter and PATCH path parser, and filter evaluation |
 | `query.go` | Sorting, paging and attribute selection for queries |
@@ -126,6 +127,7 @@ When running standalone, set `SHOWCASE_BASE_URL` to the public URL you want SCIM
 | Method | Endpoint | Description | RFC Reference |
 |--------|----------|-------------|---------------|
 | GET | `/scim/v2/ServiceProviderConfig` | Server capabilities | RFC 7643 §5 |
+| GET | `/.well-known/oauth-protected-resource/scim/v2` | Protected resource metadata, at the path of `SCIM_RESOURCE` | RFC 9728 §3 |
 | GET | `/scim/v2/ResourceTypes` | Supported resource types | RFC 7643 §6 |
 | GET | `/scim/v2/ResourceTypes/{id}` | Specific resource type | RFC 7643 §6 |
 | GET | `/scim/v2/Schemas` | All schemas | RFC 7643 §7 |

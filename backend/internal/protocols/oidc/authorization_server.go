@@ -62,14 +62,17 @@ func (p *Plugin) handleAuthorizationServerMetadata(w http.ResponseWriter, r *htt
 	// for the same issuer (discovery.go), because it describes the same
 	// server.
 	metadata := map[string]interface{}{
-		"issuer":                                issuer,
-		"authorization_endpoint":                issuer + "/oidc/authorize",
-		"token_endpoint":                        issuer + "/oidc/token",
-		"userinfo_endpoint":                     issuer + "/oidc/userinfo",
-		"jwks_uri":                              issuer + "/oidc/.well-known/jwks.json",
-		"revocation_endpoint":                   issuer + "/oauth2/revoke",
-		"introspection_endpoint":                issuer + "/oauth2/introspect",
-		"scopes_supported":                      scopesSupported,
+		"issuer":                 issuer,
+		"authorization_endpoint": issuer + "/oidc/authorize",
+		"token_endpoint":         issuer + "/oidc/token",
+		"userinfo_endpoint":      issuer + "/oidc/userinfo",
+		"jwks_uri":               issuer + "/oidc/.well-known/jwks.json",
+		"revocation_endpoint":    issuer + "/oauth2/revoke",
+		"introspection_endpoint": issuer + "/oauth2/introspect",
+		"scopes_supported":       scopesSupported,
+		// RFC 9728 Section 4. Every access token this server issues is for
+		// UserInfo.
+		"protected_resources":                   []string{p.userInfoResource()},
 		"response_types_supported":              responseTypesSupported,
 		"response_modes_supported":              responseModesSupported,
 		"grant_types_supported":                 grantTypesSupported,

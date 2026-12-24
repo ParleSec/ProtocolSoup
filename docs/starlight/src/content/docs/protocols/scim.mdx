@@ -54,7 +54,7 @@ RFC 7644 Section 2 defines no SCIM-specific scheme: "SCIM depends on the use of 
 
 1. `GET /scim/v2/ServiceProviderConfig` needs no token. Its `authenticationSchemes` names one scheme, `oauthbearertoken`.
 2. The client requests a token from `POST /oauth2/token` with `grant_type=client_credentials` as the seeded client `scim-client` (secret at `GET /oauth2/demo/clients`). Scope `scim.read` authorizes retrieval; `scim.write` authorizes creation, modification and deletion.
-3. The token is an RFC 9068 JWT access token. Its `aud` is the SCIM base URI `{origin}/scim/v2` and its `exp` bounds its lifetime, which RFC 7644 Section 7.4 requires of every bearer token.
+3. The token is an RFC 9068 JWT access token. Its `aud` is the SCIM base URI, `{origin}/scim/v2` unless `SCIM_RESOURCE` sets another. The service provider publishes the value as `resource` in its RFC 9728 metadata, at `/.well-known/oauth-protected-resource/scim/v2` or the path of `SCIM_RESOURCE`. Its `exp` bounds its lifetime, which RFC 7644 Section 7.4 requires of every bearer token.
 4. The client sends `Authorization: Bearer <access_token>` on each SCIM request.
 
 What the service provider returns when it refuses a request:

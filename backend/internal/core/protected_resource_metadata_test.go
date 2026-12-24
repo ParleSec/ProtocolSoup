@@ -2,9 +2,11 @@ package core_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/ParleSec/ProtocolSoup/internal/protocols/agentauth"
 	"github.com/ParleSec/ProtocolSoup/internal/protocols/oauth2"
 	"github.com/ParleSec/ProtocolSoup/internal/protocols/oidc"
+	"github.com/ParleSec/ProtocolSoup/internal/protocols/scim"
 )
 
 func TestProtectedResourceMetadataDocuments(t *testing.T) {
@@ -42,6 +45,20 @@ func TestProtectedResourceMetadataDocuments(t *testing.T) {
 			wantScope:        "openid",
 			wantBearerMethod: "header",
 		},
+		{
+			path:             "/.well-known/oauth-protected-resource/oauth2/resource",
+			wantResource:     "https://as.example/oauth2/resource",
+			wantAuthServers:  []string{"https://as.example/oauth2"},
+			wantScope:        "api:read",
+			wantBearerMethod: "header",
+		},
+		{
+			path:             "/.well-known/oauth-protected-resource/scim/v2",
+			wantResource:     "https://as.example/scim/v2",
+			wantAuthServers:  []string{"https://as.example/oauth2"},
+			wantScope:        "scim.read",
+			wantBearerMethod: "header",
+		},
 	}
 
 	for _, testCase := range testCases {
@@ -62,6 +79,131 @@ func TestProtectedResourceMetadataDocuments(t *testing.T) {
 			}
 		})
 	}
+}
+
+// RFC 9728 Section 4: "lists in the authorization server metadata and
+// protected resource metadata should be cross-checked against one another for
+// consistency". Every resource an authorization server lists publishes that
+// identifier and names the server, and an access token issued for one of its
+// scopes has the identifier in "aud" and the server in "iss". It holds for
+// whatever identifier SCIM_RESOURCE configures.
+func TestAccessTokenNamesThePublishedResourceAndIssuer(t *testing.T) {
+	for _, scimResource := range []string{"", "https://as.example/tenants/a%20b/scim", "https://as.example/a%2Fb"} {
+		t.Run("SCIM_RESOURCE="+scimResource, func(t *testing.T) {
+			server := newMetadataTestServer(t)
+			if scimResource != "" {
+				server = newMetadataTestServerWith(t, scimResource)
+			}
+
+			published := map[string]map[string]interface{}{}
+			for _, path := range []string{"/.well-known/oauth-authorization-server", "/.well-known/oauth-authorization-server/oauth2"} {
+				authorizationServer := getJSON(t, server, path)
+				resources := stringSlice(authorizationServer["protected_resources"])
+				if len(resources) == 0 {
+					t.Fatalf("%s lists no protected_resources", path)
+				}
+				for _, resource := range resources {
+					metadata := getJSON(t, server, "/.well-known/oauth-protected-resource"+strings.TrimPrefix(resource, "https://as.example"))
+					if metadata["resource"] != resource {
+						t.Errorf("resource = %v, want %s", metadata["resource"], resource)
+					}
+					if got := stringSlice(metadata["authorization_servers"]); !equalStrings(got, []string{authorizationServer["issuer"].(string)}) {
+						t.Errorf("%s authorization_servers = %v, want %v", resource, got, authorizationServer["issuer"])
+					}
+					for _, scope := range stringSlice(metadata["scopes_supported"]) {
+						if other, taken := published[path+scope]; taken {
+							t.Errorf("%s is published by %v and %s", scope, other["resource"], resource)
+						}
+						published[path+scope] = metadata
+					}
+				}
+			}
+
+			for clientID, scope := range map[string]string{"scim-client": "scim.read", "machine-client": "api:read"} {
+				claims := clientCredentialsClaims(t, server, clientID, scope)
+				metadata := published["/.well-known/oauth-authorization-server/oauth2"+scope]
+				if metadata == nil {
+					t.Fatalf("no resource publishes %s", scope)
+				}
+				audience, _ := claims["aud"].(string)
+				if audiences := stringSlice(claims["aud"]); len(audiences) == 1 {
+					audience = audiences[0]
+				}
+				if audience != metadata["resource"] {
+					t.Errorf("%s: aud = %v, want %v", scope, claims["aud"], metadata["resource"])
+				}
+				if got := stringSlice(metadata["authorization_servers"]); !equalStrings(got, []string{claims["iss"].(string)}) {
+					t.Errorf("%s: iss = %v, want %v", scope, claims["iss"], got)
+				}
+			}
+			if scimResource != "" {
+				request := httptest.NewRequest(http.MethodGet, "https://as.example/.well-known/oauth-protected-resource/scim/v2", nil)
+				response := httptest.NewRecorder()
+				server.Router().ServeHTTP(response, request)
+				if response.Code != http.StatusNotFound {
+					t.Errorf("the default identifier's metadata answers %d, want 404", response.Code)
+				}
+			}
+		})
+	}
+}
+
+// An identifier that no metadata URL can be derived from publishes none.
+func TestProtectedResourceMetadataPath(t *testing.T) {
+	for resource, want := range map[string]string{
+		"https://r.example":           "/.well-known/oauth-protected-resource",
+		"https://r.example/":          "/.well-known/oauth-protected-resource",
+		"https://r.example/resource1": "/.well-known/oauth-protected-resource/resource1",
+		"https://r.example/a?b=c":     "",
+		"https://r.example/a#b":       "",
+		"https://r.example/{a}":       "",
+		"https://r.example/a%20b":     "/.well-known/oauth-protected-resource/a b",
+		"https://r.example/a%2Fb":     "/.well-known/oauth-protected-resource/a%2Fb",
+		"urn:example:scim":            "",
+		"scim":                        "",
+	} {
+		if got := plugin.ProtectedResourceMetadataPath(resource); got != want {
+			t.Errorf("ProtectedResourceMetadataPath(%q) = %q, want %q", resource, got, want)
+		}
+	}
+}
+
+// clientCredentialsClaims requests an access token as a demo client and reads
+// its claims.
+func clientCredentialsClaims(t *testing.T, server *core.Server, clientID, scope string) map[string]interface{} {
+	t.Helper()
+	secret := ""
+	clients, _ := getJSON(t, server, "/oauth2/demo/clients")["clients"].([]interface{})
+	for _, listed := range clients {
+		if client, ok := listed.(map[string]interface{}); ok && client["id"] == clientID {
+			secret, _ = client["secret"].(string)
+		}
+	}
+	form := url.Values{"grant_type": {"client_credentials"}, "scope": {scope}}
+	request := httptest.NewRequest(http.MethodPost, "https://as.example/oauth2/token", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.SetBasicAuth(clientID, secret)
+	response := httptest.NewRecorder()
+	server.Router().ServeHTTP(response, request)
+	var body struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || response.Code != http.StatusOK {
+		t.Fatalf("token request for %s: %d %s", clientID, response.Code, response.Body.String())
+	}
+	parts := strings.Split(body.AccessToken, ".")
+	if len(parts) != 3 {
+		t.Fatalf("access token %q is not a JWT", body.AccessToken)
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claims map[string]interface{}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		t.Fatal(err)
+	}
+	return claims
 }
 
 // RFC 9728 Section 3: the authorization servers advertised by the protected
@@ -178,6 +320,19 @@ func TestUserInfoChallengeAdvertisesResourceMetadata(t *testing.T) {
 
 func newMetadataTestServer(t *testing.T) *core.Server {
 	t.Helper()
+	return newMetadataTestServerWith(t, "")
+}
+
+// newMetadataTestServerWith configures the SCIM service provider's resource
+// identifier, which is its default when scimResource is "".
+func newMetadataTestServerWith(t *testing.T, scimResource string) *core.Server {
+	t.Helper()
+	for _, name := range []string{"SCIM_AS_ISSUER", "SCIM_AS_JWKS_URI", "SCIM_AS_INTROSPECT_URI", "SCIM_AS_INTROSPECT_CLIENT_SECRET", "SSF_RESOURCE"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("SCIM_RESOURCE", scimResource)
+	t.Setenv("SCIM_DATA_DIR", t.TempDir())
+	t.Setenv("SCIM_RETENTION", "0")
 
 	keySet, err := internalcrypto.NewKeySet()
 	if err != nil {
@@ -200,6 +355,15 @@ func newMetadataTestServer(t *testing.T) *core.Server {
 		t.Fatal(err)
 	}
 	oidcPlugin.SetAgentAuthProvider(agentAuthPlugin)
+	scimPlugin := scim.NewPlugin()
+	if err := registry.Register(scimPlugin); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := scimPlugin.Shutdown(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
 	if err := registry.InitializeAll(context.Background(), plugin.PluginConfig{
 		BaseURL:      "https://as.example",
 		KeySet:       keySet,

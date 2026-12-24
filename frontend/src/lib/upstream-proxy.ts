@@ -21,6 +21,10 @@ const BACKEND_PROXY_PREFIXES = [
   '/spiffe',
   '/scim',
   '/ssf',
+  // RFC 8414 Section 3.1 and RFC 9728 Section 3.1 insert the well-known string
+  // before the path of the issuer or resource identifier.
+  '/.well-known/oauth-authorization-server',
+  '/.well-known/oauth-protected-resource',
 ] as const
 
 /**

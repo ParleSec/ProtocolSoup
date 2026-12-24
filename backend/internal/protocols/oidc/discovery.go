@@ -97,6 +97,7 @@ func (p *Plugin) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 		RevocationEndpoint:     issuer + "/oauth2/revoke",
 		IntrospectionEndpoint:  issuer + "/oauth2/introspect",
 		ScopesSupported:        scopesSupported,
+		ProtectedResources:     []string{p.userInfoResource()},
 		ResponseTypesSupported: responseTypesSupported,
 		ResponseModesSupported: responseModesSupported,
 		GrantTypesSupported:    grantTypesSupported,

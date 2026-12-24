@@ -225,12 +225,15 @@ func (s *Server) setupRouter() {
 			// than at the OpenID Connect discovery document.
 			r.Method(http.MethodGet, "/.well-known/oauth-authorization-server", protocolRouter)
 
-			// RFC 9728 Section 3.1 derives the metadata URL by inserting the
-			// well-known suffix between the host and the resource identifier's
-			// path. The origin itself and the UserInfo endpoint are the two
-			// resource identifiers this deployment publishes.
-			r.Method(http.MethodGet, "/.well-known/oauth-protected-resource", protocolRouter)
-			r.Method(http.MethodGet, "/.well-known/oauth-protected-resource/oidc/userinfo", protocolRouter)
+		}
+
+		// RFC 9728 Section 3.1 derives the metadata URL by inserting the
+		// well-known suffix between the host and the resource identifier's
+		// path, so each protected resource names its own path.
+		if publisher, ok := p.(plugin.ProtectedResourcePublisher); ok {
+			for _, path := range publisher.ProtectedResourceMetadataPaths() {
+				r.Method(http.MethodGet, path, protocolRouter)
+			}
 		}
 	}
 

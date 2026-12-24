@@ -70,6 +70,12 @@ func (p *Plugin) emitTargetRejected(sessionID, endpoint string, resources []stri
 	})
 }
 
+// ProtectedResourceMetadataPaths are the paths of the two documents
+// handleProtectedResourceMetadata serves.
+func (p *Plugin) ProtectedResourceMetadataPaths() []string {
+	return []string{protectedResourceWellKnown, userInfoResourceMetadataPath}
+}
+
 // handleProtectedResourceMetadata serves OAuth 2.0 Protected Resource Metadata
 // (RFC 9728). Two documents are published: an origin-level document that points
 // agents at the authorization servers able to issue tokens for this deployment,

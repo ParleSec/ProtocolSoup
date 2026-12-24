@@ -213,6 +213,11 @@ func (p *Plugin) RegisterRoutes(router chi.Router) {
 	})
 	router.Mount("/v2", resources)
 
+	// Protected Resource Metadata (RFC 9728), at the path of the resource
+	// identifier (resource_metadata.go). It is read before a client has a token.
+	router.Get("/.well-known/oauth-protected-resource", p.handleProtectedResourceMetadata)
+	router.Get("/.well-known/oauth-protected-resource/*", p.handleProtectedResourceMetadata)
+
 	// API info endpoint (mounted under /scim, so this becomes /scim/info)
 	router.Get("/info", p.handleInfo)
 

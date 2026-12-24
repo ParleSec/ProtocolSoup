@@ -402,6 +402,7 @@ The OpenID Provider Configuration is available at `/.well-known/openid-configura
   "userinfo_endpoint": "https://protocolsoup.com/oidc/userinfo",
   "jwks_uri": "https://protocolsoup.com/oidc/.well-known/jwks.json",
   "scopes_supported": ["openid", "profile", "email", "address", "phone"],
+  "protected_resources": ["https://protocolsoup.com/oidc/userinfo"],
   "response_types_supported": ["code", "id_token", "token", "code id_token", "code token", "id_token token", "code id_token token"],
   "grant_types_supported": ["authorization_code", "implicit", "refresh_token", "client_credentials"],
   "subject_types_supported": ["public", "pairwise"],
