@@ -2,8 +2,10 @@ package core_test
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,8 +15,12 @@ import (
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
 	"github.com/ParleSec/ProtocolSoup/internal/plugin"
+	"github.com/ParleSec/ProtocolSoup/internal/protocols/agentauth"
+	"github.com/ParleSec/ProtocolSoup/internal/protocols/mcp"
 	"github.com/ParleSec/ProtocolSoup/internal/protocols/oauth2"
+	"github.com/ParleSec/ProtocolSoup/internal/protocols/oid4vci"
 	"github.com/ParleSec/ProtocolSoup/internal/protocols/oidc"
+	"github.com/ParleSec/ProtocolSoup/internal/protocols/ssf"
 )
 
 // The agent discovery documents (RFC 9727 api-catalog, agent skills index,
@@ -92,48 +98,65 @@ func TestBackendRetainsProtocolWellKnownPaths(t *testing.T) {
 	}
 }
 
-// The frontend runtime forwards the OpenID Provider's configuration path back
-// to this server, so every request for it must be answered here: handed to
-// the frontend it would be sent round again. GET and HEAD are served (RFC
-// 9110 Section 9.1: "All general-purpose servers MUST support the methods GET
-// and HEAD."), and every other method is answered 405 with the two in Allow.
-func TestProviderConfigurationRequestsAreNeverHandedToTheFrontend(t *testing.T) {
+// The frontend runtime forwards the well-known URIs the plugins publish at the
+// origin back to this server, so every request for one must be answered here:
+// handed to the frontend it would be sent round again. GET and HEAD are served
+// (RFC 9110 Section 9.1: "All general-purpose servers MUST support the methods
+// GET and HEAD."), and every other method is answered 405 with the two in
+// Allow.
+func TestMetadataRequestsAreNeverHandedToTheFrontend(t *testing.T) {
 	frontend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Served-By", "frontend")
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer frontend.Close()
 
-	server := newProxyTestServer(t, frontend.URL)
+	server := newProxyTestServer(t, frontend.URL, agentauth.NewPlugin(), oid4vci.NewPlugin(), ssfPlugin(t), mcp.NewPlugin())
 
-	send := func(method string) *httptest.ResponseRecorder {
-		request := httptest.NewRequest(method, "https://as.example/.well-known/openid-configuration", nil)
-		response := httptest.NewRecorder()
-		server.Router().ServeHTTP(response, request)
-		if got := response.Header().Get("X-Served-By"); got == "frontend" {
-			t.Errorf("%s was proxied to the frontend", method)
-		}
-		return response
-	}
+	for _, path := range []string{
+		"/.well-known/openid-configuration",
+		"/.well-known/oauth-authorization-server",
+		"/.well-known/oauth-authorization-server/oauth2",
+		"/.well-known/oauth-authorization-server/agentauth",
+		"/.well-known/oauth-authorization-server/oid4vci",
+		"/.well-known/oauth-protected-resource",
+		"/.well-known/oauth-protected-resource/oidc/userinfo",
+		"/.well-known/openid-credential-issuer/oid4vci",
+		"/.well-known/jwt-vc-issuer/oid4vci",
+		"/.well-known/ssf-configuration",
+		"/.well-known/ai-catalog.json",
+	} {
+		t.Run(path, func(t *testing.T) {
+			send := func(method string) *httptest.ResponseRecorder {
+				request := httptest.NewRequest(method, "https://as.example"+path, nil)
+				response := httptest.NewRecorder()
+				server.Router().ServeHTTP(response, request)
+				if got := response.Header().Get("X-Served-By"); got == "frontend" {
+					t.Errorf("%s was proxied to the frontend", method)
+				}
+				return response
+			}
 
-	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
-		response := send(method)
-		if response.Code != http.StatusMethodNotAllowed {
-			t.Errorf("%s = %d, want 405", method, response.Code)
-		}
-		allowed := strings.Join(response.Header().Values("Allow"), ", ")
-		if !strings.Contains(allowed, http.MethodGet) || !strings.Contains(allowed, http.MethodHead) {
-			t.Errorf("%s: Allow = %q, want GET and HEAD", method, allowed)
-		}
-	}
+			for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+				response := send(method)
+				if response.Code != http.StatusMethodNotAllowed {
+					t.Errorf("%s = %d, want 405", method, response.Code)
+				}
+				allowed := strings.Join(response.Header().Values("Allow"), ", ")
+				if !strings.Contains(allowed, http.MethodGet) || !strings.Contains(allowed, http.MethodHead) {
+					t.Errorf("%s: Allow = %q, want GET and HEAD", method, allowed)
+				}
+			}
 
-	// HEAD carries the header fields of the GET response and no content.
-	get, head := send(http.MethodGet), send(http.MethodHead)
-	if head.Code != http.StatusOK || get.Code != http.StatusOK {
-		t.Fatalf("GET = %d, HEAD = %d, want 200 for both", get.Code, head.Code)
-	}
-	if got, want := head.Header().Get("Content-Type"), get.Header().Get("Content-Type"); got != want || want == "" {
-		t.Errorf("HEAD Content-Type = %q, GET Content-Type = %q", got, want)
+			// HEAD carries the header fields of the GET response and no content.
+			get, head := send(http.MethodGet), send(http.MethodHead)
+			if head.Code != http.StatusOK || get.Code != http.StatusOK {
+				t.Fatalf("GET = %d, HEAD = %d, want 200 for both", get.Code, head.Code)
+			}
+			if got, want := head.Header().Get("Content-Type"), get.Header().Get("Content-Type"); got != want || want == "" {
+				t.Errorf("HEAD Content-Type = %q, GET Content-Type = %q", got, want)
+			}
+		})
 	}
 }
 
@@ -239,7 +262,68 @@ func TestWalletRequestsThroughThisOriginAreCountedPerClient(t *testing.T) {
 	}
 }
 
-func newProxyTestServer(t *testing.T, frontendOrigin string) *core.Server {
+// A path under a well-known URI the plugins publish is forwarded back here by
+// the frontend runtime whether or not anything is published at it. One that
+// nothing is published at is answered here and is not handed to the frontend:
+// 404 to GET and HEAD, and 404 or 405 to a method no metadata route takes.
+func TestUnpublishedBackendWellKnownPathsAreNotFoundHere(t *testing.T) {
+	frontend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Served-By", "frontend")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer frontend.Close()
+
+	server := newProxyTestServer(t, frontend.URL, agentauth.NewPlugin(), oid4vci.NewPlugin(), ssfPlugin(t), mcp.NewPlugin())
+
+	for _, path := range []string{
+		"/.well-known/openid-configuration/oidc",
+		"/.well-known/oauth-authorization-server/unpublished",
+		"/.well-known/oauth-protected-resource/unpublished",
+		"/.well-known/openid-credential-issuer",
+		"/.well-known/openid-credential-issuer/unpublished",
+		"/.well-known/jwt-vc-issuer",
+		"/.well-known/jwt-vc-issuer/unpublished",
+		"/.well-known/ssf-configuration/issuer1",
+		"/.well-known/ai-catalog.json/unpublished",
+	} {
+		for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {
+			request := httptest.NewRequest(method, "https://as.example"+path, nil)
+			response := httptest.NewRecorder()
+			server.Router().ServeHTTP(response, request)
+			if got := response.Header().Get("X-Served-By"); got == "frontend" {
+				t.Errorf("%s %s was proxied to the frontend", method, path)
+			}
+			notAllowed := method == http.MethodPost && response.Code == http.StatusMethodNotAllowed
+			if response.Code != http.StatusNotFound && !notAllowed {
+				t.Errorf("%s %s = %d, want 404", method, path, response.Code)
+			}
+		}
+	}
+}
+
+// ssfPlugin returns an SSF plugin whose storage and Receiver port belong to
+// this test.
+func ssfPlugin(t *testing.T) plugin.ProtocolPlugin {
+	t.Helper()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSF_DATA_DIR", t.TempDir())
+	t.Setenv("SSF_RECEIVER_PORT", strconv.Itoa(port))
+	t.Setenv("FEDERATION_SERVICE_URL", "http://127.0.0.1:1")
+
+	p := ssf.NewPlugin()
+	t.Cleanup(func() { _ = p.Shutdown(context.Background()) })
+	return p
+}
+
+func newProxyTestServer(t *testing.T, frontendOrigin string, more ...plugin.ProtocolPlugin) *core.Server {
 	t.Helper()
 
 	keySet, err := internalcrypto.NewKeySet()
@@ -255,6 +339,11 @@ func newProxyTestServer(t *testing.T, frontendOrigin string) *core.Server {
 	}
 	if err := registry.Register(oidc.NewPlugin(oauthPlugin)); err != nil {
 		t.Fatal(err)
+	}
+	for _, p := range more {
+		if err := registry.Register(p); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := registry.InitializeAll(context.Background(), plugin.PluginConfig{
 		BaseURL:      "https://as.example",

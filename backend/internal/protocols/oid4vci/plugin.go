@@ -404,15 +404,24 @@ func (p *Plugin) evictExpiredIssuanceState() {
 
 // RegisterRoutes registers OID4VCI endpoints.
 func (p *Plugin) RegisterRoutes(router chi.Router) {
+	// The three metadata documents below answer GET and HEAD. HEAD carries the
+	// same header fields and no content (RFC 9110 Section 9.3.2); every other
+	// method is answered 405.
 	router.Get("/.well-known/openid-credential-issuer", p.handleCredentialIssuerMetadata)
+	router.Head("/.well-known/openid-credential-issuer", p.handleCredentialIssuerMetadata)
 	router.Get("/.well-known/openid-credential-issuer/*", p.handleCredentialIssuerMetadata)
+	router.Head("/.well-known/openid-credential-issuer/*", p.handleCredentialIssuerMetadata)
 	// RFC 8414 Authorization Server metadata: makes the authorization_endpoint
 	// and token_endpoint the credential issuer metadata's authorization_servers
 	// entry (issuerID()) points to actually discoverable.
 	router.Get("/.well-known/oauth-authorization-server", p.handleAuthorizationServerMetadata)
+	router.Head("/.well-known/oauth-authorization-server", p.handleAuthorizationServerMetadata)
 	router.Get("/.well-known/oauth-authorization-server/*", p.handleAuthorizationServerMetadata)
+	router.Head("/.well-known/oauth-authorization-server/*", p.handleAuthorizationServerMetadata)
 	router.Get(jwtVCIssuerWellKnown, p.handleJWTVCIssuerMetadata)
+	router.Head(jwtVCIssuerWellKnown, p.handleJWTVCIssuerMetadata)
 	router.Get(jwtVCIssuerWellKnown+"/*", p.handleJWTVCIssuerMetadata)
+	router.Head(jwtVCIssuerWellKnown+"/*", p.handleJWTVCIssuerMetadata)
 	router.Get("/.well-known/jwks.json", p.handleJWKS)
 	router.Get("/jwks", p.handleJWKS)
 	router.Get("/credential-offer/{offerID}", p.handleCredentialOfferByReference)

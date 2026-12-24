@@ -115,13 +115,23 @@ func TestWellKnownRoutesReachOwningUpstream(t *testing.T) {
 		})
 	}
 
-	// The OpenID Provider answers every method on its configuration path, so
-	// the gateway forwards them all and answers none itself.
-	for _, method := range []string{http.MethodHead, http.MethodPost} {
-		response := httptest.NewRecorder()
-		router.ServeHTTP(response, httptest.NewRequest(method, "/.well-known/openid-configuration", nil))
-		if got := response.Header().Get("X-Upstream"); got != "federation" {
-			t.Errorf("%s /.well-known/openid-configuration: status = %d, upstream = %q; want federation", method, response.Code, got)
+	// The upstream that publishes a well-known path answers every method on
+	// it, so the gateway forwards them all and answers none itself.
+	for path, upstream := range map[string]string{
+		"/.well-known/openid-configuration":                   "federation",
+		"/.well-known/oauth-authorization-server":             "federation",
+		"/.well-known/oauth-authorization-server/oauth2":      "federation",
+		"/.well-known/oauth-protected-resource":               "federation",
+		"/.well-known/oauth-protected-resource/oidc/userinfo": "federation",
+		"/.well-known/openid-credential-issuer/oid4vci":       "federation",
+		"/.well-known/ssf-configuration":                      "ssf",
+	} {
+		for _, method := range []string{http.MethodHead, http.MethodPost} {
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, httptest.NewRequest(method, path, nil))
+			if got := response.Header().Get("X-Upstream"); got != upstream {
+				t.Errorf("%s %s: status = %d, upstream = %q; want %s", method, path, response.Code, got, upstream)
+			}
 		}
 	}
 }

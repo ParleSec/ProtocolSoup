@@ -24,13 +24,29 @@ const BACKEND_PROXY_PREFIXES = [
 ] as const
 
 /**
- * Forwarded to BACKEND_ORIGIN by exact path. The OpenID Provider's Issuer is
- * the origin, so its configuration is published at the origin's well-known
- * path (OpenID Connect Discovery 1.0 Section 4) and not under /oidc. The Go
- * runtime answers it directly where it is the front door; this entry is for a
- * deployment where the Next.js runtime is.
+ * Well-known URIs the backend publishes at the origin, forwarded to
+ * BACKEND_ORIGIN with every path under them. An issuer or resource identifier
+ * with no path has its metadata at the bare URI, and one with a path has it
+ * under the URI with that path appended (RFC 8414 Section 3.1, RFC 9728
+ * Section 3.1, OpenID4VCI 1.0 Section 12.2.2, SD-JWT VC draft 11 Section 5,
+ * OpenID Connect Discovery 1.0 Section 4, OpenID SSF 1.0 Section 7.2), and the
+ * AI Catalog is the site's own index, so no prefix above covers them.
+ *
+ * The Go runtime answers these directly where it is the front door; the list
+ * is for a deployment where the Next.js runtime is. The Go runtime holds the
+ * same names (backendWellKnown in backend/internal/core/server.go) and never
+ * hands a path under one to this runtime, so a request is not sent round
+ * again. Every other well-known URI is served by the Next.js app.
  */
-const BACKEND_PROXY_PATHS: readonly string[] = ['/.well-known/openid-configuration']
+const BACKEND_WELL_KNOWN = [
+  'ai-catalog.json',
+  'jwt-vc-issuer',
+  'oauth-authorization-server',
+  'oauth-protected-resource',
+  'openid-configuration',
+  'openid-credential-issuer',
+  'ssf-configuration',
+] as const
 
 /** Stripped before forwarding to WALLET_BACKEND_ORIGIN. */
 const WALLET_PROXY_PREFIX = '/wallet-harness'
@@ -53,6 +69,16 @@ function configured(name: string): string {
  * (OpenID Connect Discovery 1.0 Section 4).
  */
 export function openIDProviderIssuer(): string {
+  return configured('SHOWCASE_BASE_URL') || DEFAULT_BACKEND_ORIGIN
+}
+
+/**
+ * The Issuer of the SSF Transmitter the Looking Glass stream lab is configured
+ * with. This Transmitter's Issuer is the backend's public URL too, so it is
+ * read from the same variable, with the same default. The lab retrieves the
+ * Transmitter Configuration Metadata from it (OpenID SSF 1.0 Section 7.2).
+ */
+export function ssfTransmitterIssuer(): string {
   return configured('SHOWCASE_BASE_URL') || DEFAULT_BACKEND_ORIGIN
 }
 
@@ -105,8 +131,8 @@ export function upstreamResponse(pathname: string, search: string): NextResponse
   }
 
   if (
-    BACKEND_PROXY_PATHS.includes(pathname) ||
-    BACKEND_PROXY_PREFIXES.some((prefix) => hasPrefix(pathname, prefix))
+    BACKEND_PROXY_PREFIXES.some((prefix) => hasPrefix(pathname, prefix)) ||
+    BACKEND_WELL_KNOWN.some((name) => hasPrefix(pathname, `/.well-known/${name}`))
   ) {
     const target = upstreamURL(configured('BACKEND_ORIGIN') || DEFAULT_BACKEND_ORIGIN, pathname, search)
     if (!target) {

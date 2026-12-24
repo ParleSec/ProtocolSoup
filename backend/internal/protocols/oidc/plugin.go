@@ -110,12 +110,16 @@ func (p *Plugin) RegisterRoutes(router chi.Router) {
 	router.Get(providerConfigurationWellKnown, p.handleDiscovery)
 	router.Head(providerConfigurationWellKnown, p.handleDiscovery)
 
-	// OAuth 2.0 Authorization Server Metadata (RFC 8414) for the same issuer
+	// OAuth 2.0 Authorization Server Metadata (RFC 8414) for the same issuer.
+	// GET and HEAD, as for the configuration above.
 	router.Get(authorizationServerWellKnown, p.handleAuthorizationServerMetadata)
+	router.Head(authorizationServerWellKnown, p.handleAuthorizationServerMetadata)
 
 	// Protected resource metadata (RFC 9728) for the UserInfo endpoint
 	router.Get(protectedResourceWellKnown, p.handleProtectedResourceMetadata)
+	router.Head(protectedResourceWellKnown, p.handleProtectedResourceMetadata)
 	router.Get(protectedResourceWellKnown+"/*", p.handleProtectedResourceMetadata)
+	router.Head(protectedResourceWellKnown+"/*", p.handleProtectedResourceMetadata)
 
 	// JWKS endpoint
 	router.Get("/.well-known/jwks.json", p.handleJWKS)

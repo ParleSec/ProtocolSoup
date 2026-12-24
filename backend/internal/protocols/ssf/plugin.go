@@ -220,8 +220,10 @@ func (p *Plugin) RegisterRoutes(router chi.Router) {
 	// Plugin info
 	router.Get("/info", p.handleInfo)
 
-	// SSF Discovery (well-known)
+	// Transmitter Configuration Metadata (OpenID SSF 1.0 Section 7.2). GET and
+	// HEAD are served; the router answers 405 to every other method.
 	router.Get("/.well-known/ssf-configuration", p.handleSSFConfiguration)
+	router.Head("/.well-known/ssf-configuration", p.handleSSFConfiguration)
 	router.Get("/jwks", p.handleJWKS)
 
 	// Stream management (SSF §8.1.1)

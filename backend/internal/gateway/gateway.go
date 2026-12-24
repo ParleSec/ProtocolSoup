@@ -183,17 +183,18 @@ func (g *Gateway) Router() http.Handler {
 
 	r.Get("/ws/lookingglass/{session}", g.handleLookingGlassWS)
 
+	// Every method on a well-known path below goes to the upstream that
+	// publishes it, which serves GET and HEAD and answers 405 to the rest.
+
 	// OpenID SSF 1.0 Final §7.2: issuer well-known is inserted at the origin,
 	// not under /ssf. Proxy to the SSF upstream with the same path.
-	r.Get("/.well-known/ssf-configuration", g.handleSSFConfiguration)
+	r.HandleFunc("/.well-known/ssf-configuration", g.handleSSFConfiguration)
 
 	// The OP is the pathless origin issuer, so OIDC Discovery 1.0 §4, RFC 8414
 	// §3 and RFC 9728 §3.1 place its metadata at the bare well-known paths.
-	// Every method on the OpenID Provider's configuration path goes to the
-	// provider, which serves GET and HEAD and answers 405 to the rest.
 	r.Handle("/.well-known/openid-configuration", g.handleOriginWellKnown("oidc"))
-	r.Get("/.well-known/oauth-authorization-server", g.handleOriginWellKnown("oidc"))
-	r.Get("/.well-known/oauth-protected-resource", g.handleOriginWellKnown("oidc"))
+	r.Handle("/.well-known/oauth-authorization-server", g.handleOriginWellKnown("oidc"))
+	r.Handle("/.well-known/oauth-protected-resource", g.handleOriginWellKnown("oidc"))
 
 	// OID4VCI 1.0 §12.2.2, RFC 8414 §3.1 and RFC 9728 §3.1 insert the
 	// well-known suffix between the host and the identifier's path, so the
@@ -201,8 +202,8 @@ func (g *Gateway) Router() http.Handler {
 	// the path unchanged and reject identifiers they do not publish. The bare
 	// /.well-known/openid-credential-issuer stays unrouted: a non-root
 	// issuer must not answer there.
-	r.Get("/.well-known/{wellKnownSuffix}/{protocolID}", g.handleProtocolRoute)
-	r.Get("/.well-known/{wellKnownSuffix}/{protocolID}/*", g.handleProtocolRoute)
+	r.HandleFunc("/.well-known/{wellKnownSuffix}/{protocolID}", g.handleProtocolRoute)
+	r.HandleFunc("/.well-known/{wellKnownSuffix}/{protocolID}/*", g.handleProtocolRoute)
 
 	r.Route("/{protocolID}", func(r chi.Router) {
 		r.Handle("/*", http.HandlerFunc(g.handleProtocolRoute))

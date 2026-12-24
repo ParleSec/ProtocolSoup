@@ -228,6 +228,8 @@ const BACKEND_PROXY_PREFIXES = [
 ] as const
 ```
 
+If the protocol publishes a well-known URI at the origin, add its name to `BACKEND_WELL_KNOWN` in the same file and to `backendWellKnown` in `backend/internal/core/server.go`. The two lists hold the same names: the frontend forwards a path under one to the backend, and the backend never hands such a path back to the frontend. Route the URI in `server.go` with `r.Handle`, and register `GET` and `HEAD` for it in the plugin.
+
 ## 7. Parameter explainers and references
 
 Two UI surfaces give learners security context for the new protocol: per-parameter explainer panels (clickable `(?)` icons beside flow parameters) and the "Specs & references" panels on the protocol overview and flow detail pages. Both are populated from data files; adding a new protocol means adding entries on both surfaces.

@@ -155,8 +155,13 @@ func (p *Plugin) RegisterRoutes(router chi.Router) {
 
 	// Token endpoint
 	router.Post("/token", p.handleToken)
+	// Authorization Server Metadata (RFC 8414). HEAD is answered with the same
+	// header fields and no content (RFC 9110 Section 9.3.2); every other
+	// method is answered 405.
 	router.Get("/.well-known/oauth-authorization-server", p.handleAuthorizationServerMetadata)
+	router.Head("/.well-known/oauth-authorization-server", p.handleAuthorizationServerMetadata)
 	router.Get("/.well-known/oauth-authorization-server/*", p.handleAuthorizationServerMetadata)
+	router.Head("/.well-known/oauth-authorization-server/*", p.handleAuthorizationServerMetadata)
 
 	// Token introspection (RFC 7662)
 	router.Post("/introspect", p.handleIntrospect)
