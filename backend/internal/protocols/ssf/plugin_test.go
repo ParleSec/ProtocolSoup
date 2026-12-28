@@ -33,6 +33,9 @@ type ssfTestEnv struct {
 	plugin *Plugin
 	server *httptest.Server
 	lg     *lookingglass.Engine
+	// owners holds the owner token of each Looking Glass session a test
+	// created, by session ID.
+	owners map[string]string
 }
 
 func startSSFTestEnv(t *testing.T) *ssfTestEnv {
@@ -105,7 +108,7 @@ func startSSFTestEnvWithReceiverToken(t *testing.T, receiverToken string) *ssfTe
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	return &ssfTestEnv{plugin: p, server: srv, lg: lg}
+	return &ssfTestEnv{plugin: p, server: srv, lg: lg, owners: map[string]string{}}
 }
 
 func (e *ssfTestEnv) session(t *testing.T) (id, token string) {
@@ -114,7 +117,21 @@ func (e *ssfTestEnv) session(t *testing.T) (id, token string) {
 	if err != nil {
 		t.Fatalf("create session: %v", err)
 	}
+	e.owners[sess.ID] = token
 	return sess.ID, token
+}
+
+// events returns a copy of the Looking Glass events of a session the test
+// created. The receiver acts on a SET after it has answered 202 (RFC 8935
+// Section 2), so it can still be adding events when the request that
+// delivered the SET has returned.
+func (e *ssfTestEnv) events(t *testing.T, sessionID string) []lookingglass.Event {
+	t.Helper()
+	snapshot, ok := e.lg.AuthorizedSessionSnapshot(sessionID, e.owners[sessionID])
+	if !ok {
+		t.Fatal("looking glass session missing")
+	}
+	return snapshot.Events
 }
 
 func (e *ssfTestEnv) doJSON(t *testing.T, method, path, sessionID string, body any) (int, []byte) {
@@ -180,12 +197,9 @@ func (e *ssfTestEnv) sessionStreamID(t *testing.T, sessionID string) string {
 
 func compactSETFromSession(t *testing.T, env *ssfTestEnv, sessionID string) (token string, claims jwt.MapClaims) {
 	t.Helper()
-	sess, ok := env.lg.GetSession(sessionID)
-	if !ok {
-		t.Fatal("looking glass session missing")
-	}
-	for i := len(sess.Events) - 1; i >= 0; i-- {
-		ev := sess.Events[i]
+	events := env.events(t, sessionID)
+	for i := len(events) - 1; i >= 0; i-- {
+		ev := events[i]
 		if ev.Type != lookingglass.EventTypeCryptoOperation && ev.Type != lookingglass.EventTypeTokenIssued {
 			continue
 		}
@@ -273,14 +287,9 @@ func TestPushDeliveryAcceptedNotOK(t *testing.T) {
 		t.Fatalf("action status %d: %s", status, body)
 	}
 
-	sess, ok := env.lg.GetSession(sessionID)
-	if !ok {
-		t.Fatal("looking glass session missing")
-	}
-
 	found202 := false
 	found200Push := false
-	for _, ev := range sess.Events {
+	for _, ev := range env.events(t, sessionID) {
 		if ev.Type != lookingglass.EventTypeHTTPExchange {
 			continue
 		}
@@ -551,12 +560,8 @@ func TestRetransmittedSETIsAnsweredAsItsFirstDeliveryWas(t *testing.T) {
 		t.Errorf("the receiver's log holds %d received SETs after the retransmissions, and held %d before them", now, received)
 	}
 
-	sess, ok := env.lg.GetSession(sessionID)
-	if !ok {
-		t.Fatal("looking glass session missing")
-	}
 	shown := 0
-	for _, ev := range sess.Events {
+	for _, ev := range env.events(t, sessionID) {
 		if ev.Title != repeatedTitle || ev.Type != lookingglass.EventTypeSecurityInfo {
 			continue
 		}
@@ -1558,12 +1563,9 @@ func TestReceiverReadsTheStreamsOfTheSessionADeliveryNames(t *testing.T) {
 		t.Errorf("SET for a session with a stream: status %d, err %q; want 202", status, code)
 	}
 
-	sess, ok := env.lg.GetSession(sessionID)
-	if !ok {
-		t.Fatal("looking glass session missing")
-	}
+	events := env.events(t, sessionID)
 	titles := map[string]bool{}
-	for _, ev := range sess.Events {
+	for _, ev := range events {
 		titles[ev.Title] = true
 	}
 	for _, title := range []string{
@@ -1575,7 +1577,7 @@ func TestReceiverReadsTheStreamsOfTheSessionADeliveryNames(t *testing.T) {
 		}
 	}
 	requested := map[string]bool{}
-	for _, ev := range sess.Events {
+	for _, ev := range events {
 		if exchange, ok := ev.Data["exchange"].(lookingglass.CapturedExchange); ok {
 			requested[exchange.Request.URL] = true
 		}
@@ -1762,8 +1764,7 @@ func TestLookingGlassSessionIsolation(t *testing.T) {
 	sessionB, _ := env.session(t)
 	_ = env.sessionStreamID(t, sessionA)
 	streamB := env.sessionStreamID(t, sessionB)
-	sessBBefore, _ := env.lg.GetSession(sessionB)
-	eventsBeforeB := len(sessBBefore.Events)
+	eventsBeforeB := len(env.events(t, sessionB))
 
 	status, body := env.doJSON(t, http.MethodPost, "/ssf/actions/session-revoked", sessionA, map[string]string{
 		"subject_identifier": "alice@example.com",
@@ -1772,13 +1773,11 @@ func TestLookingGlassSessionIsolation(t *testing.T) {
 		t.Fatalf("action %d: %s", status, body)
 	}
 
-	sessA, _ := env.lg.GetSession(sessionA)
-	sessB, _ := env.lg.GetSession(sessionB)
-	if len(sessA.Events) == 0 {
+	if len(env.events(t, sessionA)) == 0 {
 		t.Fatal("session A should receive transmitter/receiver events")
 	}
-	if len(sessB.Events) != eventsBeforeB {
-		t.Fatalf("session B leaked %d events from session A", len(sessB.Events)-eventsBeforeB)
+	if eventsB := len(env.events(t, sessionB)); eventsB != eventsBeforeB {
+		t.Fatalf("session B leaked %d events from session A", eventsB-eventsBeforeB)
 	}
 	pendingB, err := env.plugin.storage.GetPendingEvents(t.Context(), streamB, 10)
 	if err != nil {
@@ -2048,9 +2047,8 @@ func TestFederationCAEPHopAfterSessionRevoked(t *testing.T) {
 		t.Fatalf("federation auth %q", gotAuth)
 	}
 
-	sess, _ := env.lg.GetSession(sessionID)
 	foundHop := false
-	for _, ev := range sess.Events {
+	for _, ev := range env.events(t, sessionID) {
 		if ev.Type != lookingglass.EventTypeHTTPExchange {
 			continue
 		}
@@ -2160,12 +2158,8 @@ func heldSETCount(t *testing.T, env *ssfTestEnv) int {
 // leaves those out.
 func lookingGlassEventIDs(t *testing.T, env *ssfTestEnv, sessionID, title string, of ...string) []string {
 	t.Helper()
-	sess, ok := env.lg.GetSession(sessionID)
-	if !ok {
-		t.Fatal("looking glass session missing")
-	}
 	var ids []string
-	for _, event := range sess.Events {
+	for _, event := range env.events(t, sessionID) {
 		id := fmt.Sprint(event.Data["event_id"])
 		if event.Title == title && strings.Contains(" "+strings.Join(of, " ")+" ", " "+id+" ") {
 			ids = append(ids, id)
@@ -2195,13 +2189,10 @@ func pollSETs(t *testing.T, env *ssfTestEnv, sessionID, streamID string) map[str
 // lookingGlassEvent returns the newest event of the session with the title.
 func lookingGlassEvent(t *testing.T, env *ssfTestEnv, sessionID, title string) (lookingglass.Event, bool) {
 	t.Helper()
-	sess, ok := env.lg.GetSession(sessionID)
-	if !ok {
-		t.Fatal("looking glass session missing")
-	}
-	for i := len(sess.Events) - 1; i >= 0; i-- {
-		if sess.Events[i].Title == title {
-			return sess.Events[i], true
+	events := env.events(t, sessionID)
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i].Title == title {
+			return events[i], true
 		}
 	}
 	return lookingglass.Event{}, false
@@ -2779,9 +2770,8 @@ func TestPushedSETIsAcknowledgedBy202AndRetransmittedOnlyAfterARecoverableError(
 			if !emitted || failed.Data["event_id"] != jti || failed.Data["retries_exhausted"] != tc.exhausted {
 				t.Fatalf("final push failure for %s not reported with retries_exhausted=%v: %+v", jti, tc.exhausted, failed.Data)
 			}
-			sess, _ := env.lg.GetSession(sessionID)
 			annotated := false
-			for _, event := range sess.Events {
+			for _, event := range env.events(t, sessionID) {
 				if event.Title != "Transmitter: push delivery failed" || len(event.Annotations) == 0 {
 					continue
 				}
