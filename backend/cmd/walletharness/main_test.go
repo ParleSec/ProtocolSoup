@@ -1777,6 +1777,320 @@ func TestVerifyRequestObjectSignatureVerifierAttestation(t *testing.T) {
 	}
 }
 
+// OpenID4VP 1.0 Section 5.9.3 and Section 12 on what a Verifier Attestation
+// JWT carries and how a request is bound to it. Each case changes one thing
+// in a request the wallet accepts: an attestation an issuer the wallet trusts
+// signed, in the jwt JOSE header of a Request Object signed with the key in
+// its cnf claim.
+// A Request Object is accepted within the clock skew the wallet allows either
+// side of its exp and nbf claims, and refused by name beyond it. RFC 7519
+// Section 4.1.4: "The "exp" (expiration time) claim identifies the expiration
+// time on or after which the JWT MUST NOT be accepted for processing." Section
+// 4.1.5: "The "nbf" (not before) claim identifies the time before which the
+// JWT MUST NOT be accepted for processing."
+func TestRequestObjectValidityPeriodAllowsClockSkew(t *testing.T) {
+	responseURI := "https://protocolsoup.com/oid4vp/response"
+	server := &walletHarnessServer{
+		targetHost:        "protocolsoup.com",
+		targetResponseURI: responseURI,
+	}
+	now := time.Now()
+	for _, test := range []struct {
+		name    string
+		claims  map[string]interface{}
+		wantErr string
+	}{
+		{name: "no exp and no nbf", claims: map[string]interface{}{}},
+		{name: "exp ahead", claims: map[string]interface{}{"exp": now.Add(5 * time.Minute).Unix()}},
+		{name: "exp passed within the clock skew", claims: map[string]interface{}{"exp": now.Add(-10 * time.Second).Unix()}},
+		{
+			name:    "exp passed beyond the clock skew",
+			claims:  map[string]interface{}{"exp": now.Add(-requestClockSkew - 5*time.Second).Unix()},
+			wantErr: "request object has expired",
+		},
+		{name: "exp is not a number", claims: map[string]interface{}{"exp": "later"}, wantErr: "request object exp claim is not a valid number"},
+		{name: "nbf passed", claims: map[string]interface{}{"nbf": now.Add(-time.Minute).Unix()}},
+		{name: "nbf comes within the clock skew", claims: map[string]interface{}{"nbf": now.Add(10 * time.Second).Unix()}},
+		{
+			name:    "nbf comes beyond the clock skew",
+			claims:  map[string]interface{}{"nbf": now.Add(requestClockSkew + 5*time.Second).Unix()},
+			wantErr: "request object is not yet valid",
+		},
+		{name: "nbf is not a number", claims: map[string]interface{}{"nbf": "soon"}, wantErr: "request object nbf claim is not a valid number"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			claims := jwt.MapClaims{
+				"jti":           "req-123",
+				"state":         "state-123",
+				"nonce":         "nonce-123",
+				"client_id":     "redirect_uri:" + responseURI,
+				"response_type": "vp_token",
+				"response_mode": "direct_post",
+				"response_uri":  responseURI,
+				"dcql_query": map[string]interface{}{
+					"credentials": []interface{}{map[string]interface{}{"id": "credential-query"}},
+				},
+			}
+			for name, value := range test.claims {
+				claims[name] = value
+			}
+			token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+			token.Header["typ"] = "oauth-authz-req+jwt"
+			requestJWT, err := token.SignedString([]byte("wallet-harness-test-secret"))
+			if err != nil {
+				t.Fatalf("sign request jwt: %v", err)
+			}
+			_, err = resolveRequestObjectContext(server, "req-123", requestJWT, false)
+			switch {
+			case test.wantErr == "" && err != nil:
+				t.Fatalf("the request object was refused: %v", err)
+			case test.wantErr != "" && (err == nil || !strings.Contains(err.Error(), test.wantErr)):
+				t.Fatalf("error = %v, want one containing %q", err, test.wantErr)
+			}
+		})
+	}
+}
+
+// verifyCompactJWTSignature answers for the signature alone, so the clock
+// skew the wallet allows is the only one applied to exp and nbf.
+func TestVerifyCompactJWTSignatureReadsNoClaim(t *testing.T) {
+	key := generateECDSAKey(t)
+	otherKey := generateECDSAKey(t)
+	now := time.Now()
+	token := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{
+		"exp": now.Add(-time.Hour).Unix(),
+		"nbf": now.Add(time.Hour).Unix(),
+	})
+	compact, err := token.SignedString(key)
+	if err != nil {
+		t.Fatalf("sign jwt: %v", err)
+	}
+	if err := verifyCompactJWTSignature(compact, &key.PublicKey); err != nil {
+		t.Fatalf("a valid signature was refused for the claims of its JWT: %v", err)
+	}
+	if err := verifyCompactJWTSignature(compact, &otherKey.PublicKey); err == nil {
+		t.Fatal("a signature made with another key was accepted")
+	}
+	critical := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{})
+	critical.Header["crit"] = []string{"example"}
+	critical.Header["example"] = true
+	compact, err = critical.SignedString(key)
+	if err != nil {
+		t.Fatalf("sign jwt: %v", err)
+	}
+	if err := verifyCompactJWTSignature(compact, &key.PublicKey); err == nil {
+		t.Fatal("a JWS with a crit extension the wallet does not understand was accepted")
+	}
+}
+
+func TestVerifierAttestationClaimsAndRequestBinding(t *testing.T) {
+	attestationKey, attestationChain := createECDSACertificateChain(t, []string{"attestation.example"}, "Attestation Authority")
+	const issuer = "https://attestation.example/issuer"
+	wallet := &walletHarnessServer{
+		trustedVerifierAttestationIssuers: map[string]struct{}{issuer: {}},
+		verifierAttestationRoots:          certificateRootsFromDERChain(t, attestationChain),
+	}
+	verifierKey := generateECDSAKey(t)
+	otherKey := generateECDSAKey(t)
+	verifierJWK := intcrypto.JWKFromECPublicKey(&verifierKey.PublicKey, "verifier-key")
+	now := time.Now()
+
+	type attestedRequest struct {
+		attestationClaims jwt.MapClaims
+		attestationHeader map[string]interface{}
+		omitAttestation   bool
+		requestSigner     *ecdsa.PrivateKey
+		clientID          string
+		responseURI       string
+	}
+	for _, test := range []struct {
+		name    string
+		change  func(*attestedRequest)
+		wantErr string
+	}{
+		{name: "attestation as its issuer makes it", change: func(*attestedRequest) {}},
+		{
+			// Section 12: "The Wallet MUST reject any Verifier Attestation JWT
+			// with an expiration time that has passed, subject to allowable
+			// clock skew between systems."
+			name:    "exp has passed",
+			change:  func(r *attestedRequest) { r.attestationClaims["exp"] = now.Add(-time.Hour).Unix() },
+			wantErr: "verifier attestation has expired",
+		},
+		{
+			// Section 12: "exp: REQUIRED."
+			name:    "no exp",
+			change:  func(r *attestedRequest) { delete(r.attestationClaims, "exp") },
+			wantErr: "verifier attestation exp claim is required",
+		},
+		{
+			// Section 12: "nbf: OPTIONAL. A number representing the time
+			// before which the token MUST NOT be accepted for processing."
+			name:    "nbf is in the future",
+			change:  func(r *attestedRequest) { r.attestationClaims["nbf"] = now.Add(time.Hour).Unix() },
+			wantErr: "verifier attestation is not yet valid",
+		},
+		{
+			name:   "nbf has passed",
+			change: func(r *attestedRequest) { r.attestationClaims["nbf"] = now.Add(-time.Minute).Unix() },
+		},
+		{
+			name:    "nbf is not a number",
+			change:  func(r *attestedRequest) { r.attestationClaims["nbf"] = "soon" },
+			wantErr: "verifier attestation nbf claim is not a valid number",
+		},
+		{
+			// The clock skew the wallet allows covers an exp that passed, and
+			// an nbf that comes, a few seconds from now.
+			name:   "exp passed within the clock skew",
+			change: func(r *attestedRequest) { r.attestationClaims["exp"] = now.Add(-10 * time.Second).Unix() },
+		},
+		{
+			name:   "nbf comes within the clock skew",
+			change: func(r *attestedRequest) { r.attestationClaims["nbf"] = now.Add(10 * time.Second).Unix() },
+		},
+		{
+			name: "exp passed beyond the clock skew",
+			change: func(r *attestedRequest) {
+				r.attestationClaims["exp"] = now.Add(-attestationClockSkew - 5*time.Second).Unix()
+			},
+			wantErr: "verifier attestation has expired",
+		},
+		{
+			name:    "exp is not a number",
+			change:  func(r *attestedRequest) { r.attestationClaims["exp"] = "later" },
+			wantErr: "verifier attestation exp claim is not a valid number",
+		},
+		{
+			// Section 12: "A Verifier Attestation JWT MUST set the typ JOSE
+			// header to verifier-attestation+jwt."
+			name:    "typ of a plain JWT",
+			change:  func(r *attestedRequest) { r.attestationHeader["typ"] = "JWT" },
+			wantErr: "verifier attestation typ must be verifier-attestation+jwt",
+		},
+		{
+			// Section 5.9.3: "the original Client Identifier (the part without
+			// the verifier_attestation: prefix) MUST equal the sub claim value
+			// in the Verifier attestation JWT."
+			name:    "sub names another client",
+			change:  func(r *attestedRequest) { r.attestationClaims["sub"] = "other.example" },
+			wantErr: "does not match client_id",
+		},
+		{
+			name:    "attestation presented by another client",
+			change:  func(r *attestedRequest) { r.clientID = "verifier_attestation:other.example" },
+			wantErr: "does not match client_id",
+		},
+		{
+			// Section 5.9.3: "the Wallet MUST ensure the redirect_uri request
+			// parameter value exactly matches one of the redirect_uris claim
+			// entries." Section 8.2: "The response_uri value MUST be a value
+			// that the client would be permitted to use as redirect_uri when
+			// following the rules defined in Section 5.9."
+			name:    "response_uri is not a redirect_uris entry",
+			change:  func(r *attestedRequest) { r.responseURI = "https://verifier.example/callback/other" },
+			wantErr: "is not authorized by verifier attestation redirect_uris",
+		},
+		{
+			name: "issuer added no redirect_uris claim",
+			change: func(r *attestedRequest) {
+				delete(r.attestationClaims, "redirect_uris")
+				r.responseURI = "https://verifier.example/callback/other"
+			},
+		},
+		{
+			// Section 12: "It MUST contain a JSON Web Key [RFC7517] as defined
+			// in Section 3.2 of [RFC7800]."
+			name: "cnf without a JSON Web Key",
+			change: func(r *attestedRequest) {
+				r.attestationClaims["cnf"] = map[string]interface{}{"kid": verifierJWK.Kid}
+			},
+			wantErr: "cnf.jwk is required",
+		},
+		{
+			name:    "no cnf",
+			change:  func(r *attestedRequest) { delete(r.attestationClaims, "cnf") },
+			wantErr: "cnf claim is required",
+		},
+		{
+			// Section 5.9.3: "The request MUST be signed with the private key
+			// corresponding to the public key in the cnf claim in the Verifier
+			// attestation JWT."
+			name:    "request signed with a key that is not the cnf key",
+			change:  func(r *attestedRequest) { r.requestSigner = otherKey },
+			wantErr: "request object signature verification failed",
+		},
+		{
+			// Section 5.9.3: "The Verifier attestation JWT MUST be added to
+			// the jwt JOSE Header of the request object (see Section 12)."
+			name:    "no jwt JOSE header",
+			change:  func(r *attestedRequest) { r.omitAttestation = true },
+			wantErr: "verifier_attestation request objects must include a jwt JOSE header",
+		},
+		{
+			// Section 12: "The Wallet MUST ignore any unrecognized claims."
+			name: "claims the wallet does not recognize",
+			change: func(r *attestedRequest) {
+				r.attestationClaims["jti"] = "attestation-1"
+				r.attestationClaims["x_issuer_policy"] = map[string]interface{}{"level": "high"}
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := &attestedRequest{
+				attestationClaims: jwt.MapClaims{
+					"iss":           issuer,
+					"sub":           "verifier.example",
+					"iat":           now.Unix(),
+					"exp":           now.Add(5 * time.Minute).Unix(),
+					"cnf":           map[string]interface{}{"jwk": verifierJWK},
+					"redirect_uris": []string{"https://verifier.example/callback"},
+				},
+				attestationHeader: map[string]interface{}{
+					"typ": "verifier-attestation+jwt",
+					"x5c": encodeCertificateChain(attestationChain[:1]),
+				},
+				requestSigner: verifierKey,
+				clientID:      "verifier_attestation:verifier.example",
+				responseURI:   "https://verifier.example/callback",
+			}
+			test.change(request)
+
+			requestHeader := map[string]interface{}{"typ": "oauth-authz-req+jwt", "kid": verifierJWK.Kid}
+			if !request.omitAttestation {
+				requestHeader["jwt"] = signECDSAJWT(t, attestationKey, request.attestationClaims, request.attestationHeader)
+			}
+			requestJWT := signECDSAJWT(t, request.requestSigner, jwt.MapClaims{
+				"jti":           "req-attestation",
+				"client_id":     request.clientID,
+				"nonce":         "nonce-456",
+				"response_mode": "direct_post",
+				"response_uri":  request.responseURI,
+			}, requestHeader)
+			decodedRequest, err := intcrypto.DecodeTokenWithoutValidation(requestJWT)
+			if err != nil {
+				t.Fatalf("DecodeTokenWithoutValidation(request): %v", err)
+			}
+
+			_, err = wallet.verifyRequestObjectSignature(
+				context.Background(),
+				&resolvedRequestEnvelope{RequestJWT: requestJWT, DecodedHeader: decodedRequest.Header},
+				&resolvedRequestContext{ClientID: request.clientID, ResponseURI: request.responseURI},
+				trustEvaluation{ClientIDPrefix: "verifier_attestation"},
+			)
+			if test.wantErr == "" {
+				if err != nil {
+					t.Fatalf("verifyRequestObjectSignature: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+				t.Fatalf("verifyRequestObjectSignature = %v, want an error containing %q", err, test.wantErr)
+			}
+		})
+	}
+}
+
 func createECDSACertificateChain(t *testing.T, dnsNames []string, commonName string) (*ecdsa.PrivateKey, [][]byte) {
 	t.Helper()
 	caKey := generateECDSAKey(t)

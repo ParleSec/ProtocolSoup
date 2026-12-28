@@ -2227,17 +2227,17 @@ func (s *walletHarnessServer) verifyVerifierAttestationRequestObjectSignature(
 	if !s.isTrustedVerifierAttestationIssuer(issuer) {
 		return "", fmt.Errorf("verifier attestation issuer %q is not trusted", issuer)
 	}
-	expVal, expPresent := decodedAttestation.Payload["exp"]
-	if !expPresent {
+	// OpenID4VP 1.0 Section 12: "exp: REQUIRED. A number representing the
+	// time at which the Verifier Attestation JWT expires using the syntax
+	// defined in [RFC7519]. The Wallet MUST reject any Verifier Attestation
+	// JWT with an expiration time that has passed, subject to allowable clock
+	// skew between systems." And: "nbf: OPTIONAL. A number representing the
+	// time before which the token MUST NOT be accepted for processing."
+	if _, expPresent := decodedAttestation.Payload["exp"]; !expPresent {
 		return "", fmt.Errorf("verifier attestation exp claim is required")
 	}
-	expFloat, ok := expVal.(float64)
-	if !ok {
-		return "", fmt.Errorf("verifier attestation exp claim is not a valid number")
-	}
-	const attestationClockSkew = 30 * time.Second
-	if time.Unix(int64(expFloat), 0).Before(time.Now().Add(-attestationClockSkew)) {
-		return "", fmt.Errorf("verifier attestation has expired (exp=%d)", int64(expFloat))
+	if err := checkJWTValidityPeriod("verifier attestation", decodedAttestation.Payload, attestationClockSkew); err != nil {
+		return "", err
 	}
 	originalClientID := stripClientIDPrefix(requestContext.ClientID, "verifier_attestation")
 	if originalClientID == "" {
@@ -2359,8 +2359,53 @@ func jwkFromValue(raw interface{}) (*intcrypto.JWK, error) {
 	return &publicJWK, nil
 }
 
+// The clock skew the wallet allows when it reads the exp and nbf claims of a
+// Request Object and of a Verifier Attestation JWT.
+const (
+	requestClockSkew     = 60 * time.Second
+	attestationClockSkew = 30 * time.Second
+)
+
+// checkJWTValidityPeriod reports an error when the exp or nbf claim of a JWT
+// puts the present outside its validity period, or is not a number. subject
+// names the JWT in the error. RFC 7519 Section 4.1.4: "The "exp" (expiration
+// time) claim identifies the expiration time on or after which the JWT MUST
+// NOT be accepted for processing." Section 4.1.5: "The "nbf" (not before)
+// claim identifies the time before which the JWT MUST NOT be accepted for
+// processing." Both sections go on: "Implementers MAY provide for some small
+// leeway, usually no more than a few minutes, to account for clock skew. Its
+// value MUST be a number containing a NumericDate value." skew is that
+// leeway. A claim that is absent is not checked: a caller that requires one
+// checks that it is there.
+func checkJWTValidityPeriod(subject string, claims map[string]interface{}, skew time.Duration) error {
+	now := time.Now()
+	if raw, present := claims["exp"]; present {
+		exp, ok := raw.(float64)
+		if !ok {
+			return fmt.Errorf("%s exp claim is not a valid number", subject)
+		}
+		if !time.Unix(int64(exp), 0).After(now.Add(-skew)) {
+			return fmt.Errorf("%s has expired (exp=%d)", subject, int64(exp))
+		}
+	}
+	if raw, present := claims["nbf"]; present {
+		nbf, ok := raw.(float64)
+		if !ok {
+			return fmt.Errorf("%s nbf claim is not a valid number", subject)
+		}
+		if time.Unix(int64(nbf), 0).After(now.Add(skew)) {
+			return fmt.Errorf("%s is not yet valid (nbf=%d)", subject, int64(nbf))
+		}
+	}
+	return nil
+}
+
+// verifyCompactJWTSignature validates the signature of a compact JWS with key
+// and reads no claim. The wallet checks exp and nbf itself, with the clock
+// skew it allows (checkJWTValidityPeriod): the parser's own claim validation
+// allows none, and reports an expired JWT as a failed signature check.
 func verifyCompactJWTSignature(tokenString string, key interface{}) error {
-	_, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
+	_, err := jwt.NewParser(jwt.WithoutClaimsValidation()).Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
 		if err := intcrypto.RejectCriticalHeader(token.Header); err != nil {
 			return nil, err
 		}
@@ -3839,14 +3884,10 @@ func (s *walletHarnessServer) resolveRequestContext(envelope *resolvedRequestEnv
 	}
 
 	if signed {
-		// OID4VP Section 5.2: validate request object exp/iat temporal claims
-		const requestClockSkew = 60 * time.Second
-		if expVal, ok := parameters["exp"]; ok {
-			if expFloat, fok := expVal.(float64); fok {
-				if time.Unix(int64(expFloat), 0).Before(time.Now().Add(-requestClockSkew)) {
-					return nil, fmt.Errorf("request object has expired (exp=%d)", int64(expFloat))
-				}
-			}
+		// A Request Object is a JWT, so its exp and nbf claims bound when the
+		// wallet may act on it (RFC 7519 Section 4.1.4 and 4.1.5).
+		if err := checkJWTValidityPeriod("request object", parameters, requestClockSkew); err != nil {
+			return nil, err
 		}
 		if iatVal, ok := parameters["iat"]; ok {
 			if iatFloat, fok := iatVal.(float64); fok {
