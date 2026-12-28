@@ -424,7 +424,7 @@ jobs:
       # published only when every shard has written its part.
       fail-fast: false
       matrix:
-        shard: [wallet, oauth2, oidc, credentials]
+        shard: [wallet, oauth2, oidc, credentials, ssf]
     env:
       SHARD: ${{ matrix.shard }}
 
