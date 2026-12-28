@@ -12241,6 +12241,9 @@ requirements:
       - package: ./internal/protocols/ssf
         file: backend/internal/protocols/ssf/plugin_test.go
         name: TestPushedSETForAnotherAudienceIsRefused
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestRefusedPushStatesTheLanguageOfItsDescription
   - id: PUSH-013
     specification: rfc8935
     section: "2.3"

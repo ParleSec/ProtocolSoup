@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -39,6 +40,7 @@ const (
 const (
 	transmitterSends = "The requirement says what the Transmitter sends. No request a Receiver sends is refused under it."
 	noRefusal        = "The requirement says what the Transmitter accepts or does. No request a Receiver sends is refused under it."
+	errorResponse    = "The requirement constrains the response to a push the receiver refuses, so every exchange that shows it is a refusal. The failing exchange is that response."
 )
 
 // pushedToReceiver is the reason for an exchange in which the built-in
@@ -70,6 +72,10 @@ func entry(passing *capture.Scenario, failing ...*capture.Scenario) capture.Entr
 
 func passingOnly(passing *capture.Scenario, reason string) capture.Entry {
 	return capture.Entry{Passing: passing, Unavailable: map[conformance.ArtefactKind]string{conformance.KindFailing: reason}}
+}
+
+func failingOnly(reason string, failing ...*capture.Scenario) capture.Entry {
+	return capture.Entry{Failing: failing, Unavailable: map[conformance.ArtefactKind]string{conformance.KindPassing: reason}}
 }
 
 func neither(reason string) capture.Entry {
@@ -988,9 +994,57 @@ func registerSET() {
 		transmitterSends))
 }
 
-// registerPushDelivery covers RFC 8935. Every exchange under it is a push,
-// which a capture can neither send to the built-in receiver nor receive from
-// the Transmitter.
+// receiverPushPath is where the app serves the push endpoint of its built-in
+// receiver.
+const receiverPushPath = "/ssf/receiver/push"
+
+// unauthenticatedPush is a failing scenario: the conformance client sends the
+// built-in receiver a SET Transmission Request (RFC 8935 Section 2.1) with no
+// Authorization header. The SET is one the Transmitter issued to the client,
+// so the missing credential is the request's one fault. check inspects the
+// error response, which is the one recorded exchange.
+func unauthenticatedPush(name, shows string, check func(resp *capture.Response, body map[string]any) error) *capture.Scenario {
+	return asReceiver(name, actsAsReceiver+" It has the Transmitter issue a Verification Event for a poll stream it created, and sends that Security Event Token to the push endpoint of the built-in receiver in a SET Transmission Request with no Authorization header. The receiver answers 400 with the err value authentication_failed. "+shows+" The token request and the requests that create, verify, poll and delete the stream are not recorded. The access token is revoked afterwards.",
+		rejected, false,
+		func(r *receiver) (outcome, error) {
+			d, err := r.issuedSET()
+			if err != nil {
+				return "", err
+			}
+			req, err := http.NewRequest(http.MethodPost, r.env.BaseURL+receiverPushPath, strings.NewReader(d.compact))
+			if err != nil {
+				return "", err
+			}
+			req.Header.Set("Content-Type", "application/secevent+jwt")
+			req.Header.Set("Accept", "application/json")
+			resp, err := r.env.Do(r.ctx, req)
+			if err != nil {
+				return "", err
+			}
+			result, err := answered(resp, http.StatusAccepted, http.StatusBadRequest)
+			if err != nil || result != rejected {
+				return result, err
+			}
+			body, err := resp.JSON()
+			if err != nil {
+				return "", err
+			}
+			if body["err"] != "authentication_failed" {
+				return "", fmt.Errorf("the push was refused with err %v, want authentication_failed: %s", body["err"], capture.Truncate(resp.Body))
+			}
+			if check != nil {
+				if err := check(resp, body); err != nil {
+					return "", err
+				}
+			}
+			return rejected, nil
+		})
+}
+
+// registerPushDelivery covers RFC 8935. A capture holds neither the bearer
+// token of the built-in receiver nor an endpoint for the Transmitter to push
+// to, so the one push it makes is the one the receiver refuses for want of
+// the token.
 func registerPushDelivery() {
 	capture.Register("PUSH-001", neither(pushedToReceiver("shows the invalid_request refusal of a JWT that lacks the claims of a SET.")))
 	capture.Register("PUSH-002", neither(pushedToReceiver("shows the invalid_audience refusal of a SET whose aud does not name the receiver.")))
@@ -1003,9 +1057,27 @@ func registerPushDelivery() {
 	capture.Register("PUSH-009", neither(pushedByTransmitter("runs a Receiver endpoint and shows the Transmitter pushing a SET again after no response, a 5xx, a 408 or a 429, and not after any other response.")))
 	capture.Register("PUSH-010", neither(pushedByTransmitter("runs a Receiver endpoint and shows that the body of the push request is the SET.")))
 	capture.Register("PUSH-011", neither("The exchange is a SET pushed to a SET Recipient. The built-in receiver's endpoint takes a request only with the deployment's bearer token, which a capture does not hold, and a capture serves no endpoint for the Transmitter to push to. The self-test shows the built-in receiver answering 202, and the Transmitter taking 202 and no other 2xx status as the acknowledgement."))
-	capture.Register("PUSH-012", neither(pushedToReceiver("shows the 400 response to a JWT that is not a SET and to a SET for another audience.")))
-	capture.Register("PUSH-013", neither(pushedToReceiver("shows the application/json error response of a refused push, a JSON object with err and description.")))
-	capture.Register("PUSH-014", neither(pushedToReceiver("shows the Content-Language header of the error response of a refused push.")))
+	capture.Register("PUSH-012", failingOnly(errorResponse,
+		unauthenticatedPush("unauthenticated-push-answered-400", "The status is the one RFC 8935 Section 2.3 gives for an error authenticating a SET.", nil)))
+	capture.Register("PUSH-013", failingOnly(errorResponse,
+		unauthenticatedPush("push-error-is-a-json-object", "The response has the Content-Type application/json, and its body is a JSON object with the members err and description.",
+			func(resp *capture.Response, body map[string]any) error {
+				if mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type")); err != nil || mediaType != "application/json" {
+					return fmt.Errorf("the Content-Type of the error response is %q", resp.Header.Get("Content-Type"))
+				}
+				if description, ok := body["description"].(string); !ok || description == "" {
+					return fmt.Errorf("the error response carries no description string: %s", capture.Truncate(resp.Body))
+				}
+				return nil
+			})))
+	capture.Register("PUSH-014", failingOnly(errorResponse,
+		unauthenticatedPush("push-error-states-its-language", "The response carries a Content-Language header that gives the language of the description.",
+			func(resp *capture.Response, _ map[string]any) error {
+				if resp.Header.Get("Content-Language") == "" {
+					return fmt.Errorf("the error response carries no Content-Language header")
+				}
+				return nil
+			})))
 }
 
 // registerPollDelivery covers RFC 8936 on a poll stream the client created.
