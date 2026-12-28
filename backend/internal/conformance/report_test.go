@@ -2,6 +2,7 @@ package conformance
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -185,6 +186,32 @@ func TestNeverRuns(t *testing.T) {}
 		if got := report.Requirements[i].Verdict; got != want {
 			t.Errorf("%s verdict = %s, want %s", report.Requirements[i].ID, got, want)
 		}
+	}
+}
+
+// TestParseTestEventsHasNoLineLimit feeds an event line and a non-event line
+// of 5 MiB each. Failures report lengths, not the lines themselves.
+func TestParseTestEventsHasNoLineLimit(t *testing.T) {
+	long := strings.Repeat("x", 5<<20)
+	event, err := json.Marshal(goTestEvent{Action: "output", Package: "./p", Test: "TestLong", Output: long + " end of event\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := string(event) + "\n" +
+		`{"Action":"fail","Package":"./p","Test":"TestLong"}` + "\n" +
+		long + " end of line\r\n"
+
+	results, runOutput := parseTestEvents("./p", []byte(output), map[string]struct{}{"TestLong": {}})
+
+	result := results["TestLong"]
+	if result.Verdict != VerdictFail {
+		t.Fatalf("TestLong verdict = %q, want %s", result.Verdict, VerdictFail)
+	}
+	if want := long + " end of event"; result.Output != want {
+		t.Errorf("test output is %d bytes, want the event's %d bytes unchanged", len(result.Output), len(want))
+	}
+	if want := long + " end of event\n" + long + " end of line\n"; runOutput != want {
+		t.Errorf("run output is %d bytes, want both lines whole (%d bytes)", len(runOutput), len(want))
 	}
 }
 

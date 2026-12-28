@@ -1,7 +1,6 @@
 package conformance
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -225,17 +224,26 @@ func runPackageTests(
 	command.Dir = backendDir
 	output, commandErr := command.CombinedOutput()
 
+	results, runOutput := parseTestEvents(packageName, output, wanted)
+	if commandErr != nil {
+		return results, fmt.Errorf("%w\n%s", commandErr, failureDetail(results, runOutput))
+	}
+	return results, nil
+}
+
+// parseTestEvents reads the output of one `go test -json` package run. It
+// returns the result of each wanted test, and everything the run printed as
+// text: each event's output, and each line that is not an event (the go
+// command's own messages). A line may be of any length.
+func parseTestEvents(packageName string, output []byte, wanted map[string]struct{}) (map[string]TestResult, string) {
 	results := make(map[string]TestResult, len(wanted))
 	testOutput := make(map[string]*strings.Builder, len(wanted))
-	// runOutput is everything the run printed, as text: each event's output,
-	// and each line that is not an event (the go command's own messages).
 	var runOutput strings.Builder
-	scanner := bufio.NewScanner(bytes.NewReader(output))
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for scanner.Scan() {
+	for line := range bytes.Lines(output) {
+		line = bytes.TrimRight(line, "\r\n")
 		var event goTestEvent
-		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
-			runOutput.Write(scanner.Bytes())
+		if err := json.Unmarshal(line, &event); err != nil {
+			runOutput.Write(line)
 			runOutput.WriteByte('\n')
 			continue
 		}
@@ -276,13 +284,7 @@ func runPackageTests(
 			results[name] = result
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		return results, fmt.Errorf("parse go test output: %w", err)
-	}
-	if commandErr != nil {
-		return results, fmt.Errorf("%w\n%s", commandErr, failureDetail(results, runOutput.String()))
-	}
-	return results, nil
+	return results, runOutput.String()
 }
 
 // failureDetail is what a package run that exited non-zero adds to its error:
