@@ -91,7 +91,7 @@ func (s *Server) setupRouter() {
 	r.Use(corspolicy.ExceptAuthorizationEndpoint(cors.Handler(cors.Options{
 		AllowedOrigins:   s.config.CORSOrigins,
 		AllowedMethods:   []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "DPoP", "X-Request-ID", "X-Looking-Glass-Session", lookingglass.OwnerTokenHeader, "If-Match", "If-None-Match", "MCP-Protocol-Version", "Mcp-Method", "Mcp-Name"},
+		AllowedHeaders:   corspolicy.AllowedHeaders(),
 		ExposedHeaders:   []string{"Link", "X-Request-ID", "ETag", "Location", "DPoP-Nonce", "WWW-Authenticate"},
 		AllowCredentials: true,
 		MaxAge:           300,
@@ -414,6 +414,7 @@ type ProtocolSummary struct {
 	Version     string   `json:"version"`
 	Description string   `json:"description"`
 	Tags        []string `json:"tags"`
+	RFCs        []string `json:"rfcs"`
 }
 
 func (s *Server) handleListProtocols(w http.ResponseWriter, r *http.Request) {
@@ -426,6 +427,7 @@ func (s *Server) handleListProtocols(w http.ResponseWriter, r *http.Request) {
 			Version:     info.Version,
 			Description: info.Description,
 			Tags:        info.Tags,
+			RFCs:        info.RFCs,
 		})
 	}
 
@@ -447,6 +449,7 @@ func (s *Server) handleGetProtocol(w http.ResponseWriter, r *http.Request) {
 		Version:     info.Version,
 		Description: info.Description,
 		Tags:        info.Tags,
+		RFCs:        info.RFCs,
 	})
 }
 

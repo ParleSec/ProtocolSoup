@@ -42,6 +42,10 @@ by the application and needs no operator action.
 | Wallet agent skill | `https://wallet.protocolsoup.com/.well-known/agent-skills/use-wallet-harness/SKILL.md` | Wallet harness | Agent Skills Discovery RFC v0.2.0 |
 | Docs `llms.txt` | `https://docs.protocolsoup.com/llms.txt` | Docs site | [llms.txt](https://llmstxt.org/) |
 
+Backend is the monolith. Behind a gateway, the
+[federation](/deploy/services/federation/) service serves every Backend row
+and the [gateway](/deploy/services/gateway/) routes each path to it unchanged.
+
 HTML page responses also advertise `llms.txt` with a registered
 [`alternate`](https://www.iana.org/assignments/link-relations/link-relations.xhtml)
 link (`type="text/plain"`). There is no IANA `rel="llms"` relation; minting one
@@ -68,8 +72,8 @@ Transmitter's identifier unless `SSF_RESOURCE` sets another, so by default one
 document covers both: `authorization_servers` holds `{origin}/agentauth` and
 `{origin}/oauth2`, and `scopes_supported` holds the `agent:*` and `ssf.*`
 scopes. The document lists only what the deployment issues tokens for. The
-published `federation` and `vc` images do not run agent registration, so theirs
-does not name it. An identifier that no token names has no document, and its
+published `vc` image does not run agent registration, so its document does
+not name it. An identifier that no token names has no document, and its
 path answers `404`.
 
 ### llms.txt

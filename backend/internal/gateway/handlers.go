@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ParleSec/ProtocolSoup/internal/clientaddr"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -62,6 +63,14 @@ func (g *Gateway) handleAPIIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	if g.palette != nil {
 		endpoints["palette"] = "/api/palette/query"
+	}
+	// The two paths under /api that the gateway routes to the service that
+	// runs them, listed when a service does.
+	if _, ok := g.getProtocolService("oidc"); ok {
+		endpoints["jwks"] = "/api/.well-known/jwks.json"
+	}
+	if _, ok := g.getProtocolService("mcp"); ok {
+		endpoints["conformance"] = "/api/conformance/specs"
 	}
 
 	g.writeJSON(w, http.StatusOK, apiIndexResponse{
@@ -243,7 +252,7 @@ func (g *Gateway) handleDecodeToken(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		req.Header = r.Header.Clone()
-		forwardClientAddress(req, r)
+		clientaddr.Forward(req, r)
 		resp, err := g.client.Do(req)
 		if err != nil {
 			continue
@@ -270,7 +279,7 @@ func (g *Gateway) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
-		forwardClientAddress(req, r)
+		clientaddr.Forward(req, r)
 		resp, err := g.client.Do(req)
 		if err != nil {
 			continue
@@ -365,7 +374,9 @@ func (g *Gateway) handleSSFConfiguration(w http.ResponseWriter, r *http.Request)
 	g.proxy(upstream, w, r)
 }
 
-func (g *Gateway) handleOriginWellKnown(protocolID string) http.HandlerFunc {
+// handleOwnedPath proxies a path that lies outside a protocol's own prefix to
+// the upstream that serves that protocol, with the path unchanged.
+func (g *Gateway) handleOwnedPath(protocolID string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		upstream := g.findProtocolUpstream(r.Context(), protocolID)
 		if upstream == nil {
@@ -385,7 +396,7 @@ func (g *Gateway) handleProtectedResourceMetadata(w http.ResponseWriter, r *http
 		g.handleProtocolRoute(w, r)
 		return
 	}
-	g.handleOriginWellKnown("oauth2")(w, r)
+	g.handleOwnedPath("oauth2")(w, r)
 }
 
 func (g *Gateway) findProtocolUpstream(ctx context.Context, protocolID string) *Upstream {
@@ -413,7 +424,7 @@ func (g *Gateway) resolveSession(r *http.Request, sessionID, ownerToken string) 
 		if err != nil {
 			continue
 		}
-		forwardClientAddress(req, r)
+		clientaddr.Forward(req, r)
 		if ownerToken != "" {
 			req.Header.Set("X-Looking-Glass-Session-Token", ownerToken)
 		}
@@ -488,6 +499,7 @@ func (g *Gateway) lastRefreshTime() time.Time {
 }
 
 func copyResponse(w http.ResponseWriter, resp *http.Response) {
+	yieldCORS(w.Header(), resp.Header)
 	for key, values := range resp.Header {
 		for _, value := range values {
 			w.Header().Add(key, value)

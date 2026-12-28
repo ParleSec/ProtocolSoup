@@ -1,6 +1,6 @@
 ---
 title: "Federation"
-description: "OAuth 2.0, OIDC, SAML 2.0, OID4VCI, and OID4VP in a single runtime."
+description: "OAuth 2.0, OIDC, SAML 2.0, OID4VCI, OID4VP, agentic registration, and the MCP server in a single runtime."
 ---
 
 # Federation (`protocolsoup-federation`)
@@ -9,7 +9,7 @@ Image: `ghcr.io/parlesec/protocolsoup-federation`
 
 ## When To Use
 
-Use federation when you need OAuth 2.0, OIDC, SAML 2.0, OID4VCI, and OID4VP in a single service. This is the most protocol-rich image in ProtocolSoup.
+Use federation when you need OAuth 2.0, OIDC, SAML 2.0, OID4VCI, and OID4VP in a single service. It also runs [agentic registration](/protocols/agentauth/) and the [MCP server](/protocols/mcp/). This is the most protocol-rich image in ProtocolSoup.
 
 ## Runtime Contract
 
@@ -48,6 +48,17 @@ Use federation when you need OAuth 2.0, OIDC, SAML 2.0, OID4VCI, and OID4VP in a
 - `GET /oidc/.well-known/jwks.json`
 - `GET|POST /oidc/authorize`, `POST /oidc/token`, `GET|POST /oidc/userinfo`
 
+### Agentic Registration
+
+- `GET /.well-known/oauth-authorization-server/agentauth`
+- `POST /agentauth/identity`, `POST /agentauth/identity/claim`, `POST /agentauth/identity/claim/complete`, `GET /agentauth/claim`
+- `POST /agentauth/token`, `POST /agentauth/revoke`
+
+### MCP
+
+- `POST /mcp`, `GET /mcp/server-card`, `GET /.well-known/ai-catalog.json`
+- `GET /api/conformance/*` (the requirement catalogue the MCP tools and the `/spec` and `/example` pages read)
+
 ### SAML
 
 - IdP: `GET /saml/idp/metadata`, `GET|POST /saml/idp/sso`, `POST /saml/idp/login`, `GET /saml/idp/initiate`, `GET /saml/idp/logout`, `GET|POST /saml/idp/slo`
@@ -85,6 +96,7 @@ Use federation when you need OAuth 2.0, OIDC, SAML 2.0, OID4VCI, and OID4VP in a
 | `SCIM_CLIENT_SECRET` | No | auto-generated | Secret for the seeded `scim-client`. Pin in production so the secret survives restarts. |
 | `SCIM_SERVICE_PROVIDER_CLIENT_SECRET` | With a split SCIM service | auto-generated | Secret for the seeded `scim-service-provider` resource server registration. Must equal `SCIM_AS_INTROSPECT_CLIENT_SECRET` on the SCIM service. |
 | `SCIM_RESOURCE` | No | `{SHOWCASE_BASE_URL}/scim/v2` | Resource indicator placed in `aud` of access tokens issued for `scim.read` and `scim.write`. |
+| `GATEWAY_SERVICE_URL` | Behind a gateway | - | Base URL of the gateway. The MCP tools `list_protocols`, `list_protocol_flows`, and `describe_protocol_flow` read the protocol list there, so they cover every service. Unset, they cover this service's protocols only. |
 | `OID4VP_VERIFIER_ATTESTATION_ISSUER` | No | `<SHOWCASE_BASE_URL>/oid4vp/verifier-attestation` | `iss` of the Verifier Attestation JWTs; the issuer's leaf certificate names its host |
 | `OID4VP_VERIFIER_ATTESTATION_CLIENT_ID` | No | `verifier_attestation:<public-host>` | Verifier `client_id` used for the `verifier_attestation` Client Identifier Prefix |
 | `OID4VP_X509_SANDNS_CLIENT_ID` | No | `x509_san_dns:<public-host>` | `x509_san_dns` verifier identifier; must match a DNS SAN in the leaf certificate |
@@ -115,7 +127,7 @@ docker run -p 8080:8080 \
 - In production, keep `SHOWCASE_BASE_URL` pathless with no trailing slash and configure `OAUTH2_REPLAY_REDIS_URL` as a TLS-protected secret. OAuth token requests fail closed if replay storage is unavailable.
 - Mock IdP is enabled by default. It provides demo users and clients for flow execution.
 - Mount persistent storage if you need VC credential and session continuity across restarts.
-- Pair with gateway for unified routing in multi-service deployments.
+- Pair with gateway for unified routing in multi-service deployments, and set `GATEWAY_SERVICE_URL` to the gateway's URL.
 - The OID4VP verifier creates requests under the `x509_hash` (default), `x509_san_dns`, `verifier_attestation`, and `redirect_uri` Client Identifier Prefixes. Both `verifier_attestation` and `x509_san_dns` auto-provision ephemeral keys/certificates when their PEM env vars are unset.
 - Set `SHOWCASE_DATA_DIR` to a durable volume in production so the Verifier Attestation issuer keeps its certificate chain, and the CA wallets hold for it, across restarts and deploys.
 - Set `OID4VP_X509_SANDNS_CERT_CHAIN_PEM` and `OID4VP_X509_SANDNS_PRIVATE_KEY_PEM` in production for stable x509_san_dns certificate continuity.

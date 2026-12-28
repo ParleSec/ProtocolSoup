@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -16,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ParleSec/ProtocolSoup/internal/clientaddr"
 	"github.com/ParleSec/ProtocolSoup/internal/corspolicy"
 	"github.com/ParleSec/ProtocolSoup/internal/httphead"
 	"github.com/ParleSec/ProtocolSoup/internal/palette"
@@ -51,6 +51,7 @@ type ProtocolSummary struct {
 	Version     string   `json:"version"`
 	Description string   `json:"description"`
 	Tags        []string `json:"tags"`
+	RFCs        []string `json:"rfcs"`
 }
 
 type protocolListResponse struct {
@@ -104,6 +105,12 @@ func NewGateway(cfg Config) (*Gateway, error) {
 				"error": "Upstream unavailable",
 			})
 		}
+		proxy.ModifyResponse = func(response *http.Response) error {
+			if own, ok := response.Request.Context().Value(responseHeadersKey{}).(http.Header); ok {
+				yieldCORS(own, response.Header)
+			}
+			return nil
+		}
 
 		upstreams[u.Name] = &Upstream{
 			Name:    u.Name,
@@ -150,7 +157,7 @@ func (g *Gateway) Router() http.Handler {
 		r.Use(corspolicy.ExceptAuthorizationEndpoint(cors.Handler(cors.Options{
 			AllowedOrigins:   g.cfg.CORSOrigins,
 			AllowedMethods:   []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-			AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "DPoP", "X-Request-ID", "X-Looking-Glass-Session", "X-Looking-Glass-Session-Token", "If-Match", "If-None-Match"},
+			AllowedHeaders:   corspolicy.AllowedHeaders(),
 			ExposedHeaders:   []string{"Link", "X-Request-ID", "ETag", "Location", "DPoP-Nonce", "WWW-Authenticate"},
 			AllowCredentials: true,
 			MaxAge:           300,
@@ -181,6 +188,15 @@ func (g *Gateway) Router() http.Handler {
 		if g.palette != nil {
 			r.Post("/palette/query", g.palette.Handler())
 		}
+
+		// The JWK Set here is the OpenID Provider's: the keys of the service
+		// that runs it, which sign what that service issues.
+		r.Get("/.well-known/jwks.json", g.handleOwnedPath("oidc"))
+
+		// The requirement catalogue is loaded by the service that runs the
+		// MCP server, whose tools read the same catalogue.
+		r.Handle("/conformance", g.handleOwnedPath("mcp"))
+		r.Handle("/conformance/*", g.handleOwnedPath("mcp"))
 	})
 
 	r.Get("/ws/lookingglass/{session}", g.handleLookingGlassWS)
@@ -194,9 +210,13 @@ func (g *Gateway) Router() http.Handler {
 
 	// The OP is the pathless origin issuer, so OIDC Discovery 1.0 §4, RFC 8414
 	// §3 and RFC 9728 §3.1 place its metadata at the bare well-known paths.
-	r.Handle("/.well-known/openid-configuration", g.handleOriginWellKnown("oidc"))
-	r.Handle("/.well-known/oauth-authorization-server", g.handleOriginWellKnown("oidc"))
-	r.Handle("/.well-known/oauth-protected-resource", g.handleOriginWellKnown("oidc"))
+	r.Handle("/.well-known/openid-configuration", g.handleOwnedPath("oidc"))
+	r.Handle("/.well-known/oauth-authorization-server", g.handleOwnedPath("oidc"))
+	r.Handle("/.well-known/oauth-protected-resource", g.handleOwnedPath("oidc"))
+
+	// The AI Catalog is the origin's index of AI artifacts. The MCP server
+	// publishes it, and it names that server's card at /mcp/server-card.
+	r.Handle("/.well-known/ai-catalog.json", g.handleOwnedPath("mcp"))
 
 	// OID4VCI 1.0 §12.2.2, RFC 8414 §3.1 and RFC 9728 §3.1 insert the
 	// well-known suffix between the host and the identifier's path, so the
@@ -375,8 +395,48 @@ func (g *Gateway) listProtocols() []ProtocolSummary {
 	return protocols
 }
 
+// responseHeadersKey is the context key under which proxy hands the reverse
+// proxy the headers the gateway has already written for the response.
+type responseHeadersKey struct{}
+
 func (g *Gateway) proxy(upstream *Upstream, w http.ResponseWriter, r *http.Request) {
-	upstream.Proxy.ServeHTTP(w, r)
+	upstream.Proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), responseHeadersKey{}, w.Header())))
+}
+
+// yieldCORS leaves a routed response with one answer to a cross-origin
+// request. The gateway's CORS handler writes its headers before the request
+// reaches a service, and the service then writes its own: it runs the same
+// policy and knows the route, as with the MCP Server Card, which any origin
+// may read. A browser refuses a response that carries
+// Access-Control-Allow-Origin twice, so where the service answered, the
+// gateway's headers give way to the service's. Where it did not, the
+// gateway's stand. Either way the response names a request header in Vary
+// once: the gateway's entry goes where the service sends the same one.
+func yieldCORS(own, service http.Header) {
+	if len(service.Values("Access-Control-Allow-Origin")) > 0 {
+		for name := range own {
+			if strings.HasPrefix(name, "Access-Control-") {
+				own.Del(name)
+			}
+		}
+	}
+
+	sent := make(map[string]bool)
+	for _, value := range service.Values("Vary") {
+		for _, field := range strings.Split(value, ",") {
+			sent[strings.ToLower(strings.TrimSpace(field))] = true
+		}
+	}
+	var kept []string
+	for _, value := range own.Values("Vary") {
+		if !sent[strings.ToLower(strings.TrimSpace(value))] {
+			kept = append(kept, value)
+		}
+	}
+	own.Del("Vary")
+	for _, value := range kept {
+		own.Add("Vary", value)
+	}
 }
 
 func (g *Gateway) cloneRequest(ctx context.Context, r *http.Request, targetBase string) (*http.Request, []byte, error) {
@@ -400,23 +460,8 @@ func (g *Gateway) cloneRequest(ctx context.Context, r *http.Request, targetBase 
 	}
 	req.Header = r.Header.Clone()
 	req.Host = ""
-	forwardClientAddress(req, r)
+	clientaddr.Forward(req, r)
 	return req, body, nil
-}
-
-// forwardClientAddress names the client of in on out, a request the gateway
-// sends an upstream for that client. The upstream counts requests per client
-// address, so a request without it would be counted under the gateway's own
-// address, which every client would then share. It writes X-Forwarded-For as
-// the reverse proxy does for the requests it forwards: the addresses in
-// already names, then the peer the gateway received in from.
-func forwardClientAddress(out, in *http.Request) {
-	peer, _, err := net.SplitHostPort(in.RemoteAddr)
-	if err != nil {
-		return
-	}
-	forwarded := append(in.Header.Values("X-Forwarded-For"), peer)
-	out.Header.Set("X-Forwarded-For", strings.Join(forwarded, ", "))
 }
 
 func (g *Gateway) writeJSON(w http.ResponseWriter, status int, payload interface{}) {

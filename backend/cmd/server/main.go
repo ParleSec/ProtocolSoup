@@ -9,9 +9,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ParleSec/ProtocolSoup/internal/conformance"
 	"github.com/ParleSec/ProtocolSoup/internal/core"
-	"github.com/ParleSec/ProtocolSoup/internal/palette"
 	"github.com/ParleSec/ProtocolSoup/internal/plugin"
 	"github.com/ParleSec/ProtocolSoup/internal/protocols/agentauth"
 	"github.com/ParleSec/ProtocolSoup/internal/protocols/mcp"
@@ -31,6 +29,7 @@ func main() {
 		EnableMockIdP:      true,
 		EnableLookingGlass: true,
 		EnablePalette:      true,
+		EnableConformance:  true,
 	})
 	if err != nil {
 		log.Fatalf("Failed to bootstrap server: %v", err)
@@ -103,13 +102,12 @@ func main() {
 	// registered last and handed the registry it will read from. Its
 	// fetch_artefact tool reads the conformance catalogue, the same one the
 	// /api/conformance routes serve the example pages from.
-	catalogue := loadConformanceCatalogue(bootstrap.Config, bootstrap.Palette)
 	mcpPlugin := mcp.NewPlugin()
 	if err := registry.Register(mcpPlugin); err != nil {
 		log.Fatalf("Failed to register MCP plugin: %v", err)
 	}
 	mcpPlugin.SetRegistry(registry)
-	mcpPlugin.SetCatalogue(catalogue)
+	mcpPlugin.SetCatalogue(bootstrap.Conformance)
 
 	// Initialize all plugins
 	ctx := context.Background()
@@ -121,7 +119,7 @@ func main() {
 	// Create and configure server
 	server := core.NewServer(bootstrap.Config, registry, bootstrap.LookingGlass, bootstrap.KeySet).
 		WithPalette(bootstrap.Palette).
-		WithConformance(catalogue)
+		WithConformance(bootstrap.Conformance)
 	httpServer := &http.Server{
 		Addr:         bootstrap.Config.ListenAddr,
 		Handler:      server.Router(),
@@ -163,62 +161,4 @@ func main() {
 	}
 
 	log.Println("Server exited gracefully")
-}
-
-// loadConformanceCatalogue builds the requirement catalogue from the embedded
-// registry and, when configured and readable, the build's conformance
-// report. A missing or unusable report is logged once and never blocks
-// boot: pages then render "Not evaluated for this build".
-//
-// The palette service supplies requirement explainers (spec-assertion
-// artefacts). When the palette is disabled no requirement has an explainer,
-// so none is indexable.
-func loadConformanceCatalogue(cfg *core.Config, explainers *palette.Service) *conformance.Catalogue {
-	registry, err := conformance.Embedded()
-	if err != nil {
-		log.Printf("Conformance catalogue disabled: embedded registry invalid: %v", err)
-		return nil
-	}
-
-	var report *conformance.Report
-	if cfg.ConformanceReportPath == "" {
-		log.Println("Conformance report not configured (CONFORMANCE_REPORT); requirement pages will show no verdicts")
-	} else if loaded, err := conformance.LoadReport(cfg.ConformanceReportPath); err != nil {
-		log.Printf("Conformance report unavailable at %s: %v; requirement pages will show no verdicts", cfg.ConformanceReportPath, err)
-	} else {
-		report = loaded
-	}
-
-	// A nil *palette.Service must become a nil interface, not an interface
-	// holding a nil pointer, or the catalogue would call through it.
-	var source conformance.ExplainerSource
-	if explainers != nil {
-		source = explainers
-	}
-	catalogue := conformance.NewCatalogue(registry, report, cfg.BuildCommit, source)
-	if report != nil && !catalogue.ReportValid() {
-		log.Printf("Conformance report at %s does not match this build (report commit %q, dirty=%t, BUILD_COMMIT %q); requirement pages will show no verdicts",
-			cfg.ConformanceReportPath, report.Commit, report.Dirty, cfg.BuildCommit)
-	}
-	if cfg.ConformanceArtefactsPath != "" {
-		if set, err := conformance.LoadArtefacts(cfg.ConformanceArtefactsPath); err != nil {
-			log.Printf("Conformance artefacts unavailable at %s: %v; requirement pages will show no captured exchanges", cfg.ConformanceArtefactsPath, err)
-		} else {
-			catalogue.SetArtefacts(set)
-			if !catalogue.ArtefactsValid() {
-				log.Printf("Conformance artefacts at %s were captured from commit %q, not BUILD_COMMIT %q; requirement pages will show no captured exchanges",
-					cfg.ConformanceArtefactsPath, set.Commit, cfg.BuildCommit)
-			}
-		}
-	}
-	if cfg.ConformancePublishedExamplesPath != "" {
-		if set, err := conformance.LoadPublishedExamples(cfg.ConformancePublishedExamplesPath); err != nil {
-			log.Printf("Published examples unavailable at %s: %v; an example page will show no value until this build's own capture publishes", cfg.ConformancePublishedExamplesPath, err)
-		} else {
-			for _, reason := range catalogue.SetPublishedExamples(set) {
-				log.Printf("Published example from %s left out: %s", set.Source, reason)
-			}
-		}
-	}
-	return catalogue
 }

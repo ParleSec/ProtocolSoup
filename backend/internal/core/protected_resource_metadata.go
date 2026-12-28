@@ -60,36 +60,46 @@ func (s *Server) requestedProtectedResource(r *http.Request) *plugin.ProtectedRe
 
 // protectedResources is one description for each resource identifier. Where
 // plugins share an identifier, as the agentic registration server and the SSF
-// Transmitter do at the origin, it is their descriptions combined.
+// Transmitter do at the origin, it is their descriptions combined: first those
+// of the plugins that are the resource, then what an authorization server
+// says of a resource that another process serves. The document is then the
+// same whether the Transmitter runs in this process or in a service of its
+// own.
 func (s *Server) protectedResources() []*plugin.ProtectedResource {
-	var resources []*plugin.ProtectedResource
+	var own, servedElsewhere []plugin.ProtectedResource
 	for _, p := range s.registry.List() {
 		publisher, ok := p.(plugin.ProtectedResourcePublisher)
 		if !ok {
 			continue
 		}
 		for _, described := range publisher.ProtectedResources() {
-			if _, running := s.registry.Get(described.ServedBy); running {
-				continue
+			if described.ServedBy == "" {
+				own = append(own, described)
+			} else if _, running := s.registry.Get(described.ServedBy); !running {
+				servedElsewhere = append(servedElsewhere, described)
 			}
-			at := slices.IndexFunc(resources, func(known *plugin.ProtectedResource) bool {
-				return known.Resource == described.Resource
-			})
-			if at < 0 {
-				resources = append(resources, &described)
-				continue
-			}
-			combined := resources[at]
-			combined.AuthorizationServers = union(combined.AuthorizationServers, described.AuthorizationServers)
-			combined.ScopesSupported = union(combined.ScopesSupported, described.ScopesSupported)
-			combined.BearerMethodsSupported = union(combined.BearerMethodsSupported, described.BearerMethodsSupported)
-			combined.DPoPSigningAlgValuesSupported = union(combined.DPoPSigningAlgValuesSupported, described.DPoPSigningAlgValuesSupported)
-			if combined.ResourceName == "" {
-				combined.ResourceName = described.ResourceName
-			}
-			if combined.ResourceDocumentation == "" {
-				combined.ResourceDocumentation = described.ResourceDocumentation
-			}
+		}
+	}
+
+	var resources []*plugin.ProtectedResource
+	for _, described := range append(own, servedElsewhere...) {
+		at := slices.IndexFunc(resources, func(known *plugin.ProtectedResource) bool {
+			return known.Resource == described.Resource
+		})
+		if at < 0 {
+			resources = append(resources, &described)
+			continue
+		}
+		combined := resources[at]
+		combined.AuthorizationServers = union(combined.AuthorizationServers, described.AuthorizationServers)
+		combined.ScopesSupported = union(combined.ScopesSupported, described.ScopesSupported)
+		combined.BearerMethodsSupported = union(combined.BearerMethodsSupported, described.BearerMethodsSupported)
+		combined.DPoPSigningAlgValuesSupported = union(combined.DPoPSigningAlgValuesSupported, described.DPoPSigningAlgValuesSupported)
+		if combined.ResourceName == "" {
+			combined.ResourceName = described.ResourceName
+		}
+		if combined.ResourceDocumentation == "" {
+			combined.ResourceDocumentation = described.ResourceDocumentation
 		}
 	}
 	return resources

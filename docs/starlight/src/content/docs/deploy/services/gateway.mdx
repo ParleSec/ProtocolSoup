@@ -30,7 +30,18 @@ Use gateway when you run multiple protocol services and need a single API entryp
 - `POST /api/lookingglass/decode` -- decode token
 - `GET /api/lookingglass/sessions` -- list Looking Glass sessions
 - `POST /api/palette/query` -- content palette search (see [palette index](/deploy/palette-index/))
-- `GET /api/.well-known/jwks.json` -- JSON Web Key Set
+
+## Routed Paths
+
+The gateway sends each of these to the service that runs the protocol, with the path unchanged:
+
+- `/{protocol}/*` and `GET /.well-known/{suffix}/{protocol}` -- every protocol a service reports
+- `/agentauth/*`, `GET /.well-known/oauth-authorization-server/agentauth` -- [agentic registration](/protocols/agentauth/)
+- `POST /mcp`, `GET /mcp/server-card`, `GET /.well-known/ai-catalog.json` -- [MCP server](/protocols/mcp/)
+- `GET /api/conformance/*` -- requirement catalogue
+- `GET /api/.well-known/jwks.json` -- JSON Web Key Set of the service that runs OpenID Connect
+
+The [federation](/deploy/services/federation/) service runs agentic registration, the MCP server, and the requirement catalogue.
 
 The start-demo response returns a 256-bit `session_token` owner capability
 once. Session lists remain metadata-only. Full session GETs require
@@ -65,7 +76,8 @@ docker run -p 8080:8080 \
 ## Operational Notes
 
 - Configure at least one upstream service URL. Without upstreams, the protocol inventory will be empty.
-- Set `SHOWCASE_CORS_ORIGINS` to your frontend origin for browser access.
+- Set `GATEWAY_SERVICE_URL` on the federation service to this gateway's URL. The MCP catalog tools read `GET /api/protocols` here.
+- Set `SHOWCASE_CORS_ORIGINS` to your frontend origin for browser access, with the same value on every service behind the gateway. The gateway answers the preflight request; a routed response carries the CORS headers of the service that answered.
 - The gateway does not limit requests or add security headers itself; the protocol services behind it do. Each service accepts 100 requests per minute from each client network, so the gateway names the client in `X-Forwarded-For` on every request it sends a service for one.
 - Place behind HTTPS termination for internet-facing deployments.
 - Request timeout is 60 seconds.

@@ -1,8 +1,22 @@
-// Package corspolicy holds the one Cross-Origin Resource Sharing rule the
+// Package corspolicy holds the Cross-Origin Resource Sharing rules the
 // single-process server and the gateway share.
 package corspolicy
 
 import "net/http"
+
+// AllowedHeaders returns the request headers a browser on an allowed origin
+// may send. The gateway answers a preflight request itself, before the service
+// that serves the path sees it, so the gateway and the services allow the
+// same headers: the protocols' own, the Looking Glass session headers, and
+// the three the MCP Streamable HTTP transport mirrors the request body into.
+func AllowedHeaders() []string {
+	return []string{
+		"Accept", "Authorization", "Content-Type", "DPoP", "X-Request-ID",
+		"X-Looking-Glass-Session", "X-Looking-Glass-Session-Token",
+		"If-Match", "If-None-Match",
+		"MCP-Protocol-Version", "Mcp-Method", "Mcp-Name",
+	}
+}
 
 // authorizationEndpointPath is the OpenID Provider's Authorization Endpoint.
 const authorizationEndpointPath = "/oidc/authorize"

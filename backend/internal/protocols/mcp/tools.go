@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 	"strings"
 
@@ -57,7 +58,8 @@ type toolDescriptor struct {
 	InputSchema map[string]interface{} `json:"inputSchema"`
 	Annotations *toolAnnotations       `json:"annotations,omitempty"`
 
-	execute func(p *Plugin, args map[string]interface{}) (*toolResult, error)
+	// execute runs the tool for the tools/call request r.
+	execute func(p *Plugin, r *http.Request, args map[string]interface{}) (*toolResult, error)
 }
 
 // toolAnnotations are the behaviour hints a tool declares. The schema reads
@@ -241,10 +243,15 @@ func (p *Plugin) discoverResult() map[string]interface{} {
 	}
 }
 
-// listProtocols reads the live plugin registry.
-func (p *Plugin) listProtocols(args map[string]interface{}) (*toolResult, error) {
-	if p.registry == nil {
+// listProtocols reads the deployment's protocol catalog.
+func (p *Plugin) listProtocols(r *http.Request, args map[string]interface{}) (*toolResult, error) {
+	source := p.catalog()
+	if source == nil {
 		return nil, fmt.Errorf("the protocol registry is not available")
+	}
+	protocols, err := source.protocols(r)
+	if err != nil {
+		return nil, err
 	}
 
 	query := strings.ToLower(strings.TrimSpace(stringArg(args, "query")))
@@ -258,8 +265,7 @@ func (p *Plugin) listProtocols(args map[string]interface{}) (*toolResult, error)
 	}
 
 	matches := make([]protocolSummary, 0)
-	for _, registered := range p.registry.List() {
-		info := registered.Info()
+	for _, info := range protocols {
 		if query != "" {
 			haystack := strings.ToLower(strings.Join(append(
 				[]string{info.ID, info.Name, info.Description},
@@ -286,8 +292,8 @@ func (p *Plugin) listProtocols(args map[string]interface{}) (*toolResult, error)
 }
 
 // listProtocolFlows reads the flow definitions a protocol plugin declares.
-func (p *Plugin) listProtocolFlows(args map[string]interface{}) (*toolResult, error) {
-	registered, err := p.protocol(stringArg(args, "protocolId"))
+func (p *Plugin) listProtocolFlows(r *http.Request, args map[string]interface{}) (*toolResult, error) {
+	protocolID, definitions, err := p.protocolFlows(r, stringArg(args, "protocolId"))
 	if err != nil {
 		return nil, err
 	}
@@ -302,7 +308,7 @@ func (p *Plugin) listProtocolFlows(args map[string]interface{}) (*toolResult, er
 	}
 
 	flows := make([]flowSummary, 0)
-	for _, flow := range registered.GetFlowDefinitions() {
+	for _, flow := range definitions {
 		flows = append(flows, flowSummary{
 			ID:          flow.ID,
 			Name:        flow.Name,
@@ -314,15 +320,15 @@ func (p *Plugin) listProtocolFlows(args map[string]interface{}) (*toolResult, er
 	}
 
 	return jsonResult(map[string]interface{}{
-		"protocolId": registered.Info().ID,
+		"protocolId": protocolID,
 		"count":      len(flows),
 		"flows":      flows,
 	})
 }
 
 // describeProtocolFlow returns one flow in full.
-func (p *Plugin) describeProtocolFlow(args map[string]interface{}) (*toolResult, error) {
-	registered, err := p.protocol(stringArg(args, "protocolId"))
+func (p *Plugin) describeProtocolFlow(r *http.Request, args map[string]interface{}) (*toolResult, error) {
+	protocolID, definitions, err := p.protocolFlows(r, stringArg(args, "protocolId"))
 	if err != nil {
 		return nil, err
 	}
@@ -332,13 +338,12 @@ func (p *Plugin) describeProtocolFlow(args map[string]interface{}) (*toolResult,
 		return nil, fmt.Errorf(`"flowId" is required`)
 	}
 
-	definitions := registered.GetFlowDefinitions()
 	for _, flow := range definitions {
 		if flow.ID != flowID {
 			continue
 		}
 		return jsonResult(map[string]interface{}{
-			"protocolId": registered.Info().ID,
+			"protocolId": protocolID,
 			"flow":       flow,
 		})
 	}
@@ -348,11 +353,11 @@ func (p *Plugin) describeProtocolFlow(args map[string]interface{}) (*toolResult,
 		known = append(known, flow.ID)
 	}
 	return nil, fmt.Errorf("protocol %q has no flow %q; it defines %s",
-		registered.Info().ID, flowID, strings.Join(known, ", "))
+		protocolID, flowID, strings.Join(known, ", "))
 }
 
 // decodeJWT decodes a token and checks it against the sandbox key set.
-func (p *Plugin) decodeJWT(args map[string]interface{}) (*toolResult, error) {
+func (p *Plugin) decodeJWT(_ *http.Request, args map[string]interface{}) (*toolResult, error) {
 	token := strings.TrimSpace(stringArg(args, "token"))
 	if token == "" {
 		return nil, fmt.Errorf(`"token" is required`)
@@ -436,7 +441,7 @@ const definitionOnly = "This result carries the message's definition and the spe
 // one it is the message's definition and the specification text for each
 // member, which the registry holds whether or not a capture exists, under a
 // notice that there is no value. It never fills the gap with one.
-func (p *Plugin) fetchArtefact(args map[string]interface{}) (*toolResult, error) {
+func (p *Plugin) fetchArtefact(_ *http.Request, args map[string]interface{}) (*toolResult, error) {
 	if p.catalogue == nil {
 		return nil, errNoCatalogue
 	}
@@ -569,7 +574,7 @@ type artefactSummary struct {
 
 // listArtefacts lists the examples fetch_artefact can be asked for, from the
 // same catalogue, so the listing never names one the fetch cannot answer.
-func (p *Plugin) listArtefacts(args map[string]interface{}) (*toolResult, error) {
+func (p *Plugin) listArtefacts(_ *http.Request, args map[string]interface{}) (*toolResult, error) {
 	if p.catalogue == nil {
 		return nil, errNoCatalogue
 	}
@@ -644,7 +649,7 @@ type reportProvenance struct {
 // listRequirements reads the requirement registry as a checklist: the
 // specifications covered, or one specification's requirements, optionally
 // for one role.
-func (p *Plugin) listRequirements(args map[string]interface{}) (*toolResult, error) {
+func (p *Plugin) listRequirements(_ *http.Request, args map[string]interface{}) (*toolResult, error) {
 	if p.catalogue == nil {
 		return nil, errNoCatalogue
 	}
@@ -784,22 +789,27 @@ func declaredRoles(counts map[string]int) []string {
 	return roles
 }
 
-// protocol resolves a protocol id against the registry.
-func (p *Plugin) protocol(id string) (plugin.ProtocolPlugin, error) {
-	if p.registry == nil {
-		return nil, fmt.Errorf("the protocol registry is not available")
+// protocolFlows resolves a protocol id against the deployment's protocol
+// catalog and returns the id with the flows that protocol declares.
+func (p *Plugin) protocolFlows(r *http.Request, id string) (string, []plugin.FlowDefinition, error) {
+	source := p.catalog()
+	if source == nil {
+		return "", nil, fmt.Errorf("the protocol registry is not available")
 	}
 
 	trimmed := strings.TrimSpace(id)
 	if trimmed == "" {
-		return nil, fmt.Errorf(`"protocolId" is required`)
+		return "", nil, fmt.Errorf(`"protocolId" is required`)
 	}
 
-	registered, ok := p.registry.Get(trimmed)
-	if !ok {
-		return nil, fmt.Errorf("unknown protocol %q; call list_protocols for the ids this server serves", trimmed)
+	definitions, ok, err := source.flows(r, trimmed)
+	if err != nil {
+		return "", nil, err
 	}
-	return registered, nil
+	if !ok {
+		return "", nil, fmt.Errorf("unknown protocol %q; call list_protocols for the ids this server serves", trimmed)
+	}
+	return trimmed, definitions, nil
 }
 
 // stringArg reads a string argument, tolerating a missing one.
