@@ -352,16 +352,6 @@ func (e *ReceiverActionExecutor) ResetUserStateForSession(sessionID, email strin
 	e.updateSubjectState(ctx, stream.ID, email, sessions, true)
 }
 
-// CleanupOldSessions removes states for sessions not accessed recently
-func (e *ReceiverActionExecutor) CleanupOldSessions(maxAge time.Duration) int {
-	count, err := e.storage.CleanupSecurityStates(context.Background(), maxAge)
-	if err != nil {
-		log.Printf("[ActionExecutor] Cleanup failed: %v", err)
-		return 0
-	}
-	return count
-}
-
 func redactIdentifier(identifier string) string {
 	if identifier == "" {
 		return "<redacted>"

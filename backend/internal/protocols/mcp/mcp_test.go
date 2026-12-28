@@ -53,12 +53,14 @@ func newTestPlugin(t *testing.T) *Plugin {
 	return p
 }
 
-// router builds the plugin's routes the way the core server mounts them.
+// router builds the plugin's routes under its mount and the documents it
+// publishes on the origin, as the core server does.
 func testRouter(t *testing.T, p *Plugin) chi.Router {
 	t.Helper()
 
 	router := chi.NewRouter()
 	p.RegisterRoutes(router)
+	p.RegisterOriginRoutes(router)
 	return router
 }
 

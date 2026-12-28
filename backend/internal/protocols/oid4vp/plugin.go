@@ -27,6 +27,12 @@ const (
 	requestObjectTTL = 5 * time.Minute
 )
 
+// The key set keeps a retired signing key published for the longest lifetime
+// declared here and by the other packages that sign with it.
+func init() {
+	crypto.DeclareSignedLifetime("OpenID4VP Request Object", requestObjectTTL)
+}
+
 // defaultDCQLQuery is the canonical presentation request used when a verifier
 // creates an authorization request without an explicit dcql_query or scope. As
 // The default targets the ISO/IEC 18013-5 mobile driving licence
@@ -267,9 +273,7 @@ func (p *Plugin) RegisterRoutes(router chi.Router) {
 	router.Post("/request/create", p.handleCreateAuthorizationRequest)
 	router.Get("/request/{requestID}", p.handleGetAuthorizationRequest)
 	router.Post("/request/{requestID}", p.handlePostAuthorizationRequest)
-	router.Get("/verifier-attestation/.well-known/openid-configuration", p.handleVerifierAttestationOpenIDConfiguration)
-	router.Get("/verifier-attestation/.well-known/oauth-authorization-server", p.handleVerifierAttestationAuthorizationServerMetadata)
-	router.Get("/verifier-attestation/jwks", p.handleVerifierAttestationJWKS)
+	router.Get(verifierAttestationCAPath, p.handleVerifierAttestationCA)
 	router.Get(requestSignerCAPath, p.handleRequestSignerCA)
 	router.Post("/response", p.handleWalletResponse)
 	router.Get("/result/{requestID}", p.handleGetVerificationResult)

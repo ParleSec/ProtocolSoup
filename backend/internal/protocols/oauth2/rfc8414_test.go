@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/go-chi/chi/v5"
 )
 
 // The tests in this file cover OAuth 2.0 Authorization Server Metadata (RFC
@@ -15,13 +17,15 @@ import (
 
 const rfc8414IssuerOrigin = "https://as.example"
 
-// authorizationServerMetadataAt asks the metadata handler for path, as the
-// server's router does for each location it is registered at.
+// authorizationServerMetadataAt asks for path of the origin, which the
+// server's router answers with the routes the plugin registers there.
 func authorizationServerMetadataAt(t *testing.T, server *oauthAssertionTestServer, path string) *httptest.ResponseRecorder {
 	t.Helper()
 	server.plugin.baseURL = rfc8414IssuerOrigin
+	origin := chi.NewRouter()
+	server.plugin.RegisterOriginRoutes(origin)
 	recorder := httptest.NewRecorder()
-	server.plugin.handleAuthorizationServerMetadata(recorder, httptest.NewRequest(http.MethodGet, rfc8414IssuerOrigin+path, nil))
+	origin.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, rfc8414IssuerOrigin+path, nil))
 	return recorder
 }
 
@@ -193,9 +197,10 @@ func TestAuthorizationServerMetadataIsServedForItsOwnIssuerOnly(t *testing.T) {
 		"/.well-known/oauth-authorization-server/oauth2/",
 		"/.well-known/oauth-authorization-server/oauth2/extra",
 		"/.well-known/oauth-authorization-server/oidc",
+		"/oauth2/.well-known/oauth-authorization-server",
 	} {
 		if got := authorizationServerMetadataAt(t, server, path).Code; got != http.StatusNotFound {
-			t.Errorf("GET %s = %d, want 404: that is the location of another issuer identifier", path, got)
+			t.Errorf("GET %s = %d, want 404: that is not the location of this issuer identifier", path, got)
 		}
 	}
 }

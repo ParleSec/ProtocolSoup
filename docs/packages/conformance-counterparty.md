@@ -42,7 +42,7 @@ Every response carries `X-Conformance-Counterparty`, a notice that it serves del
 - `GET /health`, `GET /robots.txt`.
 - `/scenarios/...` and the scenario well-known documents: one group per requirement failing case, below.
 
-Every scenario named `<id>` is identified by `https://<host>/scenarios/<id>`. Request objects are signed ES256 with the counterparty's own key under the `decentralized_identifier:did:web:<host>:scenarios:<id>` Client Identifier Prefix, whose DID Document is `GET /scenarios/<id>/did.json`. VP-020 is the exception: its `client_id` uses `redirect_uri:`. Issuer metadata sits where OpenID4VCI 1.0 Section 12.2.2 and RFC 8414 Section 3 insert the well-known path.
+Every scenario named `<id>` is identified by `https://<host>/scenarios/<id>`. Request objects are signed ES256 with the counterparty's own key under the `decentralized_identifier:did:web:<host>:scenarios:<id>` Client Identifier Prefix, whose DID Document is `GET /scenarios/<id>/did.json`. VP-020 and the Verifier Attestation rows (VP-021 to VP-028) are the exceptions: VP-020's `client_id` uses `redirect_uri:`, and theirs uses `verifier_attestation:`. Issuer metadata sits where OpenID4VCI 1.0 Section 12.2.2 and RFC 8414 Section 3 insert the well-known path.
 
 | Requirement | Routes | What is invalid |
 |-------------|--------|-----------------|
@@ -53,6 +53,15 @@ Every scenario named `<id>` is identified by `https://<host>/scenarios/<id>`. Re
 | VP-011 | `GET /scenarios/vp-011/request` | A `transaction_data` entry of a type no wallet supports |
 | VP-012 | `POST /scenarios/vp-012/request` | The returned request object's `wallet_nonce` differs from the one POSTed |
 | VP-020 | `GET /scenarios/vp-020/request` | A validly signed request object whose `client_id` is `redirect_uri:` followed by its `response_uri`, a prefix that gives the wallet no key to verify it with |
+| VP-021 | `GET /scenarios/vp-021/request?attestation=<JWT>` | The supplied Verifier Attestation JWT, unchanged, in a request whose `client_id` names the counterparty and not the attestation's `sub` |
+| VP-022 | `GET /scenarios/vp-022/request?attestation=<JWT>` | The attested Verifier's request, signed with the counterparty's key and not the key in the attestation's `cnf` claim |
+| VP-022 (`vp-022-no-jwt-header`) | `GET /scenarios/vp-022-no-jwt-header/request?attestation=<JWT>` | The same request with no `jwt` JOSE header |
+| VP-023 | `GET /scenarios/vp-023/request` | Nothing in the request: its Verifier Attestation JWT comes from the counterparty's own issuer, `<host>/scenarios/vp-023/verifier-attestation`, which no wallet trusts |
+| VP-023 (`vp-023-other-ca`) | `GET /scenarios/vp-023-other-ca/request?attestation=<JWT>` | An attestation with the supplied one's `iss`, signed under the counterparty's own CA |
+| VP-024 | `GET /scenarios/vp-024/request?attestation=<JWT>` | The attested Verifier's request with a `response_uri` at the counterparty, which is not a `redirect_uris` entry of the attestation |
+| VP-026 | `GET /scenarios/vp-026/request?attestation=<JWT>` | An attestation the counterparty signed whose `exp` passed an hour ago |
+| VP-027 | `GET /scenarios/vp-027/request?attestation=<JWT>` | A JWT the counterparty signed, in the `jwt` JOSE header, whose `typ` is `JWT` |
+| VP-028 | `GET /scenarios/vp-028/request?attestation=<JWT>` | An attestation the counterparty signed whose `nbf` is an hour away |
 | CW-H017 | `GET /scenarios/cw-h017/request` | An ES256 request object whose signature does not verify |
 | CI-010 | `GET /scenarios/ci-010/credential-offer`, issuer and AS metadata, `POST /scenarios/ci-010/token`, `POST /scenarios/ci-010/credential` | The Credential Response carries an empty `credentials` array |
 | CW-006 | `GET /scenarios/cw-006/credential-offer` | The pre-authorized grant carries an empty `tx_code` object |
@@ -71,6 +80,8 @@ Every scenario named `<id>` is identified by `https://<host>/scenarios/<id>`. Re
 | CID-009 | `GET /scenarios/cid-009/keys/{key}` | The verification method states an `expires` time in the past |
 
 The `cid-*` routes serve a controlled identifier document (Controlled Identifiers v1.0, media type `application/cid`) for the key in the path: `{key}` is the base64url encoding of a P-256 public JWK with only `kty`, `crv`, `x` and `y`, and anything else is answered with `400`. The document publishes that key as the verification method `#key-1`, listed under `authentication`. The conformance client puts its own public key in the URL and names the method in the proof of a presentation it sends the verifier, so the proof is made by the matching private key and the document is the only thing wrong. The routes keep no state.
+
+The `attestation` query parameter of the Verifier Attestation routes is a Verifier Attestation JWT (OpenID4VP 1.0 Section 12) that the issuer a wallet trusts made for its own Verifier. The conformance client reads it from the `jwt` JOSE header of a Request Object that Verifier created; a Verifier sends it to every wallet that retrieves its request. The counterparty validates nothing in it and requests nothing: it puts it in a request of its own unchanged, or copies its `iss`, `sub` and `redirect_uris` into an attestation it signs with a key and CA it generates at start. Such an attestation carries the counterparty's request-signing key in `cnf` and one `x5c` certificate naming the host of `iss`, so it differs from one a wallet accepts in its trust anchor and in what the scenario names. Without a Verifier Attestation JWT that carries `iss`, `sub` and `redirect_uris`, of at most 8192 characters, the route answers `400 invalid_request`.
 
 Pre-authorized codes are single use and last 15 minutes; access tokens last 5 minutes. `cw-h004` never redeems its code, since its Token Endpoint only challenges. No scenario issues a Credential, so the counterparty holds no credential-signing key.
 

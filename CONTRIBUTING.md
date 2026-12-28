@@ -67,10 +67,10 @@ go run ./cmd/server
 
 # Terminal 2: Start frontend dev server
 cd ProtocolSoup/frontend
-npm run dev
+NEXT_PUBLIC_WS_BASE_URL=ws://localhost:8080 npm run dev
 ```
 
-The frontend runs at `http://localhost:3000` and proxies API requests to the backend at `http://localhost:8080`.
+The frontend runs at `http://localhost:3000` and proxies API requests to the backend at `http://localhost:8080`. It does not forward WebSocket paths, so `NEXT_PUBLIC_WS_BASE_URL` points Looking Glass at the backend's `/ws/*`.
 
 **Option 2: Docker Compose (full stack)**
 
@@ -205,6 +205,7 @@ Run the smallest set that covers your change. CI may run additional checks, but 
 | DPoP proof generation / Looking Glass deep-links (`src/utils/crypto.ts`, `src/components/palette/runDispatch.ts`) | `cd frontend && npm run verify-dpop` |
 | Looking Glass OpenID Connect client (`src/lookingglass/flows/**`) | `cd frontend && npm run verify-oidc-client` |
 | Token Inspector (`src/lookingglass/token/**`) | `cd frontend && npm run verify-token-inspector`, and with `-- --quotes` after changing a quotation (needs network access) |
+| Looking Glass SSF Receiver validation (`src/lookingglass/ssf/receiver.ts`) | `cd frontend && npm run verify-ssf-receiver` |
 | Wallet UI | `cd wallet-ui && npm ci && npx tsc --noEmit && npm run build` |
 | Docs site | `cd docs/starlight && npm ci && npm run build` |
 | OpenAPI contracts | `npx @redocly/cli lint --config redocly.yaml gateway@v1 scim@v1 federation@v1 vc@v1` |

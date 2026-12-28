@@ -49,6 +49,41 @@ func TestSSFStreamClientIsSeeded(t *testing.T) {
 	}
 }
 
+// The client of the receiver that runs beside the SSF Transmitter can only
+// read Stream Management, and its secret is not among the demo presets, which
+// GET /oauth2/demo/clients publishes.
+func TestSSFReceiverClientIsSeeded(t *testing.T) {
+	keySet, err := crypto.NewKeySet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	idp := NewMockIdP(keySet)
+	client, exists := idp.GetClient(SSFReceiverClientID)
+	if !exists || client == nil {
+		t.Fatal("ssf-receiver was not seeded")
+	}
+	if client.Public || client.Secret == "" {
+		t.Fatal("ssf-receiver must be a confidential client with a secret")
+	}
+	if len(client.GrantTypes) != 1 || client.GrantTypes[0] != "client_credentials" {
+		t.Errorf("ssf-receiver grant types = %v, want client_credentials only", client.GrantTypes)
+	}
+	if len(client.Scopes) != 1 || client.Scopes[0] != "ssf.read" {
+		t.Errorf("ssf-receiver scopes = %v, want ssf.read only", client.Scopes)
+	}
+	for _, preset := range idp.GetDemoClientPresets() {
+		if preset.ID == SSFReceiverClientID {
+			t.Error("ssf-receiver is among the demo client presets, which publish client secrets")
+		}
+	}
+
+	t.Setenv("SSF_RECEIVER_CLIENT_SECRET", "pinned-receiver-secret")
+	pinned, _ := NewMockIdP(keySet).GetClient(SSFReceiverClientID)
+	if pinned == nil || pinned.Secret != "pinned-receiver-secret" {
+		t.Error("SSF_RECEIVER_CLIENT_SECRET did not set the secret of ssf-receiver")
+	}
+}
+
 func TestPrivateKeyJWTClientExistsOnlyAfterSessionRegistration(t *testing.T) {
 	keySet, err := crypto.NewKeySet()
 	if err != nil {

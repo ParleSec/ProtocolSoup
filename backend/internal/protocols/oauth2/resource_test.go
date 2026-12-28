@@ -1488,7 +1488,7 @@ func TestFailedClientAuthenticationChallengesTheSchemeTheClientUsed(t *testing.T
 // revocation_endpoint_auth_signing_alg_values_supported "MUST be present".
 func TestAuthorizationServerMetadataNamesEndpointAuthMethods(t *testing.T) {
 	server := newOAuthAssertionTestServer(t)
-	response, err := http.Get(server.server.URL + "/oauth2/.well-known/oauth-authorization-server")
+	response, err := http.Get(server.server.URL + "/.well-known/oauth-authorization-server/oauth2")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,7 +4,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"fmt"
+	"math/big"
 	"sync"
 	"time"
 
@@ -25,6 +28,12 @@ type counterparty struct {
 	// advertises in credential_request_encryption.jwks.
 	encryptionKey *ecdsa.PrivateKey
 	encryptionJWK jose.JSONWebKey
+	// attestationKey signs the Verifier Attestation JWTs the counterparty
+	// issues itself, under a certificate attestationCA issues. No wallet
+	// holds that CA as a trust anchor.
+	attestationKey   *ecdsa.PrivateKey
+	attestationCA    *x509.Certificate
+	attestationCAKey *ecdsa.PrivateKey
 
 	mu sync.Mutex
 	// grants maps a pre-authorized code or an access token to the scenario
@@ -53,16 +62,59 @@ func newCounterparty(cfg config) (*counterparty, error) {
 	if err != nil {
 		return nil, fmt.Errorf("generate encryption key: %w", err)
 	}
+	attestationKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("generate attestation key: %w", err)
+	}
+	attestationCA, attestationCAKey, err := newAttestationCA()
+	if err != nil {
+		return nil, err
+	}
 	return &counterparty{
-		baseURL:       cfg.baseURL,
-		host:          hostOf(cfg.baseURL),
-		signingKey:    signingKey,
-		signingJWK:    jose.JSONWebKey{Key: &signingKey.PublicKey, KeyID: "request-signing", Algorithm: "ES256", Use: "sig"},
-		encryptionKey: encryptionKey,
-		encryptionJWK: jose.JSONWebKey{Key: &encryptionKey.PublicKey, KeyID: "credential-request-encryption", Algorithm: "ECDH-ES", Use: "enc"},
-		grants:        make(map[string]grant),
-		states:        make(map[string]grant),
+		baseURL:          cfg.baseURL,
+		host:             hostOf(cfg.baseURL),
+		signingKey:       signingKey,
+		signingJWK:       jose.JSONWebKey{Key: &signingKey.PublicKey, KeyID: "request-signing", Algorithm: "ES256", Use: "sig"},
+		encryptionKey:    encryptionKey,
+		encryptionJWK:    jose.JSONWebKey{Key: &encryptionKey.PublicKey, KeyID: "credential-request-encryption", Algorithm: "ECDH-ES", Use: "enc"},
+		attestationKey:   attestationKey,
+		attestationCA:    attestationCA,
+		attestationCAKey: attestationCAKey,
+		grants:           make(map[string]grant),
+		states:           make(map[string]grant),
 	}, nil
+}
+
+// newAttestationCA makes the self-signed CA of the counterparty's own Verifier
+// Attestation issuer.
+func newAttestationCA() (*x509.Certificate, *ecdsa.PrivateKey, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, fmt.Errorf("generate attestation CA key: %w", err)
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
+	if err != nil {
+		return nil, nil, fmt.Errorf("generate attestation CA serial number: %w", err)
+	}
+	now := time.Now()
+	template := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: "ProtocolSoup Conformance Counterparty Verifier Attestation CA"},
+		NotBefore:             now.Add(-time.Minute),
+		NotAfter:              now.AddDate(1, 0, 0),
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		return nil, nil, fmt.Errorf("create attestation CA certificate: %w", err)
+	}
+	certificate, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, nil, fmt.Errorf("parse attestation CA certificate: %w", err)
+	}
+	return certificate, key, nil
 }
 
 // issue records a fresh single-use value for scenario.

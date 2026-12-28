@@ -2601,14 +2601,14 @@ func (p *Plugin) issueTokens(userID, clientID, scope, audience, dpopJKT string, 
 		userID,
 		clientID,
 		refreshScope,
-		7*24*time.Hour,
+		mockidp.RefreshTokenLifetime,
 	)
 	if err != nil {
 		return nil, err
 	}
 
 	// Store refresh token
-	p.mockIdP.StoreRefreshToken(refreshToken, clientID, userID, refreshScope, time.Now(), time.Now().Add(7*24*time.Hour))
+	p.mockIdP.StoreRefreshToken(refreshToken, clientID, userID, refreshScope, time.Now(), time.Now().Add(mockidp.RefreshTokenLifetime))
 	if dpopJKT != "" && bindRefreshToken {
 		p.mockIdP.BindRefreshTokenKey(refreshToken, dpopJKT)
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
+	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
 )
 
@@ -141,6 +142,51 @@ func TestJWTBearerGrantIssuesPreClaimToken(t *testing.T) {
 	}
 	if accessToken, _ := body["access_token"].(string); accessToken == "" {
 		t.Error("no access_token was issued")
+	}
+}
+
+// The service verifies an identity assertion with the key of its JWK Set that
+// the assertion's kid names, so an assertion issued before a key rotation is
+// still redeemed after it, and one whose kid names no key of the service is
+// refused.
+func TestIdentityAssertionIsVerifiedWithTheKeyItsKidNames(t *testing.T) {
+	p := newTestPlugin(t)
+	assertion, _ := registerAnonymously(t, p)
+	parsed, _, err := jwt.NewParser().ParseUnverified(assertion, jwt.MapClaims{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kid, _ := parsed.Header["kid"].(string)
+	if kid == "" || kid != p.keySet.RSAKeyID() {
+		t.Fatalf("the assertion's kid is %q, want the current signing key %q", kid, p.keySet.RSAKeyID())
+	}
+	if err := p.keySet.Rotate(); err != nil {
+		t.Fatalf("Rotate: %v", err)
+	}
+	if p.keySet.RSAKeyID() == kid {
+		t.Fatal("the rotation did not replace the signing key")
+	}
+
+	// The same claims under a kid that names no key of the service, signed by
+	// the service's current key.
+	unknown := jwt.NewWithClaims(jwt.SigningMethodRS256, parsed.Claims)
+	unknown.Header["kid"] = "rsa-not-a-key-of-this-service"
+	unknownKid, err := unknown.SignedString(p.keySet.RSAPrivateKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, body := postForm(t, p.handleToken, "/agentauth/token", url.Values{
+		"grant_type": {grantTypeJWTBearer},
+		"assertion":  {unknownKid},
+	}); status != http.StatusBadRequest || body["error"] != "invalid_grant" {
+		t.Fatalf("a kid that names no key: status = %d, body = %v; want 400 invalid_grant", status, body)
+	}
+
+	if status, body := postForm(t, p.handleToken, "/agentauth/token", url.Values{
+		"grant_type": {grantTypeJWTBearer},
+		"assertion":  {assertion},
+	}); status != http.StatusOK {
+		t.Fatalf("an assertion signed before the rotation: status = %d, body = %v; want 200", status, body)
 	}
 }
 
@@ -691,21 +737,30 @@ func TestMetadataStatesOnlyTheClientAuthenticationInUse(t *testing.T) {
 	}
 }
 
-// TestMetadataIsServedOnlyAtItsOwnLocations covers RFC 8414 Section 3: the
+// TestMetadataIsServedOnlyAtItsOwnLocation covers RFC 8414 Section 3: the
 // document is "at a path formed by inserting a well-known URI string into
 // the authorization server's issuer identifier between the host component
-// and the path component, if any". A path with any other suffix would be
-// the location of a different issuer's metadata.
-func TestMetadataIsServedOnlyAtItsOwnLocations(t *testing.T) {
+// and the path component, if any". The issuer is the origin with the path
+// /agentauth, so the routes the plugin registers on the origin and under its
+// mount answer at that one path. Any other is the location of a different
+// issuer's metadata.
+func TestMetadataIsServedOnlyAtItsOwnLocation(t *testing.T) {
 	p := newTestPlugin(t)
+	router := chi.NewRouter()
+	mounted := chi.NewRouter()
+	p.RegisterRoutes(mounted)
+	router.Mount("/agentauth", mounted)
+	p.RegisterOriginRoutes(router)
 	for path, want := range map[string]int{
 		"/.well-known/oauth-authorization-server/agentauth":       http.StatusOK,
-		"/agentauth/.well-known/oauth-authorization-server":       http.StatusOK,
-		"/agentauth/.well-known/oauth-authorization-server/other": http.StatusNotFound,
+		"/.well-known/oauth-authorization-server/agentauth/":      http.StatusNotFound,
 		"/.well-known/oauth-authorization-server/agentauth/other": http.StatusNotFound,
+		"/.well-known/oauth-authorization-server":                 http.StatusNotFound,
+		"/agentauth/.well-known/oauth-authorization-server":       http.StatusNotFound,
+		"/agentauth/.well-known/oauth-authorization-server/other": http.StatusNotFound,
 	} {
 		response := httptest.NewRecorder()
-		p.handleAuthorizationServerMetadata(response, httptest.NewRequest(http.MethodGet, testIssuer+path, nil))
+		router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, testIssuer+path, nil))
 		if response.Code != want {
 			t.Errorf("GET %s = %d, want %d", path, response.Code, want)
 		}

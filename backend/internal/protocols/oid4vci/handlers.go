@@ -81,11 +81,6 @@ type notificationRequest struct {
 }
 
 func (p *Plugin) handleCredentialIssuerMetadata(w http.ResponseWriter, r *http.Request) {
-	if !p.isAllowedMetadataRequestPath(r.URL.Path) {
-		http.NotFound(w, r)
-		return
-	}
-
 	sessionID := p.getSessionFromRequest(r)
 	issuerID := p.issuerID()
 	nonceEndpoint := issuerID + "/nonce"
@@ -2853,23 +2848,4 @@ func decodeJSONValue(decoder *json.Decoder, target interface{}) error {
 		return fmt.Errorf("invalid JSON body: %w", err)
 	}
 	return nil
-}
-
-func (p *Plugin) isAllowedMetadataRequestPath(requestPath string) bool {
-	normalized := normalizePathForMatch(requestPath)
-	canonical := normalizePathForMatch(p.metadataWellKnownPath())
-	pluginLocal := normalizePathForMatch("/oid4vci/.well-known/openid-credential-issuer")
-	return normalized == canonical || normalized == pluginLocal
-}
-
-func normalizePathForMatch(path string) string {
-	trimmed := strings.TrimSpace(path)
-	if trimmed == "" {
-		return "/"
-	}
-	normalized := strings.TrimSuffix(trimmed, "/")
-	if normalized == "" {
-		return "/"
-	}
-	return normalized
 }

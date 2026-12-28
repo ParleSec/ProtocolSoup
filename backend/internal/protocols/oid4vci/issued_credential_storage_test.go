@@ -48,6 +48,7 @@ func TestIssuerKeepsNoIssuedCredential(t *testing.T) {
 	router.Route("/oid4vci", func(r chi.Router) {
 		testPlugin.RegisterRoutes(r)
 	})
+	testPlugin.RegisterOriginRoutes(router)
 	server := httptest.NewServer(router)
 	defer server.Close()
 

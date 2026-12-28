@@ -44,10 +44,10 @@ go run ./cmd/server
 
 ```bash
 cd frontend
-npm run dev
+NEXT_PUBLIC_WS_BASE_URL=ws://localhost:8080 npm run dev
 ```
 
-Open `http://localhost:3000`. The frontend proxies protocol requests to the backend at `http://localhost:8080`.
+Open `http://localhost:3000`. The frontend proxies protocol requests to the backend at `http://localhost:8080`. It does not forward WebSocket paths, so `NEXT_PUBLIC_WS_BASE_URL` points Looking Glass at the backend's `/ws/*`.
 
 For the split-service topology, use Docker Compose:
 
@@ -76,6 +76,7 @@ Run the smallest set that covers your change before requesting review.
 | `cnf.jkt` / JWK thumbprint helper (`src/utils/crypto.ts`) | `cd frontend && npm run verify-jwk-thumbprint` |
 | DPoP proof generation / Looking Glass deep-links (`src/utils/crypto.ts`, `src/components/palette/runDispatch.ts`) | `cd frontend && npm run verify-dpop` |
 | Looking Glass OpenID Connect client validation (`src/lookingglass/flows/id-token.ts`, `src/lookingglass/flows/provider-configuration.ts`) | `cd frontend && npm run verify-oidc-client` |
+| Looking Glass SSF Receiver validation (`src/lookingglass/ssf/receiver.ts`) | `cd frontend && npm run verify-ssf-receiver` |
 | Wallet UI | `cd wallet-ui && npx tsc --noEmit && npm run build` |
 | Docs site | `cd docs/starlight && npm run build` |
 | OpenAPI contracts | `npx @redocly/cli lint --config redocly.yaml gateway@v1 scim@v1 federation@v1 vc@v1` |

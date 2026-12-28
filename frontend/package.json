@@ -19,6 +19,7 @@
     "verify-dpop": "node --experimental-strip-types scripts/verify-dpop.mjs",
     "verify-oidc-client": "node --experimental-strip-types scripts/verify-oidc-client.mjs",
     "verify-token-inspector": "node --experimental-strip-types scripts/verify-token-inspector.mjs",
+    "verify-ssf-receiver": "node --experimental-strip-types scripts/verify-ssf-receiver.mjs",
     "generate-og-image": "node scripts/generate-og-image.mjs"
   },
   "dependencies": {

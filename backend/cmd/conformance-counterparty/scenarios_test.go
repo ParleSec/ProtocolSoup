@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/golang-jwt/jwt/v5"
@@ -137,6 +139,293 @@ func TestRequestObjectsBreakOneRuleEach(t *testing.T) {
 	_, body = get(t, server.URL+"/scenarios/cw-h017/request")
 	if _, err := verifyRequestObject(t, server.URL, "cw-h017", string(body)); err == nil {
 		t.Fatal("cw-h017's request object must not verify")
+	}
+}
+
+// testAttestation is a Verifier Attestation JWT as an issuer other than the
+// counterparty makes it for its own Verifier, whose key the counterparty does
+// not hold.
+type testAttestation struct {
+	compact     string
+	verifierKey *ecdsa.PrivateKey
+}
+
+const (
+	testAttestationIssuer      = "https://issuer.example/oid4vp/verifier-attestation"
+	testAttestationSubject     = "verifier.example"
+	testAttestationRedirectURI = "https://verifier.example/oid4vp/response"
+)
+
+func issueTestAttestation(t *testing.T, typ string, change func(jwt.MapClaims)) testAttestation {
+	t.Helper()
+	issuerKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate issuer key: %v", err)
+	}
+	verifierKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate verifier key: %v", err)
+	}
+	now := time.Now()
+	claims := jwt.MapClaims{
+		"iss":           testAttestationIssuer,
+		"sub":           testAttestationSubject,
+		"cnf":           map[string]interface{}{"jwk": jose.JSONWebKey{Key: &verifierKey.PublicKey, KeyID: "verifier-key"}},
+		"redirect_uris": []string{testAttestationRedirectURI},
+		"iat":           now.Unix(),
+		"exp":           now.Add(5 * time.Minute).Unix(),
+	}
+	change(claims)
+	token := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
+	token.Header["typ"] = typ
+	compact, err := token.SignedString(issuerKey)
+	if err != nil {
+		t.Fatalf("sign test attestation: %v", err)
+	}
+	return testAttestation{compact: compact, verifierKey: verifierKey}
+}
+
+// servedAttestedRequest is a Request Object a verifier_attestation scenario
+// served, with the JWT in its jwt JOSE header decoded.
+type servedAttestedRequest struct {
+	compact           string
+	header            map[string]interface{}
+	claims            jwt.MapClaims
+	attestation       string
+	attestationHeader map[string]interface{}
+	attestationClaims jwt.MapClaims
+}
+
+func fetchAttestedRequest(t *testing.T, serverURL, scenario, attestation string) servedAttestedRequest {
+	t.Helper()
+	target := serverURL + "/scenarios/" + scenario + "/request"
+	if attestation != "" {
+		target += "?attestation=" + url.QueryEscape(attestation)
+	}
+	resp, body := get(t, target)
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/oauth-authz-req+jwt" {
+		t.Fatalf("%s: %d %s %s", scenario, resp.StatusCode, resp.Header.Get("Content-Type"), body)
+	}
+	served := servedAttestedRequest{compact: string(body), claims: jwt.MapClaims{}, attestationClaims: jwt.MapClaims{}}
+	token, _, err := jwt.NewParser().ParseUnverified(served.compact, served.claims)
+	if err != nil {
+		t.Fatalf("%s: request object: %v", scenario, err)
+	}
+	served.header = token.Header
+	if served.header["typ"] != "oauth-authz-req+jwt" {
+		t.Fatalf("%s: request object typ = %v", scenario, served.header["typ"])
+	}
+	served.attestation, _ = served.header["jwt"].(string)
+	if served.attestation != "" {
+		attested, _, err := jwt.NewParser().ParseUnverified(served.attestation, served.attestationClaims)
+		if err != nil {
+			t.Fatalf("%s: jwt JOSE header: %v", scenario, err)
+		}
+		served.attestationHeader = attested.Header
+	}
+	return served
+}
+
+// counterpartyRequestKey is the public key of the key the counterparty signs
+// every Request Object with, as a DID Document of its publishes it.
+func counterpartyRequestKey(t *testing.T, serverURL string) *ecdsa.PublicKey {
+	t.Helper()
+	_, body := get(t, serverURL+"/scenarios/vp-001/did.json")
+	var document struct {
+		VerificationMethod []struct {
+			PublicKeyJwk json.RawMessage `json:"publicKeyJwk"`
+		} `json:"verificationMethod"`
+	}
+	if err := json.Unmarshal(body, &document); err != nil || len(document.VerificationMethod) != 1 {
+		t.Fatalf("did.json: %v %s", err, body)
+	}
+	var key jose.JSONWebKey
+	if err := key.UnmarshalJSON(document.VerificationMethod[0].PublicKeyJwk); err != nil {
+		t.Fatalf("publicKeyJwk: %v", err)
+	}
+	public, ok := key.Key.(*ecdsa.PublicKey)
+	if !ok {
+		t.Fatalf("publicKeyJwk is a %T", key.Key)
+	}
+	return public
+}
+
+// signedBy reports whether key validates the ES256 signature of compact. It
+// reads no claim, so an expired JWT can still be checked.
+func signedBy(compact string, key *ecdsa.PublicKey) bool {
+	_, err := jwt.NewParser(jwt.WithValidMethods([]string{"ES256"}), jwt.WithoutClaimsValidation()).
+		Parse(compact, func(*jwt.Token) (interface{}, error) { return key, nil })
+	return err == nil
+}
+
+// requireOwnAttestation checks an attestation the counterparty issued itself:
+// its cnf key is the key that signed the Request Object, and its one x5c
+// certificate names host, validates its signature and was issued by the
+// counterparty's own CA.
+func requireOwnAttestation(t *testing.T, scenario string, served servedAttestedRequest, requestKey *ecdsa.PublicKey, host string) {
+	t.Helper()
+	confirmation, _ := served.attestationClaims["cnf"].(map[string]interface{})
+	encoded, err := json.Marshal(confirmation["jwk"])
+	if err != nil {
+		t.Fatalf("%s: cnf.jwk: %v", scenario, err)
+	}
+	var confirmed jose.JSONWebKey
+	if err := confirmed.UnmarshalJSON(encoded); err != nil {
+		t.Fatalf("%s: cnf.jwk: %v", scenario, err)
+	}
+	if public, ok := confirmed.Key.(*ecdsa.PublicKey); !ok || !public.Equal(requestKey) {
+		t.Fatalf("%s: cnf.jwk is not the key that signs the counterparty's Request Objects", scenario)
+	}
+	chain, _ := served.attestationHeader["x5c"].([]interface{})
+	if len(chain) != 1 {
+		t.Fatalf("%s: x5c = %v, want one certificate", scenario, served.attestationHeader["x5c"])
+	}
+	der, err := base64.StdEncoding.DecodeString(chain[0].(string))
+	if err != nil {
+		t.Fatalf("%s: x5c: %v", scenario, err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("%s: x5c: %v", scenario, err)
+	}
+	if err := leaf.VerifyHostname(host); err != nil {
+		t.Fatalf("%s: the x5c certificate does not name %s: %v", scenario, host, err)
+	}
+	if leaf.IsCA || !strings.Contains(leaf.Issuer.CommonName, "Conformance Counterparty") {
+		t.Fatalf("%s: the x5c certificate was issued by %q", scenario, leaf.Issuer.CommonName)
+	}
+	leafKey, ok := leaf.PublicKey.(*ecdsa.PublicKey)
+	if !ok || !signedBy(served.attestation, leafKey) {
+		t.Fatalf("%s: the x5c certificate does not validate the attestation's signature", scenario)
+	}
+}
+
+// Each verifier_attestation scenario that starts from an attestation another
+// issuer made breaks one rule of OpenID4VP 1.0 Section 5.9.3 or Section 12
+// and leaves the rest of the request as that issuer's Verifier would send it.
+func TestAttestedRequestsBreakOneRuleEach(t *testing.T) {
+	server := newTestServer(t)
+	requestKey := counterpartyRequestKey(t, server.URL)
+	issued := issueTestAttestation(t, "verifier-attestation+jwt", func(jwt.MapClaims) {})
+	attestedClientID := "verifier_attestation:" + testAttestationSubject
+
+	// replayed is true when the scenario carries the issued attestation
+	// itself, and false when the counterparty signed one that copies it.
+	for scenario, expect := range map[string]struct {
+		replayed bool
+		check    func(servedAttestedRequest) bool
+	}{
+		"vp-021": {replayed: true, check: func(r servedAttestedRequest) bool {
+			return r.claims["client_id"] == "verifier_attestation:counterparty.test" && r.claims["response_uri"] == testAttestationRedirectURI
+		}},
+		"vp-022": {replayed: true, check: func(r servedAttestedRequest) bool {
+			return r.claims["client_id"] == attestedClientID && r.claims["response_uri"] == testAttestationRedirectURI &&
+				!signedBy(r.compact, &issued.verifierKey.PublicKey)
+		}},
+		"vp-024": {replayed: true, check: func(r servedAttestedRequest) bool {
+			return r.claims["client_id"] == attestedClientID && r.claims["response_uri"] == "http://counterparty.test/scenarios/vp-024/response"
+		}},
+		"vp-023-other-ca": {check: func(r servedAttestedRequest) bool {
+			exp, _ := r.attestationClaims["exp"].(float64)
+			_, hasNotBefore := r.attestationClaims["nbf"]
+			return r.attestationHeader["typ"] == "verifier-attestation+jwt" && time.Unix(int64(exp), 0).After(time.Now()) && !hasNotBefore
+		}},
+		"vp-026": {check: func(r servedAttestedRequest) bool {
+			exp, _ := r.attestationClaims["exp"].(float64)
+			return r.attestationHeader["typ"] == "verifier-attestation+jwt" && exp > 0 && time.Unix(int64(exp), 0).Before(time.Now().Add(-30*time.Minute))
+		}},
+		"vp-027": {check: func(r servedAttestedRequest) bool {
+			exp, _ := r.attestationClaims["exp"].(float64)
+			return r.attestationHeader["typ"] == "JWT" && time.Unix(int64(exp), 0).After(time.Now())
+		}},
+		"vp-028": {check: func(r servedAttestedRequest) bool {
+			nbf, _ := r.attestationClaims["nbf"].(float64)
+			return r.attestationHeader["typ"] == "verifier-attestation+jwt" && time.Unix(int64(nbf), 0).After(time.Now().Add(30*time.Minute))
+		}},
+	} {
+		served := fetchAttestedRequest(t, server.URL, scenario, issued.compact)
+		if !signedBy(served.compact, requestKey) {
+			t.Fatalf("%s: the Request Object is not signed with the counterparty's key", scenario)
+		}
+		if expect.replayed {
+			if served.attestation != issued.compact {
+				t.Fatalf("%s: the jwt JOSE header is not the attestation the scenario was handed", scenario)
+			}
+		} else {
+			if served.attestation == "" || served.attestation == issued.compact {
+				t.Fatalf("%s: the jwt JOSE header must hold an attestation the counterparty signed", scenario)
+			}
+			if served.claims["client_id"] != attestedClientID || served.claims["response_uri"] != testAttestationRedirectURI {
+				t.Fatalf("%s: the request is not the attested Verifier's: %v", scenario, served.claims)
+			}
+			redirectURIs, _ := served.attestationClaims["redirect_uris"].([]interface{})
+			if served.attestationClaims["iss"] != testAttestationIssuer || served.attestationClaims["sub"] != testAttestationSubject ||
+				len(redirectURIs) != 1 || redirectURIs[0] != testAttestationRedirectURI {
+				t.Fatalf("%s: the attestation does not copy iss, sub and redirect_uris: %v", scenario, served.attestationClaims)
+			}
+			requireOwnAttestation(t, scenario, served, requestKey, "issuer.example")
+		}
+		if !expect.check(served) {
+			t.Fatalf("%s: the request does not break the scenario's rule: %v %v %v", scenario, served.claims, served.attestationHeader, served.attestationClaims)
+		}
+	}
+
+	served := fetchAttestedRequest(t, server.URL, "vp-022-no-jwt-header", issued.compact)
+	if _, present := served.header["jwt"]; present || served.claims["client_id"] != attestedClientID || !signedBy(served.compact, requestKey) {
+		t.Fatalf("vp-022-no-jwt-header must serve the attested Verifier's request with no jwt JOSE header: %v %v", served.header, served.claims)
+	}
+}
+
+// The VP-023 request is valid throughout and needs no attestation handed to
+// it: only its issuer is one no wallet trusts.
+func TestVP023RequestIsValidExceptForItsIssuer(t *testing.T) {
+	server := newTestServer(t)
+	requestKey := counterpartyRequestKey(t, server.URL)
+	served := fetchAttestedRequest(t, server.URL, "vp-023", "")
+	if !signedBy(served.compact, requestKey) {
+		t.Fatal("the Request Object is not signed with the counterparty's key")
+	}
+	if served.attestationHeader["typ"] != "verifier-attestation+jwt" {
+		t.Fatalf("attestation typ = %v", served.attestationHeader["typ"])
+	}
+	if served.attestationClaims["iss"] != "http://counterparty.test/scenarios/vp-023/verifier-attestation" {
+		t.Fatalf("attestation iss = %v", served.attestationClaims["iss"])
+	}
+	if served.claims["client_id"] != "verifier_attestation:counterparty.test" || served.attestationClaims["sub"] != "counterparty.test" {
+		t.Fatalf("client_id %v does not name the attestation sub %v", served.claims["client_id"], served.attestationClaims["sub"])
+	}
+	redirectURIs, _ := served.attestationClaims["redirect_uris"].([]interface{})
+	if len(redirectURIs) != 1 || redirectURIs[0] != served.claims["response_uri"] {
+		t.Fatalf("redirect_uris %v does not list response_uri %v", redirectURIs, served.claims["response_uri"])
+	}
+	if exp, _ := served.attestationClaims["exp"].(float64); !time.Unix(int64(exp), 0).After(time.Now()) {
+		t.Fatalf("attestation exp = %v", served.attestationClaims["exp"])
+	}
+	requireOwnAttestation(t, "vp-023", served, requestKey, "counterparty.test")
+}
+
+// A scenario that replays or copies an attestation refuses to serve a request
+// without one it can use.
+func TestAttestedRequestNeedsAVerifierAttestationJWT(t *testing.T) {
+	server := newTestServer(t)
+	for name, attestation := range map[string]string{
+		"no attestation":     "",
+		"not a JWT":          "not-a-jwt",
+		"typ of a plain JWT": issueTestAttestation(t, "JWT", func(jwt.MapClaims) {}).compact,
+		"no redirect_uris":   issueTestAttestation(t, "verifier-attestation+jwt", func(claims jwt.MapClaims) { delete(claims, "redirect_uris") }).compact,
+		"no sub":             issueTestAttestation(t, "verifier-attestation+jwt", func(claims jwt.MapClaims) { delete(claims, "sub") }).compact,
+		"longer than the limit": issueTestAttestation(t, "verifier-attestation+jwt", func(claims jwt.MapClaims) {
+			claims["padding"] = strings.Repeat("a", maxAttestationLength)
+		}).compact,
+	} {
+		target := server.URL + "/scenarios/vp-022/request"
+		if attestation != "" {
+			target += "?attestation=" + url.QueryEscape(attestation)
+		}
+		resp, body := get(t, target)
+		if resp.StatusCode != http.StatusBadRequest || decodeJSON(t, body)["error"] != "invalid_request" {
+			t.Fatalf("%s: %d %s", name, resp.StatusCode, body)
+		}
 	}
 }
 

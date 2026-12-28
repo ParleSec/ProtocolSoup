@@ -47,12 +47,18 @@ type RequestOptions struct {
 	// RequestURIMethod, when set, is the request_uri_method the verifier
 	// puts beside the request_uri (OID4VP 1.0 Section 5.10).
 	RequestURIMethod string
+	// ClientIDPrefix, when set, is the Client Identifier Prefix the verifier
+	// creates the request under (OID4VP 1.0 Section 5.9.3). Empty leaves the
+	// choice to the verifier, whose default is x509_hash.
+	ClientIDPrefix string
 }
 
-// requestBody is the verifier's request-creation body for opts. It names no
-// Client Identifier Prefix, so the verifier uses its default, x509_hash.
+// requestBody is the verifier's request-creation body for opts.
 func requestBody(opts RequestOptions) map[string]any {
 	body := map[string]any{"response_mode": opts.ResponseMode}
+	if opts.ClientIDPrefix != "" {
+		body["client_id_prefix"] = opts.ClientIDPrefix
+	}
 	if opts.Scope != "" {
 		body["scope"] = opts.Scope
 	} else {
@@ -126,9 +132,8 @@ func (r *UnsignedRequest) Object(name string) (map[string]any, error) {
 // request to nobody over HTTP, so its answer here is the one place the
 // request appears before a wallet is handed it.
 func RequestUnsignedRequest(ctx context.Context, env *Env, opts RequestOptions, record bool) (*Response, error) {
-	body := requestBody(opts)
-	body["client_id_prefix"] = "redirect_uri"
-	req, err := NewJSON(env.BaseURL+"/oid4vp/request/create", body)
+	opts.ClientIDPrefix = "redirect_uri"
+	req, err := NewJSON(env.BaseURL+"/oid4vp/request/create", requestBody(opts))
 	if err != nil {
 		return nil, err
 	}
@@ -205,6 +210,27 @@ type RequestObject struct {
 func (r *RequestObject) Claim(name string) string {
 	value, _ := r.Claims[name].(string)
 	return value
+}
+
+// VerifySignature validates the request object's signature with jwk, a JSON
+// Web Key as a decoded JSON object.
+func (r *RequestObject) VerifySignature(jwk any) error {
+	encoded, err := json.Marshal(jwk)
+	if err != nil {
+		return err
+	}
+	var key jose.JSONWebKey
+	if err := key.UnmarshalJSON(encoded); err != nil {
+		return fmt.Errorf("parse JSON Web Key: %w", err)
+	}
+	signed, err := jose.ParseSigned(r.Compact, exampleSignatureAlgorithms)
+	if err != nil {
+		return fmt.Errorf("parse request object: %w", err)
+	}
+	if _, err := signed.Verify(key.Key); err != nil {
+		return fmt.Errorf("request object signature: %w", err)
+	}
+	return nil
 }
 
 // FetchRequestObject retrieves the signed request object from request_uri

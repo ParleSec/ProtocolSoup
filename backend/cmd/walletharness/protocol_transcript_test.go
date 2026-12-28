@@ -18,7 +18,7 @@ func TestClassifyOID4VCIProtocolHop(t *testing.T) {
 		rawURL string
 		want   string
 	}{
-		{"https://issuer.example/oid4vci/.well-known/openid-credential-issuer", "Fetch Credential Issuer Metadata"},
+		{"https://issuer.example/.well-known/openid-credential-issuer/oid4vci", "Fetch Credential Issuer Metadata"},
 		{"https://issuer.example/.well-known/oauth-authorization-server/oid4vci", "Fetch Authorization Server Metadata"},
 		{"https://issuer.example/oid4vci/credential-offer/abc", "Fetch Credential Offer"},
 		{"https://issuer.example/oid4vci/token", "Token Request"},

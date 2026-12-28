@@ -54,6 +54,13 @@ const (
 	accessTokenTTL = time.Hour
 )
 
+// The key set keeps a retired signing key published for the longest lifetime
+// declared here and by the other packages that sign with it.
+func init() {
+	crypto.DeclareSignedLifetime("agent identity assertion", identityAssertionTTL)
+	crypto.DeclareSignedLifetime("agent access token", accessTokenTTL)
+}
+
 // Grant type and assertion identifiers.
 const (
 	// grantTypeJWTBearer is the JWT bearer authorization grant of RFC 7523
@@ -187,14 +194,6 @@ func (p *Plugin) Shutdown(ctx context.Context) error {
 
 // RegisterRoutes registers the plugin's HTTP routes.
 func (p *Plugin) RegisterRoutes(router chi.Router) {
-	// RFC 8414 metadata for this authorization server, carrying the auth.md
-	// agent_auth block. The second route serves the canonical root-level URL
-	// /.well-known/oauth-authorization-server/agentauth, which the core
-	// router forwards here with the path intact; the handler answers that
-	// path and no other suffix.
-	router.Get("/.well-known/oauth-authorization-server", p.handleAuthorizationServerMetadata)
-	router.Get("/.well-known/oauth-authorization-server/*", p.handleAuthorizationServerMetadata)
-
 	// Registration and the claim ceremony.
 	router.Post("/identity", p.handleIdentity)
 	router.Post("/identity/claim", p.handleClaimStart)
@@ -215,6 +214,21 @@ func (p *Plugin) RegisterRoutes(router chi.Router) {
 // /.well-known/oauth-authorization-server/agentauth.
 func (p *Plugin) issuer() string {
 	return p.origin() + "/agentauth"
+}
+
+// authorizationServerMetadataPath is where RFC 8414 Section 3 places the
+// metadata of that issuer: "at a path formed by inserting a well-known URI
+// string into the authorization server's issuer identifier between the host
+// component and the path component, if any".
+const authorizationServerMetadataPath = "/.well-known/oauth-authorization-server/agentauth"
+
+// RegisterOriginRoutes publishes the RFC 8414 metadata, which carries the
+// auth.md agent_auth block, at that path and at no other.
+// /agentauth/.well-known/oauth-authorization-server is not a path Section 3
+// forms from any issuer identifier, and any other suffix names a different
+// issuer, whose metadata this is not.
+func (p *Plugin) RegisterOriginRoutes(router chi.Router) {
+	router.Get(authorizationServerMetadataPath, p.handleAuthorizationServerMetadata)
 }
 
 // origin is the deployment's public origin.

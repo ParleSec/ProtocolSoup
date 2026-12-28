@@ -688,7 +688,7 @@ func TestCredentialIssuerMetadataWellKnown(t *testing.T) {
 	server := newTestServer(t)
 	defer server.Close()
 
-	resp, err := http.Get(server.URL + "/oid4vci/.well-known/openid-credential-issuer")
+	resp, err := http.Get(server.URL + "/.well-known/openid-credential-issuer/oid4vci")
 	if err != nil {
 		t.Fatalf("metadata request failed: %v", err)
 	}
@@ -726,7 +726,7 @@ func TestCredentialIssuerMetadataWellKnown(t *testing.T) {
 	if !ok || len(authorizationServers) != 1 {
 		t.Fatalf("authorization_servers = %#v, want one issuer identifier", payload["authorization_servers"])
 	}
-	asResp, err := http.Get(server.URL + "/oid4vci/.well-known/oauth-authorization-server")
+	asResp, err := http.Get(server.URL + "/.well-known/oauth-authorization-server/oid4vci")
 	if err != nil {
 		t.Fatalf("authorization server metadata request failed: %v", err)
 	}
@@ -744,7 +744,7 @@ func TestOID4VCIJWKSMatchesAdvertisedURI(t *testing.T) {
 	server := newTestServer(t)
 	defer server.Close()
 
-	metadataResp, err := http.Get(server.URL + "/oid4vci/.well-known/oauth-authorization-server")
+	metadataResp, err := http.Get(server.URL + "/.well-known/oauth-authorization-server/oid4vci")
 	if err != nil {
 		t.Fatalf("authorization server metadata request failed: %v", err)
 	}
@@ -784,7 +784,7 @@ func TestCredentialIssuerMetadataIncludesMultiFormatConfigurations(t *testing.T)
 	env := newTestEnvironment(t)
 	defer env.Server.Close()
 
-	resp, err := http.Get(env.Server.URL + "/oid4vci/.well-known/openid-credential-issuer")
+	resp, err := http.Get(env.Server.URL + "/.well-known/openid-credential-issuer/oid4vci")
 	if err != nil {
 		t.Fatalf("metadata request failed: %v", err)
 	}
@@ -1368,18 +1368,33 @@ func TestLDPCredentialProofCoversEveryClaim(t *testing.T) {
 	}
 }
 
-func TestCredentialIssuerMetadataRejectsUnexpectedPathSuffix(t *testing.T) {
+// OpenID4VCI 1.0 Section 12.2.2: "Credential Issuers publishing metadata MUST
+// make a JSON document available at the path formed by inserting the string
+// /.well-known/openid-credential-issuer into the Credential Issuer Identifier
+// between the host component and the path component, if any." The identifier
+// has the path /oid4vci, so that is one path of the origin and none under the
+// mount.
+func TestCredentialIssuerMetadataIsServedOnlyAtThePathOfItsIdentifier(t *testing.T) {
 	server := newTestServer(t)
 	defer server.Close()
 
-	resp, err := http.Get(server.URL + "/oid4vci/.well-known/openid-credential-issuer/unexpected")
-	if err != nil {
-		t.Fatalf("metadata request failed: %v", err)
+	for path, want := range map[string]int{
+		"/.well-known/openid-credential-issuer/oid4vci":            http.StatusOK,
+		"/.well-known/openid-credential-issuer/oid4vci/":           http.StatusNotFound,
+		"/.well-known/openid-credential-issuer/oid4vci/unexpected": http.StatusNotFound,
+		"/.well-known/openid-credential-issuer":                    http.StatusNotFound,
+		"/oid4vci/.well-known/openid-credential-issuer":            http.StatusNotFound,
+		"/oid4vci/.well-known/openid-credential-issuer/unexpected": http.StatusNotFound,
+	} {
+		resp, err := http.Get(server.URL + path)
+		if err != nil {
+			t.Fatalf("metadata request failed: %v", err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("GET %s = %d, want %d", path, resp.StatusCode, want)
+		}
 	}
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("expected status %d, got %d", http.StatusNotFound, resp.StatusCode)
-	}
-	_ = resp.Body.Close()
 }
 
 func TestDeferredIssuanceFlow(t *testing.T) {
@@ -2726,7 +2741,7 @@ func TestW3CConfigurationsAreBoundToADID(t *testing.T) {
 	server := newTestServer(t)
 	defer server.Close()
 
-	metadataResp, err := http.Get(server.URL + "/oid4vci/.well-known/openid-credential-issuer")
+	metadataResp, err := http.Get(server.URL + "/.well-known/openid-credential-issuer/oid4vci")
 	if err != nil {
 		t.Fatalf("issuer metadata request failed: %v", err)
 	}
@@ -3288,6 +3303,7 @@ func newTestEnvironment(t *testing.T) *oid4vciTestEnvironment {
 	router.Route("/oid4vci", func(r chi.Router) {
 		testPlugin.RegisterRoutes(r)
 	})
+	testPlugin.RegisterOriginRoutes(router)
 	return &oid4vciTestEnvironment{
 		Server:       httptest.NewServer(router),
 		Plugin:       testPlugin,

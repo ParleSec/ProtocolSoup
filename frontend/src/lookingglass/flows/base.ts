@@ -51,6 +51,12 @@ export interface FlowExecutorConfig {
    * retrieved from it.
    */
   openIDProviderIssuer?: string
+  /**
+   * Issuer of the SSF Transmitter the stream lab is configured with: the
+   * deployment's SHOWCASE_BASE_URL. The Transmitter Configuration Metadata is
+   * retrieved from it.
+   */
+  ssfTransmitterIssuer?: string
 }
 
 export interface FlowExecutorState {
@@ -524,10 +530,14 @@ export abstract class FlowExecutorBase {
 
   /**
    * Retrieves the RFC 8414 metadata of the OAuth 2.0 authorization server at
-   * config.baseUrl.
+   * config.baseUrl. RFC 8414 Section 3 has the document "at a path formed by
+   * inserting a well-known URI string into the authorization server's issuer
+   * identifier between the host component and the path component, if any".
+   * config.baseUrl is the path component of that issuer identifier, so the
+   * well-known URI string goes before it.
    */
   private async retrieveAuthorizationServerMetadata(): Promise<Record<string, unknown> & { issuer: string }> {
-    const url = `${this.config.baseUrl}/.well-known/oauth-authorization-server`
+    const url = `/.well-known/oauth-authorization-server${this.config.baseUrl}`
     const { response, data } = await this.makeRequest('GET', url, {
       step: 'Authorization Server Metadata Request',
       rfcReference: 'RFC 8414 Section 3',

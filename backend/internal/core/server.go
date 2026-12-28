@@ -12,6 +12,7 @@ import (
 	"github.com/ParleSec/ProtocolSoup/internal/conformance"
 	"github.com/ParleSec/ProtocolSoup/internal/corspolicy"
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
+	"github.com/ParleSec/ProtocolSoup/internal/httphead"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/palette"
 	"github.com/ParleSec/ProtocolSoup/internal/plugin"
@@ -79,6 +80,7 @@ func (s *Server) setupRouter() {
 	// Global middleware
 	r.Use(s.redirectWWWToCanonical())
 	r.Use(lookingglass.CaptureMiddleware(s.lookingGlass))
+	r.Use(httphead.AsGet)
 	r.Use(Recovery)
 	r.Use(RequestLogger(s.config.ClientAddress))
 	r.Use(SecurityHeaders)
@@ -88,7 +90,7 @@ func (s *Server) setupRouter() {
 	// CORS configuration
 	r.Use(corspolicy.ExceptAuthorizationEndpoint(cors.Handler(cors.Options{
 		AllowedOrigins:   s.config.CORSOrigins,
-		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
+		AllowedMethods:   []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "DPoP", "X-Request-ID", "X-Looking-Glass-Session", lookingglass.OwnerTokenHeader, "If-Match", "If-None-Match", "MCP-Protocol-Version", "Mcp-Method", "Mcp-Name"},
 		ExposedHeaders:   []string{"Link", "X-Request-ID", "ETag", "Location", "DPoP-Nonce", "WWW-Authenticate"},
 		AllowCredentials: true,
@@ -146,86 +148,29 @@ func (s *Server) setupRouter() {
 		r.With(rateLimiter.Limit).Get("/ws/lookingglass/{session}", s.handleLookingGlassWS)
 	}
 
-	// Mount protocol-specific routes
+	// Mount protocol-specific routes. A plugin's own routes are served under
+	// /{plugin id}. The documents its specification places at a path of the
+	// origin are registered apart from them, so none is also served under
+	// the mount, at a path no identifier of the plugin forms.
+	origin := chi.NewRouter()
+	origin.Use(rateLimiter.Limit)
 	for _, p := range s.registry.List() {
-		info := p.Info()
 		protocolRouter := chi.NewRouter()
 		protocolRouter.Use(rateLimiter.Limit)
 		p.RegisterRoutes(protocolRouter)
-		r.Mount("/"+info.ID, protocolRouter)
+		r.Mount("/"+p.Info().ID, protocolRouter)
 
-		// OID4VCI metadata discovery must also be reachable at canonical well-known paths.
-		if info.ID == "oid4vci" {
-			// Non-root issuers must not serve metadata on the bare well-known path.
-			r.Get("/.well-known/openid-credential-issuer", func(w http.ResponseWriter, r *http.Request) {
-				http.NotFound(w, r)
-			})
-			r.Method(http.MethodGet, "/.well-known/openid-credential-issuer/*", protocolRouter)
-
-			// RFC 8414 Section 3.1: the Authorization Server metadata document
-			// for issuer https://{host}/oid4vci lives at the root well-known
-			// path with the issuer's path component appended, not under
-			// /oid4vci itself. A wallet resolving authorization_servers from
-			// the credential issuer metadata needs this to find
-			// authorization_endpoint. The bare path belongs to the origin
-			// issuer and is claimed by the OIDC plugin below.
-			r.Method(http.MethodGet, "/.well-known/oauth-authorization-server/*", protocolRouter)
-
-			// SD-JWT VC draft 11 Section 5: JWT VC Issuer Metadata for an
-			// Issuer whose iss is https://{host}/oid4vci lives at the root
-			// well-known path with the iss path component appended.
-			r.Method(http.MethodGet, "/.well-known/jwt-vc-issuer/*", protocolRouter)
+		if publisher, ok := p.(plugin.OriginPublisher); ok {
+			publisher.RegisterOriginRoutes(origin)
 		}
+	}
 
-		if info.ID == "agentauth" {
-			// The agentic registration server's issuer is
-			// https://{host}/agentauth, so RFC 8414 Section 3.1 puts its
-			// metadata under the root well-known path with that component
-			// appended. Agents reach it from the authorization_servers list
-			// in Protected Resource Metadata.
-			r.Method(http.MethodGet, "/.well-known/oauth-authorization-server/agentauth", protocolRouter)
-		}
-
-		if info.ID == "mcp" {
-			// The AI Catalog is the site-wide index domain-level discovery
-			// starts from, and the one well-known location the Server Card
-			// discovery spec endorses. The card itself is served from the
-			// reserved suffix on the server's own endpoint, /mcp/server-card,
-			// which the catalog points at.
-			r.Method(http.MethodGet, "/.well-known/ai-catalog.json", protocolRouter)
-		}
-
-		if info.ID == "ssf" {
-			// OpenID SSF 1.0 Final §7.2: insert /.well-known/ssf-configuration
-			// into the issuer (RFC 8615). Issuer is SHOWCASE_BASE_URL.
-			r.Method(http.MethodGet, "/.well-known/ssf-configuration", protocolRouter)
-		}
-
-		if info.ID == "oauth2" {
-			// RFC 8414 Section 3.1 inserts the well-known suffix before the
-			// path component of the OAuth issuer identifier.
-			r.Method(http.MethodGet, "/.well-known/oauth-authorization-server/oauth2", protocolRouter)
-		}
-
-		// OpenID Connect Discovery 1.0 Section 4: a Relying Party derives the
-		// configuration URL as {issuer}/.well-known/openid-configuration. The
-		// OP issuer is the site root, so the discovery document MUST be served
-		// at the root well-known path (Section 4.3 also requires the issuer in
-		// the document to equal that prefix). The handler serves nothing at
-		// the /oidc-prefixed path the plugin mount would otherwise expose.
-		// Every method is routed to the plugin, so a request that is not a
-		// GET is answered 405 here and is never handed to the frontend
-		// runtime, which forwards this path back to this server.
-		if info.ID == "oidc" {
-			r.Handle("/.well-known/openid-configuration", protocolRouter)
-
-			// RFC 8414 Section 3: the OP issuer is the pathless origin, so
-			// its Authorization Server metadata belongs at the bare
-			// well-known path. Protected Resource Metadata names this issuer,
-			// and a plain OAuth 2.0 client resolving it looks here rather
-			// than at the OpenID Connect discovery document.
-			r.Method(http.MethodGet, "/.well-known/oauth-authorization-server", protocolRouter)
-		}
+	// Each origin path is routed to the origin router for every method: it
+	// serves GET and HEAD and answers 405 to the rest, and the frontend
+	// runtime, which forwards these paths back to this server, is never
+	// handed one.
+	for _, route := range origin.Routes() {
+		r.Handle(route.Pattern, origin)
 	}
 
 	// RFC 9728 Section 3.1 derives each metadata URL from a resource
@@ -325,7 +270,42 @@ func (s *Server) setupFrontendProxy(r chi.Router) {
 	r.With(walletLimiter.Limit).Handle("/wallet-harness", proxy)
 	r.With(walletLimiter.Limit).Handle("/wallet-harness/*", proxy)
 
-	r.Handle("/*", proxy)
+	// The frontend runtime sends a backend well-known path straight back to
+	// this server, so one that no route above answers is not found here.
+	// Handed to the frontend it would be sent round again.
+	r.Handle("/*", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if isBackendWellKnown(req.URL.Path) {
+			http.NotFound(w, req)
+			return
+		}
+		proxy.ServeHTTP(w, req)
+	}))
+}
+
+// backendWellKnown names the well-known URIs the protocol plugins publish at
+// the origin. The frontend runtime forwards each of them, and every path under
+// it, to this server (BACKEND_WELL_KNOWN in frontend/src/lib/upstream-proxy.ts),
+// so the two lists hold the same names.
+var backendWellKnown = []string{
+	"ai-catalog.json",
+	"jwt-vc-issuer",
+	"oauth-authorization-server",
+	"oauth-protected-resource",
+	"openid-configuration",
+	"openid-credential-issuer",
+	"ssf-configuration",
+}
+
+// isBackendWellKnown reports whether path is one of those URIs or lies under
+// one.
+func isBackendWellKnown(path string) bool {
+	for _, name := range backendWellKnown {
+		uri := "/.well-known/" + name
+		if path == uri || strings.HasPrefix(path, uri+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // addVaryAccept adds Accept to the response's Vary field without disturbing the

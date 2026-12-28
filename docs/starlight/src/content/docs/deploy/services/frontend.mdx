@@ -26,6 +26,8 @@ Frontend requires a backend/gateway service reachable at `BACKEND_ORIGIN` (for e
 
 The frontend forwards HTTP traffic for these paths to backend: `/api`, `/agentauth`, `/mcp`, `/oauth2`, `/oidc`, `/oid4vci`, `/oid4vp`, `/saml`, `/spiffe`, `/scim`, `/ssf`.
 
+It also forwards the well-known URIs the backend publishes at the origin, with every path under them: `/.well-known/openid-configuration`, `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource`, `/.well-known/openid-credential-issuer`, `/.well-known/jwt-vc-issuer`, `/.well-known/ssf-configuration` and `/.well-known/ai-catalog.json`. Metadata for an issuer or resource identifier is published at the well-known URI with the identifier's path appended, which is why these are not under a protocol's base path. The backend answers every request under these URIs itself, including `404` for a path nothing is published at. Every other well-known URI is served by the frontend.
+
 Looking Glass also forwards same-origin `/wallet-harness/*` requests to the wallet harness (`WALLET_BACKEND_ORIGIN`), with the `/wallet-harness` prefix removed.
 
 Both origins are read from the container environment on each request, so the published image is pointed at your own backend and wallet with `-e`; no rebuild is needed. To use a wallet harness you host yourself, see [Wallet harness](/deploy/services/wallet/#using-your-own-wallet-deployment).
@@ -37,9 +39,10 @@ WebSocket paths are intentionally **not** rewritten by Next. Route `/ws/*` at yo
 | Variable | Required | Default | Purpose |
 |----------|----------|---------|---------|
 | `BACKEND_ORIGIN` | Yes (outside local defaults) | `http://localhost:8080` | Backend origin for forwarded HTTP paths. Read at runtime |
-| `SHOWCASE_BASE_URL` | Yes (outside local defaults) | `http://localhost:8080` | Issuer Identifier of the OpenID Provider the Looking Glass client uses. Set it to the value the backend services are given, character for character. Read at runtime |
+| `SHOWCASE_BASE_URL` | Yes (outside local defaults) | `http://localhost:8080` | Issuer Identifier of the OpenID Provider, and of the SSF Transmitter, the Looking Glass client uses. Set it to the value the backend services are given, character for character. Read at runtime |
 | `WALLET_BACKEND_ORIGIN` | Yes (for Looking Glass OID4VCI/OID4VP) | `(unset)` | Wallet harness origin for `/wallet-harness/*`. Read at runtime. When unset, `/wallet-harness/*` returns `502` `upstream_not_configured` instead of falling back to a hosted wallet. `WALLET_SITE_URL` is used if this is unset |
 | `NEXT_PUBLIC_SITE_URL` | Yes (production) | `https://protocolsoup.com` | Canonical public base URL for metadata/sitemaps |
+| `NEXT_PUBLIC_WS_BASE_URL` | No | `(unset)` | Base URL of the Looking Glass WebSocket paths (`/ws/*`), for a deployment that does not serve them from the page's origin, for example `ws://localhost:8080`. An `http` or `https` URL is used as `ws` or `wss`. When unset, the page's origin is used. Read at build time |
 | `DOCS_SITE_URL` | No | `https://docs.protocolsoup.com` | Docs sitemap host for sitemap index |
 
 ### The Issuer of the OpenID Provider
@@ -47,6 +50,8 @@ WebSocket paths are intentionally **not** rewritten by Next. Route `/ws/*` at yo
 In the OpenID Connect flows the Looking Glass client is the Relying Party, and a Relying Party is configured with the Issuer of its provider. The frontend takes that Issuer from `SHOWCASE_BASE_URL`, the variable the backend services identify themselves with.
 
 The browser sends `GET <SHOWCASE_BASE_URL>/.well-known/openid-configuration` (OpenID Connect Discovery 1.0 Section 4.1) and compares the `issuer` in the response with `SHOWCASE_BASE_URL` as two strings, with no normalization (Section 4.3). When they differ, the run ends with an **OpenID Provider Configuration Rejected** event and nothing in the configuration is used. A trailing slash on one side only is a difference.
+
+The SSF stream lab is a Receiver, and the deployment's SSF Transmitter identifies itself with the same `SHOWCASE_BASE_URL`. The lab sends `GET <SHOWCASE_BASE_URL>/.well-known/ssf-configuration` (OpenID SSF 1.0 Section 7.2.1) before its first stream request and on every **Verify stream**, and compares the `issuer` in the response the same way (Section 7.2.4). When they differ, the run ends with a **Transmitter Configuration Rejected** event and nothing in the metadata is used.
 
 Two things follow for a deployment:
 

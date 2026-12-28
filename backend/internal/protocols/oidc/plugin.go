@@ -98,21 +98,27 @@ func (p *Plugin) Shutdown(ctx context.Context) error {
 	return nil
 }
 
+// RegisterOriginRoutes publishes the documents whose location is formed from
+// the OP's Issuer Identifier, the pathless origin. Each is served at the one
+// path formed from that identifier: a copy under /oidc would be at the path
+// of an Issuer ending in /oidc, which this server is not. The server serves
+// the Protected Resource Metadata of ProtectedResources itself.
+func (p *Plugin) RegisterOriginRoutes(router chi.Router) {
+	// OpenID Connect Discovery 1.0 Section 4: "OpenID Providers supporting
+	// Discovery MUST make a JSON document available at the path formed by
+	// concatenating the string /.well-known/openid-configuration to the
+	// Issuer." Section 4.1: "An OpenID Provider's configuration information
+	// MUST be retrieved using an HTTP GET request at the previously specified
+	// path."
+	router.Get(providerConfigurationWellKnown, p.handleDiscovery)
+
+	// OAuth 2.0 Authorization Server Metadata (RFC 8414 Section 3) for the
+	// same issuer.
+	router.Get(authorizationServerWellKnown, p.handleAuthorizationServerMetadata)
+}
+
 // RegisterRoutes registers the plugin's HTTP routes
 func (p *Plugin) RegisterRoutes(router chi.Router) {
-	// OpenID Provider configuration. The server routes the origin's
-	// well-known path here; the handler answers at no other location.
-	// OpenID Connect Discovery 1.0 Section 4.1: "An OpenID Provider's
-	// configuration information MUST be retrieved using an HTTP GET request
-	// at the previously specified path." HEAD is answered with the same header
-	// fields and no content (RFC 9110 Section 9.3.2); every other method is
-	// answered 405.
-	router.Get(providerConfigurationWellKnown, p.handleDiscovery)
-	router.Head(providerConfigurationWellKnown, p.handleDiscovery)
-
-	// OAuth 2.0 Authorization Server Metadata (RFC 8414) for the same issuer
-	router.Get(authorizationServerWellKnown, p.handleAuthorizationServerMetadata)
-
 	// JWKS endpoint
 	router.Get("/.well-known/jwks.json", p.handleJWKS)
 	router.Get("/jwks", p.handleJWKS)

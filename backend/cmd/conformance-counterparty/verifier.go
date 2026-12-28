@@ -2,9 +2,13 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math/big"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -17,7 +21,9 @@ import (
 // request_uri. Each is signed ES256 by the counterparty's own key under the
 // decentralized_identifier Client Identifier Prefix (OpenID4VP 1.0 Section
 // 5.9.3), with a did:web DID Document per scenario, so a wallet can verify
-// it; each scenario then breaks exactly one rule.
+// it; each scenario then breaks exactly one rule. The requests under the
+// verifier_attestation prefix are the exception, and are described at
+// registerVerifierAttestationRoutes.
 
 // requestObjectLifetime is how long a served request object stays valid.
 const requestObjectLifetime = 5 * time.Minute
@@ -78,6 +84,71 @@ func (c *counterparty) registerVerifierRoutes(mux *http.ServeMux) {
 	}))
 	// CW-H017: an ES256 request object whose signature does not verify.
 	mux.HandleFunc("GET /scenarios/cw-h017/request", c.handleCWH017Request)
+	c.registerVerifierAttestationRoutes(mux)
+}
+
+// registerVerifierAttestationRoutes serves the requests under the
+// verifier_attestation Client Identifier Prefix (OpenID4VP 1.0 Section 5.9.3,
+// Section 12). A wallet accepts a Verifier Attestation JWT only from an
+// issuer it trusts, so all but one of these start from an attestation that
+// issuer gave its own Verifier: the conformance client reads it from a
+// Request Object that Verifier created and passes it in the attestation
+// query parameter. A scenario replays that attestation in a request of the
+// counterparty's own, or copies its iss, sub and redirect_uris into an
+// attestation the counterparty signs itself, and breaks one rule.
+func (c *counterparty) registerVerifierAttestationRoutes(mux *http.ServeMux) {
+	// VP-021: the attestation of another Verifier. The Client Identifier
+	// names the counterparty, and sub does not.
+	mux.HandleFunc("GET /scenarios/vp-021/request", c.serveAttestedRequest("vp-021", func(_ *issuedAttestation, request *attestedRequest) error {
+		clientID := verifierAttestationPrefix + c.host
+		request.claims["client_id"] = clientID
+		request.claims["iss"] = clientID
+		return nil
+	}))
+	// VP-022: the attested Verifier's request, signed with the counterparty's
+	// key and not the key in the cnf claim.
+	mux.HandleFunc("GET /scenarios/vp-022/request", c.serveAttestedRequest("vp-022", func(*issuedAttestation, *attestedRequest) error {
+		return nil
+	}))
+	// VP-022: the same request with no jwt JOSE header.
+	mux.HandleFunc("GET /scenarios/vp-022-no-jwt-header/request", c.serveAttestedRequest("vp-022-no-jwt-header", func(_ *issuedAttestation, request *attestedRequest) error {
+		request.attestation = ""
+		return nil
+	}))
+	// VP-023: a request that is valid throughout, with an attestation from
+	// the counterparty's own issuer.
+	mux.HandleFunc("GET /scenarios/vp-023/request", c.handleVP023Request)
+	// VP-023: an attestation that names the trusted issuer in iss and is
+	// signed under the counterparty's CA.
+	mux.HandleFunc("GET /scenarios/vp-023-other-ca/request", c.serveAttestedRequest("vp-023-other-ca", func(issued *issuedAttestation, request *attestedRequest) error {
+		return c.attestItself(issued, request, func(*ownAttestation) {})
+	}))
+	// VP-024: the attested Verifier's request with a response_uri that is not
+	// a redirect_uris entry of its attestation.
+	mux.HandleFunc("GET /scenarios/vp-024/request", c.serveAttestedRequest("vp-024", func(_ *issuedAttestation, request *attestedRequest) error {
+		request.claims["response_uri"] = c.scenarioURL("vp-024") + "/response"
+		return nil
+	}))
+	// VP-026: an attestation whose exp passed an hour ago.
+	mux.HandleFunc("GET /scenarios/vp-026/request", c.serveAttestedRequest("vp-026", func(issued *issuedAttestation, request *attestedRequest) error {
+		return c.attestItself(issued, request, func(attestation *ownAttestation) {
+			now := time.Now().UTC()
+			attestation.claims["iat"] = now.Add(-2 * time.Hour).Unix()
+			attestation.claims["exp"] = now.Add(-time.Hour).Unix()
+		})
+	}))
+	// VP-027: an attestation whose typ JOSE header is JWT.
+	mux.HandleFunc("GET /scenarios/vp-027/request", c.serveAttestedRequest("vp-027", func(issued *issuedAttestation, request *attestedRequest) error {
+		return c.attestItself(issued, request, func(attestation *ownAttestation) {
+			attestation.typ = "JWT"
+		})
+	}))
+	// VP-028: an attestation whose nbf is an hour from now.
+	mux.HandleFunc("GET /scenarios/vp-028/request", c.serveAttestedRequest("vp-028", func(issued *issuedAttestation, request *attestedRequest) error {
+		return c.attestItself(issued, request, func(attestation *ownAttestation) {
+			attestation.claims["nbf"] = time.Now().UTC().Add(time.Hour).Unix()
+		})
+	}))
 }
 
 // dcqlCredentialID names the one Credential Query in every request.
@@ -238,6 +309,203 @@ func (c *counterparty) handleVP003Response(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{})
+}
+
+const (
+	// verifierAttestationPrefix starts a Client Identifier under the
+	// verifier_attestation Client Identifier Prefix.
+	verifierAttestationPrefix = "verifier_attestation:"
+	// verifierAttestationType is the typ JOSE header of a Verifier
+	// Attestation JWT (OpenID4VP 1.0 Section 12).
+	verifierAttestationType = "verifier-attestation+jwt"
+	// maxAttestationLength bounds the attestation query parameter.
+	maxAttestationLength = 8 << 10
+)
+
+// issuedAttestation is a Verifier Attestation JWT another issuer made, as the
+// conformance client handed it over, with the claims a scenario copies.
+type issuedAttestation struct {
+	compact      string
+	issuer       string
+	subject      string
+	redirectURIs []string
+}
+
+// readIssuedAttestation reads the attestation query parameter. Nothing in it
+// is validated: the counterparty holds no trust anchor and replays or copies
+// what it is given. It only has to be a Verifier Attestation JWT whose iss,
+// sub and redirect_uris a scenario can use.
+func readIssuedAttestation(r *http.Request) (*issuedAttestation, error) {
+	compact := r.URL.Query().Get("attestation")
+	if compact == "" {
+		return nil, fmt.Errorf("the attestation query parameter is required: a Verifier Attestation JWT the wallet's trusted issuer made")
+	}
+	if len(compact) > maxAttestationLength {
+		return nil, fmt.Errorf("the attestation query parameter is longer than %d characters", maxAttestationLength)
+	}
+	claims := jwt.MapClaims{}
+	token, _, err := jwt.NewParser().ParseUnverified(compact, claims)
+	if err != nil {
+		return nil, fmt.Errorf("the attestation query parameter is not a JWT: %w", err)
+	}
+	if typ, _ := token.Header["typ"].(string); typ != verifierAttestationType {
+		return nil, fmt.Errorf("the attestation query parameter has typ %q, want %s", typ, verifierAttestationType)
+	}
+	issued := &issuedAttestation{compact: compact}
+	issued.issuer, _ = claims["iss"].(string)
+	issued.subject, _ = claims["sub"].(string)
+	entries, _ := claims["redirect_uris"].([]interface{})
+	for _, entry := range entries {
+		if redirectURI, ok := entry.(string); ok && redirectURI != "" {
+			issued.redirectURIs = append(issued.redirectURIs, redirectURI)
+		}
+	}
+	if issued.issuer == "" || issued.subject == "" || len(issued.redirectURIs) == 0 {
+		return nil, fmt.Errorf("the attestation query parameter must carry iss, sub and redirect_uris")
+	}
+	return issued, nil
+}
+
+// attestedRequest is a Request Object under the verifier_attestation Client
+// Identifier Prefix before it is signed.
+type attestedRequest struct {
+	claims jwt.MapClaims
+	// attestation goes in the jwt JOSE header. Empty leaves the header out.
+	attestation string
+}
+
+// serveAttestedRequest answers a request_uri retrieval with the request the
+// attested Verifier would send: its Client Identifier, a response_uri its
+// attestation lists, and the attestation in the jwt JOSE header. alter then
+// breaks the scenario's rule. Every such Request Object is signed with the
+// counterparty's key.
+func (c *counterparty) serveAttestedRequest(scenario string, alter func(*issuedAttestation, *attestedRequest) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		issued, err := readIssuedAttestation(r)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": err.Error()})
+			return
+		}
+		claims := c.requestClaims(scenario)
+		clientID := verifierAttestationPrefix + issued.subject
+		claims["client_id"] = clientID
+		claims["iss"] = clientID
+		claims["response_uri"] = issued.redirectURIs[0]
+		request := &attestedRequest{claims: claims, attestation: issued.compact}
+		if err := alter(issued, request); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		c.writeAttestedRequest(w, request)
+	}
+}
+
+func (c *counterparty) writeAttestedRequest(w http.ResponseWriter, request *attestedRequest) {
+	token := jwt.NewWithClaims(jwt.SigningMethodES256, request.claims)
+	token.Header["typ"] = "oauth-authz-req+jwt"
+	token.Header["kid"] = c.signingJWK.KeyID
+	if request.attestation != "" {
+		token.Header["jwt"] = request.attestation
+	}
+	signed, err := token.SignedString(c.signingKey)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeRequestObject(w, signed)
+}
+
+// ownAttestation is a Verifier Attestation JWT the counterparty issues, before
+// it is signed.
+type ownAttestation struct {
+	typ    string
+	claims jwt.MapClaims
+}
+
+// newOwnAttestation attests the counterparty's request signing key to subject:
+// the cnf claim holds the public key of the key that signs every Request
+// Object here.
+func (c *counterparty) newOwnAttestation(issuer, subject string, redirectURIs []string) *ownAttestation {
+	now := time.Now().UTC()
+	return &ownAttestation{typ: verifierAttestationType, claims: jwt.MapClaims{
+		"iss":           issuer,
+		"sub":           subject,
+		"cnf":           map[string]interface{}{"jwk": c.signingJWK},
+		"redirect_uris": redirectURIs,
+		"iat":           now.Unix(),
+		"exp":           now.Add(requestObjectLifetime).Unix(),
+		"jti":           randomToken(),
+	}}
+}
+
+// signOwnAttestation signs with the counterparty's attestation key. The x5c
+// header holds one certificate, which the counterparty's CA issues for the
+// host of iss, so the chain differs from the one a wallet trusts only in its
+// trust anchor.
+func (c *counterparty) signOwnAttestation(attestation *ownAttestation) (string, error) {
+	issuer, _ := attestation.claims["iss"].(string)
+	parsed, err := url.Parse(issuer)
+	if err != nil || parsed.Hostname() == "" {
+		return "", fmt.Errorf("attestation issuer %q is not a URL with a host", issuer)
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
+	if err != nil {
+		return "", fmt.Errorf("generate attestation certificate serial number: %w", err)
+	}
+	now := time.Now()
+	template := &x509.Certificate{
+		SerialNumber: serial,
+		Subject:      pkix.Name{CommonName: "ProtocolSoup Conformance Counterparty Verifier Attestation issuer"},
+		NotBefore:    now.Add(-time.Minute),
+		NotAfter:     now.Add(requestObjectLifetime),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+	}
+	if address := net.ParseIP(parsed.Hostname()); address != nil {
+		template.IPAddresses = []net.IP{address}
+	} else {
+		template.DNSNames = []string{parsed.Hostname()}
+	}
+	leaf, err := x509.CreateCertificate(rand.Reader, template, c.attestationCA, &c.attestationKey.PublicKey, c.attestationCAKey)
+	if err != nil {
+		return "", fmt.Errorf("create attestation certificate: %w", err)
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodES256, attestation.claims)
+	token.Header["typ"] = attestation.typ
+	token.Header["x5c"] = []string{base64.StdEncoding.EncodeToString(leaf)}
+	return token.SignedString(c.attestationKey)
+}
+
+// attestItself replaces the issued attestation in request with one the
+// counterparty signs: the same iss, sub and redirect_uris, the counterparty's
+// request signing key in cnf, and whatever alter changes.
+func (c *counterparty) attestItself(issued *issuedAttestation, request *attestedRequest, alter func(*ownAttestation)) error {
+	attestation := c.newOwnAttestation(issued.issuer, issued.subject, issued.redirectURIs)
+	alter(attestation)
+	signed, err := c.signOwnAttestation(attestation)
+	if err != nil {
+		return err
+	}
+	request.attestation = signed
+	return nil
+}
+
+// handleVP023Request serves a request the counterparty attests as its own
+// issuer: the Client Identifier is the sub of the attestation, response_uri
+// is its one redirect_uris entry, the Request Object is signed with the cnf
+// key, and the attestation's signature validates with the certificate in its
+// x5c header. Only the issuer is one no wallet trusts.
+func (c *counterparty) handleVP023Request(w http.ResponseWriter, _ *http.Request) {
+	claims := c.requestClaims("vp-023")
+	clientID := verifierAttestationPrefix + c.host
+	claims["client_id"] = clientID
+	claims["iss"] = clientID
+	responseURI, _ := claims["response_uri"].(string)
+	signed, err := c.signOwnAttestation(c.newOwnAttestation(c.scenarioURL("vp-023")+"/verifier-attestation", c.host, []string{responseURI}))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	c.writeAttestedRequest(w, &attestedRequest{claims: claims, attestation: signed})
 }
 
 func randomToken() string {

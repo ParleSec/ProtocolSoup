@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,6 +17,9 @@ import (
 // Storage handles persistence for SSF streams, subjects, and events
 type Storage struct {
 	db *sql.DB
+	// defaultStreamReceiver is the Receiver the default stream belongs to:
+	// anonymousReceiverID until the plugin names the receiver's OAuth client.
+	defaultStreamReceiver string
 }
 
 // NewStorage creates a new SSF storage instance
@@ -68,6 +72,7 @@ func (s *Storage) initSchema() error {
 		description TEXT NOT NULL DEFAULT '',
 		authorization_header TEXT NOT NULL DEFAULT '',
 		last_verification_at DATETIME,
+		last_activity_at INTEGER NOT NULL DEFAULT 0,
 		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 		updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 	);
@@ -101,7 +106,8 @@ func (s *Storage) initSchema() error {
 		FOREIGN KEY (stream_id) REFERENCES streams(id) ON DELETE CASCADE
 	);
 
-	-- Event log
+	-- SETs held for delivery. A row is deleted when the delivery of its SET
+	-- is settled.
 	CREATE TABLE IF NOT EXISTS events (
 		id TEXT PRIMARY KEY,
 		stream_id TEXT NOT NULL,
@@ -112,23 +118,8 @@ func (s *Storage) initSchema() error {
 		session_id TEXT NOT NULL DEFAULT '',
 		status TEXT NOT NULL DEFAULT 'pending',
 		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-		delivered_at DATETIME,
-		acknowledged_at DATETIME,
 		FOREIGN KEY (stream_id) REFERENCES streams(id) ON DELETE CASCADE,
 		FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE SET NULL
-	);
-
-	-- Delivery attempts
-	CREATE TABLE IF NOT EXISTS delivery_attempts (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		event_id TEXT NOT NULL,
-		attempt_number INTEGER NOT NULL,
-		status TEXT NOT NULL,
-		response_code INTEGER,
-		response_body TEXT,
-		error_message TEXT,
-		attempted_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-		FOREIGN KEY (event_id) REFERENCES events(id) ON DELETE CASCADE
 	);
 
 	-- SSF §8.1.3 subject membership. default_subjects ALL: excluded=1 means do not transmit.
@@ -140,7 +131,22 @@ func (s *Storage) initSchema() error {
 		FOREIGN KEY (stream_id) REFERENCES streams(id) ON DELETE CASCADE
 	);
 
+	-- The SETs the built-in receiver has accepted. A SET is stored before the
+	-- receiver answers for it, and acted_at is set once the receiver has
+	-- acted on it. A row is kept while the Transmitter publishes the key that
+	-- signed the SET (kid).
+	CREATE TABLE IF NOT EXISTS receiver_sets (
+		jti TEXT PRIMARY KEY,
+		kid TEXT NOT NULL,
+		set_token TEXT NOT NULL,
+		session_id TEXT NOT NULL DEFAULT '',
+		delivery_method TEXT NOT NULL,
+		received_at INTEGER NOT NULL,
+		acted_at INTEGER
+	);
+
 	-- Indexes
+	CREATE INDEX IF NOT EXISTS idx_receiver_sets_kid ON receiver_sets(kid);
 	CREATE INDEX IF NOT EXISTS idx_events_stream ON events(stream_id);
 	CREATE INDEX IF NOT EXISTS idx_events_status ON events(status);
 	CREATE INDEX IF NOT EXISTS idx_events_created ON events(created_at);
@@ -160,6 +166,7 @@ func (s *Storage) initSchema() error {
 	_, _ = s.db.Exec(`ALTER TABLE streams ADD COLUMN description TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE streams ADD COLUMN authorization_header TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE streams ADD COLUMN last_verification_at DATETIME`)
+	_, _ = s.db.Exec(`ALTER TABLE streams ADD COLUMN last_activity_at INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_streams_receiver ON streams(receiver_id)`)
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_streams_session ON streams(session_id)`)
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_stream_subject_membership_stream ON stream_subject_membership(stream_id)`)
@@ -167,8 +174,53 @@ func (s *Storage) initSchema() error {
 	_, _ = s.db.Exec(`ALTER TABLE security_states ADD COLUMN device_compliance TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE security_states ADD COLUMN access_restricted INTEGER NOT NULL DEFAULT 0`)
 
+	// A database written before the Transmitter stopped keeping a SET past
+	// the end of its delivery still has the settled SETs, a row for each push
+	// attempt and the two times a SET was settled at. Nothing reads them.
+	if _, err := s.db.Exec(`DELETE FROM events WHERE status NOT IN (?, ?)`, EventStatusPending, EventStatusDelivering); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`DROP TABLE IF EXISTS delivery_attempts`); err != nil {
+		return err
+	}
+	_, _ = s.db.Exec(`ALTER TABLE events DROP COLUMN delivered_at`)
+	_, _ = s.db.Exec(`ALTER TABLE events DROP COLUMN acknowledged_at`)
+
+	// A stream stored before the Transmitter recorded Receiver activity has
+	// none on record. Its inactivity timeout starts now, not at a time the
+	// Transmitter never observed.
+	if _, err := s.db.Exec(`UPDATE streams SET last_activity_at = ? WHERE last_activity_at = 0`, time.Now().Unix()); err != nil {
+		return err
+	}
+
 	return nil
 }
+
+// StreamInactivityTimeout is the inactivity_timeout of every stream a Receiver
+// creates. OpenID SSF 1.0 Section 8.1.1: "The refreshable inactivity timeout
+// of the stream in seconds. After the timeout duration passes with no eligible
+// activity from the Receiver, as defined below, the Transmitter MAY either
+// pause, disable, or delete the stream." This Transmitter deletes the stream,
+// and the SETs it still holds for that stream go with it (RFC 8936 Section 2:
+// "Transmitters may also discard undelivered SETs under deployment-specific
+// conditions, such as if they have not been polled for over too long a period
+// of time or if an excessive amount of storage is needed to retain them.").
+const StreamInactivityTimeout = 24 * time.Hour
+
+// MinVerificationInterval is the min_verification_interval of every stream.
+// OpenID SSF 1.0 Section 8.1.1: "An integer indicating the minimum amount of
+// time in seconds that must pass in between verification requests. If an Event
+// Receiver submits verification requests more frequently than this, the Event
+// Transmitter MAY respond with a 429 status code. An Event Transmitter SHOULD
+// NOT respond with a 429 status code if an Event Receiver is not exceeding this
+// frequency." It is one setting of the Transmitter, so every stream
+// configuration states it and the Verification Endpoint enforces that value.
+const MinVerificationInterval = 10 * time.Second
+
+// defaultStreamID names the stream the Transmitter configures for its own
+// built-in Receiver. No Receiver created it, so there is no Receiver activity
+// to time: it carries no inactivity_timeout and is not deleted for inactivity.
+const defaultStreamID = "default"
 
 // Stream represents an SSF event stream configuration.
 // Wire JSON follows OpenID SSF 1.0 Final §8.1.1 (nested delivery, distinct
@@ -187,7 +239,6 @@ type Stream struct {
 	ReceiverID          string
 	SessionID           string
 	Description         string
-	MinVerificationSecs int
 	LastVerificationAt  *time.Time
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
@@ -200,6 +251,9 @@ type StreamDelivery struct {
 	AuthorizationHeader string `json:"authorization_header,omitempty"`
 }
 
+// streamWire holds the members of a Stream Configuration (OpenID SSF 1.0
+// Section 8.1.1). A stream's status is not one of them: it is read and
+// updated at the status_endpoint (Section 8.1.2).
 type streamWire struct {
 	StreamID                string         `json:"stream_id"`
 	Iss                     string         `json:"iss"`
@@ -208,9 +262,18 @@ type streamWire struct {
 	EventsRequested         []string       `json:"events_requested"`
 	EventsDelivered         []string       `json:"events_delivered"`
 	Delivery                StreamDelivery `json:"delivery"`
-	Status                  string         `json:"status"`
 	Description             string         `json:"description,omitempty"`
 	MinVerificationInterval int            `json:"min_verification_interval,omitempty"`
+	InactivityTimeout       int            `json:"inactivity_timeout,omitempty"`
+}
+
+// inactivityTimeoutSeconds is the stream's inactivity_timeout member, in
+// seconds, or 0 for the stream that has none.
+func (s Stream) inactivityTimeoutSeconds() int {
+	if s.ID == defaultStreamID {
+		return 0
+	}
+	return int(StreamInactivityTimeout / time.Second)
 }
 
 func eventsDelivered(supported, requested []string) []string {
@@ -240,9 +303,9 @@ func (s Stream) MarshalJSON() ([]byte, error) {
 			EndpointURL:         s.DeliveryEndpoint,
 			AuthorizationHeader: s.AuthorizationHeader,
 		},
-		Status:                  s.Status,
 		Description:             s.Description,
-		MinVerificationInterval: s.MinVerificationSecs,
+		MinVerificationInterval: int(MinVerificationInterval / time.Second),
+		InactivityTimeout:       s.inactivityTimeoutSeconds(),
 	})
 }
 
@@ -259,9 +322,7 @@ func (s *Stream) UnmarshalJSON(data []byte) error {
 	s.DeliveryMethod = wire.Delivery.Method
 	s.DeliveryEndpoint = wire.Delivery.EndpointURL
 	s.AuthorizationHeader = wire.Delivery.AuthorizationHeader
-	s.Status = wire.Status
 	s.Description = wire.Description
-	s.MinVerificationSecs = wire.MinVerificationInterval
 	return nil
 }
 
@@ -287,11 +348,12 @@ func (s *Storage) CreateStream(ctx context.Context, stream Stream) error {
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO streams (id, issuer, audience, events_supported, events_requested,
 			delivery_method, delivery_endpoint, bearer_token, status,
-			receiver_id, session_id, description, authorization_header)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			receiver_id, session_id, description, authorization_header, last_activity_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		stream.ID, stream.Issuer, string(audience), string(supported), string(requested),
 		stream.DeliveryMethod, stream.DeliveryEndpoint, stream.BearerToken, stream.Status,
-		stream.ReceiverID, stream.SessionID, stream.Description, stream.AuthorizationHeader)
+		stream.ReceiverID, stream.SessionID, stream.Description, stream.AuthorizationHeader,
+		time.Now().Unix())
 	return err
 }
 
@@ -374,22 +436,34 @@ func (s *Storage) ListStreamsForSession(ctx context.Context, sessionID string) (
 
 // GetDefaultStream gets or creates a default stream for the sandbox
 func (s *Storage) GetDefaultStream(ctx context.Context, issuer string) (*Stream, error) {
-	stream, err := s.GetStream(ctx, "default")
+	owner := s.defaultStreamReceiver
+	if owner == "" {
+		owner = anonymousReceiverID
+	}
+	stream, err := s.GetStream(ctx, defaultStreamID)
 	if err == nil {
+		// A stream kept from a run under another Stream Management
+		// configuration is given to the Receiver that can read it now.
+		if stream.ReceiverID != owner {
+			stream.ReceiverID = owner
+			if err := s.UpdateStream(ctx, *stream); err != nil {
+				return nil, err
+			}
+		}
 		return stream, nil
 	}
 
 	// Create default stream
 	defaultStream := Stream{
-		ID:               "default",
+		ID:               defaultStreamID,
 		Issuer:           issuer,
-		Audience:         []string{issuer + "/receiver"},
+		Audience:         []string{builtInReceiverAudience(issuer)},
 		EventsSupported:  GetSupportedEventURIs(),
 		EventsRequested:  GetSupportedEventURIs(),
 		DeliveryMethod:   DeliveryMethodPush,
 		DeliveryEndpoint: issuer + "/ssf/push",
 		Status:           StreamStatusEnabled,
-		ReceiverID:       "anonymous",
+		ReceiverID:       owner,
 	}
 
 	if err := s.CreateStream(ctx, defaultStream); err != nil {
@@ -431,6 +505,48 @@ func (s *Storage) RecordVerification(ctx context.Context, streamID string, at ti
 func (s *Storage) DeleteStream(ctx context.Context, streamID string) error {
 	_, err := s.db.ExecContext(ctx, "DELETE FROM streams WHERE id = ?", streamID)
 	return err
+}
+
+// RecordReceiverActivity restarts the inactivity timeout of a stream. OpenID
+// SSF 1.0 Section 8.1.1: "If the Transmitter observes any of these activities
+// from the Receiver, it MUST restart the inactivity timeout counter."
+func (s *Storage) RecordReceiverActivity(ctx context.Context, streamID string, at time.Time) error {
+	_, err := s.db.ExecContext(ctx,
+		"UPDATE streams SET last_activity_at = ? WHERE id = ?", at.Unix(), streamID)
+	return err
+}
+
+// RecordReceiverActivityOnAllStreams restarts the inactivity timeout of every
+// stream of a Receiver, for a request that reads all of them.
+func (s *Storage) RecordReceiverActivityOnAllStreams(ctx context.Context, receiverID string, at time.Time) error {
+	_, err := s.db.ExecContext(ctx,
+		"UPDATE streams SET last_activity_at = ? WHERE receiver_id = ?", at.Unix(), receiverID)
+	return err
+}
+
+// DeleteInactiveStreams deletes the streams whose inactivity timeout has
+// passed at now, and returns them. The subjects, the state and the SETs held
+// for a stream are deleted with it.
+func (s *Storage) DeleteInactiveStreams(ctx context.Context, now time.Time) ([]Stream, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		DELETE FROM streams
+		WHERE id != ? AND last_activity_at < ?
+		RETURNING `+streamSelectCols,
+		defaultStreamID, now.Add(-StreamInactivityTimeout).Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	deleted := []Stream{}
+	for rows.Next() {
+		stream, err := scanStream(rows)
+		if err != nil {
+			return nil, err
+		}
+		deleted = append(deleted, *stream)
+	}
+	return deleted, rows.Err()
 }
 
 // Subject represents a tracked subject (user)
@@ -679,47 +795,37 @@ func (s *Storage) DeleteSecurityState(ctx context.Context, streamID, identifier 
 	return err
 }
 
-// CleanupSecurityStates removes security states for expired session streams
-func (s *Storage) CleanupSecurityStates(ctx context.Context, maxAge time.Duration) (int, error) {
-	cutoff := time.Now().Add(-maxAge)
-	res, err := s.db.ExecContext(ctx, `
-		DELETE FROM security_states
-		WHERE stream_id IN (
-			SELECT id FROM streams WHERE session_id != '' AND updated_at < ?
-		)`, cutoff)
-	if err != nil {
-		return 0, err
-	}
-	rows, err := res.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	return int(rows), nil
-}
-
-// StoredEvent represents an event in the database
+// StoredEvent is a SET the Transmitter holds for delivery over a stream. The
+// Transmitter keeps it until its delivery is settled and no longer. RFC 8936
+// Section 2: "After successful (acknowledged) SET delivery, SET Transmitters
+// are not required to retain or record SETs for retransmission. Once a SET is
+// acknowledged, the SET Recipient SHALL be responsible for retention, if
+// needed." RFC 8935 Section 2: "The SET Recipient MUST NOT expect or depend on
+// a SET Transmitter to retransmit a SET or otherwise make a SET available to
+// the SET Recipient once the SET Recipient acknowledges that it was received
+// successfully."
 type StoredEvent struct {
-	ID             string     `json:"id"`
-	StreamID       string     `json:"stream_id"`
-	SubjectID      *string    `json:"subject_id"`
-	EventType      string     `json:"event_type"`
-	EventData      string     `json:"event_data"`
-	SETToken       string     `json:"set_token"`
-	SessionID      string     `json:"session_id,omitempty"`
-	Status         string     `json:"status"`
-	CreatedAt      time.Time  `json:"created_at"`
-	DeliveredAt    *time.Time `json:"delivered_at"`
-	AcknowledgedAt *time.Time `json:"acknowledged_at"`
+	ID        string    `json:"id"`
+	StreamID  string    `json:"stream_id"`
+	SubjectID *string   `json:"subject_id"`
+	EventType string    `json:"event_type"`
+	EventData string    `json:"event_data"`
+	SETToken  string    `json:"set_token"`
+	SessionID string    `json:"session_id,omitempty"`
+	Status    string    `json:"status"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
-// Event status constants
+// The status of a held SET.
 const (
-	EventStatusPending      = "pending"
-	EventStatusDelivering   = "delivering"
-	EventStatusDelivered    = "delivered"
-	EventStatusAcknowledged = "acknowledged"
-	EventStatusFailed       = "failed"
+	// EventStatusPending marks a SET waiting to be pushed or polled for.
+	EventStatusPending = "pending"
+	// EventStatusDelivering marks a SET the Transmitter is pushing.
+	EventStatusDelivering = "delivering"
 )
+
+// eventSelectCols is the column list scanEvents reads.
+const eventSelectCols = `id, stream_id, subject_id, event_type, event_data, set_token, session_id, status, created_at`
 
 // StoreEvent stores an event for delivery
 func (s *Storage) StoreEvent(ctx context.Context, event StoredEvent) error {
@@ -731,14 +837,13 @@ func (s *Storage) StoreEvent(ctx context.Context, event StoredEvent) error {
 	return err
 }
 
-// GetPendingEvents retrieves events pending delivery
+// GetPendingEvents retrieves the SETs held for a stream, oldest first.
 func (s *Storage) GetPendingEvents(ctx context.Context, streamID string, limit int) ([]StoredEvent, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, stream_id, subject_id, event_type, event_data, set_token, session_id, status, 
-			created_at, delivered_at, acknowledged_at
-		FROM events 
-		WHERE stream_id = ? AND status IN ('pending', 'delivering')
-		ORDER BY created_at ASC
+		SELECT `+eventSelectCols+`
+		FROM events
+		WHERE stream_id = ?
+		ORDER BY created_at ASC, rowid ASC
 		LIMIT ?`, streamID, limit)
 	if err != nil {
 		return nil, err
@@ -748,26 +853,25 @@ func (s *Storage) GetPendingEvents(ctx context.Context, streamID string, limit i
 	return scanEvents(rows)
 }
 
-// GetEvents retrieves events with optional filtering
+// GetEvents retrieves the SETs held for a stream, newest first, optionally
+// only those in one status.
 func (s *Storage) GetEvents(ctx context.Context, streamID string, status string, limit int) ([]StoredEvent, error) {
 	var rows *sql.Rows
 	var err error
 
 	if status != "" {
 		rows, err = s.db.QueryContext(ctx, `
-			SELECT id, stream_id, subject_id, event_type, event_data, set_token, session_id, status, 
-				created_at, delivered_at, acknowledged_at
-			FROM events 
+			SELECT `+eventSelectCols+`
+			FROM events
 			WHERE stream_id = ? AND status = ?
-			ORDER BY created_at DESC
+			ORDER BY created_at DESC, rowid DESC
 			LIMIT ?`, streamID, status, limit)
 	} else {
 		rows, err = s.db.QueryContext(ctx, `
-			SELECT id, stream_id, subject_id, event_type, event_data, set_token, session_id, status, 
-				created_at, delivered_at, acknowledged_at
-			FROM events 
+			SELECT `+eventSelectCols+`
+			FROM events
 			WHERE stream_id = ?
-			ORDER BY created_at DESC
+			ORDER BY created_at DESC, rowid DESC
 			LIMIT ?`, streamID, limit)
 	}
 	if err != nil {
@@ -778,66 +882,46 @@ func (s *Storage) GetEvents(ctx context.Context, streamID string, status string,
 	return scanEvents(rows)
 }
 
-// UpdateEventStatus updates the status of an event
+// UpdateEventStatus updates the status of a held SET
 func (s *Storage) UpdateEventStatus(ctx context.Context, eventID, status string) error {
-	var err error
-	switch status {
-	case EventStatusDelivered:
-		_, err = s.db.ExecContext(ctx,
-			"UPDATE events SET status = ?, delivered_at = CURRENT_TIMESTAMP WHERE id = ?",
-			status, eventID)
-	case EventStatusAcknowledged:
-		_, err = s.db.ExecContext(ctx,
-			"UPDATE events SET status = ?, acknowledged_at = CURRENT_TIMESTAMP WHERE id = ?",
-			status, eventID)
-	default:
-		_, err = s.db.ExecContext(ctx,
-			"UPDATE events SET status = ? WHERE id = ?", status, eventID)
-	}
+	_, err := s.db.ExecContext(ctx,
+		"UPDATE events SET status = ? WHERE id = ?", status, eventID)
 	return err
 }
 
-// AcknowledgeEvents marks events as acknowledged
-func (s *Storage) AcknowledgeEvents(ctx context.Context, eventIDs []string) error {
-	for _, id := range eventIDs {
-		if err := s.UpdateEventStatus(ctx, id, EventStatusAcknowledged); err != nil {
-			return err
+// DeleteEvents stops holding the named SETs of a stream and returns the ones
+// it held. A name that is not a SET held for that stream is ignored.
+func (s *Storage) DeleteEvents(ctx context.Context, streamID string, eventIDs []string) ([]StoredEvent, error) {
+	var deleted []StoredEvent
+	for _, eventID := range eventIDs {
+		events, err := s.deleteEvent(ctx, streamID, eventID)
+		if err != nil {
+			return deleted, err
 		}
+		deleted = append(deleted, events...)
 	}
-	return nil
+	return deleted, nil
 }
 
-// RecordSETErrors records RFC 8936 setErrs from the Receiver. Unacknowledged
-// SETs that the Recipient could not process are marked failed rather than
-// retransmitted forever.
-func (s *Storage) RecordSETErrors(ctx context.Context, setErrs map[string]SETError) error {
-	for jti := range setErrs {
-		if err := s.UpdateEventStatus(ctx, jti, EventStatusFailed); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// RecordDeliveryAttempt records a delivery attempt
-func (s *Storage) RecordDeliveryAttempt(ctx context.Context, eventID string, attemptNum int,
-	status string, responseCode int, responseBody, errorMsg string) error {
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO delivery_attempts (event_id, attempt_number, status, response_code, response_body, error_message)
-		VALUES (?, ?, ?, ?, ?, ?)`,
-		eventID, attemptNum, status, responseCode, responseBody, errorMsg)
-	return err
-}
-
-// GetEventHistory retrieves recent events for display
-func (s *Storage) GetEventHistory(ctx context.Context, streamID string, limit int) ([]StoredEvent, error) {
+func (s *Storage) deleteEvent(ctx context.Context, streamID, eventID string) ([]StoredEvent, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, stream_id, subject_id, event_type, event_data, set_token, session_id, status, 
-			created_at, delivered_at, acknowledged_at
-		FROM events 
+		DELETE FROM events
+		WHERE stream_id = ? AND id = ?
+		RETURNING `+eventSelectCols, streamID, eventID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	return scanEvents(rows)
+}
+
+// DeleteHeldEvents stops holding every SET of a stream and returns them.
+func (s *Storage) DeleteHeldEvents(ctx context.Context, streamID string) ([]StoredEvent, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		DELETE FROM events
 		WHERE stream_id = ?
-		ORDER BY created_at DESC
-		LIMIT ?`, streamID, limit)
+		RETURNING `+eventSelectCols, streamID)
 	if err != nil {
 		return nil, err
 	}
@@ -851,25 +935,17 @@ func scanEvents(rows *sql.Rows) ([]StoredEvent, error) {
 	for rows.Next() {
 		var event StoredEvent
 		var subjectID sql.NullString
-		var deliveredAt, acknowledgedAt sql.NullTime
 		err := rows.Scan(&event.ID, &event.StreamID, &subjectID, &event.EventType,
-			&event.EventData, &event.SETToken, &event.SessionID, &event.Status, &event.CreatedAt,
-			&deliveredAt, &acknowledgedAt)
+			&event.EventData, &event.SETToken, &event.SessionID, &event.Status, &event.CreatedAt)
 		if err != nil {
 			return nil, err
 		}
 		if subjectID.Valid {
 			event.SubjectID = &subjectID.String
 		}
-		if deliveredAt.Valid {
-			event.DeliveredAt = &deliveredAt.Time
-		}
-		if acknowledgedAt.Valid {
-			event.AcknowledgedAt = &acknowledgedAt.Time
-		}
 		events = append(events, event)
 	}
-	return events, nil
+	return events, rows.Err()
 }
 
 // SeedDemoData adds initial demo subjects
@@ -943,7 +1019,7 @@ func (s *Storage) GetSessionStream(ctx context.Context, sessionID, issuer, deliv
 	sessionStream := Stream{
 		ID:               generateStreamID(),
 		Issuer:           issuer,
-		Audience:         []string{issuer + "/receiver"},
+		Audience:         []string{builtInReceiverAudience(issuer)},
 		EventsSupported:  GetSupportedEventURIs(),
 		EventsRequested:  GetSupportedEventURIs(),
 		DeliveryMethod:   DeliveryMethodPush,
@@ -1017,29 +1093,6 @@ func (s *Storage) SeedSessionDemoData(ctx context.Context, sessionID, baseURL, d
 	return nil
 }
 
-// CleanupOldSessions removes streams and data older than maxAge
-func (s *Storage) CleanupOldSessions(ctx context.Context, maxAge time.Duration) (int, error) {
-	cutoff := time.Now().Add(-maxAge)
-
-	// First get count of old session streams
-	var count int
-	row := s.db.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM streams 
-		WHERE session_id != '' AND updated_at < ?`, cutoff)
-	if err := row.Scan(&count); err != nil {
-		return 0, err
-	}
-
-	_, err := s.db.ExecContext(ctx, `
-		DELETE FROM streams 
-		WHERE session_id != '' AND updated_at < ?`, cutoff)
-	if err != nil {
-		return 0, err
-	}
-
-	return count, nil
-}
-
 type streamSubjectMembership struct {
 	RawJSON  string
 	Claim    subjectClaim
@@ -1100,6 +1153,92 @@ func (s *Storage) AddStreamSubject(ctx context.Context, streamID string, claim s
 		}
 	}
 	return nil
+}
+
+// ReceivedSET is a SET the built-in receiver has validated and stored.
+type ReceivedSET struct {
+	JTI            string
+	KeyID          string
+	Token          string
+	SessionID      string
+	DeliveryMethod string
+	ReceivedAt     time.Time
+}
+
+// PersistReceivedSET stores a SET the built-in receiver has validated. When
+// the receiver already holds a SET with this jti, that SET is left as it is:
+// repeated is true and firstReceivedAt is when it was stored.
+func (s *Storage) PersistReceivedSET(ctx context.Context, set ReceivedSET) (firstReceivedAt time.Time, repeated bool, err error) {
+	result, err := s.db.ExecContext(ctx, `
+		INSERT OR IGNORE INTO receiver_sets (jti, kid, set_token, session_id, delivery_method, received_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, set.JTI, set.KeyID, set.Token, set.SessionID, set.DeliveryMethod, set.ReceivedAt.Unix())
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	stored, err := result.RowsAffected()
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	if stored == 1 {
+		return set.ReceivedAt, false, nil
+	}
+	var at int64
+	if err := s.db.QueryRowContext(ctx, `SELECT received_at FROM receiver_sets WHERE jti = ?`, set.JTI).Scan(&at); err != nil {
+		return time.Time{}, false, err
+	}
+	return time.Unix(at, 0), true, nil
+}
+
+// MarkReceivedSETActedOn records that the built-in receiver has acted on the
+// SET with this jti.
+func (s *Storage) MarkReceivedSETActedOn(ctx context.Context, jti string, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE receiver_sets SET acted_at = ? WHERE jti = ?`, at.Unix(), jti)
+	return err
+}
+
+// ReceivedSETsNotActedOn returns the SETs the built-in receiver has stored
+// and has not acted on, oldest first.
+func (s *Storage) ReceivedSETsNotActedOn(ctx context.Context) ([]ReceivedSET, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT jti, kid, set_token, session_id, delivery_method, received_at
+		FROM receiver_sets WHERE acted_at IS NULL ORDER BY received_at, jti
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var sets []ReceivedSET
+	for rows.Next() {
+		var set ReceivedSET
+		var at int64
+		if err := rows.Scan(&set.JTI, &set.KeyID, &set.Token, &set.SessionID, &set.DeliveryMethod, &at); err != nil {
+			return nil, err
+		}
+		set.ReceivedAt = time.Unix(at, 0)
+		sets = append(sets, set)
+	}
+	return sets, rows.Err()
+}
+
+// ForgetReceivedSETsSignedByOtherKeys deletes every SET the built-in receiver
+// has acted on that was signed by a key that is not one of kids, and returns
+// how many it deleted. A SET the receiver has yet to act on is kept.
+func (s *Storage) ForgetReceivedSETsSignedByOtherKeys(ctx context.Context, kids []string) (int64, error) {
+	query := `DELETE FROM receiver_sets WHERE acted_at IS NOT NULL`
+	args := make([]any, 0, len(kids))
+	if len(kids) > 0 {
+		query += ` AND kid NOT IN (?` + strings.Repeat(`, ?`, len(kids)-1) + `)`
+		for _, kid := range kids {
+			args = append(args, kid)
+		}
+	}
+	result, err := s.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 func (s *Storage) RemoveStreamSubject(ctx context.Context, streamID string, claim subjectClaim) error {

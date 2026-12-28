@@ -2,7 +2,8 @@
 // meets as the receiver of an Authorization Request: Client Identifier
 // Prefix handling, unrecognised parameters, request_uri retrieval,
 // transaction_data, the wallet_nonce check after POST retrieval, the unsigned
-// request of the redirect_uri Client Identifier Prefix, and the HAIP floor of
+// request of the redirect_uri Client Identifier Prefix, the Verifier
+// Attestation JWT of the verifier_attestation prefix, and the HAIP floor of
 // validating ES256-signed requests. The conformance client calls the wallet's
 // API; the wallet's own hops join each artefact.
 package oid4vpwallet
@@ -14,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/ParleSec/ProtocolSoup/internal/conformance"
 	"github.com/ParleSec/ProtocolSoup/internal/conformance/capture"
@@ -270,6 +272,297 @@ func init() {
 		}},
 	})
 
+	capture.RegisterWallet("VP-021", capture.Entry{
+		Passing: &capture.Scenario{
+			Name:        "sub-is-the-client-identifier",
+			Description: "The conformance client has the production verifier create a request under the verifier_attestation Client Identifier Prefix and asks the hosted wallet to resolve its request_uri. The Request Object carries a Verifier Attestation JWT in its jwt JOSE header, and the attestation's sub claim is the request's client_id without the verifier_attestation: prefix. The wallet verifies the request.",
+			Actor:       conformance.ActorHostedWallet,
+			Expected:    conformance.OutcomeAccepted,
+			Run: attestedRequestResolved(func(request *attestedRequest) error {
+				if sub := request.claim("sub"); sub == "" || verifierAttestationPrefix+sub != request.object.Claim("client_id") {
+					return fmt.Errorf("the attestation sub is %q and the request client_id is %q", sub, request.object.Claim("client_id"))
+				}
+				return nil
+			}),
+		},
+		Failing: []*capture.Scenario{{
+			Name:        "attestation-of-another-verifier",
+			Description: "The conformance client reads the Verifier Attestation JWT from a Request Object the production verifier created, hands it to the counterparty in the attestation parameter of a request_uri, and asks the hosted wallet to preview a presentation for that request_uri. The counterparty serves a Request Object that carries the attestation unchanged and a client_id naming the counterparty. The attestation's sub claim names the production verifier, not that client, and the wallet refuses the Request Object.",
+			Actor:       conformance.ActorCounterparty,
+			Expected:    conformance.OutcomeRejected,
+			Run: attestedRequestRefused("vp-021",
+				func(issued *attestedRequest) string {
+					return fmt.Sprintf("verifier attestation sub %q does not match client_id", issued.claim("sub"))
+				},
+				func(issued *attestedRequest, served *capture.RequestObject) error {
+					if err := replays(issued, served); err != nil {
+						return err
+					}
+					if clientID := served.Claim("client_id"); !strings.HasPrefix(clientID, verifierAttestationPrefix) || clientID == issued.object.Claim("client_id") {
+						return fmt.Errorf("the counterparty request object client_id is %q, want another verifier_attestation: client", clientID)
+					}
+					return nil
+				}),
+		}},
+	})
+
+	capture.RegisterWallet("VP-022", capture.Entry{
+		Passing: &capture.Scenario{
+			Name:        "signed-with-the-cnf-key",
+			Description: "The conformance client has the production verifier create a request under the verifier_attestation Client Identifier Prefix and asks the hosted wallet to resolve its request_uri. The Request Object has the Verifier Attestation JWT in its jwt JOSE header, and its signature validates with the JSON Web Key in the attestation's cnf claim, which the conformance client checks for itself. The wallet verifies the request with that key.",
+			Actor:       conformance.ActorHostedWallet,
+			Expected:    conformance.OutcomeAccepted,
+			Run:         attestedRequestResolved((*attestedRequest).signedWithConfirmedKey),
+		},
+		Failing: []*capture.Scenario{{
+			Name:        "signed-with-another-key",
+			Description: "The conformance client reads the Verifier Attestation JWT from a Request Object the production verifier created, hands it to the counterparty in the attestation parameter of a request_uri, and asks the hosted wallet to preview a presentation for that request_uri. The counterparty serves a Request Object with the production verifier's client_id and response_uri and the attestation unchanged in its jwt JOSE header, signed with the counterparty's own key. The attestation is valid, but the signature does not validate with the key in its cnf claim, and the wallet refuses the Request Object.",
+			Actor:       conformance.ActorCounterparty,
+			Expected:    conformance.OutcomeRejected,
+			Run: attestedRequestRefused("vp-022",
+				func(*attestedRequest) string { return "request object signature verification failed" },
+				func(issued *attestedRequest, served *capture.RequestObject) error {
+					if err := replays(issued, served); err != nil {
+						return err
+					}
+					for _, name := range []string{"client_id", "response_uri"} {
+						if served.Claim(name) != issued.object.Claim(name) {
+							return fmt.Errorf("the counterparty request object %s is %q, the production verifier's is %q", name, served.Claim(name), issued.object.Claim(name))
+						}
+					}
+					replayed := &attestedRequest{object: served, claims: issued.claims}
+					if replayed.signedWithConfirmedKey() == nil {
+						return fmt.Errorf("the counterparty request object validates with the cnf key, so it is not signed with another key")
+					}
+					return nil
+				}),
+		}, {
+			Name:        "no-jwt-header",
+			Description: "The conformance client reads the Verifier Attestation JWT from a Request Object the production verifier created, hands it to the counterparty in the attestation parameter of a request_uri, and asks the hosted wallet to preview a presentation for that request_uri. The counterparty serves a Request Object with the production verifier's client_id, under the verifier_attestation Client Identifier Prefix, and no jwt JOSE header. The wallet refuses the Request Object.",
+			Actor:       conformance.ActorCounterparty,
+			Expected:    conformance.OutcomeRejected,
+			Run: attestedRequestRefused("vp-022-no-jwt-header",
+				func(*attestedRequest) string {
+					return "verifier_attestation request objects must include a jwt JOSE header"
+				},
+				func(issued *attestedRequest, served *capture.RequestObject) error {
+					if _, present := served.Header["jwt"]; present {
+						return fmt.Errorf("the counterparty request object carries a jwt JOSE header")
+					}
+					if served.Claim("client_id") != issued.object.Claim("client_id") {
+						return fmt.Errorf("the counterparty request object client_id is %q, the production verifier's is %q", served.Claim("client_id"), issued.object.Claim("client_id"))
+					}
+					return nil
+				}),
+		}},
+	})
+
+	capture.RegisterWallet("VP-023", capture.Entry{
+		Passing: &capture.Scenario{
+			Name:        "attestation-of-a-trusted-issuer",
+			Description: "The conformance client has the production verifier create a request under the verifier_attestation Client Identifier Prefix and asks the hosted wallet to resolve its request_uri. The Verifier Attestation JWT in the Request Object's jwt JOSE header names the production verifier's attestation issuer in iss and carries that issuer's certificate chain in x5c, without its CA. The wallet is configured to trust that issuer and holds its CA, validates the chain and the attestation's signature, and verifies the request.",
+			Actor:       conformance.ActorHostedWallet,
+			Expected:    conformance.OutcomeAccepted,
+			Run: attestedRequestResolved(func(request *attestedRequest) error {
+				if request.claim("iss") == "" {
+					return fmt.Errorf("the attestation carries no iss claim")
+				}
+				if chain, _ := request.header["x5c"].([]any); len(chain) == 0 {
+					return fmt.Errorf("the attestation carries no x5c header")
+				}
+				return nil
+			}),
+		},
+		Failing: []*capture.Scenario{{
+			Name:        "untrusted-issuer",
+			Description: "The conformance client asks the hosted wallet to preview a presentation for a counterparty request_uri. The counterparty serves a Request Object under the verifier_attestation Client Identifier Prefix with a Verifier Attestation JWT the counterparty issued itself: its sub is the client, its cnf key signed the Request Object, and its signature validates with the certificate in its x5c header. Its iss is the counterparty's own issuer, which the wallet does not trust for issuing Verifier Attestation JWTs, and the wallet refuses the request.",
+			Actor:       conformance.ActorCounterparty,
+			Expected:    conformance.OutcomeRejected,
+			Run:         attestationOfUntrustedIssuerRefused,
+		}, {
+			Name:        "chain-to-another-ca",
+			Description: "The conformance client reads the Verifier Attestation JWT from a Request Object the production verifier created, hands it to the counterparty in the attestation parameter of a request_uri, and asks the hosted wallet to preview a presentation for that request_uri. The counterparty copies the attestation's iss, sub and redirect_uris into an attestation it signs itself, with a certificate in x5c that names the issuer's host and that the counterparty's own CA issued. The wallet trusts the issuer iss names, but the chain does not validate to the CA it holds for that issuer, and the wallet refuses the request.",
+			Actor:       conformance.ActorCounterparty,
+			Expected:    conformance.OutcomeRejected,
+			Run: attestedRequestRefused("vp-023-other-ca",
+				func(*attestedRequest) string { return "verifier attestation certificate chain" },
+				func(issued *attestedRequest, served *capture.RequestObject) error {
+					_, err := signedByTheCounterparty(issued, served)
+					return err
+				}),
+		}},
+	})
+
+	capture.RegisterWallet("VP-024", capture.Entry{
+		Passing: &capture.Scenario{
+			Name:        "response-uri-in-redirect-uris",
+			Description: "The conformance client has the production verifier create a direct_post request under the verifier_attestation Client Identifier Prefix and asks the hosted wallet to resolve its request_uri. The Verifier Attestation JWT in the Request Object's jwt JOSE header carries a redirect_uris claim, and the request's response_uri, which a direct_post request carries in place of redirect_uri, is exactly one of its entries. The wallet verifies the request.",
+			Actor:       conformance.ActorHostedWallet,
+			Expected:    conformance.OutcomeAccepted,
+			Run: attestedRequestResolved(func(request *attestedRequest) error {
+				if !request.listsRedirectURI(request.object.Claim("response_uri")) {
+					return fmt.Errorf("the attestation redirect_uris %v does not list the request response_uri %q", request.claims["redirect_uris"], request.object.Claim("response_uri"))
+				}
+				return nil
+			}),
+		},
+		Failing: []*capture.Scenario{{
+			Name:        "response-uri-not-in-redirect-uris",
+			Description: "The conformance client reads the Verifier Attestation JWT from a Request Object the production verifier created, hands it to the counterparty in the attestation parameter of a request_uri, and asks the hosted wallet to preview a presentation for that request_uri. The counterparty serves a Request Object with the production verifier's client_id and the attestation unchanged in its jwt JOSE header, and a response_uri at the counterparty. The attestation is valid, but that response_uri is not an entry of its redirect_uris claim, and the wallet refuses the Request Object.",
+			Actor:       conformance.ActorCounterparty,
+			Expected:    conformance.OutcomeRejected,
+			Run: attestedRequestRefused("vp-024",
+				func(*attestedRequest) string { return "is not authorized by verifier attestation redirect_uris" },
+				func(issued *attestedRequest, served *capture.RequestObject) error {
+					if err := replays(issued, served); err != nil {
+						return err
+					}
+					if responseURI := served.Claim("response_uri"); responseURI == "" || issued.listsRedirectURI(responseURI) {
+						return fmt.Errorf("the counterparty request object response_uri %q is an entry of the attestation redirect_uris", responseURI)
+					}
+					return nil
+				}),
+		}},
+	})
+
+	capture.RegisterWallet("VP-025", capture.Entry{
+		Passing: &capture.Scenario{
+			Name:        "metadata-from-client-metadata",
+			Description: "The hosted wallet first obtains a University Degree Credential from the production issuer, which is not shown. The conformance client then has the production verifier create a direct_post.jwt request under the verifier_attestation Client Identifier Prefix and asks the wallet to present to its request_uri. The Verifier Attestation JWT gives the wallet the key that signed the Request Object and no other metadata. The formats the verifier accepts, its response encryption key and the content encryption algorithms it supports are in client_metadata, and the wallet encrypts its Authorization Response to that key, which is not the key in the attestation.",
+			Actor:       conformance.ActorHostedWallet,
+			Expected:    conformance.OutcomeAccepted,
+			Run:         presentToAttestedRequest,
+		},
+		Unavailable: map[conformance.ArtefactKind]string{
+			conformance.KindFailing: "The sentence says where the Wallet obtains Verifier metadata. A Verifier Attestation JWT gives the hosted wallet the key in its cnf claim and nothing the wallet reads as metadata, so there is no other source for it to use wrongly. A request sent without client_metadata would be refused for what it lacks, such as the response encryption key of Section 8.3, not under this sentence.",
+		},
+	})
+
+	capture.RegisterWallet("VP-026", capture.Entry{
+		Passing: &capture.Scenario{
+			Name:        "attestation-not-expired",
+			Description: "The conformance client has the production verifier create a request under the verifier_attestation Client Identifier Prefix and asks the hosted wallet to resolve its request_uri. The Verifier Attestation JWT in the Request Object's jwt JOSE header carries an exp claim that has not passed. The wallet verifies the request.",
+			Actor:       conformance.ActorHostedWallet,
+			Expected:    conformance.OutcomeAccepted,
+			Run: attestedRequestResolved(func(request *attestedRequest) error {
+				if exp, ok := request.time("exp"); !ok || !exp.After(time.Now()) {
+					return fmt.Errorf("the attestation exp is %v, want a time that has not passed", request.claims["exp"])
+				}
+				return nil
+			}),
+		},
+		Failing: []*capture.Scenario{{
+			Name:        "expired-attestation",
+			Description: "The conformance client reads the Verifier Attestation JWT from a Request Object the production verifier created, hands it to the counterparty in the attestation parameter of a request_uri, and asks the hosted wallet to preview a presentation for that request_uri. The counterparty copies the attestation's iss, sub and redirect_uris into an attestation it signs itself under its own CA, with an exp one hour in the past. The wallet reads exp before it validates the certificate chain, and refuses the request because the attestation has expired.",
+			Actor:       conformance.ActorCounterparty,
+			Expected:    conformance.OutcomeRejected,
+			Run: attestedRequestRefused("vp-026",
+				func(*attestedRequest) string { return "verifier attestation has expired" },
+				func(issued *attestedRequest, served *capture.RequestObject) error {
+					attestation, err := signedByTheCounterparty(issued, served)
+					if err != nil {
+						return err
+					}
+					if exp, ok := attestation.time("exp"); !ok || !exp.Before(time.Now()) {
+						return fmt.Errorf("the counterparty attestation exp is %v, want a time that has passed", attestation.claims["exp"])
+					}
+					return nil
+				}),
+		}},
+	})
+
+	capture.RegisterWallet("VP-027", capture.Entry{
+		Passing: &capture.Scenario{
+			Name:        "typ-verifier-attestation-jwt",
+			Description: "The conformance client has the production verifier create a request under the verifier_attestation Client Identifier Prefix and asks the hosted wallet to resolve its request_uri. The JWT in the Request Object's jwt JOSE header has the typ JOSE header verifier-attestation+jwt. The wallet verifies the request.",
+			Actor:       conformance.ActorHostedWallet,
+			Expected:    conformance.OutcomeAccepted,
+			Run: attestedRequestResolved(func(request *attestedRequest) error {
+				if typ := request.header["typ"]; typ != verifierAttestationType {
+					return fmt.Errorf("the attestation typ is %v, want %s", typ, verifierAttestationType)
+				}
+				return nil
+			}),
+		},
+		Failing: []*capture.Scenario{{
+			Name:        "typ-jwt",
+			Description: "The conformance client reads the Verifier Attestation JWT from a Request Object the production verifier created, hands it to the counterparty in the attestation parameter of a request_uri, and asks the hosted wallet to preview a presentation for that request_uri. The counterparty copies the attestation's iss, sub and redirect_uris into a JWT it signs itself under its own CA, with the typ JOSE header JWT. The wallet reads typ first and refuses the request because the JWT in the jwt JOSE header is not a Verifier Attestation JWT.",
+			Actor:       conformance.ActorCounterparty,
+			Expected:    conformance.OutcomeRejected,
+			Run: attestedRequestRefused("vp-027",
+				func(*attestedRequest) string { return "verifier attestation typ must be verifier-attestation+jwt" },
+				func(issued *attestedRequest, served *capture.RequestObject) error {
+					attestation, err := signedByTheCounterparty(issued, served)
+					if err != nil {
+						return err
+					}
+					if typ := attestation.header["typ"]; typ == verifierAttestationType {
+						return fmt.Errorf("the counterparty attestation typ is %v, want another value", typ)
+					}
+					return nil
+				}),
+		}},
+	})
+
+	capture.RegisterWallet("VP-028", capture.Entry{
+		Unavailable: map[conformance.ArtefactKind]string{
+			conformance.KindPassing: "The production verifier's attestation issuer sets no nbf claim, and it is the only issuer the hosted wallet trusts, so no Verifier Attestation JWT the wallet accepts carries one.",
+		},
+		Failing: []*capture.Scenario{{
+			Name:        "attestation-not-yet-valid",
+			Description: "The conformance client reads the Verifier Attestation JWT from a Request Object the production verifier created, hands it to the counterparty in the attestation parameter of a request_uri, and asks the hosted wallet to preview a presentation for that request_uri. The counterparty copies the attestation's iss, sub and redirect_uris into an attestation it signs itself under its own CA, with an nbf one hour in the future. The wallet reads nbf before it validates the certificate chain, and refuses the request because the attestation is not yet valid.",
+			Actor:       conformance.ActorCounterparty,
+			Expected:    conformance.OutcomeRejected,
+			Run: attestedRequestRefused("vp-028",
+				func(*attestedRequest) string { return "verifier attestation is not yet valid" },
+				func(issued *attestedRequest, served *capture.RequestObject) error {
+					attestation, err := signedByTheCounterparty(issued, served)
+					if err != nil {
+						return err
+					}
+					if nbf, ok := attestation.time("nbf"); !ok || !nbf.After(time.Now()) {
+						return fmt.Errorf("the counterparty attestation nbf is %v, want a time that has not come", attestation.claims["nbf"])
+					}
+					return nil
+				}),
+		}},
+	})
+
+	capture.RegisterWallet("VP-029", capture.Entry{
+		Passing: &capture.Scenario{
+			Name:        "cnf-holds-a-jwk",
+			Description: "The conformance client has the production verifier create a request under the verifier_attestation Client Identifier Prefix and asks the hosted wallet to resolve its request_uri. The cnf claim of the Verifier Attestation JWT in the Request Object's jwt JOSE header holds a JSON Web Key in its jwk member, and the Request Object's signature validates with it, which the conformance client checks for itself. The wallet verifies the request with that key.",
+			Actor:       conformance.ActorHostedWallet,
+			Expected:    conformance.OutcomeAccepted,
+			Run:         attestedRequestResolved((*attestedRequest).signedWithConfirmedKey),
+		},
+		Unavailable: map[conformance.ArtefactKind]string{
+			conformance.KindFailing: "The wallet reads cnf after it has validated the attestation's signature, so a failing case needs an attestation that the production verifier's issuer signed and that has no JSON Web Key in cnf. That issuer writes the Request Object's signing key to cnf in every attestation, and no other party holds its key.",
+		},
+	})
+
+	capture.RegisterWallet("VP-030", capture.Entry{
+		Passing: &capture.Scenario{
+			Name:        "other-claims-ignored",
+			Description: "The conformance client has the production verifier create a request under the verifier_attestation Client Identifier Prefix and asks the hosted wallet to resolve its request_uri. The Verifier Attestation JWT in the Request Object's jwt JOSE header carries a jti claim beside the claims Section 5.9.3 and Section 12 define. The wallet reads none of its other claims and verifies the request.",
+			Actor:       conformance.ActorHostedWallet,
+			Expected:    conformance.OutcomeAccepted,
+			Run: attestedRequestResolved(func(request *attestedRequest) error {
+				for name := range request.claims {
+					switch name {
+					case "iss", "sub", "iat", "exp", "nbf", "cnf", "redirect_uris":
+					default:
+						return nil
+					}
+				}
+				return fmt.Errorf("the attestation carries only claims Section 5.9.3 and Section 12 define, so the wallet had nothing to ignore")
+			}),
+		},
+		Unavailable: map[conformance.ArtefactKind]string{
+			conformance.KindFailing: "A wallet that ignores unrecognised claims has nothing to refuse.",
+		},
+	})
+
 	capture.RegisterWallet("CW-H017", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "es256-request-verified",
@@ -488,22 +781,9 @@ func resolveUnsignedRequest(ctx context.Context, env *capture.Env) (conformance.
 // wallet needs to answer an unsigned direct_post.jwt request is in its
 // client_metadata parameter, and the verifier accepts the answer.
 func presentToUnsignedRequest(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
-	session := capture.NewWalletSession()
-	offer, err := capture.CreatePreAuthorizedOffer(ctx, env, capture.OfferOptions{})
+	session, err := walletSessionWithDegree(ctx, env)
 	if err != nil {
 		return "", err
-	}
-	if offer.URI == "" {
-		return "", fmt.Errorf("offer response has no credential_offer_uri")
-	}
-	imported, err := capture.CallWallet(ctx, env, capture.WalletCall{
-		Path: "/api/import", Body: map[string]any{"offer": offer.Link()}, Session: session, Setup: true,
-	})
-	if err != nil {
-		return "", err
-	}
-	if imported.Status != http.StatusOK {
-		return "", fmt.Errorf("the wallet could not obtain the Credential to present: %s %s", capture.WalletStatusText(imported.Status), describe(imported))
 	}
 
 	request, err := unsignedRequest(ctx, env, "direct_post.jwt", true)
@@ -620,22 +900,9 @@ func presentWithUnrecognisedParameters(ctx context.Context, env *capture.Env) (c
 	// The counterparty's query asks for the University Degree Credential by
 	// its vct, so the wallet must hold that one. Left to choose for itself,
 	// the hosted wallet fetches the HAIP configuration, whose vct differs.
-	session := capture.NewWalletSession()
-	offer, err := capture.CreatePreAuthorizedOffer(ctx, env, capture.OfferOptions{})
+	session, err := walletSessionWithDegree(ctx, env)
 	if err != nil {
 		return "", err
-	}
-	if offer.URI == "" {
-		return "", fmt.Errorf("offer response has no credential_offer_uri")
-	}
-	imported, err := capture.CallWallet(ctx, env, capture.WalletCall{
-		Path: "/api/import", Body: map[string]any{"offer": offer.Link()}, Session: session, Setup: true,
-	})
-	if err != nil {
-		return "", err
-	}
-	if imported.Status != http.StatusOK {
-		return "", fmt.Errorf("the wallet could not obtain the Credential to present: %s %s", capture.WalletStatusText(imported.Status), describe(imported))
 	}
 	result, err := capture.CallWallet(ctx, env, capture.WalletCall{
 		Path: "/api/present", Body: map[string]any{"request_uri": requestURI, "approve_external_trust": true}, Session: session,
@@ -816,4 +1083,362 @@ func trustOf(result *capture.WalletResult) trustEvidence {
 	verified, _ := verification["verified"].(bool)
 	keyType, _ := verification["key_type"].(string)
 	return trustEvidence{prefix: prefix, verified: verified, keyType: keyType}
+}
+
+// walletSessionWithDegree returns a fresh wallet session that holds a
+// University Degree Credential, which the wallet obtains from the production
+// issuer. It is preparation, and is not recorded.
+func walletSessionWithDegree(ctx context.Context, env *capture.Env) (string, error) {
+	session := capture.NewWalletSession()
+	offer, err := capture.CreatePreAuthorizedOffer(ctx, env, capture.OfferOptions{})
+	if err != nil {
+		return "", err
+	}
+	if offer.URI == "" {
+		return "", fmt.Errorf("offer response has no credential_offer_uri")
+	}
+	imported, err := capture.CallWallet(ctx, env, capture.WalletCall{
+		Path: "/api/import", Body: map[string]any{"offer": offer.Link()}, Session: session, Setup: true,
+	})
+	if err != nil {
+		return "", err
+	}
+	if imported.Status != http.StatusOK {
+		return "", fmt.Errorf("the wallet could not obtain the Credential to present: %s %s", capture.WalletStatusText(imported.Status), describe(imported))
+	}
+	return session, nil
+}
+
+// Under the verifier_attestation Client Identifier Prefix (OpenID4VP 1.0
+// Section 5.9.3) the Client Identifier is this prefix and the sub claim of a
+// Verifier Attestation JWT, whose typ JOSE header Section 12 fixes.
+const (
+	verifierAttestationPrefix = "verifier_attestation:"
+	verifierAttestationType   = "verifier-attestation+jwt"
+)
+
+// attestedRequest is a Request Object with the JWT in its jwt JOSE header
+// decoded.
+type attestedRequest struct {
+	object *capture.RequestObject
+	// compact is the value of the jwt JOSE header.
+	compact string
+	header  map[string]any
+	claims  map[string]any
+}
+
+// readAttestedRequest decodes the JWT in object's jwt JOSE header. It
+// validates nothing: each scenario checks what its row is about.
+func readAttestedRequest(object *capture.RequestObject) (*attestedRequest, error) {
+	compact, _ := object.Header["jwt"].(string)
+	if compact == "" {
+		return nil, fmt.Errorf("the request object carries no jwt JOSE header")
+	}
+	header, claims, err := capture.JWTParts(compact)
+	if err != nil {
+		return nil, fmt.Errorf("the jwt JOSE header: %w", err)
+	}
+	return &attestedRequest{object: object, compact: compact, header: header, claims: claims}, nil
+}
+
+// claim reads a string claim of the attestation.
+func (r *attestedRequest) claim(name string) string {
+	value, _ := r.claims[name].(string)
+	return value
+}
+
+// time reads a NumericDate claim of the attestation.
+func (r *attestedRequest) time(name string) (time.Time, bool) {
+	seconds, ok := r.claims[name].(float64)
+	if !ok {
+		return time.Time{}, false
+	}
+	return time.Unix(int64(seconds), 0), true
+}
+
+// listsRedirectURI reports whether uri is exactly one of the attestation's
+// redirect_uris entries.
+func (r *attestedRequest) listsRedirectURI(uri string) bool {
+	entries, _ := r.claims["redirect_uris"].([]any)
+	for _, entry := range entries {
+		if entry == uri && uri != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// signedWithConfirmedKey reports an error unless the attestation's cnf claim
+// holds a JSON Web Key and that key validates the Request Object's signature.
+func (r *attestedRequest) signedWithConfirmedKey() error {
+	confirmation, _ := r.claims["cnf"].(map[string]any)
+	jwk, ok := confirmation["jwk"].(map[string]any)
+	if !ok {
+		return fmt.Errorf("the attestation cnf claim %v holds no JSON Web Key", r.claims["cnf"])
+	}
+	if err := r.object.VerifySignature(jwk); err != nil {
+		return fmt.Errorf("the request object is not signed with the key in the attestation cnf claim: %w", err)
+	}
+	return nil
+}
+
+// attestedRequestOptions has the production verifier create a request under
+// the verifier_attestation Client Identifier Prefix.
+func attestedRequestOptions(responseMode string) capture.RequestOptions {
+	return capture.RequestOptions{
+		ResponseMode:   responseMode,
+		Credential:     capture.SDJWTQuery(capture.UniversityDegreeVCT),
+		ClientIDPrefix: "verifier_attestation",
+	}
+}
+
+// servedRequestObject is the Request Object the wallet's request_uri
+// retrieval returned.
+func servedRequestObject(result *capture.WalletResult) (*capture.RequestObject, error) {
+	hop, err := requireHop(result, stepFetchRequestObject)
+	if err != nil {
+		return nil, err
+	}
+	return hopRequestObject(hop)
+}
+
+// attestedRequestResolved is the passing scenario of a Verifier Attestation
+// row: the wallet resolves a request the production verifier created under
+// the verifier_attestation prefix, check finds what the row is about in the
+// Request Object the wallet fetched, and the wallet reports the request
+// verified.
+func attestedRequestResolved(check func(*attestedRequest) error) func(context.Context, *capture.Env) (conformance.ArtefactOutcome, error) {
+	return func(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
+		_, requestURI, err := capture.CreateRequest(ctx, env, attestedRequestOptions("direct_post"))
+		if err != nil {
+			return "", err
+		}
+		result, err := callWallet(ctx, env, "/api/resolve", map[string]any{"request_uri": requestURI})
+		if err != nil || result.Status != http.StatusOK {
+			return outcomeOf(result, err)
+		}
+		object, err := servedRequestObject(result)
+		if err != nil {
+			return "", err
+		}
+		if clientID := object.Claim("client_id"); !strings.HasPrefix(clientID, verifierAttestationPrefix) {
+			return "", fmt.Errorf("the request object client_id is %q, want a verifier_attestation: prefix", clientID)
+		}
+		request, err := readAttestedRequest(object)
+		if err != nil {
+			return "", err
+		}
+		if err := check(request); err != nil {
+			return "", err
+		}
+		if trust := trustOf(result); trust.prefix != "verifier_attestation" || !trust.verified {
+			return "", fmt.Errorf("the wallet classified the request as %q (verified %t), want verifier_attestation verified", trust.prefix, trust.verified)
+		}
+		return conformance.OutcomeAccepted, nil
+	}
+}
+
+// attestedRequestRefused is a failing scenario that starts from a Verifier
+// Attestation JWT the wallet accepts. The conformance client has the
+// production verifier create a request under the verifier_attestation prefix,
+// retrieves its Request Object as a wallet does, and reads the attestation
+// from the jwt JOSE header. It hands that attestation to the counterparty in
+// the request_uri it asks the wallet to preview: a Verifier sends its
+// attestation to every wallet that retrieves its request, so it is not a
+// secret. reason names the wallet's refusal, and check confirms that the
+// Request Object the counterparty served breaks the scenario's rule.
+func attestedRequestRefused(scenario string, reason func(issued *attestedRequest) string, check func(issued *attestedRequest, served *capture.RequestObject) error) func(context.Context, *capture.Env) (conformance.ArtefactOutcome, error) {
+	return func(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
+		counterpartyURI, err := counterpartyRequestURI(env, scenario)
+		if err != nil {
+			return "", err
+		}
+		_, requestURI, err := capture.CreateRequest(ctx, env, attestedRequestOptions("direct_post"))
+		if err != nil {
+			return "", err
+		}
+		object, err := capture.FetchRequestObject(ctx, env, requestURI)
+		if err != nil {
+			return "", err
+		}
+		issued, err := readAttestedRequest(object)
+		if err != nil {
+			return "", fmt.Errorf("the production verifier's request object: %w", err)
+		}
+		result, err := callWallet(ctx, env, "/api/preview", map[string]any{
+			"request_uri": counterpartyURI + "?attestation=" + url.QueryEscape(issued.compact),
+		})
+		if err != nil {
+			return "", err
+		}
+		outcome, err := refusal(result, "invalid_request_object", reason(issued), stepFetchRequestObject)
+		if err != nil || outcome != conformance.OutcomeRejected {
+			return outcome, err
+		}
+		served, err := servedRequestObject(result)
+		if err != nil {
+			return "", err
+		}
+		if err := check(issued, served); err != nil {
+			return "", err
+		}
+		return outcome, nil
+	}
+}
+
+// replays reports an error unless served carries the issued attestation,
+// unchanged, in its jwt JOSE header.
+func replays(issued *attestedRequest, served *capture.RequestObject) error {
+	if served.Header["jwt"] != issued.compact {
+		return fmt.Errorf("the counterparty request object does not carry the production verifier's attestation in its jwt JOSE header")
+	}
+	return nil
+}
+
+// signedByTheCounterparty returns the attestation in served, which the
+// counterparty signed itself. It reports an error unless that attestation
+// copies the issued one's iss and sub and lists the request's response_uri,
+// the request is the production verifier's, and it is signed with the key in
+// the attestation's cnf claim, so what remains wrong is the scenario's rule
+// and the CA that issued the attestation's certificate.
+func signedByTheCounterparty(issued *attestedRequest, served *capture.RequestObject) (*attestedRequest, error) {
+	attestation, err := readAttestedRequest(served)
+	if err != nil {
+		return nil, fmt.Errorf("the counterparty request object: %w", err)
+	}
+	if attestation.compact == issued.compact {
+		return nil, fmt.Errorf("the counterparty request object carries the production verifier's attestation, want one the counterparty signed")
+	}
+	for _, name := range []string{"iss", "sub"} {
+		if attestation.claim(name) != issued.claim(name) {
+			return nil, fmt.Errorf("the counterparty attestation %s is %q, the production verifier's is %q", name, attestation.claim(name), issued.claim(name))
+		}
+	}
+	for _, name := range []string{"client_id", "response_uri"} {
+		if served.Claim(name) != issued.object.Claim(name) {
+			return nil, fmt.Errorf("the counterparty request object %s is %q, the production verifier's is %q", name, served.Claim(name), issued.object.Claim(name))
+		}
+	}
+	if !attestation.listsRedirectURI(served.Claim("response_uri")) {
+		return nil, fmt.Errorf("the counterparty attestation redirect_uris %v does not list the request response_uri %q", attestation.claims["redirect_uris"], served.Claim("response_uri"))
+	}
+	if err := attestation.signedWithConfirmedKey(); err != nil {
+		return nil, fmt.Errorf("the counterparty request object: %w", err)
+	}
+	return attestation, nil
+}
+
+// attestationOfUntrustedIssuerRefused is a VP-023 failing scenario: the
+// counterparty's request is valid throughout, and its attestation comes from
+// the counterparty's own issuer.
+func attestationOfUntrustedIssuerRefused(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
+	requestURI, err := counterpartyRequestURI(env, "vp-023")
+	if err != nil {
+		return "", err
+	}
+	result, err := callWallet(ctx, env, "/api/preview", map[string]any{"request_uri": requestURI})
+	if err != nil {
+		return "", err
+	}
+	issuer := env.CounterpartyURL + "/scenarios/vp-023/verifier-attestation"
+	outcome, err := refusal(result, "invalid_request_object", fmt.Sprintf("verifier attestation issuer %q is not trusted", issuer), stepFetchRequestObject)
+	if err != nil || outcome != conformance.OutcomeRejected {
+		return outcome, err
+	}
+	served, err := servedRequestObject(result)
+	if err != nil {
+		return "", err
+	}
+	request, err := readAttestedRequest(served)
+	if err != nil {
+		return "", fmt.Errorf("the counterparty request object: %w", err)
+	}
+	if sub := request.claim("sub"); sub == "" || verifierAttestationPrefix+sub != served.Claim("client_id") {
+		return "", fmt.Errorf("the counterparty attestation sub is %q and the request client_id is %q", sub, served.Claim("client_id"))
+	}
+	if !request.listsRedirectURI(served.Claim("response_uri")) {
+		return "", fmt.Errorf("the counterparty attestation redirect_uris %v does not list the request response_uri %q", request.claims["redirect_uris"], served.Claim("response_uri"))
+	}
+	if err := request.signedWithConfirmedKey(); err != nil {
+		return "", fmt.Errorf("the counterparty request object: %w", err)
+	}
+	return outcome, nil
+}
+
+// presentToAttestedRequest is VP-025's passing scenario: the Verifier
+// Attestation JWT gives the wallet the key that signed the request, and
+// everything else it needs to answer a direct_post.jwt request is in
+// client_metadata.
+func presentToAttestedRequest(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
+	session, err := walletSessionWithDegree(ctx, env)
+	if err != nil {
+		return "", err
+	}
+	requestID, requestURI, err := capture.CreateRequest(ctx, env, attestedRequestOptions("direct_post.jwt"))
+	if err != nil {
+		return "", err
+	}
+	result, err := capture.CallWallet(ctx, env, capture.WalletCall{
+		Path: "/api/present", Body: map[string]any{"request_uri": requestURI}, Session: session,
+	})
+	if err != nil || result.Status != http.StatusOK {
+		return outcomeOf(result, err)
+	}
+	object, err := servedRequestObject(result)
+	if err != nil {
+		return "", err
+	}
+	request, err := readAttestedRequest(object)
+	if err != nil {
+		return "", err
+	}
+	if err := request.signedWithConfirmedKey(); err != nil {
+		return "", err
+	}
+	metadata, _ := object.Claims["client_metadata"].(map[string]any)
+	for _, member := range []string{"vp_formats_supported", "jwks", "encrypted_response_enc_values_supported"} {
+		if _, present := metadata[member]; !present {
+			return "", fmt.Errorf("the request object's client_metadata carries no %s", member)
+		}
+		if _, present := request.claims[member]; present {
+			return "", fmt.Errorf("the attestation carries %s, which this scenario expects only in client_metadata", member)
+		}
+	}
+	jwks, _ := metadata["jwks"].(map[string]any)
+	keys, _ := jwks["keys"].([]any)
+	if len(keys) != 1 {
+		return "", fmt.Errorf("the request object's client_metadata.jwks carries %d keys, want 1", len(keys))
+	}
+	if object.VerifySignature(keys[0]) == nil {
+		return "", fmt.Errorf("the response encryption key in client_metadata is the key that signed the request, so it is not metadata apart from the attested key")
+	}
+
+	response, err := requireHop(result, stepAuthorizationResponse)
+	if err != nil {
+		return "", err
+	}
+	if response.URL != object.Claim("response_uri") {
+		return "", fmt.Errorf("the wallet posted its response to %q, the request names %q", response.URL, object.Claim("response_uri"))
+	}
+	if response.ResponseStatus != http.StatusOK {
+		return "", fmt.Errorf("the verifier answered the Authorization Response %d %s", response.ResponseStatus, capture.Truncate([]byte(response.ResponseBody)))
+	}
+	form, err := url.ParseQuery(hopBody(response.RequestBody, response.RequestBodyEncoding))
+	if err != nil {
+		return "", fmt.Errorf("the Authorization Response body is not a form: %w", err)
+	}
+	if form.Get("response") == "" || form.Has("vp_token") {
+		return "", fmt.Errorf("the Authorization Response is not the encrypted response a direct_post.jwt request asks for")
+	}
+	// The verifier holds the private half of the client_metadata key and no
+	// other decryption key for this request, so a response it accepted was
+	// encrypted to that key.
+	policy, err := capture.FetchResult(ctx, env, requestID)
+	if err != nil {
+		return "", err
+	}
+	if !policy.Allowed {
+		return "", fmt.Errorf("the verifier denied the presentation: %s (%s)", strings.Join(policy.ReasonCodes, ", "), strings.Join(policy.Reasons, "; "))
+	}
+	return conformance.OutcomeAccepted, nil
 }
