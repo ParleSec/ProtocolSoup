@@ -11046,6 +11046,20 @@ examples:
         note: >-
           An Authentication Request is granted only values from this list. Any
           other scope value is ignored.
+      - path: document.protected_resources
+        reference: RFC 9728 Section 4
+        url: https://www.rfc-editor.org/rfc/rfc9728.html#section-4
+        statement: >-
+          protected_resources OPTIONAL. JSON array containing a list of
+          resource identifiers for OAuth protected resources that can be used
+          with this authorization server. Authorization servers MAY choose not
+          to advertise some supported protected resources even when this
+          parameter is used. In some use cases, the set of protected resources
+          will not be enumerable, in which case this metadata parameter will
+          not be present.
+        note: >-
+          The one entry is the resource identifier of the UserInfo Endpoint.
+          Every access token this server issues carries it in aud.
       - path: document.response_types_supported
         reference: OpenID Connect Discovery 1.0 Section 3
         url: https://openid.net/specs/openid-connect-discovery-1_0.html#ProviderMetadata
@@ -11357,6 +11371,20 @@ examples:
           keys are made available, a "use" (public key use) parameter value is
           REQUIRED for all keys in the referenced JWK Set to indicate each
           key's intended usage.
+      - path: document.protected_resources
+        reference: RFC 9728 Section 4
+        url: https://www.rfc-editor.org/rfc/rfc9728.html#section-4
+        statement: >-
+          protected_resources OPTIONAL. JSON array containing a list of
+          resource identifiers for OAuth protected resources that can be used
+          with this authorization server. Authorization servers MAY choose not
+          to advertise some supported protected resources even when this
+          parameter is used. In some use cases, the set of protected resources
+          will not be enumerable, in which case this metadata parameter will
+          not be present.
+        note: >-
+          The one entry is the resource identifier of the UserInfo Endpoint.
+          Every access token this server issues carries it in aud.
       - path: document.registration_endpoint
         reference: RFC 8414 Section 2
         url: https://www.rfc-editor.org/rfc/rfc8414.html#section-2
