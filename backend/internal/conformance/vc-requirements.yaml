@@ -104,6 +104,30 @@ specifications:
     short_title: Controlled Identifiers 1.0
     version: "1.0 W3C Recommendation"
     url: https://www.w3.org/TR/cid-1.0/
+  - id: ssf
+    title: OpenID Shared Signals Framework
+    short_title: SSF 1.0
+    version: 1.0 Final
+    url: https://openid.net/specs/openid-sharedsignals-framework-1_0-final.html
+    section_anchor: "#section-{section}"
+  - id: rfc8417
+    title: Security Event Token (SET)
+    short_title: RFC 8417
+    version: RFC 8417
+    url: https://www.rfc-editor.org/rfc/rfc8417.html
+    section_anchor: "#section-{section}"
+  - id: rfc8935
+    title: Push-Based Security Event Token (SET) Delivery Using HTTP
+    short_title: RFC 8935
+    version: RFC 8935
+    url: https://www.rfc-editor.org/rfc/rfc8935.html
+    section_anchor: "#section-{section}"
+  - id: rfc8936
+    title: Poll-Based Security Event Token (SET) Delivery Using HTTP
+    short_title: RFC 8936
+    version: RFC 8936
+    url: https://www.rfc-editor.org/rfc/rfc8936.html
+    section_anchor: "#section-{section}"
 
 requirements:
   - id: VP-001
@@ -10447,6 +10471,1968 @@ requirements:
       mismatch. This OpenID Provider refuses the registration, which Section
       3.2 allows: "The Authorization Server MAY reject or replace any of the
       Client's requested field values".
+  - id: SSF-001
+    specification: ssf
+    section: "3.1"
+    level: MUST
+    title: Top-level sub_id claim for the primary subject
+    question: "Where does an SSF event name its primary subject?"
+    statement: >-
+      A top-level claim named sub_id MUST be used to describe the primary
+      subject of the event.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-poll-delivery
+    implementation:
+      - backend/internal/protocols/ssf/set.go
+      - backend/internal/protocols/ssf/transmitter.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestSETClaimsRequired
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestSETProfileConformance
+  - id: SSF-002
+    specification: ssf
+    section: "3.1.1"
+    level: MUST
+    title: Top-level sub_id on existing CAEP and RISC event types
+    question: "Must a CAEP or RISC event that predates SSF 1.0 carry a top-level sub_id?"
+    statement: >-
+      SSF Transmitters MUST include the top-level sub_id claim even for these
+      existing event types.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-push-delivery
+    implementation:
+      - backend/internal/protocols/ssf/set.go
+      - backend/internal/protocols/ssf/transmitter.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestSETClaimsRequired
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestOIDFCAEPInteropPollModuleLocal
+  - id: SSF-003
+    specification: ssf
+    section: "4.1.1"
+    level: MUST
+    title: Explicit typing of SSF SETs
+    question: "Which typ must the JOSE header of an SSF SET carry?"
+    statement: >-
+      SSF events MUST use explicit typing as defined in Section 2.3 of
+      [RFC8417].
+    roles: [transmitter, receiver]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-poll-delivery
+    implementation:
+      - backend/internal/protocols/ssf/set.go
+      - backend/internal/protocols/ssf/receiver.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestSETClaimsRequired
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestPushedJWTOutsideTheSETProfileIsRefused
+    notes: >-
+      The Transmitter sets typ to "secevent+jwt". The built-in receiver
+      refuses a JWT whose typ does not name the application/secevent+jwt media
+      type with invalid_request.
+  - id: SSF-004
+    specification: ssf
+    section: "4.1.2"
+    level: MUST NOT
+    title: No JWT sub claim in a SET that carries an SSF event
+    question: "May an SSF SET carry the JWT sub claim?"
+    statement: >-
+      The JWT "sub" claim MUST NOT be present in any SET containing an SSF
+      event.
+    roles: [transmitter, receiver]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-poll-delivery
+    implementation:
+      - backend/internal/protocols/ssf/set.go
+      - backend/internal/protocols/ssf/receiver.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestSETClaimsRequired
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestPushedJWTOutsideTheSETProfileIsRefused
+  - id: SSF-005
+    specification: ssf
+    section: "4.1.7"
+    level: MUST NOT
+    title: No exp claim in a SET
+    question: "May an SSF SET carry the exp claim?"
+    statement: >-
+      The "exp" claim MUST NOT be used in SETs.
+    roles: [transmitter, receiver]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-poll-delivery
+    implementation:
+      - backend/internal/protocols/ssf/set.go
+      - backend/internal/protocols/ssf/receiver.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestSETProfileConformance
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestPushedJWTOutsideTheSETProfileIsRefused
+  - id: SSF-006
+    specification: ssf
+    section: "4.1.6"
+    level: MUST
+    title: SET iss matches the iss of the stream it is sent on
+    question: "What must the iss claim of a SET match?"
+    statement: >-
+      The "iss" claim MUST match the "iss" value in the Stream Configuration
+      data for the stream that the event is sent on.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-poll-delivery
+    implementation:
+      - backend/internal/protocols/ssf/set.go
+      - backend/internal/protocols/ssf/transmitter.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestOIDFCAEPInteropPollModuleLocal
+  - id: SSF-007
+    specification: ssf
+    section: "4.1.6"
+    level: MUST
+    title: Receiver validation of the SET iss claim
+    question: "What does a Receiver compare the iss claim of a SET with?"
+    statement: >-
+      Receivers MUST validate that this claim matches the "iss" in the Stream
+      Configuration data, as well as the Issuer from which the Receiver
+      requested the Transmitter Configuration data.
+    roles: [receiver]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-push-delivery
+    implementation:
+      - backend/internal/protocols/ssf/receiver.go
+      - backend/internal/protocols/ssf/receiver_service.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestReceiverComparesTheSETIssuerWithItsStreamConfiguration
+    notes: >-
+      The built-in receiver answers a SET whose iss is not the Issuer, or not
+      the iss of each of its stream configurations, with invalid_issuer (RFC
+      8935 Section 2.4).
+  - id: SSF-008
+    specification: ssf
+    section: "4.1.9"
+    level: SHOULD
+    title: txn claim in a SET
+    question: "Should a Transmitter set the txn claim in a SET?"
+    statement: >-
+      Transmitters SHOULD set the "txn" claim value in Security Event Tokens
+      (SETs).
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-poll-delivery
+    implementation:
+      - backend/internal/protocols/ssf/transmitter.go
+      - backend/internal/protocols/ssf/set.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestSETProfileConformance
+  - id: SSF-009
+    specification: ssf
+    section: "4.2.1"
+    level: SHOULD
+    title: One event in the events claim
+    question: "How many events should the events claim of an SSF SET hold?"
+    statement: >-
+      The "events" claim SHOULD contain only one event.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-poll-delivery
+    implementation:
+      - backend/internal/protocols/ssf/set.go
+      - backend/internal/protocols/ssf/transmitter.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestSETProfileConformance
+  - id: SSF-010
+    specification: ssf
+    section: "6.1.1"
+    level: MUST
+    title: authorization_header sent with every push request
+    question: "What does a Transmitter do with the authorization_header of a push stream?"
+    statement: >-
+      authorization_header If the endpoint_url requires authorization, the
+      receiver SHOULD provide this authorization header in the stream
+      creation/updation. If present, the Transmitter MUST provide this value
+      with every HTTP request to the endpoint_url.
+    roles: [transmitter]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/transmitter.go
+      - backend/internal/protocols/ssf/handlers.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestPushDeliveryToReceiverEndpointURL
+  - id: SSF-011
+    specification: ssf
+    section: "6.1.2"
+    level: MUST
+    title: Poll endpoint_url unique per stream
+    question: "May two poll streams of one Receiver share an endpoint_url?"
+    statement: >-
+      endpoint_url The URL where events can be retrieved from. This is
+      specified by the Transmitter. These URLs MAY be reused across Receivers,
+      but MUST be unique per stream for a given Receiver.
+    roles: [transmitter]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestStreamIDLifecycleWithoutLookingGlassHeader
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestReplaceStreamPUT
+  - id: SSF-012
+    specification: ssf
+    section: "7.1"
+    level: OPTIONAL
+    title: spec_version in Transmitter Configuration Metadata
+    question: "What does spec_version say in Transmitter Configuration Metadata?"
+    statement: >-
+      spec_version OPTIONAL. A version identifying the implementer's draft or
+      final specification implemented by the Transmitter.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-stream-configuration
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestWellKnownSpecVersionAndIssuer
+    notes: >-
+      The Transmitter states "1_0", the value Section 7.1 gives for the final
+      specification.
+  - id: SSF-013
+    specification: ssf
+    section: "7.1"
+    level: REQUIRED
+    title: issuer in Transmitter Configuration Metadata
+    question: "What must the issuer value of Transmitter Configuration Metadata be?"
+    statement: >-
+      issuer REQUIRED. URL using the https scheme with no query or fragment
+      component that the Transmitter asserts as its Issuer Identifier. This
+      MUST be identical to the iss claim value in Security Event Tokens issued
+      from this Transmitter.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-stream-configuration
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+      - backend/internal/protocols/ssf/set.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestWellKnownSpecVersionAndIssuer
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestCAEPInteropTransmitterMetadata
+    notes: >-
+      A local development run reaches the app over loopback http, where the
+      Issuer is an http URL. Production mode refuses to start unless the base
+      URL uses https.
+  - id: SSF-014
+    specification: ssf
+    section: "7.1"
+    level: MUST
+    title: jwks_uri present when the Transmitter signs its SETs
+    question: "When must Transmitter Configuration Metadata carry jwks_uri?"
+    statement: >-
+      jwks_uri OPTIONAL. URL of the Transmitter's JSON Web Key Set [RFC7517]
+      document. This contains the signing key(s) the Receiver uses to validate
+      signatures from the Transmitter. This value MUST be specified if the
+      Transmitter intends to generate signed JWTs.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-stream-configuration
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestCAEPInteropTransmitterMetadata
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestOIDFCAEPInteropPollModuleLocal
+  - id: SSF-015
+    specification: ssf
+    section: "7.1"
+    level: RECOMMENDED
+    title: delivery_methods_supported in Transmitter Configuration Metadata
+    question: "Does Transmitter Configuration Metadata list the delivery methods?"
+    statement: >-
+      delivery_methods_supported RECOMMENDED. List of supported delivery
+      method URIs.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-stream-configuration
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestCAEPInteropTransmitterMetadata
+  - id: SSF-016
+    specification: ssf
+    section: "7.1"
+    level: MUST
+    title: default_subjects is ALL or NONE
+    question: "Which values may default_subjects have in Transmitter Configuration Metadata?"
+    statement: >-
+      default_subjects OPTIONAL. A string indicating the default behavior of
+      newly created streams. If present, the value MUST be either "ALL" or
+      "NONE".
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-stream-configuration
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestCAEPInteropTransmitterMetadata
+  - id: SSF-017
+    specification: ssf
+    section: "7.2"
+    level: MUST
+    title: Transmitter Configuration Metadata at the Issuer's well-known path
+    question: "Where does a Transmitter publish its Transmitter Configuration Metadata?"
+    statement: >-
+      Transmitters supporting Discovery MUST make a JSON document available at
+      the path formed by inserting the string "/.well-known/ssf-configuration"
+      into the Issuer between the host component and the path component, if
+      any.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-stream-configuration
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+      - backend/internal/protocols/ssf/plugin.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestTransmitterConfigurationIsServedOnlyAtThePathOfItsIssuer
+  - id: SSF-018
+    specification: ssf
+    section: "7.2.1"
+    level: MUST
+    title: Transmitter Configuration Document requested with GET
+    question: "How does a Receiver request the Transmitter Configuration Document?"
+    statement: >-
+      A Transmitter Configuration Document MUST be queried using an HTTP "GET"
+      request at the previously specified path.
+    roles: [receiver]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-push-delivery
+    implementation:
+      - backend/internal/protocols/ssf/receiver_service.go
+      - backend/internal/protocols/ssf/receiver.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestReceiverUsesTheTransmitterConfigurationMetadata
+  - id: SSF-019
+    specification: ssf
+    section: "7.2.1"
+    level: MUST
+    title: Terminating slash removed from an Issuer with a path
+    question: "How is the metadata URL formed when the Issuer has a path that ends in a slash?"
+    statement: >-
+      If the Issuer value contains a path component, any terminating "/" MUST
+      be removed before inserting "/.well-known/ssf-configuration" between the
+      host component and the path component.
+    roles: [receiver]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/receiver.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestTransmitterConfigurationURL
+  - id: SSF-020
+    specification: ssf
+    section: "7.2.3"
+    level: MUST
+    title: No claim with zero elements in the configuration response
+    question: "May Transmitter Configuration Metadata carry an empty array?"
+    statement: >-
+      Claims with zero elements MUST be omitted from the response.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-stream-configuration
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestOIDFCAEPInteropPollModuleLocal
+  - id: SSF-021
+    specification: ssf
+    section: "7.2.4"
+    level: MUST
+    title: Operations aborted when the metadata fails validation
+    question: "What does a Receiver do when Transmitter Configuration Metadata fails validation?"
+    statement: >-
+      If any of the validation procedures defined in this specification fail,
+      any operations requiring the information that failed to correctly
+      validate MUST be aborted and the information that failed to validate
+      MUST NOT be used.
+    roles: [receiver]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/receiver_service.go
+      - backend/internal/protocols/ssf/receiver.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestReceiverDoesNotValidateASETWithoutValidatedTransmitterData
+    notes: >-
+      The built-in receiver validates no SET against metadata it rejected. It
+      answers the push with 503 and no SET error code, since it found nothing
+      wrong with the SET.
+  - id: SSF-022
+    specification: ssf
+    section: "7.2.4"
+    level: MUST
+    title: Returned issuer identical to the Issuer URL used
+    question: "What must the issuer in retrieved Transmitter Configuration Metadata equal?"
+    statement: >-
+      The "issuer" value returned MUST be identical to the Issuer URL that was
+      directly used to retrieve the configuration information.
+    roles: [receiver]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-push-delivery
+    implementation:
+      - backend/internal/protocols/ssf/receiver.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestReceiverDoesNotValidateASETWithoutValidatedTransmitterData
+    notes: >-
+      The comparison is of two strings with no normalization: an issuer with a
+      terminating slash is a different value.
+  - id: SSF-023
+    specification: ssf
+    section: "7.2.4"
+    level: MUST
+    title: Metadata issuer identical to the iss of the Transmitter's SETs
+    question: "Must the iss of a SET equal the issuer in Transmitter Configuration Metadata?"
+    statement: >-
+      The "issuer" value returned MUST be identical to the Issuer URL that was
+      directly used to retrieve the configuration information. This MUST also
+      be identical to the "iss" Claim value in Security Event Tokens issued
+      from this Transmitter.
+    roles: [transmitter, receiver]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-poll-delivery
+    implementation:
+      - backend/internal/protocols/ssf/set.go
+      - backend/internal/protocols/ssf/receiver.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestCAEPInteropTransmitterMetadata
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestPushedSETNamingAnotherIssuerIsRefused
+  - id: SSF-024
+    specification: ssf
+    section: "8"
+    level: MUST
+    title: HTTP authorization on the Stream Management API
+    question: "How are the Stream Management API endpoints protected?"
+    statement: >-
+      Unless there exists some other method of establishing trust between a
+      Transmitter and Receiver, all Stream Management API endpoints MUST use
+      standard HTTP authentication and authorization schemes, as per
+      [RFC9110].
+    roles: [transmitter]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/auth.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestOIDFCAEPInteropNegativePaths
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestStreamManagementValidatesJWTAccessTokens
+    notes: >-
+      A request carries an OAuth 2.0 Bearer access token (RFC 6750) where the
+      Transmitter is configured with its authorization server's JWK Set
+      location (SSF_AS_JWKS_URI), as the deployed app is. A Looking Glass
+      session is the other method of establishing trust: its requests name the
+      session. A local run with SSF_AS_JWKS_URI unset asks for no
+      authorization.
+  - id: SSF-025
+    specification: ssf
+    section: "8"
+    level: MUST
+    title: Authorization ties a Receiver to its own streams
+    question: "Can a Receiver read or change another Receiver's stream?"
+    statement: >-
+      This authorization MUST associate a Receiver with one or more stream IDs
+      and "aud" values, such that only authorized Receivers are able to access
+      or modify the details of the associated Event Streams.
+    roles: [transmitter]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/auth.go
+      - backend/internal/protocols/ssf/handlers.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestOAuthResourceServerIsolationAndQueryToken
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestOIDFCAEPInteropNegativePaths
+  - id: SSF-026
+    specification: ssf
+    section: "8.1.1"
+    level: REQUIRED
+    title: stream_id in a stream configuration
+    question: "Does a stream configuration carry stream_id?"
+    statement: >-
+      stream_id Transmitter-Supplied, REQUIRED. A string that uniquely
+      identifies the stream.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-stream-configuration
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+      - backend/internal/protocols/ssf/storage.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestOIDFCAEPInteropPollModuleLocal
+  - id: SSF-027
+    specification: ssf
+    section: "8.1.1"
+    level: REQUIRED
+    title: iss in a stream configuration
+    question: "What is the iss of a stream configuration?"
+    statement: >-
+      iss Transmitter-Supplied, REQUIRED. A URL using the https scheme with no
+      query or fragment component that the Transmitter asserts as its Issuer
+      Identifier. This MUST be identical to the "iss" Claim value in Security
+      Event Tokens issued from this Transmitter.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-stream-configuration
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+      - backend/internal/protocols/ssf/storage.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestOIDFCAEPInteropPollModuleLocal
+    notes: >-
+      A local development run reaches the app over loopback http, where the
+      Issuer is an http URL. Production mode refuses to start unless the base
+      URL uses https.
+  - id: SSF-028
+    specification: ssf
+    section: "8.1.1"
+    level: REQUIRED
+    title: aud in a stream configuration
+    question: "What is the aud of a stream configuration?"
+    statement: >-
+      aud Transmitter-Supplied, REQUIRED. A string or an array of strings
+      containing an audience claim as defined in JSON Web Token (JWT)[RFC7519]
+      that identifies the Event Receiver(s) for the Event Stream.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-stream-configuration
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+      - backend/internal/protocols/ssf/storage.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestOIDFCAEPInteropPollModuleLocal
+  - id: SSF-029
+    specification: ssf
+    section: "8.1.1"
+    level: REQUIRED
+    title: events_delivered in a stream configuration
+    question: "How does a Receiver learn which event types a stream delivers?"
+    statement: >-
+      events_delivered Transmitter-Supplied, REQUIRED. An array of URIs
+      identifying the set of events that the Transmitter MUST include in the
+      stream.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-stream-configuration
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+      - backend/internal/protocols/ssf/storage.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestOIDFCAEPInteropPollModuleLocal
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestStreamCRUD
+  - id: SSF-030
+    specification: ssf
+    section: "8.1.1"
+    level: REQUIRED
+    title: delivery in a stream configuration
+    question: "Where does a stream configuration state its delivery method?"
+    statement: >-
+      delivery REQUIRED. A JSON object containing a set of name/value pairs
+      specifying configuration parameters for the SET delivery method.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-stream-configuration
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+      - backend/internal/protocols/ssf/storage.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestOIDFCAEPInteropPollModuleLocal
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestStreamCRUD
+  - id: SSF-031
+    specification: ssf
+    section: "8.1.1"
+    level: MUST
+    title: Unknown events_requested values ignored
+    question: "What does a Transmitter do with a requested event type it does not know?"
+    statement: >-
+      events_requested Receiver-Supplied, OPTIONAL. An array of URIs
+      identifying the set of events that the Receiver requested. [...] A
+      Transmitter MUST ignore any array values that it does not understand.
+    roles: [transmitter]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+      - backend/internal/protocols/ssf/storage.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestStreamIDLifecycleWithoutLookingGlassHeader
+  - id: SSF-032
+    specification: ssf
+    section: "8.1.1"
+    level: OPTIONAL
+    title: min_verification_interval in a stream configuration
+    question: "How does a Receiver learn how often it may request verification?"
+    statement: >-
+      min_verification_interval Transmitter-Supplied, OPTIONAL. An integer
+      indicating the minimum amount of time in seconds that must pass in
+      between verification requests.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-stream-configuration
+    implementation:
+      - backend/internal/protocols/ssf/storage.go
+      - backend/internal/protocols/ssf/handlers.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestStreamConfigurationCarriesItsTransmitterSuppliedProperties
+  - id: SSF-033
+    specification: ssf
+    section: "8.1.1"
+    level: MAY
+    title: 429 for a verification request inside min_verification_interval
+    question: "What happens to a verification request sent inside min_verification_interval?"
+    statement: >-
+      If an Event Receiver submits verification requests more frequently than
+      this, the Event Transmitter MAY respond with a 429 status code.
+    roles: [transmitter]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+      - backend/internal/protocols/ssf/storage.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestStreamConfigurationCarriesItsTransmitterSuppliedProperties
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestPushDeliveryToReceiverEndpointURL
+  - id: SSF-034
+    specification: ssf
+    section: "8.1.1"
+    level: SHOULD NOT
+    title: No 429 for a verification request outside the interval
+    question: "Is a first verification request ever answered 429?"
+    statement: >-
+      An Event Transmitter SHOULD NOT respond with a 429 status code if an
+      Event Receiver is not exceeding this frequency.
+    roles: [transmitter]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+      - backend/internal/protocols/ssf/storage.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestStreamConfigurationCarriesItsTransmitterSuppliedProperties
+  - id: SSF-035
+    specification: ssf
+    section: "8.1.1"
+    level: OPTIONAL
+    title: inactivity_timeout in a stream configuration
+    question: "How does a Receiver learn when an unused stream times out?"
+    statement: >-
+      inactivity_timeout Transmitter-Supplied, OPTIONAL. The refreshable
+      inactivity timeout of the stream in seconds.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-stream-configuration
+    implementation:
+      - backend/internal/protocols/ssf/storage.go
+      - backend/internal/protocols/ssf/handlers.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestStreamConfigurationCarriesItsTransmitterSuppliedProperties
+    notes: >-
+      Every stream a Receiver creates states one. The Transmitter's own stream
+      to its built-in receiver states none.
+  - id: SSF-036
+    specification: ssf
+    section: "8.1.1"
+    level: MAY
+    title: Stream deleted after its inactivity timeout
+    question: "What happens to a stream once its inactivity_timeout passes?"
+    statement: >-
+      After the timeout duration passes with no eligible activity from the
+      Receiver, as defined below, the Transmitter MAY either pause, disable,
+      or delete the stream.
+    roles: [transmitter]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/storage.go
+      - backend/internal/protocols/ssf/plugin.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestStreamIsDeletedAfterItsInactivityTimeout
+    notes: >-
+      The Transmitter deletes the stream, with the SETs it holds for it.
+  - id: SSF-037
+    specification: ssf
+    section: "8.1.1"
+    level: MUST
+    title: Receiver activity restarts the inactivity timeout
+    question: "Which Receiver activity restarts the inactivity timeout of a stream?"
+    statement: >-
+      If the Transmitter observes any of these activities from the Receiver,
+      it MUST restart the inactivity timeout counter.
+    roles: [transmitter]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/storage.go
+      - backend/internal/protocols/ssf/handlers.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestStreamIsDeletedAfterItsInactivityTimeout
+    notes: >-
+      A poll and every Stream Management request that names the stream restart
+      the counter.
+  - id: SSF-038
+    specification: ssf
+    section: "8.1.1.1"
+    level: MUST
+    title: Poll delivery assumed when a create request names no delivery
+    question: "Which delivery method does a stream get when the create request names none?"
+    statement: >-
+      If the request does not contain the delivery property, then the
+      Transmitter MUST assume that the method is "urn:ietf:rfc:8936" (poll).
+    roles: [transmitter]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestStreamIDLifecycleWithoutLookingGlassHeader
+  - id: SSF-039
+    specification: ssf
+    section: "8.1.1.1"
+    level: MUST
+    title: delivery with method and endpoint_url in a poll stream's response
+    question: "Where does a Receiver get the URL it polls?"
+    statement: >-
+      If the Transmitter supports Poll-Based Delivery, the Transmitter MUST
+      include a delivery property in the response with this method property
+      and an endpoint_url property.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-stream-configuration
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestStreamIDLifecycleWithoutLookingGlassHeader
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestOIDFCAEPInteropPollModuleLocal
+  - id: SSF-040
+    specification: ssf
+    section: "8.1.1.2"
+    level: MUST
+    title: Receiver check of iss in a stream configuration it reads
+    question: "What does a Receiver check in a stream configuration it reads?"
+    statement: >-
+      The Receiver MUST check the response and confirm that the iss value
+      matches the Issuer from which it received the Transmitter Configuration
+      data.
+    roles: [receiver]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-push-delivery
+    implementation:
+      - backend/internal/protocols/ssf/receiver.go
+      - backend/internal/protocols/ssf/receiver_service.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestReceiverDoesNotValidateASETWithoutValidatedTransmitterData
+    notes: >-
+      The built-in receiver reads its stream configurations for each SET. One
+      stream with another iss fails the whole response.
+  - id: SSF-041
+    specification: ssf
+    section: "8.1.1.2"
+    level: MUST
+    title: List of stream configurations when stream_id is missing
+    question: "What does the Configuration Endpoint return when a GET names no stream_id?"
+    statement: >-
+      If the "stream_id" parameter is missing, then the Transmitter MUST
+      return a list of the stream configurations available to this Receiver.
+    roles: [transmitter]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+      - backend/internal/protocols/ssf/storage.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestStreamConfigurationCarriesItsTransmitterSuppliedProperties
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestStreamIDLifecycleWithoutLookingGlassHeader
+  - id: SSF-042
+    specification: ssf
+    section: "8.1.1.2"
+    level: MUST
+    title: Empty list when the Receiver has no streams
+    question: "What does the Configuration Endpoint return to a Receiver with no streams?"
+    statement: >-
+      In the event that there are no Event Streams configured, the Transmitter
+      MUST return an empty list.
+    roles: [transmitter]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+      - backend/internal/protocols/ssf/storage.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestStreamIDLifecycleWithoutLookingGlassHeader
+  - id: SSF-043
+    specification: ssf
+    section: "8.1.1.3"
+    level: MUST
+    title: stream_id in a stream update request
+    question: "Must a PATCH of a stream configuration name the stream?"
+    statement: >-
+      The stream_id property MUST be present in the request.
+    roles: [transmitter]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestStreamCRUD
+    notes: >-
+      The Transmitter takes the stream_id of the request body, or of a
+      stream_id query parameter, and answers a request that names none with
+      400.
+  - id: SSF-044
+    specification: ssf
+    section: "8.1.1.3"
+    level: MUST
+    title: Receiver-Supplied properties in an update are applied
+    question: "Which properties does a PATCH of a stream configuration change?"
+    statement: >-
+      Any Receiver-Supplied property present in the request MUST be updated by
+      the Transmitter.
+    roles: [transmitter]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+      - backend/internal/protocols/ssf/storage.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestStreamCRUD
+  - id: SSF-045
+    specification: ssf
+    section: "8.1.1.3"
+    level: MUST
+    title: Transmitter-Supplied properties in an update must match
+    question: "What happens when a PATCH names another value for a Transmitter-Supplied property?"
+    statement: >-
+      Transmitter-Supplied properties besides the stream_id MAY be present,
+      but they MUST match the expected value.
+    roles: [transmitter]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestStreamConfigurationCarriesItsTransmitterSuppliedProperties
+    notes: >-
+      The properties are iss, aud, events_supported, events_delivered,
+      min_verification_interval and inactivity_timeout. A request with another
+      value is answered 400.
+  - id: SSF-046
+    specification: ssf
+    section: "8.1.1.3"
+    level: MUST
+    title: events_delivered in an update must match
+    question: "What happens when a PATCH names another events_delivered?"
+    statement: >-
+      The events_delivered property, if present, MUST match the Transmitter's
+      expected value before any updates are applied.
+    roles: [transmitter]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestStreamConfigurationCarriesItsTransmitterSuppliedProperties
+  - id: SSF-047
+    specification: ssf
+    section: "8.1.1.4"
+    level: MUST
+    title: Receiver-Supplied properties missing from a PUT are deleted
+    question: "What does a PUT do to a Receiver-Supplied property it leaves out?"
+    statement: >-
+      Missing Receiver-Supplied properties MUST be interpreted as requested to
+      be deleted.
+    roles: [transmitter]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+      - backend/internal/protocols/ssf/storage.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestReplaceStreamPUT
+  - id: SSF-048
+    specification: ssf
+    section: "8.1.1.4"
+    level: MUST
+    title: Transmitter-Supplied properties in a replacement must match
+    question: "What happens when a PUT names another value for a Transmitter-Supplied property?"
+    statement: >-
+      Transmitter-Supplied properties besides the stream_id MAY be present,
+      but they MUST match the expected value.
+    roles: [transmitter]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestStreamConfigurationCarriesItsTransmitterSuppliedProperties
+    notes: >-
+      The properties are iss, aud, events_supported, events_delivered,
+      min_verification_interval and inactivity_timeout. A request with another
+      value is answered 400.
+  - id: SSF-049
+    specification: ssf
+    section: "8.1.1.4"
+    level: MUST
+    title: events_delivered in a replacement must match
+    question: "What happens when a PUT names another events_delivered?"
+    statement: >-
+      The events_delivered property, if present, MUST match the Transmitter's
+      expected value before any updates are applied.
+    roles: [transmitter]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestStreamConfigurationCarriesItsTransmitterSuppliedProperties
+  - id: SSF-050
+    specification: ssf
+    section: "8.1.2.1"
+    level: MUST NOT
+    title: No events transmitted over a paused stream
+    question: "Does a Transmitter send SETs over a paused stream?"
+    statement: >-
+      paused The Transmitter MUST NOT transmit events over the stream.
+    roles: [transmitter]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+      - backend/internal/protocols/ssf/transmitter.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestPausedPollStreamTransmitsNothingAndHoldsItsEvents
+    notes: >-
+      A poll on a paused stream is answered with an empty sets object. Its ack
+      and setErrs are still recorded.
+  - id: SSF-051
+    specification: ssf
+    section: "8.1.2.1"
+    level: SHOULD
+    title: Events held while paused and transmitted once enabled
+    question: "What happens to the events of a paused stream?"
+    statement: >-
+      The Transmitter SHOULD hold any events it would have transmitted while
+      paused, and SHOULD transmit them when the stream's status becomes
+      "enabled".
+    roles: [transmitter]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/transmitter.go
+      - backend/internal/protocols/ssf/storage.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestPausedPollStreamTransmitsNothingAndHoldsItsEvents
+  - id: SSF-052
+    specification: ssf
+    section: "8.1.2.1"
+    level: MUST
+    title: Held events transmitted in the order they were generated
+    question: "In which order are the held events of a paused stream sent?"
+    statement: >-
+      If a Transmitter holds successive events that affect the same Subject
+      Principal, then the Transmitter MUST make sure that those events are
+      transmitted in the order of time that they were generated OR the
+      Transmitter MUST send only the last events that do not require the
+      previous events affecting the same Subject Principal to be processed by
+      the Receiver, because the previous events are either cancelled by the
+      later events or the previous events are outdated.
+    roles: [transmitter]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/transmitter.go
+      - backend/internal/protocols/ssf/storage.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestPausedPushStreamIsSentItsHeldEventsInOrderOnceEnabled
+    notes: >-
+      The Transmitter sends every held SET, in the order they were generated.
+  - id: SSF-053
+    specification: ssf
+    section: "8.1.2.1"
+    level: MUST NOT
+    title: No events transmitted or held for a disabled stream
+    question: "What happens to the events of a disabled stream?"
+    statement: >-
+      disabled The Transmitter MUST NOT transmit events over the stream and
+      will not hold any events for later transmission.
+    roles: [transmitter]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+      - backend/internal/protocols/ssf/transmitter.go
+      - backend/internal/protocols/ssf/storage.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestDisabledStreamTransmitsNothingAndHoldsNoEvents
+    notes: >-
+      Disabling a stream drops the SETs held for it, and no SET is made for it
+      while it stays disabled.
+  - id: SSF-054
+    specification: ssf
+    section: "8.1.3.1"
+    level: SHOULD
+    title: Events sent for a subject the Receiver added
+    question: "Does a Transmitter send events for a subject a Receiver adds to its stream?"
+    statement: >-
+      If a Receiver adds a subject to a stream defined in Section 8.1.3.2, the
+      Transmitter SHOULD send any events relating to the subject which have
+      event_types that the Receiver has subscribed to, as long as the stream
+      status is enabled.
+    roles: [transmitter]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+      - backend/internal/protocols/ssf/storage.go
+      - backend/internal/protocols/ssf/subjects.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestSubjectAddRemoveFiltersTransmission
+  - id: SSF-055
+    specification: ssf
+    section: "8.1.4.1"
+    level: MUST
+    title: Verification Event sub_id is an opaque simple subject
+    question: "Which sub_id does a Verification Event carry?"
+    statement: >-
+      The value of the top-level sub_id claim in a Verification Event MUST
+      always be set to have a simple value of type opaque.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-poll-delivery
+    implementation:
+      - backend/internal/protocols/ssf/transmitter.go
+      - backend/internal/protocols/ssf/set.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestVerifyNoContentRequiresStreamID
+  - id: SSF-056
+    specification: ssf
+    section: "8.1.4.1"
+    level: MUST
+    title: Verification Event sub_id names the stream
+    question: "What is the id in the sub_id of a Verification Event?"
+    statement: >-
+      The id of the value MUST be the stream_id of the stream being verified.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-poll-delivery
+    implementation:
+      - backend/internal/protocols/ssf/transmitter.go
+      - backend/internal/protocols/ssf/set.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestVerifyNoContentRequiresStreamID
+  - id: SSF-057
+    specification: ssf
+    section: "8.1.4.2"
+    level: REQUIRED
+    title: stream_id in a verification request
+    question: "Must a verification request name the stream?"
+    statement: >-
+      stream_id REQUIRED. A string identifying the stream that the
+      Verification Event is being requested on.
+    roles: [transmitter]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestVerifyNoContentRequiresStreamID
+  - id: SSF-058
+    specification: ssf
+    section: "8.1.4.2"
+    level: MUST
+    title: state echoed in the Verification Event
+    question: "What does a Transmitter do with the state of a verification request?"
+    statement: >-
+      state OPTIONAL. An arbitrary string that the Event Transmitter MUST echo
+      back to the Event Receiver in the Verification Event's payload.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-poll-delivery
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+      - backend/internal/protocols/ssf/transmitter.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestVerifyNoContentRequiresStreamID
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestPushDeliveryToReceiverEndpointURL
+  - id: SET-001
+    specification: rfc8417
+    section: "1.2"
+    level: MUST
+    title: Event identifier is a URI
+    question: "What must the member names of the events claim be?"
+    statement: >-
+      Event Identifier A member name for an element of the JSON object that is
+      the value of the "events" claim in a SET. This member name MUST be a
+      URI.
+    roles: [transmitter, receiver]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-poll-delivery
+    implementation:
+      - backend/internal/protocols/ssf/set.go
+      - backend/internal/protocols/ssf/receiver.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestSETClaimsRequired
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestPushedJWTWithoutTheClaimsOfASETIsRefused
+  - id: SET-002
+    specification: rfc8417
+    section: "2"
+    level: MUST
+    title: events claim is a JSON object with at least one member
+    question: "What must the value of the events claim of a SET be?"
+    statement: >-
+      The "events" claim value MUST be a JSON object that contains at least
+      one member.
+    roles: [transmitter, receiver]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-poll-delivery
+    implementation:
+      - backend/internal/protocols/ssf/set.go
+      - backend/internal/protocols/ssf/receiver.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestSETClaimsRequired
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestPushedJWTWithoutTheClaimsOfASETIsRefused
+  - id: SET-003
+    specification: rfc8417
+    section: "2.2"
+    level: REQUIRED
+    title: iss claim in a SET
+    question: "Is the iss claim required in a SET?"
+    statement: >-
+      "iss" (Issuer) Claim As defined by Section 4.1.1 of [RFC7519], this
+      claim contains a string identifying the service provider publishing the
+      SET (the issuer). [...] This claim is REQUIRED.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-poll-delivery
+    implementation:
+      - backend/internal/protocols/ssf/set.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestSETClaimsRequired
+  - id: SET-004
+    specification: rfc8417
+    section: "2.2"
+    level: REQUIRED
+    title: iat claim in a SET
+    question: "Is the iat claim required in a SET?"
+    statement: >-
+      "iat" (Issued At) Claim As defined by Section 4.1.6 of [RFC7519], this
+      claim contains a value representing when the SET was issued. This claim
+      is REQUIRED.
+    roles: [transmitter, receiver]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-poll-delivery
+    implementation:
+      - backend/internal/protocols/ssf/set.go
+      - backend/internal/protocols/ssf/receiver.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestSETClaimsRequired
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestSETIssuedAtIsRequiredAndItsAgeIsNotLimited
+    notes: >-
+      The built-in receiver refuses a SET with no iat, or one that is not a
+      number, with invalid_request. It refuses no SET for its age.
+  - id: SET-005
+    specification: rfc8417
+    section: "2.2"
+    level: REQUIRED
+    title: jti claim in a SET
+    question: "Is the jti claim required in a SET?"
+    statement: >-
+      "jti" (JWT ID) Claim As defined by Section 4.1.7 of [RFC7519], this
+      claim contains a unique identifier for the SET. [...] This claim is
+      REQUIRED.
+    roles: [transmitter, receiver]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-poll-delivery
+    implementation:
+      - backend/internal/protocols/ssf/set.go
+      - backend/internal/protocols/ssf/receiver.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestSETClaimsRequired
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestPushedJWTWithoutTheClaimsOfASETIsRefused
+  - id: SET-006
+    specification: rfc8417
+    section: "2.2"
+    level: RECOMMENDED
+    title: aud claim in a SET
+    question: "Does a SET carry the aud claim?"
+    statement: >-
+      "aud" (Audience) Claim As defined by Section 4.1.3 of [RFC7519], this
+      claim contains one or more audience identifiers for the SET. This claim
+      is RECOMMENDED.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-poll-delivery
+    implementation:
+      - backend/internal/protocols/ssf/set.go
+      - backend/internal/protocols/ssf/transmitter.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestSETClaimsRequired
+  - id: SET-007
+    specification: rfc8417
+    section: "2.2"
+    level: NOT RECOMMENDED
+    title: exp claim not used in a SET
+    question: "Does a SET carry the exp claim?"
+    statement: >-
+      "exp" (Expiration Time) Claim As defined by Section 4.1.4 of [RFC7519],
+      this claim is the time after which the JWT MUST NOT be accepted for
+      processing. In the context of a SET, however, this notion does not
+      typically apply, since a SET represents something that has already
+      occurred and is historical in nature. Therefore, its use is NOT
+      RECOMMENDED.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-poll-delivery
+    implementation:
+      - backend/internal/protocols/ssf/set.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestSETProfileConformance
+  - id: SET-008
+    specification: rfc8417
+    section: "2.2"
+    level: MUST
+    title: Each event payload is a JSON object
+    question: "What must the value of each member of the events claim be?"
+    statement: >-
+      For each name present, the corresponding value MUST be a JSON object.
+    roles: [transmitter, receiver]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-poll-delivery
+    implementation:
+      - backend/internal/protocols/ssf/set.go
+      - backend/internal/protocols/ssf/receiver.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestSETClaimsRequired
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestPushedJWTWithoutTheClaimsOfASETIsRefused
+  - id: SET-009
+    specification: rfc8417
+    section: "2.3"
+    level: SHOULD
+    title: typ header value secevent+jwt
+    question: "Which typ value should a SET use?"
+    statement: >-
+      Per the definition of "typ" in Section 4.1.9 of [RFC7515], it is
+      RECOMMENDED that the "application/" prefix be omitted. Therefore, the
+      "typ" value used SHOULD be "secevent+jwt".
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-poll-delivery
+    implementation:
+      - backend/internal/protocols/ssf/set.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestSETClaimsRequired
+  - id: PUSH-001
+    specification: rfc8935
+    section: "2"
+    level: SHALL
+    title: SET Recipient validates that it can parse the SET
+    question: "What does a SET Recipient do with a pushed JWT that is not a SET?"
+    statement: >-
+      Upon receipt of a SET, the SET Recipient SHALL validate that all of the
+      following are true: The SET Recipient can parse the SET.
+    roles: [receiver]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-push-delivery
+    implementation:
+      - backend/internal/protocols/ssf/receiver.go
+      - backend/internal/protocols/ssf/receiver_service.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestPushedJWTWithoutTheClaimsOfASETIsRefused
+    notes: >-
+      The built-in receiver answers a JWT that lacks jti, iat or events, or
+      whose events claim is not what RFC 8417 requires, with invalid_request,
+      and does not act on it.
+  - id: PUSH-002
+    specification: rfc8935
+    section: "2"
+    level: SHALL
+    title: SET Recipient validates that it is an intended audience
+    question: "What does a SET Recipient do with a SET for another audience?"
+    statement: >-
+      Upon receipt of a SET, the SET Recipient SHALL validate that all of the
+      following are true: [...] The SET Recipient is identified as an intended
+      audience of the SET.
+    roles: [receiver]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-push-delivery
+    implementation:
+      - backend/internal/protocols/ssf/receiver.go
+      - backend/internal/protocols/ssf/receiver_service.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestPushedSETForAnotherAudienceIsRefused
+    notes: >-
+      The built-in receiver's identifier is the Transmitter's Issuer followed
+      by /receiver. A SET whose aud does not hold it is answered
+      invalid_audience.
+  - id: PUSH-003
+    specification: rfc8935
+    section: "2"
+    level: SHALL
+    title: SET Recipient validates that it accepts SETs from the issuer
+    question: "What does a SET Recipient do with a SET from an issuer it does not recognise?"
+    statement: >-
+      Upon receipt of a SET, the SET Recipient SHALL validate that all of the
+      following are true: [...] The SET Issuer is recognized as an issuer that
+      the SET Recipient is willing to receive SETs from (e.g., the issuer is
+      listed as allowed by the SET Recipient).
+    roles: [receiver]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-push-delivery
+    implementation:
+      - backend/internal/protocols/ssf/receiver.go
+      - backend/internal/protocols/ssf/receiver_service.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestPushedSETNamingAnotherIssuerIsRefused
+    notes: >-
+      The built-in receiver takes a SET only from its Transmitter and answers
+      any other issuer with invalid_issuer.
+  - id: PUSH-004
+    specification: rfc8935
+    section: "2"
+    level: SHOULD
+    title: Response returned once the SET is validated and persisted
+    question: "When does a SET Recipient answer a pushed SET?"
+    statement: >-
+      Once the SET has been validated and persisted, the SET Recipient SHOULD
+      immediately return a response indicating that the SET was successfully
+      delivered.
+    roles: [receiver]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-push-delivery
+    implementation:
+      - backend/internal/protocols/ssf/receiver_service.go
+      - backend/internal/protocols/ssf/storage.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestReceiverAnswersForASETBeforeItActsOnIt
+    notes: >-
+      The built-in receiver stores a validated SET, answers 202, and only then
+      acts on it. A SET it could not store is answered 503.
+  - id: PUSH-005
+    specification: rfc8935
+    section: "2"
+    level: SHOULD NOT
+    title: No processing beyond validation before the response
+    question: "May a SET Recipient act on a SET before it answers the push?"
+    statement: >-
+      The SET Recipient SHOULD NOT perform further processing of the SET
+      beyond the required validation steps prior to sending this response.
+    roles: [receiver]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-push-delivery
+    implementation:
+      - backend/internal/protocols/ssf/receiver_service.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestReceiverAnswersForASETBeforeItActsOnIt
+  - id: PUSH-006
+    specification: rfc8935
+    section: "2"
+    level: SHOULD
+    title: Further steps run asynchronously from delivery
+    question: "When does a SET Recipient act on a SET it accepted?"
+    statement: >-
+      Any additional steps SHOULD be executed asynchronously from delivery to
+      minimize the time the SET Transmitter is waiting for a response.
+    roles: [receiver]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-push-delivery
+    implementation:
+      - backend/internal/protocols/ssf/receiver_service.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestReceiverAnswersForASETBeforeItActsOnIt
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestReceiverActsOnTheSETsItStoredAndHadNotActedOn
+  - id: PUSH-007
+    specification: rfc8935
+    section: "2"
+    level: MUST
+    title: Retransmitted SET answered as its first delivery was
+    question: "How does a SET Recipient answer a SET it has already received?"
+    statement: >-
+      The SET Transmitter MAY transmit the same SET to the SET Recipient
+      multiple times, regardless of the response from the SET Recipient. The
+      SET Recipient MUST respond as it would if the SET had not been
+      previously received by the SET Recipient.
+    roles: [receiver]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/receiver_service.go
+      - backend/internal/protocols/ssf/storage.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestRetransmittedSETIsAnsweredAsItsFirstDeliveryWas
+    notes: >-
+      The built-in receiver answers 202 again for a SET it stored and the same
+      error for one it refused, and acts on a SET once.
+  - id: PUSH-008
+    specification: rfc8935
+    section: "2"
+    level: MUST NOT
+    title: No reliance on retransmission after acknowledgement
+    question: "May a SET Recipient rely on a Transmitter to send an acknowledged SET again?"
+    statement: >-
+      The SET Recipient MUST NOT expect or depend on a SET Transmitter to
+      retransmit a SET or otherwise make a SET available to the SET Recipient
+      once the SET Recipient acknowledges that it was received successfully.
+    roles: [receiver]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/receiver_service.go
+      - backend/internal/protocols/ssf/storage.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestReceiverActsOnTheSETsItStoredAndHadNotActedOn
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestPushedSETIsNotKeptOnceTheRecipientAcceptsIt
+    notes: >-
+      The built-in receiver acts on a SET from its own store, also after a
+      restart. The Transmitter deletes a pushed SET once the Recipient has
+      acknowledged it.
+  - id: PUSH-009
+    specification: rfc8935
+    section: "2"
+    level: SHOULD NOT
+    title: Retransmission only after a recoverable error
+    question: "When does a SET Transmitter push a SET again?"
+    statement: >-
+      The SET Transmitter should not retransmit a SET unless the SET
+      Transmitter suspects that previous transmissions may have failed due to
+      potentially recoverable errors (such as network outage or temporary
+      service interruption at either the SET Transmitter or SET Recipient). In
+      all other cases, the SET Transmitter SHOULD NOT retransmit a SET.
+    roles: [transmitter]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/transmitter.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestPushedSETIsAcknowledgedBy202AndRetransmittedOnlyAfterARecoverableError
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestInterruptedPushIsRetransmittedAndSettled
+    notes: >-
+      The Transmitter pushes a SET again only after no response, a 5xx, a 408
+      or a 429. Any other response ends the delivery.
+  - id: PUSH-010
+    specification: rfc8935
+    section: "2.1"
+    level: MUST
+    title: Push request body is the SET
+    question: "What is the body of a push delivery request?"
+    statement: >-
+      The request body MUST consist of the SET itself, represented as a JSON
+      Web Token (JWT) [RFC7519].
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-push-delivery
+    implementation:
+      - backend/internal/protocols/ssf/transmitter.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestPushDeliveryToReceiverEndpointURL
+  - id: PUSH-011
+    specification: rfc8935
+    section: "2.2"
+    level: SHALL
+    title: 202 Accepted acknowledges a valid SET
+    question: "Which status acknowledges a pushed SET?"
+    statement: >-
+      If the SET is determined to be valid, the SET Recipient SHALL
+      acknowledge successful transmission by responding with HTTP Response
+      Status Code 202 (Accepted) (see Section 6.3.3 of [RFC7231]).
+    roles: [transmitter, receiver]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-push-delivery
+    implementation:
+      - backend/internal/protocols/ssf/receiver_service.go
+      - backend/internal/protocols/ssf/transmitter.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestPushDeliveryAcceptedNotOK
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestPushedSETIsAcknowledgedBy202AndRetransmittedOnlyAfterARecoverableError
+    notes: >-
+      The built-in receiver answers 202. The Transmitter takes only 202 as the
+      acknowledgement: another 2xx is a failed delivery.
+  - id: PUSH-012
+    specification: rfc8935
+    section: "2.3"
+    level: SHALL
+    title: 400 Bad Request for a SET that fails validation
+    question: "Which status answers a pushed SET that fails validation?"
+    statement: >-
+      When the SET Recipient detects an error parsing, validating, or
+      authenticating a SET transmitted in a SET Transmission Request, the SET
+      Recipient SHALL respond with an HTTP Response Status Code of 400 (Bad
+      Request).
+    roles: [receiver]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/receiver_service.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestPushedJWTWithoutTheClaimsOfASETIsRefused
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestPushedSETForAnotherAudienceIsRefused
+  - id: PUSH-013
+    specification: rfc8935
+    section: "2.3"
+    level: MUST
+    title: Error response is a JSON object with err and description
+    question: "What does the body of a push error response carry?"
+    statement: >-
+      The "Content-Type" header field of this response MUST be
+      "application/json", and the body MUST be a UTF-8 encoded JSON [RFC8259]
+      object containing the following name/value pairs: err: A Security Event
+      Token Error Code (see Section 2.4). description: A UTF-8 string
+      containing a human-readable description of the error that may provide
+      additional diagnostic information.
+    roles: [receiver]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/receiver_service.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestRefusedPushStatesTheLanguageOfItsDescription
+  - id: PUSH-014
+    specification: rfc8935
+    section: "2.3"
+    level: MUST
+    title: Content-Language on a push error response
+    question: "How does a push error response state the language of its description?"
+    statement: >-
+      The response MUST include a "Content-Language" header field whose value
+      indicates the language of the error descriptions included in the
+      response body.
+    roles: [receiver]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/ssf/receiver_service.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestRefusedPushStatesTheLanguageOfItsDescription
+  - id: POLL-001
+    specification: rfc8936
+    section: "2.2"
+    level: MAY
+    title: maxEvents 0 for an acknowledge-only poll
+    question: "How does a SET Recipient acknowledge SETs without receiving more?"
+    statement: >-
+      A value of "0" MAY be used by SET Recipients that would like to perform
+      an acknowledge-only request.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-poll-delivery
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+      - backend/internal/protocols/ssf/transmitter.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestPollSetsAndAcks
+    notes: >-
+      The Transmitter records the ack and setErrs of such a request and
+      returns no SET.
+  - id: POLL-002
+    specification: rfc8936
+    section: "2.2"
+    level: SHOULD
+    title: returnImmediately answered without waiting
+    question: "What does returnImmediately ask of a SET Transmitter?"
+    statement: >-
+      returnImmediately An OPTIONAL JSON boolean value that indicates the SET
+      Transmitter SHOULD return an immediate response even if no results are
+      available (short polling).
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-poll-delivery
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestPollSetsAndAcks
+  - id: POLL-003
+    specification: rfc8936
+    section: "2.3"
+    level: SHALL
+    title: Empty sets object when no SET is outstanding
+    question: "What does a poll response carry when there is no SET to deliver?"
+    statement: >-
+      sets A JSON object containing zero or more SETs being returned. Each
+      member name is the "jti" of a SET to be delivered, and its value is a
+      JSON string representing the corresponding SET. If there are no
+      outstanding SETs to be transmitted, the JSON object SHALL be empty.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-poll-delivery
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+      - backend/internal/protocols/ssf/transmitter.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestOIDFCAEPInteropPollModuleLocal
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestPollSetsAndAcks
+  - id: POLL-004
+    specification: rfc8936
+    section: "2.4"
+    level: SHOULD
+    title: Acknowledgement before local action on a polled SET
+    question: "Does a SET Recipient act on a polled SET before it acknowledges it?"
+    statement: >-
+      SET Recipients SHOULD acknowledge receipt before taking any local
+      actions based on the SETs to avoid unnecessary delay in acknowledgement,
+      where possible.
+    roles: [receiver]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-poll-delivery
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+      - backend/internal/protocols/ssf/receiver_service.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestPolledSETIsActedOnOnceItIsAcknowledged
+    notes: >-
+      The state of a Looking Glass session's relying party is kept by the
+      built-in receiver, which acts on a polled SET once the Receiver that
+      polls has named it in ack, and never on one reported in setErrs.
+  - id: POLL-005
+    specification: rfc8936
+    section: "2.5"
+    level: SHALL
+    title: sets member in every poll response
+    question: "Which member of a poll response carries the SETs?"
+    statement: >-
+      As described in Section 2.3, a JSON document is returned containing
+      members including "sets", which SHALL contain zero or more SETs.
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-poll-delivery
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+      - backend/internal/protocols/ssf/transmitter.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestPollSetsAndAcks
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/caep_interop_test.go
+        name: TestOIDFCAEPInteropPollModuleLocal
+  - id: POLL-006
+    specification: rfc8936
+    section: "2.5"
+    level: SHALL
+    title: Long poll held until a SET is available or the timeout elapses
+    question: "How long does a SET Transmitter hold a poll that has no SET to return?"
+    statement: >-
+      If no SETs are available at the time of the request, the SET Transmitter
+      SHALL delay responding until a SET is available or the timeout interval
+      has elapsed unless the poll request parameter "returnImmediately" is
+      present with the value "true".
+    roles: [transmitter]
+    applicability: applicable
+    looking_glass:
+      protocol: ssf
+      flow: ssf-poll-delivery
+    implementation:
+      - backend/internal/protocols/ssf/handlers.go
+      - backend/internal/protocols/ssf/transmitter.go
+      - backend/internal/protocols/ssf/storage.go
+    tests:
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestPollWithoutReturnImmediatelyTrueWaitsForTheTimeoutInterval
+      - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestLongPollIsAnsweredOnceASETIsAvailable
+    notes: >-
+      A poll request with no returnImmediately member, or with the value
+      false, is a long poll. The Transmitter holds it open for up to 10
+      seconds, also when maxEvents is 0. A paused or disabled stream has no
+      SET available.
 
 examples:
   - id: dpop-proof
