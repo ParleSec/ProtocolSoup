@@ -2199,11 +2199,21 @@ func (p *Plugin) handleListClients(w http.ResponseWriter, r *http.Request) {
 // handleCAEPRevokeSubject is a demo RP/OP hook used after a verified CAEP
 // session-revoked SET. It is not RFC 7009 (that endpoint consumes a token, not
 // an email). Auth is a shared service token, not a Looking Glass session.
+// RFC 9110 Section 15.5.2: "The server generating a 401 response MUST send a
+// WWW-Authenticate header field (Section 11.6.1) containing at least one
+// challenge applicable to the target resource." A request that presents no
+// bearer token gets the challenge alone, and one that presents another token
+// gets invalid_token with it (RFC 6750 Section 3.1).
 func (p *Plugin) handleCAEPRevokeSubject(w http.ResponseWriter, r *http.Request) {
 	expected := strings.TrimSpace(os.Getenv("SSF_TO_FEDERATION_TOKEN"))
-	got := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	scheme, got, _ := strings.Cut(strings.TrimSpace(r.Header.Get("Authorization")), " ")
+	if !strings.EqualFold(scheme, "Bearer") {
+		writeResourceChallenge(w)
+		return
+	}
+	got = strings.TrimSpace(got)
 	if expected == "" || subtle.ConstantTimeCompare([]byte(expected), []byte(got)) != 1 {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_token"})
+		writeResourceAuthError(w, http.StatusUnauthorized, "Bearer", "invalid_token", "the bearer token is not the one this service accepts", "")
 		return
 	}
 	if p.mockIdP == nil {
