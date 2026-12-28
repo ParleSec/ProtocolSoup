@@ -82,6 +82,9 @@ const (
 	// ReceiverEventPersisted: the receiver validated a SET and stored it,
 	// which is when it answers for the SET.
 	ReceiverEventPersisted = "set_persisted"
+	// ReceiverEventNotStored: the receiver validated a SET and could not
+	// store it, so it does not answer for the SET.
+	ReceiverEventNotStored = "set_not_stored"
 	// ReceiverEventRefused: the receiver found a SET invalid.
 	ReceiverEventRefused = "set_refused"
 )
@@ -220,8 +223,11 @@ func notValidatedSET(description string) SetStatus {
 // Configuration Metadata at, formed from the Issuer the Receiver is configured
 // with. OpenID SSF 1.0 Section 7.2 has the document at the path formed by
 // inserting "/.well-known/ssf-configuration" into the Issuer between the host
-// component and the path component, and Section 7.2.1 has any terminating "/"
-// of the path removed first.
+// component and the path component, and Section 7.2.1: "If the Issuer value
+// contains a path component, any terminating "/" MUST be removed before
+// inserting "/.well-known/ssf-configuration" between the host component and
+// the path component." A path that ends in more than one "/" has each of them
+// removed, so the path that follows the inserted string ends in none.
 //
 // The Issuer is taken as it is written, so the string compared with the
 // metadata's issuer is the one the URL was formed from. A value with no scheme
@@ -238,7 +244,7 @@ func transmitterConfigurationURL(issuer string) (string, error) {
 	if slash := strings.Index(issuer[authority:], "/"); slash >= 0 {
 		origin, path = issuer[:authority+slash], issuer[authority+slash:]
 	}
-	return origin + "/.well-known/ssf-configuration" + strings.TrimSuffix(path, "/"), nil
+	return origin + "/.well-known/ssf-configuration" + strings.TrimRight(path, "/"), nil
 }
 
 // transmitterConfiguration is what the receiver uses from Transmitter
@@ -371,7 +377,8 @@ func onIssuerOrigin(issuer, target string) bool {
 }
 
 // PollRequest represents an SSF poll request (RFC 8936 §2).
-// maxEvents 0 is acknowledge-only. Omitted maxEvents defaults at the handler.
+// maxEvents 0 is acknowledge-only. An omitted maxEvents places no limit on the
+// number of SETs returned.
 type PollRequest struct {
 	Ack               []string            `json:"ack,omitempty"`
 	SetErrs           map[string]SETError `json:"setErrs,omitempty"`

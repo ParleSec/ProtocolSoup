@@ -122,9 +122,11 @@ When `SSF_AS_JWKS_URI` is set, these endpoints require `Authorization: Bearer` w
 |----------|--------|-------------|
 | `/ssf/stream` | POST | Create a new stream (**201**; nested `delivery`; default method poll if omitted) |
 | `/ssf/stream` | GET | List this Receiver's streams, or one stream with `?stream_id=`. A stream configuration holds the members of SSF §8.1.1; its status is read at `/ssf/status` |
-| `/ssf/stream` | PUT | Replace Receiver-Supplied properties (`stream_id` required) |
-| `/ssf/stream` | PATCH | Update a stream (`stream_id` required) |
-| `/ssf/stream` | DELETE | Delete a stream (`stream_id` query required; **204**) |
+| `/ssf/stream` | PUT | Replace the Receiver-Supplied properties (`stream_id` in the body; SSF §8.1.1.4) |
+| `/ssf/stream` | PATCH | Update the Receiver-Supplied properties the body carries (`stream_id` in the body; SSF §8.1.1.3) |
+| `/ssf/stream` | DELETE | Delete a stream (`stream_id` query parameter; **204**; SSF §8.1.1.5) |
+
+A request names its stream where its section puts `stream_id`: the query for `GET` and `DELETE` on `/ssf/stream` and `GET /ssf/status`, the JSON body for every other request. One that carries it anywhere else is answered **400**. A `PATCH` updates each of `delivery`, `events_requested` and `description` that its body carries, an empty value included (`"description": ""` removes the description), and leaves the others as they are. A `PUT` replaces all three, so one it omits is removed and an omitted `delivery` makes the stream a poll stream ([SSF] §8.1.1.1).
 
 Every stream configuration states `min_verification_interval` `10` ([SSF] §8.1.1, `MinVerificationInterval`), the interval the Verification Endpoint enforces. `PATCH` and `PUT` on `/ssf/stream` answer **400** when the body carries a Transmitter-Supplied property (`iss`, `aud`, `events_supported`, `events_delivered`, `min_verification_interval` or `inactivity_timeout`) with a value other than the stream's ([SSF] §8.1.1.3 and §8.1.1.4, `transmitterSuppliedMismatch`).
 
@@ -138,9 +140,9 @@ The Transmitter keeps a SET only until its delivery is settled and then deletes 
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/ssf/status` | GET | Get stream status (`stream_id` required; `{stream_id, status}`) |
-| `/ssf/status` | POST | Update stream status (enabled/paused/disabled) |
-| `/ssf/verify` | POST | Trigger verification SET (`stream_id` required; `state` optional; **204**; **400** on a disabled stream; **429** inside `min_verification_interval`) |
+| `/ssf/status` | GET | Get stream status (`stream_id` query parameter; `{stream_id, status}`) |
+| `/ssf/status` | POST | Update stream status (`stream_id` in the body; enabled/paused/disabled) |
+| `/ssf/verify` | POST | Trigger verification SET (`stream_id` in the body; `state` optional; **204**; **400** on a disabled stream; **429** inside `min_verification_interval`) |
 
 `POST /ssf/status` is the only place the status is set; `status` in a `PATCH /ssf/stream` body is ignored. What the Transmitter does in each status follows [SSF] §8.1.2.1 (`Transmitter.GenerateEvent`, `Transmitter.SetStreamStatus`, `handlePoll`):
 
@@ -166,8 +168,8 @@ delivers a SET to every **enabled** stream that listed the event in
 `events_requested` and has not removed the subject, and holds one for every
 **paused** stream that did. Looking Glass sessions
 are not mixed: a Fire in session A does not queue SETs on session B's stream.
-OAuth Stream Management Receivers (empty `session_id`), including OIDF poll
-streams, are included.
+The streams of OAuth Stream Management Receivers (empty `session_id`) are
+included.
 
 **Request Body:**
 ```json
@@ -182,11 +184,11 @@ streams, are included.
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/ssf/stream` | PUT | Replace stream configuration (SSF §8.1.1.3) |
+| `/ssf/stream` | PUT | Replace stream configuration (SSF §8.1.1.4) |
 | `/ssf/receiver/push` | POST | Push delivery endpoint (RFC 8935; **202**) |
 | `/ssf/poll/{stream_id}` | POST | Poll for pending events (RFC 8936; Transmitter-supplied URL) |
 
-A poll is a long poll unless its body carries `returnImmediately: true` (RFC 8936 §2.2 and §2.5). While the Transmitter has no SET it may transmit over the stream, `handlePoll` holds the request open for `PollTimeout` (10 seconds) and answers as soon as one is available: `Transmitter.AwaitTransmittableSET` waits on `Storage.Changed`, which is signalled when a SET is stored or a stream is updated or deleted. The wait does not depend on `maxEvents` (§2.4.2), the `ack` and `setErrs` of the request are recorded before it, and a `paused` or `disabled` stream has no SET available. `PollTimeout` is shorter than the 15-second write timeout of the servers that carry the response. A held poll is one request under the service's limit of 100 requests a minute for each client network (`core.Server`), so one network holds at most 100 polls open.
+A poll returns no more SETs than its `maxEvents` and sets `moreAvailable` when it holds more; one that states no `maxEvents` returns every SET held for the stream (RFC 8936 §2.2, `noSETLimit`). A poll with `maxEvents` `0` returns no SET, with `moreAvailable` `true` while the stream holds one (§2.3). A poll is a long poll unless its body carries `returnImmediately: true` (RFC 8936 §2.2 and §2.5). While the Transmitter has no SET it may transmit over the stream, `handlePoll` holds the request open for `PollTimeout` (10 seconds) and answers as soon as one is available: `Transmitter.AwaitTransmittableSET` waits on `Storage.Changed`, which is signalled when a SET is stored or a stream is updated or deleted. The wait does not depend on `maxEvents` (§2.4.2), the `ack` and `setErrs` of the request are recorded before it, and a `paused` or `disabled` stream has no SET available. `PollTimeout` is shorter than the 15-second write timeout of the servers that carry the response. A held poll is one request under the service's limit of 100 requests a minute for each client network (`core.Server`), so one network holds at most 100 polls open.
 
 ### Held SETs & Logs
 
@@ -322,7 +324,9 @@ receiver.ActOnAcknowledgedSETs(ctx, acknowledged)
 // answers 202, and acted on after the response is sent (RFC 8935 §2). A polled
 // SET is acted on once its poller has acknowledged it (RFC 8936 §2.4), never
 // one it reported in setErrs. SETs stored and not acted on when the service
-// stopped are acted on at the next start.
+// stopped are acted on at the next start. A SET the receiver cannot store is
+// answered 503 with no SET error code, and Looking Glass shows
+// "Receiver: SET validated and not stored".
 receiver.ActOnStoredSETs(ctx)
 
 // A SET the receiver already holds is answered 202 again, as RFC 8935 §2 has

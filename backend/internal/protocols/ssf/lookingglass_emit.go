@@ -234,6 +234,13 @@ func (g *glassBox) emitReceiver(ev ReceiverEvent) {
 			persisted = rfcAnnotation("RFC 8936 Section 2", `"Once a SET is acknowledged, the SET Recipient SHALL be responsible for retention, if needed."`)
 		}
 		b.Emit(lookingglass.EventTypeFlowStep, "Receiver: SET validated and stored", withActors(data, "Receiver", "Receiver"), persisted)
+	case ReceiverEventNotStored:
+		notStored := rfcAnnotation("RFC 8935 Section 2.3", `"In the event of a general HTTP error condition, the SET Recipient responds with the applicable HTTP Status Code, as defined in Section 6 of [RFC7231]."`)
+		if polled {
+			notStored = rfcAnnotation("RFC 8936 Section 2", `"Once a SET is acknowledged, the SET Recipient SHALL be responsible for retention, if needed."`)
+		}
+		b.Emit(lookingglass.EventTypeSecurityWarning, "Receiver: SET validated and not stored", data, notStored)
+		b.Emit(lookingglass.EventTypeFlowStep, "Receiver: SET validated and not stored", withActors(data, "Receiver", "Receiver"))
 	case ReceiverEventRefused:
 		refused := rfcAnnotation("RFC 8935 Section 2.3", `"When the SET Recipient detects an error parsing, validating, or authenticating a SET transmitted in a SET Transmission Request, the SET Recipient SHALL respond with an HTTP Response Status Code of 400 (Bad Request)."`)
 		if polled {

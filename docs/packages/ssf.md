@@ -64,13 +64,13 @@
 
 ### Stream, Subject, And Delivery APIs
 
-- `POST|GET|PUT|PATCH|DELETE /ssf/stream` (nested `delivery`; GET without `stream_id` returns that Receiver's stream list, including `[]`; PUT is full replace)
-- `GET|POST /ssf/status` (`stream_id` required; status body includes `stream_id`; a stream configuration holds no `status` member)
-- `POST /ssf/verify` (`stream_id` required; `state` optional; 204 empty)
+- `POST|GET|PUT|PATCH|DELETE /ssf/stream` (nested `delivery`; GET without `stream_id` returns that Receiver's stream list, including `[]`; PUT is full replace; PATCH updates the Receiver-Supplied properties its body carries; `stream_id` is a query parameter on GET and DELETE and a body member on PUT and PATCH)
+- `GET|POST /ssf/status` (`stream_id` required, in the query on GET and the body on POST; status body includes `stream_id`; a stream configuration holds no `status` member)
+- `POST /ssf/verify` (`stream_id` required in the body; `state` optional; 204 empty)
 - `GET /ssf/subjects` (Looking Glass demo identities)
 - `POST /ssf/subjects/add` (SSF §8.1.3.1; `stream_id` + RFC 9493 `subject`; 200 empty)
 - `POST /ssf/subjects/remove` (SSF §8.1.3.2; `stream_id` + RFC 9493 `subject`; 204)
-- `POST /ssf/poll/{stream_id}` (RFC 8936; URL is Transmitter-supplied; a long poll of up to 10 seconds unless the body carries `returnImmediately: true`)
+- `POST /ssf/poll/{stream_id}` (RFC 8936; URL is Transmitter-supplied; no more SETs than `maxEvents`, every held SET when it is omitted; a long poll of up to 10 seconds unless the body carries `returnImmediately: true`)
 
 ### Lab And Inspection APIs
 

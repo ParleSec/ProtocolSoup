@@ -26,14 +26,14 @@ Use SSF service to test security event stream configuration, CAEP/RISC event del
 
 ### Transmitter
 
-- `POST|GET|PUT|PATCH|DELETE /ssf/stream` -- stream management (nested `delivery`; GET without `stream_id` returns that Receiver's list; PUT replaces Receiver-Supplied properties)
-- `GET|POST /ssf/status` -- stream status (`stream_id` required)
-- `POST /ssf/verify` -- verification (`stream_id` required; `state` optional; **204**)
+- `POST|GET|PUT|PATCH|DELETE /ssf/stream` -- stream management (nested `delivery`; GET without `stream_id` returns that Receiver's list; PUT replaces Receiver-Supplied properties; `stream_id` is a query parameter on GET and DELETE and a body member on PUT and PATCH)
+- `GET|POST /ssf/status` -- stream status (`stream_id` required, in the query on GET and the body on POST)
+- `POST /ssf/verify` -- verification (`stream_id` required in the body; `state` optional; **204**)
 - `GET /ssf/subjects` -- Looking Glass demo identities
 - `POST /ssf/subjects/add` -- add subject (`stream_id` + RFC 9493 `subject`; **200**)
 - `POST /ssf/subjects/remove` -- remove subject (`stream_id` + RFC 9493 `subject`; **204**)
 - `POST /ssf/actions/{action}` -- trigger event actions for every eligible stream (push and poll)
-- `POST /ssf/poll/{stream_id}` -- poll delivery (Transmitter-supplied URL; held open for up to 10 seconds unless the body carries `returnImmediately: true`)
+- `POST /ssf/poll/{stream_id}` -- poll delivery (Transmitter-supplied URL; no more SETs than `maxEvents`, every held SET when it is omitted; held open for up to 10 seconds unless the body carries `returnImmediately: true`)
 
 ### Receiver
 

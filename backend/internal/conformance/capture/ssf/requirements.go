@@ -299,6 +299,16 @@ func lists(values []string, want string) bool {
 	return false
 }
 
+// namesStreamClient reports whether an aud value, a string or an array of
+// strings, names the stream client.
+func namesStreamClient(aud any) bool {
+	if one, isString := aud.(string); isString {
+		return one == streamClientID
+	}
+	audiences, isList := stringList(aud)
+	return isList && lists(audiences, streamClientID)
+}
+
 // subjectIdentifier returns the top-level sub_id of the SET.
 func (d *deliveredSET) subjectIdentifier() (map[string]any, error) {
 	subject, isObject := d.claims["sub_id"].(map[string]any)
@@ -540,7 +550,20 @@ func registerStreamManagement() {
 
 	capture.Register("SSF-025", entry(
 		streamRead("own-stream-read", "It reads the configuration of a stream it created. The access token names the stream client, the Receiver the stream belongs to, and the Transmitter answers 200 with the stream configuration, whose aud is that client.",
-			accepted, http.StatusForbidden, ownStream, isOwnStream),
+			accepted, http.StatusForbidden, ownStream,
+			func(s *stream, resp *capture.Response) error {
+				if err := isOwnStream(s, resp); err != nil {
+					return err
+				}
+				configuration, err := resp.JSON()
+				if err != nil {
+					return err
+				}
+				if !namesStreamClient(configuration["aud"]) {
+					return fmt.Errorf("the stream configuration's aud is %v, which does not name the stream client %q", configuration["aud"], streamClientID)
+				}
+				return nil
+			}),
 		streamRead("other-receivers-stream-refused", "It asks for the configuration of the stream with the stream_id default, which the Transmitter configures for its built-in receiver and which belongs to another Receiver. The Transmitter answers 403 insufficient_scope.",
 			rejected, http.StatusForbidden,
 			func(r *receiver, _ *stream) (*capture.Response, error) {
@@ -563,11 +586,7 @@ func registerStreamConfiguration() {
 
 	capture.Register("SSF-028", created("aud-member", "The stream configuration carries aud, which names the stream client the access token was issued to.",
 		func(_ *receiver, s *stream) error {
-			audiences, isList := stringList(s.configuration["aud"])
-			if one, isString := s.configuration["aud"].(string); isString {
-				audiences, isList = []string{one}, true
-			}
-			if !isList || !lists(audiences, streamClientID) {
+			if !namesStreamClient(s.configuration["aud"]) {
 				return fmt.Errorf("aud is %v", s.configuration["aud"])
 			}
 			return nil
@@ -824,7 +843,7 @@ func registerStreamStatus() {
 
 	capture.Register("SSF-052", neither("A poll response carries its SETs as the members of a JSON object, which has no order, so the order of held events shows only on a push stream. A capture reaches only ProtocolSoup's own apps and serves no endpoint for the Transmitter to push to. The self-test runs a Receiver endpoint and shows the held SETs arriving in the order they were generated once the stream is enabled."))
 
-	capture.Register("SSF-053", passingOnly(
+	capture.Register("SSF-053", entry(
 		statusScenario("disabled-stream-holds-nothing", "It asks the Transmitter to verify a poll stream it created, so the Transmitter holds a SET for it, and sets the stream's status to disabled. A poll returns an empty sets object. It sets the status to enabled and polls again: the sets object is still empty, because the Transmitter kept no event of the disabled stream.",
 			func(r *receiver, s *stream, state string) error {
 				if err := r.verify(s, state, true); err != nil {
@@ -841,7 +860,37 @@ func registerStreamStatus() {
 				}
 				return r.pollEmpty(s, immediately)
 			}),
-		noRefusal))
+		asReceiver("verification-on-disabled-stream-refused",
+			actsAsReceiver+" It sets the status of a poll stream it created to disabled and asks the Transmitter to verify the stream. The Transmitter answers 400 invalid_request: it transmits no event over a disabled stream and holds none for later, so there is no Verification Event it could send."+setupNote,
+			rejected, false, func(r *receiver) (outcome, error) {
+				s, err := r.createStream(pollStream(), false)
+				if err != nil {
+					return "", err
+				}
+				state, err := randomValue()
+				if err != nil {
+					return "", err
+				}
+				if err := r.setStatus(s, "disabled"); err != nil {
+					return "", err
+				}
+				resp, err := r.send(http.MethodPost, r.verification, map[string]any{"stream_id": s.id, "state": state}, true)
+				if err != nil {
+					return "", err
+				}
+				result, err := answered(resp, http.StatusNoContent, http.StatusBadRequest)
+				if err != nil || result == accepted {
+					return result, err
+				}
+				refusal, err := resp.JSON()
+				if err != nil {
+					return "", err
+				}
+				if refusal["err"] != "invalid_request" {
+					return "", fmt.Errorf("the 400 response is %s, want the err invalid_request", capture.Truncate(resp.Body))
+				}
+				return rejected, nil
+			})))
 
 	capture.Register("SSF-054", neither(changesDemoState("adds a subject to a stream and shows that the Transmitter sends the events of that subject and not those of a subject the Receiver removed.")))
 }
@@ -959,11 +1008,7 @@ func registerSET() {
 	capture.Register("SET-006", passingOnly(
 		setScenario("aud-claim", "Its claims carry aud, which names the stream client the stream belongs to.",
 			func(d *deliveredSET) error {
-				audiences, isList := stringList(d.claims["aud"])
-				if one, isString := d.claims["aud"].(string); isString {
-					audiences, isList = []string{one}, true
-				}
-				if !isList || !lists(audiences, streamClientID) {
+				if !namesStreamClient(d.claims["aud"]) {
 					return fmt.Errorf("the SET's aud is %v", d.claims["aud"])
 				}
 				return nil
@@ -1203,4 +1248,6 @@ func registerPollDelivery() {
 				return accepted, nil
 			}),
 		noRefusal))
+
+	capture.Register("POLL-007", neither("A maximum shows only on a stream that holds more SETs than it. A capture asks for Verification Events only, and the Transmitter takes one verification request for a stream in each min_verification_interval, so a stream of a capture holds one SET. The self-test holds twelve SETs for a stream and shows a poll with maxEvents 5 returning five of them with moreAvailable true, and a poll that states no maxEvents returning all twelve."))
 }
