@@ -11,7 +11,8 @@
 // Transmitter's issuer and the iss of the stream's configuration, its
 // signature verifies with the Transmitter's key, its aud holds the lab's
 // identifier, and an nbf it carries has passed. The SETs are signed here with
-// keys generated for the run.
+// keys generated for the run. Against RFC 8936 Sections 2.2 and 2.4.2: that
+// every poll request the lab builds asks for an immediate response.
 //
 // Like verify-oidc-client.mjs, this imports the shipped module through Node's
 // native TypeScript type-stripping.
@@ -23,6 +24,8 @@ import { generateKeyPairSync, sign } from 'node:crypto'
 import {
   ReceiverRejection,
   SETRejected,
+  acknowledgementRequest,
+  pollRequest,
   receiverIdentifier,
   transmitterConfigurationUrl,
   transmitterEndpoint,
@@ -414,10 +417,43 @@ async function verifySET() {
   check('SET with an nbf ahead that the Transmitter did not sign is rejected for its signature', early === 'invalid_key, RFC 8935 Section 2', early)
 }
 
+// RFC 8936 Section 2.2: "The default value is "false", which indicates the
+// request is to be treated as an HTTP long poll, per Section 2 of [RFC6202]."
+// Section 2.4.2: "If the poll needs to return immediately, then
+// "returnImmediately" MUST also be present with the value "true"." The lab
+// waits for no SET in any request, so each carries the member.
+function verifyPollRequests() {
+  const poll = JSON.stringify(pollRequest())
+  check('poll request asks for an immediate response', poll === '{"maxEvents":10,"returnImmediately":true}', poll)
+
+  const acknowledged = JSON.stringify(acknowledgementRequest(['jti-1', 'jti-2']))
+  check(
+    'acknowledge-only request carries returnImmediately true with maxEvents 0',
+    acknowledged === '{"ack":["jti-1","jti-2"],"maxEvents":0,"returnImmediately":true}',
+    acknowledged
+  )
+
+  const report = { err: 'invalid_key', description: 'SET rejected: its signature does not verify' }
+  const reported = JSON.stringify(acknowledgementRequest(['jti-1'], { 'jti-2': report }))
+  check(
+    'request that reports a SET error carries returnImmediately true with maxEvents 0',
+    reported === `{"ack":["jti-1"],"setErrs":{"jti-2":${JSON.stringify(report)}},"maxEvents":0,"returnImmediately":true}`,
+    reported
+  )
+
+  const refused = JSON.stringify(acknowledgementRequest([], { 'jti-2': report }))
+  check(
+    'request that acknowledges no SET carries no ack member',
+    refused === `{"setErrs":{"jti-2":${JSON.stringify(report)}},"maxEvents":0,"returnImmediately":true}`,
+    refused
+  )
+}
+
 verifyConfigurationUrl()
 verifyValidation()
 verifyStream()
 await verifySET()
+verifyPollRequests()
 
 console.log(`\n${checksRun} checks run, ${failures.length} failure(s).`)
 if (failures.length > 0) {

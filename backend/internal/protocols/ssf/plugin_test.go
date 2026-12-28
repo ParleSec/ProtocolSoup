@@ -2098,6 +2098,15 @@ func headerFirst(h map[string][]string, key string) string {
 // Receiver has not acknowledged, and returns the stream's ID.
 func pollStreamWithHeldSET(t *testing.T, env *ssfTestEnv, sessionID string) string {
 	t.Helper()
+	streamID := sessionPollStream(t, env, sessionID)
+	fireAccountDisabled(t, env, sessionID)
+	return streamID
+}
+
+// sessionPollStream sets the session's stream to poll delivery and returns the
+// stream's ID.
+func sessionPollStream(t *testing.T, env *ssfTestEnv, sessionID string) string {
+	t.Helper()
 	streamID := env.sessionStreamID(t, sessionID)
 	status, body := env.doJSON(t, http.MethodPatch, "/ssf/stream?stream_id="+streamID, sessionID, map[string]any{
 		"stream_id": streamID,
@@ -2106,8 +2115,20 @@ func pollStreamWithHeldSET(t *testing.T, env *ssfTestEnv, sessionID string) stri
 	if status != http.StatusOK {
 		t.Fatalf("patch stream %d: %s", status, body)
 	}
-	fireAccountDisabled(t, env, sessionID)
 	return streamID
+}
+
+// timedPoll sends a poll request and returns the SETs of the response, and
+// how long the Transmitter took to answer.
+func timedPoll(t *testing.T, env *ssfTestEnv, sessionID, streamID string, body map[string]any) (map[string]string, time.Duration) {
+	t.Helper()
+	start := time.Now()
+	status, response := env.doJSON(t, http.MethodPost, "/ssf/poll/"+streamID, sessionID, body)
+	took := time.Since(start)
+	if status != http.StatusOK {
+		t.Fatalf("poll %d: %s", status, response)
+	}
+	return pollSetsObject(t, response), took
 }
 
 // fireAccountDisabled fires a RISC account-disabled event in the session and
@@ -2829,8 +2850,9 @@ func TestPolledSETIsHeldUntilItsRecipientSettlesIt(t *testing.T) {
 	otherSession, _ := env.session(t)
 	otherStream := pollStreamWithHeldSET(t, env, otherSession)
 	status, body := env.doJSON(t, http.MethodPost, "/ssf/poll/"+otherStream, otherSession, map[string]any{
-		"ack":       []string{jti},
-		"maxEvents": 0,
+		"ack":               []string{jti},
+		"maxEvents":         0,
+		"returnImmediately": true,
 	})
 	if status != http.StatusOK {
 		t.Fatalf("poll on the other stream %d: %s", status, body)
@@ -2841,8 +2863,9 @@ func TestPolledSETIsHeldUntilItsRecipientSettlesIt(t *testing.T) {
 
 	// Its own Receiver acknowledges it.
 	status, body = env.doJSON(t, http.MethodPost, "/ssf/poll/"+streamID, sessionID, map[string]any{
-		"ack":       []string{jti},
-		"maxEvents": 0,
+		"ack":               []string{jti},
+		"maxEvents":         0,
+		"returnImmediately": true,
 	})
 	if status != http.StatusOK {
 		t.Fatalf("acknowledge %d: %s", status, body)
@@ -2857,8 +2880,9 @@ func TestPolledSETIsHeldUntilItsRecipientSettlesIt(t *testing.T) {
 	// A SET the Recipient reports an error for is not transmitted again.
 	refused := fireAccountDisabled(t, env, sessionID)
 	status, body = env.doJSON(t, http.MethodPost, "/ssf/poll/"+streamID, sessionID, map[string]any{
-		"setErrs":   map[string]SETError{refused: {Err: "invalid_key", Description: "refused by the test"}},
-		"maxEvents": 0,
+		"setErrs":           map[string]SETError{refused: {Err: "invalid_key", Description: "refused by the test"}},
+		"maxEvents":         0,
+		"returnImmediately": true,
 	})
 	if status != http.StatusOK {
 		t.Fatalf("setErrs %d: %s", status, body)
@@ -2983,4 +3007,158 @@ func TestStorageDropsTheSettledSETsOfAnEarlierDatabase(t *testing.T) {
 	if err != nil || leftover != 0 {
 		t.Errorf("%d superseded table(s) or column(s) left (%v), want none", leftover, err)
 	}
+}
+
+// RFC 8936 Section 2.2, of returnImmediately: "The default value is "false",
+// which indicates the request is to be treated as an HTTP long poll, per
+// Section 2 of [RFC6202]." Section 2.5: "If no SETs are available at the time
+// of the request, the SET Transmitter SHALL delay responding until a SET is
+// available or the timeout interval has elapsed unless the poll request
+// parameter "returnImmediately" is present with the value "true"." Section
+// 2.4.2, of a request that only acknowledges: "If it is "false", then a long
+// poll will still occur until an event is ready to be returned, even though
+// no events will be returned."
+func TestPollWithoutReturnImmediatelyTrueWaitsForTheTimeoutInterval(t *testing.T) {
+	env := startSSFTestEnv(t)
+	const timeout = 300 * time.Millisecond
+	env.plugin.pollTimeout = timeout
+	sessionID, _ := env.session(t)
+	streamID := sessionPollStream(t, env, sessionID)
+
+	waits := func(t *testing.T, body map[string]any) {
+		t.Helper()
+		sets, took := timedPoll(t, env, sessionID, streamID, body)
+		if len(sets) != 0 {
+			t.Fatalf("the poll returned %d SET(s), want none", len(sets))
+		}
+		if took < timeout {
+			t.Errorf("the Transmitter answered after %s, before the timeout interval of %s had elapsed", took, timeout)
+		}
+		shown, emitted := lookingGlassEvent(t, env, sessionID, "Transmitter: long poll answered, the timeout interval has elapsed")
+		if !emitted || shown.Data["timed_out"] != true {
+			t.Errorf("the wait was not reported to the Looking Glass session: %+v", shown.Data)
+		}
+	}
+	for name, body := range map[string]map[string]any{
+		"no returnImmediately member":       {},
+		"returnImmediately false":           {"returnImmediately": false},
+		"maxEvents 0, no returnImmediately": {"maxEvents": 0},
+	} {
+		t.Run(name, func(t *testing.T) { waits(t, body) })
+	}
+
+	// OpenID SSF 1.0 Section 8.1.2.1, of a paused stream: "The Transmitter
+	// MUST NOT transmit events over the stream." The SET it holds is not one
+	// that is available, so the long poll runs to the timeout interval.
+	t.Run("a paused stream that holds a SET", func(t *testing.T) {
+		setStreamStatus(t, env, sessionID, streamID, StreamStatusPaused)
+		if held := fireAccountDisabled(t, env, sessionID); held == "" {
+			t.Fatal("no SET was held for the paused stream")
+		}
+		waits(t, map[string]any{})
+	})
+}
+
+// RFC 8936 Section 2.5: "If no SETs are available at the time of the request,
+// the SET Transmitter SHALL delay responding until a SET is available or the
+// timeout interval has elapsed unless the poll request parameter
+// "returnImmediately" is present with the value "true"."
+func TestLongPollIsAnsweredOnceASETIsAvailable(t *testing.T) {
+	env := startSSFTestEnv(t)
+	// Longer than the test may run: only a SET, or returnImmediately, ends a
+	// poll here.
+	env.plugin.pollTimeout = time.Hour
+	sessionID, _ := env.session(t)
+	streamID := sessionPollStream(t, env, sessionID)
+
+	// later runs act once the poll request that follows it is waiting.
+	later := func(act func() error) <-chan error {
+		done := make(chan error, 1)
+		time.AfterFunc(200*time.Millisecond, func() { done <- act() })
+		return done
+	}
+	verification := func(state string) func() error {
+		return func() error {
+			_, err := env.plugin.transmitter.TriggerVerification(context.Background(), streamID, state, sessionID)
+			return err
+		}
+	}
+	acknowledge := func(t *testing.T, jtis ...string) {
+		t.Helper()
+		timedPoll(t, env, sessionID, streamID, map[string]any{"ack": jtis, "maxEvents": 0, "returnImmediately": true})
+		if held := heldEventIDs(t, env, streamID); len(held) != 0 {
+			t.Fatalf("the stream still holds %v", held)
+		}
+	}
+
+	t.Run("returnImmediately true with no SET", func(t *testing.T) {
+		if sets, _ := timedPoll(t, env, sessionID, streamID, map[string]any{"returnImmediately": true}); len(sets) != 0 {
+			t.Fatalf("the poll returned %d SET(s), want none", len(sets))
+		}
+	})
+
+	t.Run("a SET made during the wait", func(t *testing.T) {
+		made := later(verification("during-the-wait"))
+		sets, _ := timedPoll(t, env, sessionID, streamID, map[string]any{})
+		if err := <-made; err != nil {
+			t.Fatalf("verification: %v", err)
+		}
+		if len(sets) != 1 {
+			t.Fatalf("the long poll returned %d SET(s), want the one made while it waited", len(sets))
+		}
+		shown, emitted := lookingGlassEvent(t, env, sessionID, "Transmitter: long poll answered, a SET is available")
+		if !emitted || shown.Data["timed_out"] != false {
+			t.Errorf("the wait was not reported to the Looking Glass session: %+v", shown.Data)
+		}
+		if len(shown.Annotations) == 0 {
+			t.Error("the wait is shown with no statement of the specification")
+		}
+		for jti := range sets {
+			acknowledge(t, jti)
+		}
+	})
+
+	// Section 2.4.2: "If it is "false", then a long poll will still occur
+	// until an event is ready to be returned, even though no events will be
+	// returned."
+	t.Run("maxEvents 0", func(t *testing.T) {
+		made := later(verification("acknowledge-only"))
+		sets, _ := timedPoll(t, env, sessionID, streamID, map[string]any{"maxEvents": 0})
+		if err := <-made; err != nil {
+			t.Fatalf("verification: %v", err)
+		}
+		if len(sets) != 0 {
+			t.Fatalf("the poll with maxEvents 0 returned %d SET(s)", len(sets))
+		}
+		held := heldEventIDs(t, env, streamID)
+		if len(held) != 1 {
+			t.Fatalf("the stream holds %d SET(s) after the poll, want the one that ended the wait", len(held))
+		}
+		acknowledge(t, held...)
+	})
+
+	// OpenID SSF 1.0 Section 8.1.2.1: "The Transmitter SHOULD hold any events
+	// it would have transmitted while paused, and SHOULD transmit them when
+	// the stream's status becomes "enabled"."
+	t.Run("a held SET of a stream enabled during the wait", func(t *testing.T) {
+		setStreamStatus(t, env, sessionID, streamID, StreamStatusPaused)
+		held := fireAccountDisabled(t, env, sessionID)
+		if held == "" {
+			t.Fatal("no SET was held for the paused stream")
+		}
+		enabled := later(func() error {
+			stream, err := env.plugin.storage.GetStreamByID(context.Background(), streamID)
+			if err != nil {
+				return err
+			}
+			return env.plugin.transmitter.SetStreamStatus(context.Background(), stream, StreamStatusEnabled)
+		})
+		sets, _ := timedPoll(t, env, sessionID, streamID, map[string]any{})
+		if err := <-enabled; err != nil {
+			t.Fatalf("enable: %v", err)
+		}
+		if sets[held] == "" {
+			t.Fatalf("the long poll did not return the held SET %s once the stream was enabled: %v", held, sets)
+		}
+	})
 }

@@ -6,13 +6,16 @@ import {
   SETRejected,
   StreamConfigurationRejected,
   TransmitterConfigurationRejected,
+  acknowledgementRequest,
   parseSET,
+  pollRequest,
   receiverIdentifier,
   transmitterConfigurationUrl,
   transmitterEndpoint,
   validateSET,
   validateStreamConfiguration,
   validateTransmitterConfiguration,
+  type SETErrorReport,
   type StreamConfiguration,
   type TransmitterConfiguration,
   type TransmitterKey,
@@ -493,13 +496,13 @@ export class SSFLabExecutor extends FlowExecutorBase {
       throw new Error('poll delivery.endpoint_url missing from stream configuration')
     }
     const { data: pollData } = await this.jsonRequest('POST', pollURL, {
-      body: { maxEvents: 10, returnImmediately: true },
+      body: pollRequest(),
       step: 'Poll Transmitter for SETs',
       rfcReference: 'RFC 8936 Section 2',
     })
     const sets = (pollData as { sets?: Record<string, string> })?.sets || {}
     const ack: string[] = []
-    const setErrs: Record<string, { err: string; description: string }> = {}
+    const setErrs: Record<string, SETErrorReport> = {}
     let rejected: SETRejected | null = null
     for (const [jti, set] of Object.entries(sets)) {
       const rejection = await this.checkSET(configuration, stream, set, 'received by poll')
@@ -512,7 +515,7 @@ export class SSFLabExecutor extends FlowExecutorBase {
     }
     if (rejected) {
       await this.jsonRequest('POST', pollURL, {
-        body: { ...(ack.length > 0 ? { ack } : {}), setErrs, maxEvents: 0, returnImmediately: true },
+        body: acknowledgementRequest(ack, setErrs),
         headers: { 'Content-Language': 'en' },
         step: 'Acknowledge polled SETs and report SET errors',
         rfcReference: 'RFC 8936 Section 2.4.4',
@@ -521,7 +524,7 @@ export class SSFLabExecutor extends FlowExecutorBase {
     }
     if (ack.length > 0) {
       await this.jsonRequest('POST', pollURL, {
-        body: { ack, maxEvents: 0, returnImmediately: true },
+        body: acknowledgementRequest(ack),
         step: 'Acknowledge polled SETs',
         rfcReference: 'RFC 8936 Section 2.4',
       })

@@ -49,6 +49,7 @@ var shards = []Shard{
 	{Name: "credentials", Examples: true, Specifications: []string{
 		"oid4vci", "oid4vp", "haip", "rfc9901", "iso18013-5", "iso18013-7", "vc-data-integrity", "cid",
 	}},
+	{Name: "ssf", Specifications: []string{"ssf", "rfc8417", "rfc8935", "rfc8936"}},
 }
 
 // Shards returns every shard, in the order a merged set is built from them.

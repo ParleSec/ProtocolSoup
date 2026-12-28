@@ -33,7 +33,7 @@ Use SSF service to test security event stream configuration, CAEP/RISC event del
 - `POST /ssf/subjects/add` -- add subject (`stream_id` + RFC 9493 `subject`; **200**)
 - `POST /ssf/subjects/remove` -- remove subject (`stream_id` + RFC 9493 `subject`; **204**)
 - `POST /ssf/actions/{action}` -- trigger event actions for every eligible stream (push and poll)
-- `POST /ssf/poll/{stream_id}` -- poll delivery (Transmitter-supplied URL)
+- `POST /ssf/poll/{stream_id}` -- poll delivery (Transmitter-supplied URL; held open for up to 10 seconds unless the body carries `returnImmediately: true`)
 
 ### Receiver
 

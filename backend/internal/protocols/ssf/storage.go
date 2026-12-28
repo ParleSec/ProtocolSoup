@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,6 +21,33 @@ type Storage struct {
 	// defaultStreamReceiver is the Receiver the default stream belongs to:
 	// anonymousReceiverID until the plugin names the receiver's OAuth client.
 	defaultStreamReceiver string
+
+	// changed is closed, and replaced, each time a SET is stored for a stream
+	// or a stream is updated or deleted. A long poll waits on it (RFC 8936
+	// Section 2.5).
+	changedMu sync.Mutex
+	changed   chan struct{}
+}
+
+// Changed returns a channel that is closed the next time a SET is stored for
+// a stream, or a stream is updated or deleted. A caller takes the channel
+// before it reads what it waits for, so no change between the two is missed.
+func (s *Storage) Changed() <-chan struct{} {
+	s.changedMu.Lock()
+	defer s.changedMu.Unlock()
+	if s.changed == nil {
+		s.changed = make(chan struct{})
+	}
+	return s.changed
+}
+
+func (s *Storage) notifyChanged() {
+	s.changedMu.Lock()
+	defer s.changedMu.Unlock()
+	if s.changed != nil {
+		close(s.changed)
+		s.changed = nil
+	}
 }
 
 // NewStorage creates a new SSF storage instance
@@ -490,6 +518,9 @@ func (s *Storage) UpdateStream(ctx context.Context, stream Stream) error {
 		stream.DeliveryMethod, stream.DeliveryEndpoint, stream.BearerToken, stream.Status,
 		stream.ReceiverID, stream.SessionID, stream.Description, stream.AuthorizationHeader,
 		stream.ID)
+	if err == nil {
+		s.notifyChanged()
+	}
 	return err
 }
 
@@ -504,6 +535,9 @@ func (s *Storage) RecordVerification(ctx context.Context, streamID string, at ti
 // DeleteStream removes a stream
 func (s *Storage) DeleteStream(ctx context.Context, streamID string) error {
 	_, err := s.db.ExecContext(ctx, "DELETE FROM streams WHERE id = ?", streamID)
+	if err == nil {
+		s.notifyChanged()
+	}
 	return err
 }
 
@@ -834,6 +868,9 @@ func (s *Storage) StoreEvent(ctx context.Context, event StoredEvent) error {
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		event.ID, event.StreamID, event.SubjectID, event.EventType,
 		event.EventData, event.SETToken, event.SessionID, event.Status)
+	if err == nil {
+		s.notifyChanged()
+	}
 	return err
 }
 
