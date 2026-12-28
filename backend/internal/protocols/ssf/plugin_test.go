@@ -1135,7 +1135,9 @@ func TestRefusedPushStatesTheLanguageOfItsDescription(t *testing.T) {
 			t.Fatal(err)
 		}
 		req.Header.Set("Content-Type", "application/secevent+jwt")
-		req.Header.Set("Authorization", authorization)
+		if authorization != "" {
+			req.Header.Set("Authorization", authorization)
+		}
 		req.Header.Set(lookingGlassSessionHeader, sessionID)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -1145,21 +1147,29 @@ func TestRefusedPushStatesTheLanguageOfItsDescription(t *testing.T) {
 		return resp
 	}
 	token := "Bearer " + env.plugin.receiverToken
-	for name, resp := range map[string]*http.Response{
-		"a JWT that is not a SET":    push(token, signSETWithClaims(t, env, "no-events", map[string]interface{}{"events": nil})),
-		"a body that is not a JWT":   push(token, "not-a-jwt"),
-		"a push with another token":  push(token+"x", signSETWithClaims(t, env, "another-token", nil)),
-		"a push with a token prefix": push(token[:len(token)-1], signSETWithClaims(t, env, "token-prefix", nil)),
+	for _, tc := range []struct {
+		name    string
+		resp    *http.Response
+		wantErr string
+	}{
+		{"a JWT that is not a SET", push(token, signSETWithClaims(t, env, "no-events", map[string]interface{}{"events": nil})), "invalid_request"},
+		{"a body that is not a JWT", push(token, "not-a-jwt"), "invalid_request"},
+		{"a push with another token", push(token+"x", signSETWithClaims(t, env, "another-token", nil)), "authentication_failed"},
+		{"a push with a token prefix", push(token[:len(token)-1], signSETWithClaims(t, env, "token-prefix", nil)), "authentication_failed"},
+		{"a push with no token", push("", signSETWithClaims(t, env, "no-token", nil)), "authentication_failed"},
 	} {
+		name, resp := tc.name, tc.resp
 		var refused struct {
 			Err         string `json:"err"`
 			Description string `json:"description"`
 		}
-		if err := json.NewDecoder(resp.Body).Decode(&refused); err != nil || refused.Err == "" || refused.Description == "" {
-			t.Errorf("%s: status %d with err %q and description %q (%v), want a SET error response", name, resp.StatusCode, refused.Err, refused.Description, err)
+		if err := json.NewDecoder(resp.Body).Decode(&refused); err != nil || refused.Err != tc.wantErr || refused.Description == "" {
+			t.Errorf("%s: status %d with err %q and description %q (%v), want a SET error response with err %q", name, resp.StatusCode, refused.Err, refused.Description, err, tc.wantErr)
 		}
-		if resp.StatusCode < http.StatusBadRequest {
-			t.Errorf("%s was answered %d", name, resp.StatusCode)
+		// RFC 8935 Section 2.3 has an error "parsing, validating, or
+		// authenticating a SET" answered with 400.
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s was answered %d, want 400", name, resp.StatusCode)
 		}
 		if language := resp.Header.Get("Content-Language"); language != "en" {
 			t.Errorf("%s: Content-Language is %q, want en", name, language)
@@ -2047,19 +2057,21 @@ func TestFederationCAEPHopAfterSessionRevoked(t *testing.T) {
 		t.Fatalf("federation auth %q", gotAuth)
 	}
 
+	// The hop is shown with its bearer token withheld: the token is a secret
+	// of the two services, and RFC 6750 Section 5.3 has a client keep a bearer
+	// token from unintended parties.
 	foundHop := false
 	for _, ev := range env.events(t, sessionID) {
-		if ev.Type != lookingglass.EventTypeHTTPExchange {
+		raw, _ := json.Marshal(ev)
+		if strings.Contains(string(raw), "ssf-federation-caep-lab") {
+			t.Fatalf("the Looking Glass event %q holds the federation bearer token: %s", ev.Title, raw)
+		}
+		if ev.Type != lookingglass.EventTypeHTTPExchange || !strings.Contains(string(raw), "/oauth2/demo/caep/revoke-subject") {
 			continue
 		}
-		raw, _ := json.Marshal(ev.Data["exchange"])
-		if strings.Contains(string(raw), "/oauth2/demo/caep/revoke-subject") {
-			foundHop = true
-			break
-		}
-		if strings.Contains(fmt.Sprint(ev.Data), "revoke-subject") {
-			foundHop = true
-			break
+		foundHop = true
+		if !strings.Contains(string(raw), "Bearer [REDACTED]") {
+			t.Fatalf("the federation hop does not show that it carried a bearer token: %s", raw)
 		}
 	}
 	if !foundHop {

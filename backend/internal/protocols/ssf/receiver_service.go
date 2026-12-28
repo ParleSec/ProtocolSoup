@@ -649,14 +649,19 @@ func (rs *ReceiverService) Stop(ctx context.Context) error {
 // handlePush handles incoming push delivery requests per RFC 8935 §2.
 // The request body is the raw compact-serialized SET.
 func (rs *ReceiverService) handlePush(w http.ResponseWriter, r *http.Request) {
-	// Authenticate the request
+	// Authenticate the SET Transmitter. RFC 8935 Section 2.3: "When the SET
+	// Recipient detects an error parsing, validating, or authenticating a SET
+	// transmitted in a SET Transmission Request, the SET Recipient SHALL
+	// respond with an HTTP Response Status Code of 400 (Bad Request)." The
+	// error code is authentication_failed (Section 7.1.2): "The SET Recipient
+	// could not authenticate the SET Transmitter."
 	authHeader := r.Header.Get("Authorization")
 	if rs.bearerToken != "" {
 		expectedAuth := "Bearer " + rs.bearerToken
 		// Compared in constant time: the token is a secret of the deployment.
 		if subtle.ConstantTimeCompare([]byte(authHeader), []byte(expectedAuth)) != 1 {
 			log.Printf("[SSF Receiver] Authentication failed: invalid bearer token")
-			writeReceiverSSFError(w, http.StatusUnauthorized, "authentication_failed", "Invalid bearer token")
+			writeReceiverSSFError(w, http.StatusBadRequest, "authentication_failed", "Invalid bearer token")
 			return
 		}
 	}
@@ -1168,6 +1173,18 @@ func (rs *ReceiverService) executeResponseActions(_ context.Context, eventID str
 	}
 }
 
+// withheldCredential stands in a captured exchange for a credential that is
+// sent and not shown. It is the marker the Looking Glass capture uses.
+const withheldCredential = "[REDACTED]"
+
+// revokeFederationSubject asks the federation service to end the subject's
+// sessions and tokens. No specification defines this request: the bearer token
+// it carries is a secret the two services share, and a Looking Glass viewer is
+// no party to it. The captured exchange shows that the request carries a
+// bearer token and withholds the value. RFC 6750 Section 5.3: "Client
+// implementations MUST ensure that bearer tokens are not leaked to unintended
+// parties, as they will be able to use them to gain access to protected
+// resources."
 func (rs *ReceiverService) revokeFederationSubject(ctx context.Context, sessionID, email string) {
 	target := rs.federationURL + "/oauth2/demo/caep/revoke-subject"
 	payload, _ := json.Marshal(map[string]string{"email": email})
@@ -1177,7 +1194,7 @@ func (rs *ReceiverService) revokeFederationSubject(ctx context.Context, sessionI
 		"Accept":       "application/json",
 	}
 	if rs.federationToken != "" {
-		reqHeaders["Authorization"] = "Bearer " + rs.federationToken
+		reqHeaders["Authorization"] = "Bearer " + withheldCredential
 	}
 
 	exchange := &CapturedHTTPExchange{

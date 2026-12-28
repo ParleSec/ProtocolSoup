@@ -53,6 +53,55 @@ func getResourceRequest(t *testing.T, server *oauthAssertionTestServer, authoriz
 	return response.StatusCode, body, response.Header
 }
 
+// The CAEP revoke-subject hook answers 401 with a challenge, as RFC 9110
+// Section 15.5.2 has every 401 do. A request that presents no bearer token
+// gets the challenge with no error code, and one that presents another token
+// gets invalid_token (RFC 6750 Section 3.1).
+func TestCAEPRevokeSubjectChallengesARequestItDoesNotAccept(t *testing.T) {
+	const hookToken = "federation-hook-token"
+	t.Setenv("SSF_TO_FEDERATION_TOKEN", hookToken)
+	server := newOAuthAssertionTestServer(t)
+
+	for _, tc := range []struct {
+		name          string
+		authorization string
+		wantStatus    int
+		wantChallenge string
+	}{
+		{"no Authorization header", "", http.StatusUnauthorized, "Bearer"},
+		{"another scheme", "Basic " + hookToken, http.StatusUnauthorized, "Bearer"},
+		{"another token", "Bearer " + hookToken + "x", http.StatusUnauthorized, `Bearer error="invalid_token"`},
+		{"a prefix of the token", "Bearer " + hookToken[:len(hookToken)-1], http.StatusUnauthorized, `Bearer error="invalid_token"`},
+		{"the Bearer scheme and no token", "Bearer", http.StatusUnauthorized, `Bearer error="invalid_token"`},
+		{"the token", "Bearer " + hookToken, http.StatusOK, ""},
+		{"the token under a lower-case scheme name", "bearer " + hookToken, http.StatusOK, ""},
+	} {
+		request, err := http.NewRequest(http.MethodPost, server.server.URL+"/oauth2/demo/caep/revoke-subject", strings.NewReader(`{"email":"alice@example.com"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		if tc.authorization != "" {
+			request.Header.Set("Authorization", tc.authorization)
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if response.StatusCode != tc.wantStatus {
+			t.Errorf("%s: status %d, want %d: %s", tc.name, response.StatusCode, tc.wantStatus, body)
+		}
+		if challenge := response.Header.Get("WWW-Authenticate"); challenge != tc.wantChallenge {
+			t.Errorf("%s: WWW-Authenticate is %q, want %q", tc.name, challenge, tc.wantChallenge)
+		}
+		if strings.Contains(string(body), hookToken) {
+			t.Errorf("%s: the response holds the hook's token: %s", tc.name, body)
+		}
+	}
+}
+
 // TestProtectedResourceAcceptsBearerForUnboundToken covers the baseline RS
 // leg: a plain access token presented as Bearer succeeds exactly as it did
 // before DPoP existed.

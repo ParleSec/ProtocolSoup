@@ -30,7 +30,7 @@
 | `SHOWCASE_ENV` | No | `development` | Runtime environment label |
 | `SSF_DATA_DIR` | No | `./data` | SQLite storage directory |
 | `SSF_RECEIVER_PORT` | No | `8081` | Standalone receiver listener port |
-| `SSF_RECEIVER_TOKEN` | No | `(auto-generated)` | Bearer token expected by receiver push delivery |
+| `SSF_RECEIVER_TOKEN` | No | `(auto-generated)` | Bearer token expected by receiver push delivery. A push without it is answered 400 `authentication_failed` (RFC 8935 §2.3). |
 | `SSF_AS_ISSUER` | No | `SHOWCASE_BASE_URL` + `/oauth2` | Issuer identifier of the OAuth 2.0 authorization server whose access tokens Stream Management accepts. The token's `iss` must equal it exactly (RFC 9068 §4). Set it on a split deployment, where the authorization server is another origin. |
 | `SSF_AS_JWKS_URI` | No | `(empty)` | JWKS URL used to verify those access tokens. When set, Stream Management requires `Authorization: Bearer` or a Looking Glass session. |
 | `SSF_AS_TOKEN_URI` | No | `SSF_AS_ISSUER` + `/token` | Token endpoint the receiver requests its `ssf.read` access token at (client credentials, client `ssf-receiver`) when `SSF_AS_JWKS_URI` is set. Set it on a split deployment, where the authorization server is reached at another address. |
@@ -39,7 +39,7 @@
 | `SSF_AS_INTROSPECT_URI` | No | `(empty)` | RFC 7662 introspection URL used to check Stream Management token revocation when MockIdP is not in-process (split `protocolsoup-ssf`). |
 | `SSF_AS_INTROSPECT_CLIENT_SECRET` | With `SSF_AS_INTROSPECT_URI` | `(empty)` | Secret for authenticating to that endpoint as the resource server registration `ssf-transmitter` (HTTP Basic). Must equal federation's `SSF_TRANSMITTER_CLIENT_SECRET`. Without it every Stream Management bearer token is refused. |
 | `FEDERATION_SERVICE_URL` | No | loopback from `SHOWCASE_LISTEN_ADDR` | Federation base URL for post-CAEP `revoke-subject` |
-| `SSF_TO_FEDERATION_TOKEN` | No | `(empty)` | Bearer token shared with federation for that demo API. Production secret — set via `fly secrets set`, Without it the CAEP `session-revoked` demo hop returns 401. |
+| `SSF_TO_FEDERATION_TOKEN` | No | `(empty)` | Bearer token shared with federation for that demo API. Production secret — set via `fly secrets set`, Without it the CAEP `session-revoked` demo hop returns 401. Looking Glass shows the hop with the value as `[REDACTED]`. |
 
 ### Storage And Volumes
 

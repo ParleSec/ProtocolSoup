@@ -32,7 +32,7 @@ Use federation when you need OAuth 2.0, OIDC, SAML 2.0, OID4VCI, and OID4VP in a
 - `GET /.well-known/oauth-protected-resource/oauth2/resource`, and the path of each other identifier these tokens carry in `aud` (`SSF_RESOURCE`, `SCIM_RESOURCE`; RFC 9728)
 - `GET /oauth2/demo/users`, `GET /oauth2/demo/clients`
 - `POST /oauth2/demo/clients/machine-client-pkjwt/jwks` (owned, active-session, one-shot public-key registration)
-- `POST /oauth2/demo/caep/revoke-subject` (SSF CAEP session-revoked hook; bearer `SSF_TO_FEDERATION_TOKEN`)
+- `POST /oauth2/demo/caep/revoke-subject` (SSF CAEP session-revoked hook; bearer `SSF_TO_FEDERATION_TOKEN`; a 401 carries `WWW-Authenticate: Bearer`)
 - `/oauth2/token` optionally accepts a `DPoP` proof header (RFC 9449), binding the issued access token (and, for `authorization_code` public clients, the refresh token) to the proof's key
 - Access tokens follow RFC 9068: `typ` header `at+jwt`, `iss` = `SHOWCASE_BASE_URL` + `/oauth2`, `client_id`, and `aud` naming one resource (`SHOWCASE_BASE_URL` + `/oauth2/resource` by default; the `resource` parameter of RFC 8707 may name it)
 - Client credentials tokens with `ssf.read` / `ssf.manage` last 900 seconds and carry `aud` = `SSF_RESOURCE` (default `SHOWCASE_BASE_URL`)

@@ -345,6 +345,27 @@ func (r *receiver) verificationSET(recordCreate bool) (*deliveredSET, error) {
 	return r.pollOne(s, state)
 }
 
+// issuedSET has the Transmitter issue a Verification Event for a poll stream
+// the receiver creates, and returns its SET. No request is recorded.
+func (r *receiver) issuedSET() (*deliveredSET, error) {
+	s, err := r.createStream(pollStream(), false)
+	if err != nil {
+		return nil, err
+	}
+	state, err := randomValue()
+	if err != nil {
+		return nil, err
+	}
+	if err := r.verify(s, state, false); err != nil {
+		return nil, err
+	}
+	sets, err := r.poll(s, map[string]any{"returnImmediately": true}, false)
+	if err != nil {
+		return nil, err
+	}
+	return r.delivered(s, state, sets)
+}
+
 // events returns the members of the SET's events claim.
 func (d *deliveredSET) events() map[string]any {
 	events, _ := d.claims["events"].(map[string]any)

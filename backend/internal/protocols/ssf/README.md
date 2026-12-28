@@ -236,7 +236,7 @@ ssf/
 |----------|-------------|---------|
 | `SSF_DATA_DIR` | Directory for SQLite data | `./data` |
 | `SSF_RECEIVER_PORT` | Standalone receiver port | `8081` |
-| `SSF_RECEIVER_TOKEN` | Bearer token for receiver push | (auto-generated) |
+| `SSF_RECEIVER_TOKEN` | Bearer token for receiver push; a push without it is answered 400 `authentication_failed` (RFC 8935 §2.3) | (auto-generated) |
 | `SSF_AS_TOKEN_URI` | Token endpoint the receiver requests its `ssf.read` access token at when `SSF_AS_JWKS_URI` is set | `SSF_AS_ISSUER` + `/token` |
 | `SSF_RECEIVER_CLIENT_SECRET` | Secret of the receiver's client `ssf-receiver` on the split SSF image; the monolith takes it in-process | (empty) |
 
