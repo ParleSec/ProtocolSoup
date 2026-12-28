@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -55,41 +56,51 @@ func TestNonceIssuerRejectsUnknownNonce(t *testing.T) {
 	}
 }
 
+// The three rotation tests run in a synctest bubble, where time.Sleep moves
+// the clock the issuer reads by exactly the duration slept. On the machine's
+// own clock a sleep can overrun by more than the ttl when the machine is
+// busy, and the nonce would then be a rotation older than the test means.
 func TestNonceIssuerRotatesAfterTTLButAcceptsPreviousDuringGracePeriod(t *testing.T) {
-	issuer := NewNonceIssuer(10 * time.Millisecond)
-	first := mustIssueNonce(t, issuer)
-	time.Sleep(15 * time.Millisecond)
-	second := mustIssueNonce(t, issuer)
-	if second == first {
-		t.Fatal("nonce should rotate after ttl elapses")
-	}
-	if !nonceValid(t, issuer, first) {
-		t.Fatal("the immediately preceding nonce should remain valid through the grace period")
-	}
-	if !nonceValid(t, issuer, second) {
-		t.Fatal("the current nonce should be valid")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		issuer := NewNonceIssuer(10 * time.Millisecond)
+		first := mustIssueNonce(t, issuer)
+		time.Sleep(15 * time.Millisecond)
+		second := mustIssueNonce(t, issuer)
+		if second == first {
+			t.Fatal("nonce should rotate after ttl elapses")
+		}
+		if !nonceValid(t, issuer, first) {
+			t.Fatal("the immediately preceding nonce should remain valid through the grace period")
+		}
+		if !nonceValid(t, issuer, second) {
+			t.Fatal("the current nonce should be valid")
+		}
+	})
 }
 
 func TestNonceIssuerEventuallyExpiresThePreviousNonce(t *testing.T) {
-	issuer := NewNonceIssuer(10 * time.Millisecond)
-	first := mustIssueNonce(t, issuer)
-	time.Sleep(15 * time.Millisecond)
-	mustIssueNonce(t, issuer) // rotates: first becomes "previous"
-	time.Sleep(15 * time.Millisecond)
-	mustIssueNonce(t, issuer) // rotates again: first falls out of the two-value window entirely
-	if nonceValid(t, issuer, first) {
-		t.Fatal("a nonce two rotations old must no longer validate")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		issuer := NewNonceIssuer(10 * time.Millisecond)
+		first := mustIssueNonce(t, issuer)
+		time.Sleep(15 * time.Millisecond)
+		mustIssueNonce(t, issuer) // rotates: first becomes "previous"
+		time.Sleep(15 * time.Millisecond)
+		mustIssueNonce(t, issuer) // rotates again: first falls out of the two-value window entirely
+		if nonceValid(t, issuer, first) {
+			t.Fatal("a nonce two rotations old must no longer validate")
+		}
+	})
 }
 
 func TestNonceIssuerRejectsOldNonceAfterLongIdlePeriod(t *testing.T) {
-	issuer := NewNonceIssuer(10 * time.Millisecond)
-	old := mustIssueNonce(t, issuer)
-	time.Sleep(25 * time.Millisecond)
-	if nonceValid(t, issuer, old) {
-		t.Fatal("a nonce older than the current and grace windows must not validate")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		issuer := NewNonceIssuer(10 * time.Millisecond)
+		old := mustIssueNonce(t, issuer)
+		time.Sleep(25 * time.Millisecond)
+		if nonceValid(t, issuer, old) {
+			t.Fatal("a nonce older than the current and grace windows must not validate")
+		}
+	})
 }
 
 // TestNonceIssuerDrawsNonceFromRandomSource covers RFC 9449 Section 8,
