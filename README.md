@@ -158,7 +158,7 @@ Headless wallet interface: `POST /api/issue`, `POST /api/import`, `POST /api/res
 The backend is split into independently deployable services that share one codebase, written in Go behind a Next.js App Router frontend. `docker compose up -d` starts seven of them:
 
 - **Gateway** - aggregates `/api` and routes protocol paths to upstreams
-- **Federation** - OAuth 2.0, OIDC, SAML, OID4VCI, OID4VP
+- **Federation** - OAuth 2.0, OIDC, SAML, OID4VCI, OID4VP, agentic registration, the MCP server
 - **SCIM** - user and group provisioning
 - **SSF** - Shared Signals streams and the event receiver
 - **Redis** - `private_key_jwt` replay protection

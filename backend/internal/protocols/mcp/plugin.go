@@ -77,10 +77,14 @@ type Plugin struct {
 	// endpoint, keyed in lowercase scheme://host form.
 	allowedOrigins map[string]bool
 
-	// registry is the source of truth for the protocol and flow tools. It is
-	// injected after construction because the registry is what owns this
-	// plugin.
+	// registry holds the protocols this process runs. It is injected after
+	// construction because the registry is what owns this plugin.
 	registry *plugin.Registry
+
+	// gateway is the base URL of the gateway in front of this service when
+	// the deployment runs as split services, and nil when every protocol
+	// runs in this process.
+	gateway *url.URL
 
 	// catalogue is the source of truth for fetch_artefact: the same catalogue
 	// the /api/conformance routes serve the example pages from. It is nil
@@ -102,9 +106,36 @@ func NewPlugin() *Plugin {
 	}
 }
 
-// SetRegistry supplies the plugin registry the catalog tools read from.
+// SetRegistry supplies the plugin registry of this process. The catalog tools
+// read it unless SetGateway names a gateway.
 func (p *Plugin) SetRegistry(registry *plugin.Registry) {
 	p.registry = registry
+}
+
+// SetGateway names the gateway a split deployment puts in front of this
+// service. The catalog tools then answer with the protocols the gateway
+// lists, which are those of every service behind it, where the registry of
+// this process would name only its own.
+func (p *Plugin) SetGateway(baseURL string) error {
+	parsed, err := parseGatewayURL(baseURL)
+	if err != nil {
+		return err
+	}
+	p.gateway = parsed
+	return nil
+}
+
+// catalog returns what the catalog tools read, or nil when this plugin was
+// given no registry.
+func (p *Plugin) catalog() catalog {
+	if p.registry == nil {
+		return nil
+	}
+	local := registryCatalog{registry: p.registry}
+	if p.gateway != nil {
+		return newGatewayCatalog(local, p.gateway)
+	}
+	return local
 }
 
 // SetCatalogue supplies the conformance catalogue fetch_artefact reads from.

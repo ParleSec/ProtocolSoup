@@ -70,6 +70,7 @@ docker run -p 8080:8080 \
 ## Operational Notes
 
 - Pair with the Wallet service (see Wallet page in this tab) for end-to-end OID4VP testing.
+- Behind the [gateway](/deploy/services/gateway/), set `VC_SERVICE_URL` on the gateway in place of `FEDERATION_SERVICE_URL`.
 - `SHOWCASE_BASE_URL` must match your public URL for correct issuer and verifier metadata.
 - The issuer stores no issued credential (OID4VCI 1.0 Section 15.3: "After Issuance, Credential Issuers SHOULD NOT store the Issuer-signed Credentials if they contain privacy-sensitive data."). A deferred credential waits in memory until the wallet collects it, or for 30 minutes after it became ready. A `{SHOWCASE_DATA_DIR}/vc/wallet_credentials.json` left by an earlier release is no longer read or written and can be deleted.
 - The verifier validates the issuer of a presented credential from its own trust configuration: the issuer root certificate persisted under `SHOWCASE_MDOC_PKI_PATH` or `{SHOWCASE_DATA_DIR}/mdoc` for `mso_mdoc` and `dc+sd-jwt`, and the key set this deployment's issuer publishes for `jwt_vc_json` and `ldp_vc`. A `jwt_vc_json-ld` credential is issued but not accepted in a presentation, because OpenID4VP 1.0 Appendix B defines no Credential Format Identifier for it. Set one of those directories to a durable volume, or no certificate-backed presentation is accepted.

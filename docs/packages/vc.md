@@ -17,7 +17,7 @@
 - No external database required for basic operation.
 - Optional companion services:
   - `protocolsoup-wallet` for automated OID4VP wallet submission.
-  - `protocolsoup-gateway` if you want a single frontend routing entrypoint.
+  - `protocolsoup-gateway` if you want a single frontend routing entrypoint. Set `VC_SERVICE_URL` on the gateway, in place of `FEDERATION_SERVICE_URL`.
 
 ### Environment Variables
 

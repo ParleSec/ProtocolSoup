@@ -235,7 +235,7 @@ func (p *Plugin) handleToolCall(w http.ResponseWriter, r *http.Request, req *jso
 		return
 	}
 
-	result, err := tool.execute(p, params.Arguments)
+	result, err := tool.execute(p, r, params.Arguments)
 	if err != nil {
 		// A tool that fails reports the failure inside the result so the model
 		// can see and react to it, rather than as a protocol-level error.

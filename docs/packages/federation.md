@@ -3,7 +3,7 @@
 ## Service Summary
 
 - **Image:** `ghcr.io/parlesec/protocolsoup-federation`
-- **Purpose:** Run OAuth 2.0, OpenID Connect, SAML 2.0, OID4VCI, and OID4VP endpoints in one service runtime.
+- **Purpose:** Run OAuth 2.0, OpenID Connect, SAML 2.0, OID4VCI, OID4VP, agentic registration, and the MCP server in one service runtime.
 - **Topology role:** Core protocol service; can run standalone or behind `protocolsoup-gateway`.
 
 ## Runtime Contract
@@ -18,7 +18,7 @@
 - Production requires a reachable TLS-protected Redis service for atomic
   `private_key_jwt` assertion replay reservations.
 - Optional companion services:
-  - `protocolsoup-gateway` for unified routing.
+  - `protocolsoup-gateway` for unified routing, and for the protocol list the MCP catalog tools read (`GATEWAY_SERVICE_URL`).
   - `protocolsoup-wallet` for OID4VP wallet callback automation.
 
 ### Environment Variables
@@ -46,6 +46,11 @@
 | `SCIM_CLIENT_SECRET` | No | `(auto-generated)` | Secret for the seeded `scim-client` (`client_credentials`, `scim.read` / `scim.write`). Pin in production so the secret survives restarts. |
 | `SCIM_SERVICE_PROVIDER_CLIENT_SECRET` | With a split SCIM service | `(auto-generated)` | Secret for the seeded resource server registration `scim-service-provider`, which the split SCIM service uses at `/oauth2/introspect`. |
 | `SCIM_RESOURCE` | No | `{SHOWCASE_BASE_URL}/scim/v2` | Resource indicator placed in `aud` of access tokens issued for `scim.read` and `scim.write`. |
+| `GATEWAY_SERVICE_URL` | Behind a gateway | `(none)` | Base URL of `protocolsoup-gateway`. The MCP tools `list_protocols`, `list_protocol_flows`, and `describe_protocol_flow` read the protocol list there, so they cover every service behind the gateway. Unset, they cover this service's protocols only. |
+| `SHOWCASE_PALETTE_DB` | Production | `/app/palette.db` in the image | Palette index. Supplies the requirement explainers served at `/api/conformance/*`. |
+| `CONFORMANCE_REPORT` | No | `(none)` | Conformance report for this build, served at `/api/conformance/*`. |
+| `CONFORMANCE_ARTEFACTS` | No | `(none)` | Exchanges captured from this build, served at `/api/conformance/*` and by the MCP tool `fetch_artefact`. |
+| `CONFORMANCE_PUBLISHED_EXAMPLES` | No | `(none)` | Examples the running deployment published before this build replaced it. |
 
 ### Storage And Volumes
 
@@ -66,6 +71,7 @@ Every `GET` endpoint also answers `HEAD`: the same response without content (RFC
 
 - `GET /health`
 - `GET /api`
+- `GET /api/.well-known/jwks.json` (the service's JWK Set)
 
 ### OAuth 2.0
 
@@ -116,6 +122,30 @@ accepted proof algorithms under `dpop_signing_alg_values_supported`.
 - `GET /oidc/authorize`
 - `POST /oidc/token`
 - `GET|POST /oidc/userinfo`
+
+### Agentic Registration
+
+- `GET /.well-known/oauth-authorization-server/agentauth` (RFC 8414 metadata; the issuer is `SHOWCASE_BASE_URL` + `/agentauth`)
+- `POST /agentauth/identity`
+- `POST /agentauth/identity/claim`, `POST /agentauth/identity/claim/complete`, `GET /agentauth/claim`
+- `POST /agentauth/token` (RFC 7523 JWT bearer grant)
+- `POST /agentauth/revoke`
+
+### MCP Server
+
+- `POST /mcp` (Streamable HTTP, MCP revision `2026-07-28`; `GET` and `DELETE` answer 405)
+- `GET /mcp/server-card` (SEP-2127 Server Card)
+- `GET /.well-known/ai-catalog.json` (AI Catalog naming the card)
+
+Behind a gateway, set `GATEWAY_SERVICE_URL` so the catalog tools cover every
+service's protocols.
+
+### Requirement Catalogue
+
+- `GET /api/conformance/specs`, `GET /api/conformance/specs/{specId}`
+- `GET /api/conformance/requirements/{id}`, `GET /api/conformance/requirements/{id}/artefacts`
+- `GET /api/conformance/examples`, `GET /api/conformance/examples/{id}`
+- `GET /api/conformance/sitemap`
 
 ### SAML 2.0
 

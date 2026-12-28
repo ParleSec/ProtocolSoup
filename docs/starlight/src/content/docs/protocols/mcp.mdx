@@ -135,6 +135,11 @@ the [requirement pages](/deploy/agent-discovery/#normative-requirement-pages).
 Each one declares
 `annotations.readOnlyHint: true` in `tools/list`.
 
+Behind a gateway the federation service runs this server. Set
+`GATEWAY_SERVICE_URL` there: `list_protocols`, `list_protocol_flows`, and
+`describe_protocol_flow` then read the gateway's `GET /api/protocols`, which
+covers every service.
+
 | Tool | Returns |
 |------|---------|
 | `list_protocols` | The protocols this sandbox implements and the RFCs each follows, optionally filtered |

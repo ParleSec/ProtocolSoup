@@ -123,6 +123,13 @@ func (p *Plugin) catalogIdentifier() string {
 // CORS behavior the spec asks for: an entity tag so an unchanged document is
 // answered with 304, a freshness lifetime, and open CORS, which is safe
 // because these documents carry only public read-only metadata.
+//
+// The server's CORS handler runs first and answers an allowed origin by name
+// with Access-Control-Allow-Credentials: true. This answer replaces it for
+// every origin, and the Fetch Standard's CORS check refuses a wildcard on a
+// request made with credentials, so the credentials header is taken off:
+// the response then says one thing, that any origin may read the document
+// without credentials.
 func (p *Plugin) writeDocument(w http.ResponseWriter, r *http.Request, document interface{}, mediaType string) {
 	body, err := json.MarshalIndent(document, "", "  ")
 	if err != nil {
@@ -134,6 +141,7 @@ func (p *Plugin) writeDocument(w http.ResponseWriter, r *http.Request, document 
 	etag := `"` + hex.EncodeToString(digest[:]) + `"`
 
 	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Del("Access-Control-Allow-Credentials")
 	w.Header().Set("Access-Control-Allow-Methods", "GET")
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, If-None-Match")
 	w.Header().Set("Access-Control-Expose-Headers", "ETag")

@@ -15,7 +15,8 @@
 ### Dependencies
 
 - At least one protocol upstream should be configured:
-  - federation (`/oauth2`, `/oidc`, `/saml`, plus VC modules in current federation runtime)
+  - federation (`/oauth2`, `/oidc`, `/saml`, `/oid4vci`, `/oid4vp`, `/agentauth`, `/mcp`)
+  - vc (`/oauth2`, `/oidc`, `/oid4vci`, `/oid4vp`), in place of federation
   - scim (`/scim`)
   - ssf (`/ssf`)
   - spiffe (`/spiffe`)
@@ -25,6 +26,7 @@
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `FEDERATION_SERVICE_URL` | No | `(none)` | Federation upstream base URL |
+| `VC_SERVICE_URL` | No | `(none)` | VC upstream base URL. Set it in place of `FEDERATION_SERVICE_URL`: with both set, federation serves the protocols the two run. |
 | `SCIM_SERVICE_URL` | No | `(none)` | SCIM upstream base URL |
 | `SSF_SERVICE_URL` | No | `(none)` | SSF upstream base URL |
 | `SPIFFE_SERVICE_URL` | No | `(none)` | SPIFFE upstream base URL |
@@ -62,13 +64,20 @@ Every `GET` endpoint also answers `HEAD`: the same response without content (RFC
 - `GET /api/protocols/{id}/flows`
 - `POST /api/protocols/{id}/demo/{flow}`
 
-### MCP Server
+### Routed Agent Surfaces
 
-- `POST /mcp` — Streamable HTTP endpoint, MCP revision `2026-07-28`
-- `GET /mcp/server-card` — SEP-2127 Server Card
-- `GET /.well-known/ai-catalog.json` — AI Catalog naming the card
+The gateway runs none of these. It sends each to the upstream that runs the
+protocol, with the path unchanged:
 
-Tools are read-only and read the gateway's own protocol registry. See
+- `/agentauth/*`, `GET /.well-known/oauth-authorization-server/agentauth` — agentic registration
+- `POST /mcp`, `GET /mcp/server-card`, `GET /.well-known/ai-catalog.json` — MCP server
+- `GET /api/conformance/*` — requirement catalogue
+- `GET /api/.well-known/jwks.json` — JWK Set of the service that runs OpenID Connect
+
+The federation image runs all four. Its MCP catalog tools read this gateway's
+`GET /api/protocols`: set `GATEWAY_SERVICE_URL` on the federation service to
+the gateway's URL. The gateway answers the CORS preflight for the MCP request
+headers `MCP-Protocol-Version`, `Mcp-Method`, and `Mcp-Name`. See
 [Model Context Protocol](https://docs.protocolsoup.com/protocols/mcp/).
 
 ### Looking Glass Proxy APIs
@@ -113,7 +122,7 @@ services:
 
 ## Security Hardening
 
-- Set `SHOWCASE_CORS_ORIGINS` explicitly for production origins only.
+- Set `SHOWCASE_CORS_ORIGINS` explicitly for production origins only, with the same value on every upstream service. The gateway answers the preflight request; a routed response carries the CORS headers of the service that answered.
 - Keep upstream service URLs on a private/internal network.
 - Put TLS termination in front of the gateway (reverse proxy or managed edge).
 - Avoid exposing unused protocol upstreams.

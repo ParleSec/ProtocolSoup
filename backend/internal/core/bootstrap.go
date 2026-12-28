@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/ParleSec/ProtocolSoup/internal/clientaddr"
+	"github.com/ParleSec/ProtocolSoup/internal/conformance"
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
@@ -20,6 +21,9 @@ type BootstrapOptions struct {
 	EnableMockIdP      bool
 	EnableLookingGlass bool
 	EnablePalette      bool
+	// EnableConformance loads the requirement catalogue the MCP server and
+	// the /api/conformance routes read.
+	EnableConformance bool
 }
 
 // BootstrapResult holds initialized dependencies and plugin config.
@@ -29,6 +33,7 @@ type BootstrapResult struct {
 	MockIdP      *mockidp.MockIdP
 	LookingGlass *lookingglass.Engine
 	Palette      *palette.Service
+	Conformance  *conformance.Catalogue
 	PluginConfig plugin.PluginConfig
 }
 
@@ -105,6 +110,11 @@ func Bootstrap(opts BootstrapOptions) (*BootstrapResult, error) {
 		}
 	}
 
+	var catalogue *conformance.Catalogue
+	if opts.EnableConformance {
+		catalogue = loadConformanceCatalogue(cfg, paletteSvc)
+	}
+
 	pluginConfig := plugin.PluginConfig{
 		Environment:                       cfg.Environment,
 		BaseURL:                           cfg.BaseURL,
@@ -137,8 +147,67 @@ func Bootstrap(opts BootstrapOptions) (*BootstrapResult, error) {
 		MockIdP:      idp,
 		LookingGlass: lg,
 		Palette:      paletteSvc,
+		Conformance:  catalogue,
 		PluginConfig: pluginConfig,
 	}, nil
+}
+
+// loadConformanceCatalogue builds the requirement catalogue from the embedded
+// registry and, when configured and readable, the build's conformance
+// report. A missing or unusable report is logged once and never blocks
+// boot: pages then render "Not evaluated for this build".
+//
+// The palette service supplies requirement explainers (spec-assertion
+// artefacts). When the palette is disabled no requirement has an explainer,
+// so none is indexable.
+func loadConformanceCatalogue(cfg *Config, explainers *palette.Service) *conformance.Catalogue {
+	registry, err := conformance.Embedded()
+	if err != nil {
+		log.Printf("Conformance catalogue disabled: embedded registry invalid: %v", err)
+		return nil
+	}
+
+	var report *conformance.Report
+	if cfg.ConformanceReportPath == "" {
+		log.Println("Conformance report not configured (CONFORMANCE_REPORT); requirement pages will show no verdicts")
+	} else if loaded, err := conformance.LoadReport(cfg.ConformanceReportPath); err != nil {
+		log.Printf("Conformance report unavailable at %s: %v; requirement pages will show no verdicts", cfg.ConformanceReportPath, err)
+	} else {
+		report = loaded
+	}
+
+	// A nil *palette.Service must become a nil interface, not an interface
+	// holding a nil pointer, or the catalogue would call through it.
+	var source conformance.ExplainerSource
+	if explainers != nil {
+		source = explainers
+	}
+	catalogue := conformance.NewCatalogue(registry, report, cfg.BuildCommit, source)
+	if report != nil && !catalogue.ReportValid() {
+		log.Printf("Conformance report at %s does not match this build (report commit %q, dirty=%t, BUILD_COMMIT %q); requirement pages will show no verdicts",
+			cfg.ConformanceReportPath, report.Commit, report.Dirty, cfg.BuildCommit)
+	}
+	if cfg.ConformanceArtefactsPath != "" {
+		if set, err := conformance.LoadArtefacts(cfg.ConformanceArtefactsPath); err != nil {
+			log.Printf("Conformance artefacts unavailable at %s: %v; requirement pages will show no captured exchanges", cfg.ConformanceArtefactsPath, err)
+		} else {
+			catalogue.SetArtefacts(set)
+			if !catalogue.ArtefactsValid() {
+				log.Printf("Conformance artefacts at %s were captured from commit %q, not BUILD_COMMIT %q; requirement pages will show no captured exchanges",
+					cfg.ConformanceArtefactsPath, set.Commit, cfg.BuildCommit)
+			}
+		}
+	}
+	if cfg.ConformancePublishedExamplesPath != "" {
+		if set, err := conformance.LoadPublishedExamples(cfg.ConformancePublishedExamplesPath); err != nil {
+			log.Printf("Published examples unavailable at %s: %v; an example page will show no value until this build's own capture publishes", cfg.ConformancePublishedExamplesPath, err)
+		} else {
+			for _, reason := range catalogue.SetPublishedExamples(set) {
+				log.Printf("Published example from %s left out: %s", set.Source, reason)
+			}
+		}
+	}
+	return catalogue
 }
 
 func validateProductionKeyStorage(cfg *Config, enabled bool) error {

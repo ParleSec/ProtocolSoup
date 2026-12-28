@@ -119,6 +119,21 @@ func forwardedClient(values []string) netip.Addr {
 	return client
 }
 
+// Forward names the client of in on out, a request one of the deployment's
+// services sends another for that client. The receiver counts requests per
+// client address, so a request without it would be counted under the sender's
+// own address, which every client would then share. It writes X-Forwarded-For
+// as a reverse proxy does for the requests it forwards: the addresses in
+// already names, then the peer in was received from.
+func Forward(out, in *http.Request) {
+	peer, _, err := net.SplitHostPort(in.RemoteAddr)
+	if err != nil {
+		return
+	}
+	forwarded := append(in.Header.Values(ForwardedFor), peer)
+	out.Header.Set(ForwardedFor, strings.Join(forwarded, ", "))
+}
+
 // Network returns the key under which requests from the client that sent req
 // are counted: its IPv4 address, or the /64 its IPv6 address is in. A single
 // IPv6 subscriber is routinely given a whole /64, so a limit kept per IPv6

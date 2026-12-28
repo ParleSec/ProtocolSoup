@@ -1463,6 +1463,24 @@ func TestRefreshTokenIsBoundToTheClientItWasIssuedTo(t *testing.T) {
 	wantOAuthError(t, "another client with the rotated token", status, body, http.StatusBadRequest, "invalid_grant")
 }
 
+// withChangedSignature returns the JWT with the first character of its
+// signature replaced by another one. That character carries six bits of the
+// signature, so the result never verifies. Replacing the last characters
+// with a fixed value does not do: a token whose signature already ends in
+// that value is returned as it was, and is valid.
+func withChangedSignature(t *testing.T, token string) string {
+	t.Helper()
+	signature := strings.LastIndexByte(token, '.') + 1
+	if signature == 0 || signature == len(token) {
+		t.Fatalf("token has no signature: %q", token)
+	}
+	replacement := "A"
+	if token[signature] == 'A' {
+		replacement = "B"
+	}
+	return token[:signature] + replacement + token[signature+1:]
+}
+
 // RFC 6749 Section 6: the authorization server MUST "validate the refresh
 // token."
 func TestRefreshGrantValidatesTheRefreshToken(t *testing.T) {
@@ -1491,11 +1509,11 @@ func TestRefreshGrantValidatesTheRefreshToken(t *testing.T) {
 	server.idp.StoreRefreshToken(expired, "public-app", "alice", "profile", time.Now(), time.Now().Add(-time.Second))
 
 	for name, token := range map[string]string{
-		"a made-up value":                "not-a-refresh-token",
-		"an access token":                accessToken,
-		"a signed token never issued":    unissued,
-		"an expired refresh token":       expired,
-		"a refresh token with a changed": refreshToken[:len(refreshToken)-2] + "AA",
+		"a made-up value":                          "not-a-refresh-token",
+		"an access token":                          accessToken,
+		"a signed token never issued":              unissued,
+		"an expired refresh token":                 expired,
+		"a refresh token with a changed signature": withChangedSignature(t, refreshToken),
 	} {
 		status, body := refresh(token)
 		wantOAuthError(t, name, status, body, http.StatusBadRequest, "invalid_grant")
@@ -1554,7 +1572,7 @@ func TestProtectedResourceChecksValidityExpiryAndScope(t *testing.T) {
 
 	// Not valid: the signature no longer matches the content.
 	valid := mint("profile", time.Hour)
-	status, body, header := getResourceRequest(t, server, "Bearer "+valid[:len(valid)-4]+"AAAA", "")
+	status, body, header := getResourceRequest(t, server, "Bearer "+withChangedSignature(t, valid), "")
 	if status != http.StatusUnauthorized || body["error"] != "invalid_token" {
 		t.Fatalf("altered token: status = %d, body = %#v", status, body)
 	}

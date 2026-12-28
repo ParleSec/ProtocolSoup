@@ -19,6 +19,7 @@ import (
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
 	"github.com/ParleSec/ProtocolSoup/internal/plugin"
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/cors"
 )
 
 const testIssuer = "https://sandbox.example"
@@ -1072,6 +1073,43 @@ func TestServerCardIsCacheableAndRevalidates(t *testing.T) {
 	}
 }
 
+// The server answers an allowed origin by name and with credentials allowed.
+// The two discovery documents answer every origin instead, and a wildcard
+// answer is not one a browser accepts for a request made with credentials,
+// so they are sent without the credentials header: to the origin the server
+// allows and to any other, the same answer.
+func TestDiscoveryDocumentsAnswerEveryOriginWithoutCredentials(t *testing.T) {
+	p := newTestPlugin(t)
+	router := chi.NewRouter()
+	// As the core server and the gateway configure it.
+	router.Use(cors.Handler(cors.Options{
+		AllowedOrigins:   []string{"https://client.example"},
+		AllowedMethods:   []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
+		AllowCredentials: true,
+	}))
+	p.RegisterRoutes(router)
+	p.RegisterOriginRoutes(router)
+
+	for _, path := range []string{"/server-card", aiCatalogPath} {
+		for _, origin := range []string{"https://client.example", "https://elsewhere.example"} {
+			request := httptest.NewRequest(http.MethodGet, path, nil)
+			request.Header.Set("Origin", origin)
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s from %s = %d", path, origin, response.Code)
+			}
+			if got := response.Header().Values("Access-Control-Allow-Origin"); len(got) != 1 || got[0] != "*" {
+				t.Errorf("GET %s from %s: Access-Control-Allow-Origin = %q, want * once", path, origin, got)
+			}
+			if got := response.Header().Values("Access-Control-Allow-Credentials"); len(got) != 0 {
+				t.Errorf("GET %s from %s: Access-Control-Allow-Credentials = %q beside a wildcard origin", path, origin, got)
+			}
+		}
+	}
+}
+
 func TestAICatalogPointsAtTheCanonicalCard(t *testing.T) {
 	p := newTestPlugin(t)
 	router := testRouter(t, p)
@@ -2036,4 +2074,101 @@ func TestFetchArtefactNamesTheBuildAnEarlierCaptureCameFrom(t *testing.T) {
 			t.Fatalf("running_build = %v", build)
 		}
 	})
+}
+
+// A deployment that runs as split services puts a gateway in front of this
+// one, and the registry here holds only this service's protocols. The catalog
+// tools then answer with the gateway's list, which is what the origin serves
+// at GET /api/protocols, and read another service's flows through the gateway.
+func TestCatalogToolsReadTheGatewayOfASplitDeployment(t *testing.T) {
+	type seen struct{ path, forwardedFor string }
+	var requests []seen
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, seen{r.URL.Path, r.Header.Get("X-Forwarded-For")})
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/protocols":
+			_, _ = w.Write([]byte(`{"protocols":[` +
+				`{"id":"mcp","name":"Model Context Protocol","version":"1.0.0","description":"A remote MCP server","tags":["agents"],"rfcs":["JSON-RPC 2.0"]},` +
+				`{"id":"scim","name":"SCIM 2.0","version":"1.0.0","description":"System for Cross-domain Identity Management","tags":["provisioning"],"rfcs":["RFC 7643","RFC 7644"]}]}`))
+		case "/api/protocols/scim/flows":
+			_, _ = w.Write([]byte(`{"flows":[{"id":"user-lifecycle","name":"User Lifecycle","description":"Create, read, update and delete a User","executable":true,` +
+				`"steps":[{"order":1,"name":"Create User","description":"POST /Users","from":"Client","to":"Service Provider","type":"request","parameters":{"method":"POST"}}]}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(gateway.Close)
+
+	p := newTestPlugin(t)
+	if err := p.SetGateway(gateway.URL); err != nil {
+		t.Fatal(err)
+	}
+
+	listed := toolPayload(t, p, "list_protocols", map[string]interface{}{})
+	if listed["count"] != float64(2) {
+		t.Fatalf("list_protocols = %v, want the two protocols the gateway lists", listed)
+	}
+	scim, _ := listed["protocols"].([]interface{})[1].(map[string]interface{})
+	if scim["id"] != "scim" || !reflect.DeepEqual(scim["rfcs"], []interface{}{"RFC 7643", "RFC 7644"}) {
+		t.Fatalf("the protocol of the other service is listed as %v", scim)
+	}
+
+	flows := toolPayload(t, p, "list_protocol_flows", map[string]interface{}{"protocolId": "scim"})
+	if flows["protocolId"] != "scim" || flows["count"] != float64(1) {
+		t.Fatalf("list_protocol_flows = %v", flows)
+	}
+	described := toolPayload(t, p, "describe_protocol_flow", map[string]interface{}{"protocolId": "scim", "flowId": "user-lifecycle"})
+	flow, _ := described["flow"].(map[string]interface{})
+	steps, _ := flow["steps"].([]interface{})
+	if len(steps) != 1 || steps[0].(map[string]interface{})["name"] != "Create User" {
+		t.Fatalf("describe_protocol_flow = %v", described)
+	}
+
+	// The services behind the gateway count requests per client, so each
+	// request made for a tool call names the client that made the call.
+	if len(requests) == 0 {
+		t.Fatal("the gateway received no request")
+	}
+	for _, request := range requests {
+		if request.forwardedFor != "192.0.2.1" {
+			t.Errorf("GET %s has X-Forwarded-For %q, want the caller's address", request.path, request.forwardedFor)
+		}
+	}
+
+	// A protocol this process runs is answered from its own registry.
+	requests = nil
+	if own := toolPayload(t, p, "list_protocol_flows", map[string]interface{}{"protocolId": "mcp"}); own["count"] != float64(1) {
+		t.Fatalf("list_protocol_flows for this service's own protocol = %v", own)
+	}
+	if len(requests) != 0 {
+		t.Fatalf("this service's own flows were read from the gateway: %v", requests)
+	}
+
+	// Only an id the gateway lists is asked for. What a caller typed is never
+	// placed in a request path.
+	requests = nil
+	if said := toolError(t, p, "list_protocol_flows", map[string]interface{}{"protocolId": "../../health"}); !strings.Contains(said, `unknown protocol "../../health"`) {
+		t.Fatalf("an id the gateway does not list was answered with %q", said)
+	}
+	for _, request := range requests {
+		if request.path != "/api/protocols" {
+			t.Fatalf("an unlisted id reached the gateway as GET %s", request.path)
+		}
+	}
+
+	// A gateway that does not answer is a tool failure the model can read,
+	// and never a list that silently leaves the other services out.
+	gateway.Close()
+	if said := toolError(t, p, "list_protocols", map[string]interface{}{}); !strings.Contains(said, "the protocol catalog is not available") {
+		t.Fatalf("with no gateway, list_protocols said %q", said)
+	}
+}
+
+func TestGatewayMustBeAnHTTPURL(t *testing.T) {
+	for _, value := range []string{"gateway:8080", "ftp://gateway", "/relative", "http://"} {
+		if err := newTestPlugin(t).SetGateway(value); err == nil {
+			t.Errorf("SetGateway(%q) was accepted", value)
+		}
+	}
 }

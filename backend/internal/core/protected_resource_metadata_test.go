@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -101,7 +102,8 @@ func TestProtectedResourceMetadataDocuments(t *testing.T) {
 func TestAccessTokenNamesThePublishedResourceAndIssuer(t *testing.T) {
 	services := map[string][]string{
 		"monolith":              nil,
-		"federation service":    {"oauth2", "oidc", "oid4vci"},
+		"federation service":    {"oauth2", "oidc", "agentauth", "oid4vci"},
+		"vc service":            {"oauth2", "oidc", "oid4vci"},
 		"without a transmitter": {"oauth2", "oidc", "agentauth"},
 	}
 	for name, deployment := range map[string]metadataDeployment{
@@ -199,8 +201,9 @@ func TestAccessTokenNamesThePublishedResourceAndIssuer(t *testing.T) {
 // RFC 9728 Section 3.3: "If these values are not identical, the data contained
 // in the response MUST NOT be used."
 func TestProtectedResourceMetadataIsOnlyForPublishedIdentifiers(t *testing.T) {
-	// No access token of this deployment names its origin.
-	federation := newMetadataTestServerWith(t, metadataDeployment{
+	// The vc service runs no agentic registration server, so no access
+	// token of this deployment names its origin.
+	vc := newMetadataTestServerWith(t, metadataDeployment{
 		ssfResource:  "https://as.example/ssf",
 		scimResource: "https://as.example/tenant/scim",
 		plugins:      []string{"oauth2", "oidc", "oid4vci"},
@@ -212,7 +215,7 @@ func TestProtectedResourceMetadataIsOnlyForPublishedIdentifiers(t *testing.T) {
 		"https://as.example/.well-known/oauth-protected-resource/ssf?tenant=1",
 		"https://as.example/oidc/.well-known/oauth-protected-resource",
 	} {
-		if response := get(federation, location); response.Code != http.StatusNotFound {
+		if response := get(vc, location); response.Code != http.StatusNotFound {
 			t.Errorf("GET %s = %d, want 404; body = %s", location, response.Code, response.Body.String())
 		}
 	}
@@ -262,6 +265,26 @@ func TestTransmitterDescribesItself(t *testing.T) {
 	metadata = decodeJSON(t, get(external, "https://as.example/.well-known/oauth-protected-resource/ssf"))
 	if got := stringSlice(metadata["authorization_servers"]); !equalStrings(got, []string{"https://login.example"}) {
 		t.Errorf("authorization_servers = %v, want the issuer the Transmitter accepts", got)
+	}
+}
+
+// The origin is described the same whether the Transmitter runs in the
+// process that runs the agentic registration server or in a service of its
+// own, where the authorization server describes it: the same name, issuers
+// and scopes, in the same order. How the Transmitter accepts a token is its
+// own to publish, so that member is not compared.
+func TestOriginMetadataIsTheSameWhereverTheTransmitterRuns(t *testing.T) {
+	const path = "/.well-known/oauth-protected-resource"
+	oneProcess := getJSON(t, newMetadataTestServerWith(t, metadataDeployment{}), path)
+	federation := getJSON(t, newMetadataTestServerWith(t, metadataDeployment{plugins: []string{"oauth2", "oidc", "agentauth", "oid4vci"}}), path)
+
+	for _, member := range []string{"resource", "resource_name", "authorization_servers", "scopes_supported", "resource_documentation"} {
+		if oneProcess[member] == nil {
+			t.Errorf("one process publishes no %s", member)
+		}
+		if !reflect.DeepEqual(oneProcess[member], federation[member]) {
+			t.Errorf("%s\n one process:        %v\n federation service: %v", member, oneProcess[member], federation[member])
+		}
 	}
 }
 

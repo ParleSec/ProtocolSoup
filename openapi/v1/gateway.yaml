@@ -753,7 +753,7 @@ components:
             $ref: "#/components/schemas/ProtocolSummary"
     ProtocolSummary:
       type: object
-      required: [id, name, version, description, tags]
+      required: [id, name, version, description, tags, rfcs]
       properties:
         id:
           type: string
@@ -765,6 +765,11 @@ components:
           type: string
         tags:
           type: array
+          items:
+            type: string
+        rfcs:
+          type: array
+          description: The specifications the protocol's implementation follows.
           items:
             type: string
     FlowListResponse:

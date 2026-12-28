@@ -5,7 +5,7 @@
 #
 # This starts:
 # - Gateway (API aggregation + protocol routing)
-# - Federation service (OAuth2/OIDC/SAML)
+# - Federation service (OAuth2/OIDC/SAML/OID4VCI/OID4VP, agentic registration, MCP)
 # - SCIM service
 # - SSF service
 # - Wallet harness (OID4VCI/OID4VP holder for Looking Glass)
@@ -71,7 +71,8 @@ services:
     restart: unless-stopped
 
   # ============================================
-  # Federation Service (OAuth2/OIDC/SAML)
+  # Federation Service (OAuth2/OIDC/SAML/OID4VCI/OID4VP,
+  # agentic registration, MCP)
   # ============================================
   federation-service:
     # For local development (build from source):
@@ -90,6 +91,9 @@ services:
       - SHOWCASE_BASE_URL=http://localhost:8080
       - SHOWCASE_MOCK_IDP=true
       - SHOWCASE_CORS_ORIGINS=http://localhost:3000,http://localhost:5173
+      # The MCP server's catalog tools read the gateway's protocol list, so
+      # they cover the SCIM and SSF services as well as this one.
+      - GATEWAY_SERVICE_URL=http://gateway:8080
       - OAUTH2_REPLAY_REDIS_URL=redis://redis:6379/0
       - SSF_TO_FEDERATION_TOKEN=${SSF_TO_FEDERATION_TOKEN:-ssf-federation-caep-lab}
       # Secret of the ssf-transmitter resource server registration; the SSF

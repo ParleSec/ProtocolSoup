@@ -34,17 +34,10 @@ func main() {
 		}
 	}
 
-	upstreams := []gateway.UpstreamConfig{
-		{Name: "federation", BaseURL: strings.TrimSpace(os.Getenv("FEDERATION_SERVICE_URL"))},
-		{Name: "scim", BaseURL: strings.TrimSpace(os.Getenv("SCIM_SERVICE_URL"))},
-		{Name: "spiffe", BaseURL: strings.TrimSpace(os.Getenv("SPIFFE_SERVICE_URL"))},
-		{Name: "ssf", BaseURL: strings.TrimSpace(os.Getenv("SSF_SERVICE_URL"))},
-	}
-
 	gw, err := gateway.NewGateway(gateway.Config{
 		ListenAddr:          cfg.ListenAddr,
 		BaseURL:             cfg.BaseURL,
-		Upstreams:           upstreams,
+		Upstreams:           upstreamsFromEnv(),
 		CORSOrigins:         cfg.CORSOrigins,
 		RefreshInterval:     envDuration("GATEWAY_REFRESH_INTERVAL", 30*time.Second),
 		StartupRetryInitial: envDuration("GATEWAY_STARTUP_RETRY_INITIAL", 2*time.Second),
@@ -91,6 +84,31 @@ func main() {
 	}
 
 	log.Println("Gateway exited gracefully")
+}
+
+// upstreamServices names each service the gateway routes to and the
+// variable that holds its URL. A service whose variable is unset is not
+// routed to. Where two services report the same protocol the gateway routes
+// it to the first of them here, so the VC service, which runs protocols
+// the federation service also runs, serves them when it is deployed in
+// place of the federation service.
+var upstreamServices = []struct{ name, variable string }{
+	{"federation", "FEDERATION_SERVICE_URL"},
+	{"vc", "VC_SERVICE_URL"},
+	{"scim", "SCIM_SERVICE_URL"},
+	{"spiffe", "SPIFFE_SERVICE_URL"},
+	{"ssf", "SSF_SERVICE_URL"},
+}
+
+func upstreamsFromEnv() []gateway.UpstreamConfig {
+	upstreams := make([]gateway.UpstreamConfig, 0, len(upstreamServices))
+	for _, service := range upstreamServices {
+		upstreams = append(upstreams, gateway.UpstreamConfig{
+			Name:    service.name,
+			BaseURL: strings.TrimSpace(os.Getenv(service.variable)),
+		})
+	}
+	return upstreams
 }
 
 func envDuration(key string, defaultValue time.Duration) time.Duration {
