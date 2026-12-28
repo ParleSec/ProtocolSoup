@@ -16,6 +16,7 @@
 
 - At least one protocol upstream should be configured:
   - federation (`/oauth2`, `/oidc`, `/saml`, `/oid4vci`, `/oid4vp`, `/agentauth`, `/mcp`)
+  - vc (`/oauth2`, `/oidc`, `/oid4vci`, `/oid4vp`), in place of federation
   - scim (`/scim`)
   - ssf (`/ssf`)
   - spiffe (`/spiffe`)
@@ -25,6 +26,7 @@
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `FEDERATION_SERVICE_URL` | No | `(none)` | Federation upstream base URL |
+| `VC_SERVICE_URL` | No | `(none)` | VC upstream base URL. Set it in place of `FEDERATION_SERVICE_URL`: with both set, federation serves the protocols the two run. |
 | `SCIM_SERVICE_URL` | No | `(none)` | SCIM upstream base URL |
 | `SSF_SERVICE_URL` | No | `(none)` | SSF upstream base URL |
 | `SPIFFE_SERVICE_URL` | No | `(none)` | SPIFFE upstream base URL |

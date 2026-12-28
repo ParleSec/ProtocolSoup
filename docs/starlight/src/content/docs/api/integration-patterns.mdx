@@ -29,8 +29,9 @@ FEDERATION_SERVICE_URL=http://federation-service:8080
 SCIM_SERVICE_URL=http://scim-service:8080
 SSF_SERVICE_URL=http://ssf-service:8080
 SPIFFE_SERVICE_URL=http://spiffe-service:8080
-VC_SERVICE_URL=http://vc-service:8080
 ```
+
+To run the VC service in place of federation, set `VC_SERVICE_URL=http://vc-service:8080` and leave `FEDERATION_SERVICE_URL` unset.
 
 See the full [environment variables reference](/deploy/environment-variables/) for all configuration options.
 
