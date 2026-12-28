@@ -10521,7 +10521,7 @@ requirements:
         name: TestEverySETCarriesATopLevelSubID
       - package: ./internal/protocols/ssf
         file: backend/internal/protocols/ssf/caep_interop_test.go
-        name: TestOIDFCAEPInteropPollModuleLocal
+        name: TestCAEPInteropPollStreamEndToEnd
   - id: SSF-003
     specification: ssf
     section: "4.1.1"
@@ -10617,7 +10617,7 @@ requirements:
     tests:
       - package: ./internal/protocols/ssf
         file: backend/internal/protocols/ssf/caep_interop_test.go
-        name: TestOIDFCAEPInteropPollModuleLocal
+        name: TestCAEPInteropPollStreamEndToEnd
   - id: SSF-007
     specification: ssf
     section: "4.1.6"
@@ -10807,7 +10807,7 @@ requirements:
         name: TestCAEPInteropTransmitterMetadata
       - package: ./internal/protocols/ssf
         file: backend/internal/protocols/ssf/caep_interop_test.go
-        name: TestOIDFCAEPInteropPollModuleLocal
+        name: TestCAEPInteropPollStreamEndToEnd
   - id: SSF-015
     specification: ssf
     section: "7.1"
@@ -10929,7 +10929,7 @@ requirements:
     tests:
       - package: ./internal/protocols/ssf
         file: backend/internal/protocols/ssf/caep_interop_test.go
-        name: TestOIDFCAEPInteropPollModuleLocal
+        name: TestCAEPInteropPollStreamEndToEnd
   - id: SSF-021
     specification: ssf
     section: "7.2.4"
@@ -11021,7 +11021,7 @@ requirements:
     tests:
       - package: ./internal/protocols/ssf
         file: backend/internal/protocols/ssf/caep_interop_test.go
-        name: TestOIDFCAEPInteropNegativePaths
+        name: TestCAEPInteropStreamManagementRefusals
       - package: ./internal/protocols/ssf
         file: backend/internal/protocols/ssf/caep_interop_test.go
         name: TestStreamManagementValidatesJWTAccessTokens
@@ -11053,7 +11053,7 @@ requirements:
         name: TestOAuthResourceServerIsolationAndQueryToken
       - package: ./internal/protocols/ssf
         file: backend/internal/protocols/ssf/caep_interop_test.go
-        name: TestOIDFCAEPInteropNegativePaths
+        name: TestCAEPInteropStreamManagementRefusals
   - id: SSF-026
     specification: ssf
     section: "8.1.1"
@@ -11074,7 +11074,7 @@ requirements:
     tests:
       - package: ./internal/protocols/ssf
         file: backend/internal/protocols/ssf/caep_interop_test.go
-        name: TestOIDFCAEPInteropPollModuleLocal
+        name: TestCAEPInteropPollStreamEndToEnd
   - id: SSF-027
     specification: ssf
     section: "8.1.1"
@@ -11097,7 +11097,7 @@ requirements:
     tests:
       - package: ./internal/protocols/ssf
         file: backend/internal/protocols/ssf/caep_interop_test.go
-        name: TestOIDFCAEPInteropPollModuleLocal
+        name: TestCAEPInteropPollStreamEndToEnd
     notes: >-
       A local development run reaches the app over loopback http, where the
       Issuer is an http URL. Production mode refuses to start unless the base
@@ -11123,7 +11123,7 @@ requirements:
     tests:
       - package: ./internal/protocols/ssf
         file: backend/internal/protocols/ssf/caep_interop_test.go
-        name: TestOIDFCAEPInteropPollModuleLocal
+        name: TestCAEPInteropPollStreamEndToEnd
   - id: SSF-029
     specification: ssf
     section: "8.1.1"
@@ -11145,7 +11145,7 @@ requirements:
     tests:
       - package: ./internal/protocols/ssf
         file: backend/internal/protocols/ssf/caep_interop_test.go
-        name: TestOIDFCAEPInteropPollModuleLocal
+        name: TestCAEPInteropPollStreamEndToEnd
       - package: ./internal/protocols/ssf
         file: backend/internal/protocols/ssf/plugin_test.go
         name: TestStreamCRUD
@@ -11169,7 +11169,7 @@ requirements:
     tests:
       - package: ./internal/protocols/ssf
         file: backend/internal/protocols/ssf/caep_interop_test.go
-        name: TestOIDFCAEPInteropPollModuleLocal
+        name: TestCAEPInteropPollStreamEndToEnd
       - package: ./internal/protocols/ssf
         file: backend/internal/protocols/ssf/plugin_test.go
         name: TestStreamCRUD
@@ -11359,7 +11359,7 @@ requirements:
         name: TestStreamIDLifecycleWithoutLookingGlassHeader
       - package: ./internal/protocols/ssf
         file: backend/internal/protocols/ssf/caep_interop_test.go
-        name: TestOIDFCAEPInteropPollModuleLocal
+        name: TestCAEPInteropPollStreamEndToEnd
   - id: SSF-040
     specification: ssf
     section: "8.1.1.2"
@@ -12382,7 +12382,7 @@ requirements:
     tests:
       - package: ./internal/protocols/ssf
         file: backend/internal/protocols/ssf/caep_interop_test.go
-        name: TestOIDFCAEPInteropPollModuleLocal
+        name: TestCAEPInteropPollStreamEndToEnd
       - package: ./internal/protocols/ssf
         file: backend/internal/protocols/ssf/plugin_test.go
         name: TestPollSetsAndAcks
@@ -12435,7 +12435,7 @@ requirements:
         name: TestPollSetsAndAcks
       - package: ./internal/protocols/ssf
         file: backend/internal/protocols/ssf/caep_interop_test.go
-        name: TestOIDFCAEPInteropPollModuleLocal
+        name: TestCAEPInteropPollStreamEndToEnd
   - id: POLL-006
     specification: rfc8936
     section: "2.5"

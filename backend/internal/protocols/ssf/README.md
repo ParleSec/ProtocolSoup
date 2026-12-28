@@ -168,8 +168,8 @@ delivers a SET to every **enabled** stream that listed the event in
 `events_requested` and has not removed the subject, and holds one for every
 **paused** stream that did. Looking Glass sessions
 are not mixed: a Fire in session A does not queue SETs on session B's stream.
-OAuth Stream Management Receivers (empty `session_id`), including OIDF poll
-streams, are included.
+The streams of OAuth Stream Management Receivers (empty `session_id`) are
+included.
 
 **Request Body:**
 ```json

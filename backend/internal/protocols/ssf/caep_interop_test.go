@@ -764,9 +764,9 @@ func TestActionFansOutToSpecPollStream(t *testing.T) {
 	}
 }
 
-// oidfCAEPInteropEvents are the CAEP event types the interop tests request
+// caepInteropEvents are the CAEP event types the interop tests request
 // when they create a stream.
-var oidfCAEPInteropEvents = []string{
+var caepInteropEvents = []string{
 	EventTypeSessionRevoked,
 	EventTypeCredentialChange,
 	EventTypeDeviceComplianceChange,
@@ -1039,7 +1039,7 @@ func requireCAEPReasonObject(t *testing.T, payload map[string]interface{}, field
 	}
 }
 
-func parseAndAssertOIDFSET(t *testing.T, env *ssfTestEnv, streamAud []string, compact string) (jwt.MapClaims, string, map[string]interface{}) {
+func parseAndAssertCAEPInteropSET(t *testing.T, env *ssfTestEnv, streamAud []string, compact string) (jwt.MapClaims, string, map[string]interface{}) {
 	t.Helper()
 	parsed, err := jwt.Parse(compact, func(token *jwt.Token) (interface{}, error) {
 		return env.plugin.keySet.RSAPublicKey(), nil
@@ -1137,7 +1137,7 @@ func pollSetsObject(t *testing.T, body []byte) map[string]string {
 	return sets
 }
 
-func TestOIDFCAEPInteropPollModuleLocal(t *testing.T) {
+func TestCAEPInteropPollStreamEndToEnd(t *testing.T) {
 	env, jwtSvc, token := startOAuthSSFEnv(t)
 
 	status, body := env.doJSON(t, http.MethodGet, "/.well-known/ssf-configuration", "", nil)
@@ -1197,7 +1197,7 @@ func TestOIDFCAEPInteropPollModuleLocal(t *testing.T) {
 	status, body = env.doBearerJSON(t, http.MethodPost, "/ssf/stream", token, map[string]any{
 		"description":      "CAEP interop poll stream",
 		"delivery":         map[string]string{"method": DeliveryMethodPoll},
-		"events_requested": oidfCAEPInteropEvents,
+		"events_requested": caepInteropEvents,
 	})
 	if status != http.StatusCreated {
 		t.Fatalf("create %d: %s [SSF §8.1.1.1]", status, body)
@@ -1227,7 +1227,7 @@ func TestOIDFCAEPInteropPollModuleLocal(t *testing.T) {
 	for _, raw := range delivered {
 		gotDelivered[fmt.Sprint(raw)] = true
 	}
-	for _, uri := range oidfCAEPInteropEvents {
+	for _, uri := range caepInteropEvents {
 		if !gotDelivered[uri] {
 			t.Errorf("events_delivered missing %s, which the stream requested and the Transmitter supports", uri)
 		}
@@ -1268,7 +1268,7 @@ func TestOIDFCAEPInteropPollModuleLocal(t *testing.T) {
 		t.Fatalf("status body %#v", st)
 	}
 
-	verifyState := "oidf-local-verify-state"
+	verifyState := "caep-interop-verify-state"
 	status, body = env.doBearerJSON(t, http.MethodPost, "/ssf/verify", token, map[string]string{
 		"stream_id": streamID,
 		"state":     verifyState,
@@ -1293,7 +1293,7 @@ func TestOIDFCAEPInteropPollModuleLocal(t *testing.T) {
 		if compact == "" || strings.Count(compact, ".") != 2 {
 			t.Fatalf("poll set %s is not a compact JWT", jti)
 		}
-		claims, eventURI, payload := parseAndAssertOIDFSET(t, env, streamAud, compact)
+		claims, eventURI, payload := parseAndAssertCAEPInteropSET(t, env, streamAud, compact)
 		if kid := fmt.Sprint(mustParseSETHeader(t, compact)["kid"]); !jwksKids[kid] {
 			t.Fatalf("SET kid %q not in transmitter JWKS", kid)
 		}
@@ -1341,7 +1341,7 @@ func TestOIDFCAEPInteropPollModuleLocal(t *testing.T) {
 
 	received := map[string]bool{}
 	for jti, compact := range caepSets {
-		claims, eventURI, payload := parseAndAssertOIDFSET(t, env, streamAud, compact)
+		claims, eventURI, payload := parseAndAssertCAEPInteropSET(t, env, streamAud, compact)
 		if fmt.Sprint(claims["jti"]) != jti {
 			t.Fatalf("poll key %s != SET jti %v", jti, claims["jti"])
 		}
@@ -1388,7 +1388,7 @@ func TestOIDFCAEPInteropPollModuleLocal(t *testing.T) {
 			t.Fatalf("unexpected event type on CAEP Interop stream: %s", eventURI)
 		}
 	}
-	for _, uri := range oidfCAEPInteropEvents {
+	for _, uri := range caepInteropEvents {
 		if !received[uri] {
 			t.Errorf("POLL_AND_ACK missing %s, whose action was triggered before the poll", uri)
 		}
@@ -1439,7 +1439,7 @@ func TestOIDFCAEPInteropPollModuleLocal(t *testing.T) {
 	}
 }
 
-func TestOIDFCAEPInteropPushModuleLocal(t *testing.T) {
+func TestCAEPInteropPushStreamEndToEnd(t *testing.T) {
 	env, _, token := startOAuthSSFEnv(t)
 
 	type pushed struct {
@@ -1467,9 +1467,9 @@ func TestOIDFCAEPInteropPushModuleLocal(t *testing.T) {
 		"delivery": map[string]string{
 			"method":               DeliveryMethodPush,
 			"endpoint_url":         listener.URL,
-			"authorization_header": "Bearer oidf-push",
+			"authorization_header": "Bearer caep-interop-push",
 		},
-		"events_requested": oidfCAEPInteropEvents,
+		"events_requested": caepInteropEvents,
 	})
 	if status != http.StatusCreated {
 		t.Fatalf("create %d: %s", status, body)
@@ -1487,7 +1487,7 @@ func TestOIDFCAEPInteropPushModuleLocal(t *testing.T) {
 
 	status, body = env.doBearerJSON(t, http.MethodPost, "/ssf/verify", token, map[string]string{
 		"stream_id": streamID,
-		"state":     "oidf-push-state",
+		"state":     "caep-interop-push-state",
 	})
 	if status != http.StatusNoContent {
 		t.Fatalf("verify %d: %s", status, body)
@@ -1512,19 +1512,19 @@ func TestOIDFCAEPInteropPushModuleLocal(t *testing.T) {
 		if p.ct != "application/secevent+jwt" {
 			t.Errorf("Content-Type %q [RFC 8935]", p.ct)
 		}
-		if p.auth != "Bearer oidf-push" {
+		if p.auth != "Bearer caep-interop-push" {
 			t.Errorf("Authorization %q [SSF §6.1.1]", p.auth)
 		}
 		if p.lg != "" {
 			t.Errorf("must not send Looking Glass header to external push URL, got %q", p.lg)
 		}
-		_, eventURI, payload := parseAndAssertOIDFSET(t, env, streamAud, p.body)
+		_, eventURI, payload := parseAndAssertCAEPInteropSET(t, env, streamAud, p.body)
 		found[eventURI] = true
-		if eventURI == EventTypeVerification && fmt.Sprint(payload["state"]) != "oidf-push-state" {
+		if eventURI == EventTypeVerification && fmt.Sprint(payload["state"]) != "caep-interop-push-state" {
 			t.Fatalf("verification state %v", payload["state"])
 		}
 	}
-	for _, uri := range append([]string{EventTypeVerification}, oidfCAEPInteropEvents...) {
+	for _, uri := range append([]string{EventTypeVerification}, caepInteropEvents...) {
 		if !found[uri] {
 			t.Errorf("push missing %s", uri)
 		}
@@ -1544,7 +1544,7 @@ func keysOf(m map[string]string) []string {
 	return out
 }
 
-func TestOIDFCAEPInteropNegativePaths(t *testing.T) {
+func TestCAEPInteropStreamManagementRefusals(t *testing.T) {
 	env, jwtSvc, token := startOAuthSSFEnv(t)
 
 	req, err := http.NewRequest(http.MethodPost, env.server.URL+"/ssf/stream", strings.NewReader(";{ broken"))
@@ -1609,7 +1609,7 @@ func TestOIDFCAEPInteropNegativePaths(t *testing.T) {
 
 	createBody := map[string]any{
 		"delivery":         map[string]string{"method": DeliveryMethodPoll},
-		"events_requested": oidfCAEPInteropEvents,
+		"events_requested": caepInteropEvents,
 	}
 	status, body = env.doBearerJSON(t, http.MethodPost, "/ssf/stream", token, createBody)
 	if status != http.StatusCreated {
