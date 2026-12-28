@@ -155,8 +155,6 @@ func (p *Plugin) RegisterRoutes(router chi.Router) {
 
 	// Token endpoint
 	router.Post("/token", p.handleToken)
-	router.Get("/.well-known/oauth-authorization-server", p.handleAuthorizationServerMetadata)
-	router.Get("/.well-known/oauth-authorization-server/*", p.handleAuthorizationServerMetadata)
 
 	// Token introspection (RFC 7662)
 	router.Post("/introspect", p.handleIntrospect)
@@ -179,6 +177,20 @@ func (p *Plugin) RegisterRoutes(router chi.Router) {
 	router.Post("/device/authorize", p.handleDeviceAuthorize)
 	router.Get("/device", p.handleDeviceVerification)
 	router.Post("/device", p.handleDeviceVerificationSubmit)
+}
+
+// authorizationServerMetadataPath is where RFC 8414 Section 3 places the
+// metadata of the issuer {origin}/oauth2: "at a path formed by inserting a
+// well-known URI string into the authorization server's issuer identifier
+// between the host component and the path component, if any".
+const authorizationServerMetadataPath = "/.well-known/oauth-authorization-server/oauth2"
+
+// RegisterOriginRoutes publishes the Authorization Server Metadata at that
+// path and at no other. /oauth2/.well-known/oauth-authorization-server is not
+// a path Section 3 forms from any issuer identifier, and the bare well-known
+// path belongs to the origin issuer, whose metadata this is not (Section 3.3).
+func (p *Plugin) RegisterOriginRoutes(router chi.Router) {
+	router.Get(authorizationServerMetadataPath, p.handleAuthorizationServerMetadata)
 }
 
 // GetInspectors returns the protocol's inspectors

@@ -661,11 +661,7 @@ func startLookingGlassMatrixEnv(t *testing.T) *lookingGlassMatrixEnv {
 	root := chi.NewRouter()
 	root.Mount("/oid4vci", vciRouter)
 	root.Mount("/oid4vp", vpRouter)
-	root.Get("/.well-known/openid-credential-issuer", func(w http.ResponseWriter, r *http.Request) {
-		http.NotFound(w, r)
-	})
-	root.Method(http.MethodGet, "/.well-known/openid-credential-issuer/*", vciRouter)
-	root.Method(http.MethodGet, "/.well-known/oauth-authorization-server/*", vciRouter)
+	vciPlugin.RegisterOriginRoutes(root)
 	root.Get("/.well-known/jwks.json", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, keySet.PublicJWKS())
 	})
@@ -687,7 +683,7 @@ func startLookingGlassMatrixEnv(t *testing.T) *lookingGlassMatrixEnv {
 	if err != nil {
 		t.Fatalf("read IACA: %v", err)
 	}
-	mdocRoots, err := explicitRootsFromPEM(string(iacaPEM))
+	mdocRoots, err := explicitRootsFromPEM("iaca_root.pem", string(iacaPEM))
 	if err != nil {
 		t.Fatalf("parse IACA: %v", err)
 	}
@@ -695,9 +691,17 @@ func startLookingGlassMatrixEnv(t *testing.T) *lookingGlassMatrixEnv {
 	if err != nil {
 		t.Fatalf("read verifier chain: %v", err)
 	}
-	verifierRoots, err := explicitRootsFromPEM(lastPEMCertificate(string(chainPEM)))
+	verifierRoots, err := explicitRootsFromPEM("x509_request_signer_chain.pem", lastPEMCertificate(string(chainPEM)))
 	if err != nil {
 		t.Fatalf("parse verifier CA: %v", err)
+	}
+	attestationChainPEM, err := os.ReadFile(filepath.Join(dataDir, "oid4vp", "verifier_attestation_issuer_chain.pem"))
+	if err != nil {
+		t.Fatalf("read verifier attestation issuer chain: %v", err)
+	}
+	attestationRoots, err := explicitRootsFromPEM("verifier_attestation_issuer_chain.pem", lastPEMCertificate(string(attestationChainPEM)))
+	if err != nil {
+		t.Fatalf("parse verifier attestation CA: %v", err)
 	}
 	deviceKey, err := intcrypto.LoadOrCreateDeviceKey("")
 	if err != nil {
@@ -723,6 +727,7 @@ func startLookingGlassMatrixEnv(t *testing.T) *lookingGlassMatrixEnv {
 		verifierX509Roots:                 verifierRoots,
 		mdocIssuerRoots:                   mdocRoots,
 		trustedVerifierAttestationIssuers: map[string]struct{}{baseURL + "/oid4vp/verifier-attestation": {}},
+		verifierAttestationRoots:          attestationRoots,
 		wallets:                           make(map[string]*walletMaterial),
 		oid4vciAuthStates:                 make(map[string]*pendingOID4VCIAuthState),
 	}

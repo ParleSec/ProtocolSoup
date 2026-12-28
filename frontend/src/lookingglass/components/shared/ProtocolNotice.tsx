@@ -34,8 +34,10 @@ const TONE_STYLES: Record<ProtocolNoticeTone, { border: string; bg: string; titl
 }
 
 /**
- * Preventative callout or post-failure explanation. Protocol error text stays
- * intact so Looking Glass never substitutes a gloss for the real response.
+ * Preventative callout or post-failure explanation. The error text stays
+ * intact, so Looking Glass never substitutes a gloss for it. The text is a
+ * response's error, a transport failure, or the verdict of a check this client
+ * made itself, and the title says which.
  */
 export function ProtocolNotice({
   tone,
@@ -76,7 +78,7 @@ export function ProtocolNotice({
           {protocolError && (
             <div>
               <p className={`text-[10px] uppercase tracking-wide ${styles.title} opacity-80`}>
-                What the protocol returned
+                Error
               </p>
               <p className={`mt-0.5 text-[11px] sm:text-xs font-mono break-words ${styles.body}`}>
                 {protocolError}

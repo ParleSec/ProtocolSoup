@@ -83,7 +83,7 @@ func TestSignedCredentialIssuerMetadataUsesTrustedX5CSigner(t *testing.T) {
 	env := newTestEnvironment(t)
 	defer env.Server.Close()
 
-	req, err := http.NewRequest(http.MethodGet, env.Server.URL+"/oid4vci/.well-known/openid-credential-issuer", nil)
+	req, err := http.NewRequest(http.MethodGet, env.Server.URL+"/.well-known/openid-credential-issuer/oid4vci", nil)
 	if err != nil {
 		t.Fatalf("NewRequest: %v", err)
 	}
@@ -203,7 +203,7 @@ func TestAuthorizationServerMetadataOmitsClaimsWithZeroElements(t *testing.T) {
 	testPlugin.baseURL = server.URL
 
 	fetch := func() map[string]interface{} {
-		resp, err := http.Get(server.URL + "/oid4vci/.well-known/oauth-authorization-server")
+		resp, err := http.Get(server.URL + "/.well-known/oauth-authorization-server/oid4vci")
 		if err != nil {
 			t.Fatalf("metadata request failed: %v", err)
 		}
@@ -238,7 +238,7 @@ func TestAuthorizationServerMetadataDiscoverable(t *testing.T) {
 	defer server.Close()
 	testPlugin.baseURL = server.URL
 
-	resp, err := http.Get(server.URL + "/oid4vci/.well-known/oauth-authorization-server")
+	resp, err := http.Get(server.URL + "/.well-known/oauth-authorization-server/oid4vci")
 	if err != nil {
 		t.Fatalf("metadata request failed: %v", err)
 	}
@@ -301,7 +301,7 @@ func TestAuthorizationServerMetadataAdvertisesAttestationWhenConfigured(t *testi
 	server, _, _ := newAttestationTestServer(t)
 	defer server.Close()
 
-	resp, err := http.Get(server.URL + "/oid4vci/.well-known/oauth-authorization-server")
+	resp, err := http.Get(server.URL + "/.well-known/oauth-authorization-server/oid4vci")
 	if err != nil {
 		t.Fatalf("metadata request failed: %v", err)
 	}
@@ -862,18 +862,31 @@ func TestScopeOnlyPAROmitsAuthorizationDetailsFromTokenResponse(t *testing.T) {
 	}
 }
 
-func TestAuthorizationServerMetadataRejectsUnexpectedPathSuffix(t *testing.T) {
+// OpenID4VCI 1.0 Section 12.2.4: "The actual OAuth 2.0 Authorization Server
+// metadata is obtained from the oauth-authorization-server well-known
+// location as defined in Section 3 of [RFC8414]." The issuer has the path
+// /oid4vci, so that is one path of the origin and none under the mount.
+func TestAuthorizationServerMetadataIsServedOnlyAtThePathOfItsIssuer(t *testing.T) {
 	server, _, _ := newAttestationTestServer(t)
 	defer server.Close()
 
-	resp, err := http.Get(server.URL + "/oid4vci/.well-known/oauth-authorization-server/unexpected")
-	if err != nil {
-		t.Fatalf("metadata request failed: %v", err)
+	for path, want := range map[string]int{
+		"/.well-known/oauth-authorization-server/oid4vci":            http.StatusOK,
+		"/.well-known/oauth-authorization-server/oid4vci/":           http.StatusNotFound,
+		"/.well-known/oauth-authorization-server/oid4vci/unexpected": http.StatusNotFound,
+		"/.well-known/oauth-authorization-server":                    http.StatusNotFound,
+		"/oid4vci/.well-known/oauth-authorization-server":            http.StatusNotFound,
+		"/oid4vci/.well-known/oauth-authorization-server/unexpected": http.StatusNotFound,
+	} {
+		resp, err := http.Get(server.URL + path)
+		if err != nil {
+			t.Fatalf("metadata request failed: %v", err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("GET %s = %d, want %d", path, resp.StatusCode, want)
+		}
 	}
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("expected status %d, got %d", http.StatusNotFound, resp.StatusCode)
-	}
-	_ = resp.Body.Close()
 }
 
 // --- OAuth 2.0 Attestation-Based Client Authentication (B2) ---------------
@@ -977,7 +990,7 @@ func TestRefreshTokenRequiresAttestationAndSameClientInstanceKey(t *testing.T) {
 		t.Fatal("expected refresh_token")
 	}
 
-	metaResp, err := http.Get(server.URL + "/oid4vci/.well-known/oauth-authorization-server")
+	metaResp, err := http.Get(server.URL + "/.well-known/oauth-authorization-server/oid4vci")
 	if err != nil {
 		t.Fatalf("metadata: %v", err)
 	}
@@ -1618,7 +1631,7 @@ func TestHAIPMdocKeyAttestationRequirementHasNoLevels(t *testing.T) {
 	server, _, _ := newAttestationTestServer(t)
 	defer server.Close()
 
-	resp, err := http.Get(server.URL + "/oid4vci/.well-known/openid-credential-issuer")
+	resp, err := http.Get(server.URL + "/.well-known/openid-credential-issuer/oid4vci")
 	if err != nil {
 		t.Fatalf("metadata request failed: %v", err)
 	}
@@ -2081,6 +2094,7 @@ func newAttestationTestServer(t *testing.T) (*httptest.Server, *Plugin, *mockidp
 	router.Route("/oid4vci", func(r chi.Router) {
 		testPlugin.RegisterRoutes(r)
 	})
+	testPlugin.RegisterOriginRoutes(router)
 	return httptest.NewServer(router), testPlugin, idp
 }
 

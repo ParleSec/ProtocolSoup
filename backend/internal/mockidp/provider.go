@@ -36,6 +36,15 @@ const SSFStreamClientID = "ssf-stream-client"
 // in-process Transmitter, which does not introspect, works.
 const SSFTransmitterClientID = "ssf-transmitter"
 
+// SSFReceiverClientID is the seeded confidential client of the receiver that
+// runs beside the SSF Transmitter. It is registered with client_credentials
+// and the ssf.read scope: where Stream Management requires an access token,
+// the receiver reads the configuration of its stream with one. The split SSF
+// image and this authorization server share its secret through
+// SSF_RECEIVER_CLIENT_SECRET; when that is unset the secret is generated at
+// process start and only the in-process receiver has it.
+const SSFReceiverClientID = "ssf-receiver"
+
 // SCIMClientID is the seeded confidential client for the SCIM service
 // provider. It is registered with client_credentials and the scim.read /
 // scim.write scopes. Pin SCIM_CLIENT_SECRET in production so the secret
@@ -278,6 +287,7 @@ func (idp *MockIdP) initDemoData() {
 	machineClientSecret := envOrRandom("MOCKIDP_MACHINE_CLIENT_SECRET", 32)
 	ssfStreamClientSecret := envOrRandom("SSF_STREAM_CLIENT_SECRET", 32)
 	ssfTransmitterClientSecret := envOrRandom("SSF_TRANSMITTER_CLIENT_SECRET", 32)
+	ssfReceiverClientSecret := envOrRandom("SSF_RECEIVER_CLIENT_SECRET", 32)
 	scimClientSecret := envOrRandom("SCIM_CLIENT_SECRET", 32)
 	scimServiceProviderClientSecret := envOrRandom("SCIM_SERVICE_PROVIDER_CLIENT_SECRET", 32)
 
@@ -470,6 +480,17 @@ func (idp *MockIdP) initDemoData() {
 		CreatedAt:    time.Now(),
 	}
 
+	idp.clients[SSFReceiverClientID] = &models.Client{
+		ID:           SSFReceiverClientID,
+		Secret:       ssfReceiverClientSecret,
+		Name:         "SSF Receiver (beside the Transmitter)",
+		RedirectURIs: []string{},
+		GrantTypes:   []string{"client_credentials"},
+		Scopes:       []string{"ssf.read"},
+		Public:       false,
+		CreatedAt:    time.Now(),
+	}
+
 	idp.clients[SCIMClientID] = &models.Client{
 		ID:           SCIMClientID,
 		Secret:       scimClientSecret,
@@ -578,6 +599,21 @@ func (idp *MockIdP) RegisterClient(client *models.Client) {
 // this long, and no longer: after it, no access token issued to that client
 // can be unexpired.
 const AccessTokenLifetime = time.Hour
+
+// RefreshTokenLifetime is the lifetime of a refresh token this authorization
+// server issues. A refresh token is a JWT signed with the key set's RSA key,
+// and it is the longest-lived thing the OAuth 2.0 and OpenID Connect
+// endpoints sign: for as long as it is valid, the Relying Party it was issued
+// to has a current session and may present the ID Token issued with it as an
+// id_token_hint.
+const RefreshTokenLifetime = 7 * 24 * time.Hour
+
+// The key set keeps a retired signing key published for the longest lifetime
+// declared here and by the other packages that sign with it.
+func init() {
+	crypto.DeclareSignedLifetime("access token", AccessTokenLifetime)
+	crypto.DeclareSignedLifetime("refresh token", RefreshTokenLifetime)
+}
 
 // DeleteClient deprovisions a client. RFC 7592 Section 2.3: "If possible, the
 // authorization server SHOULD immediately invalidate all existing

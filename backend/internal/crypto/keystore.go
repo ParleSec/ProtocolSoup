@@ -72,23 +72,26 @@ func LoadOrCreateDeviceKey(path string) (*ecdsa.PrivateKey, error) {
 }
 
 // persistedKeySet is the JSON serialisation of a KeySet's private material,
-// key IDs, and retired public keys. Private keys are PEM encoded.
+// key IDs, and retired public keys with the time each was retired. Private
+// keys are PEM encoded.
 type persistedKeySet struct {
-	RSAPrivPEM     string    `json:"rsa_private_pem"`
-	ECPrivPEM      string    `json:"ec_private_pem"`
-	Ed25519PrivPEM string    `json:"ed25519_private_pem"`
-	RSAKeyID       string    `json:"rsa_kid"`
-	ECKeyID        string    `json:"ec_kid"`
-	Ed25519KeyID   string    `json:"ed25519_kid"`
-	CreatedAt      time.Time `json:"created_at"`
-	Retired        []JWK     `json:"retired_public_keys,omitempty"`
+	RSAPrivPEM     string       `json:"rsa_private_pem"`
+	ECPrivPEM      string       `json:"ec_private_pem"`
+	Ed25519PrivPEM string       `json:"ed25519_private_pem"`
+	RSAKeyID       string       `json:"rsa_kid"`
+	ECKeyID        string       `json:"ec_kid"`
+	Ed25519KeyID   string       `json:"ed25519_kid"`
+	CreatedAt      time.Time    `json:"created_at"`
+	Retired        []retiredKey `json:"retired_public_keys,omitempty"`
 }
 
 // LoadOrCreateKeySet returns a key set persisted under dir. On first run it
 // generates a fresh key set and writes it; on subsequent runs it loads the same
-// keys so key IDs and signatures remain stable across restarts. An empty dir
-// returns an ephemeral in-memory key set (development only); a certified
-// deployment MUST pass a durable directory so issued tokens stay verifiable.
+// keys so key IDs and signatures remain stable across restarts, and drops the
+// retired keys whose retention period ended while the store was closed. An
+// empty dir returns an ephemeral in-memory key set (development only); a
+// certified deployment MUST pass a durable directory so issued tokens stay
+// verifiable.
 func LoadOrCreateKeySet(dir string) (*KeySet, error) {
 	if dir == "" {
 		return NewKeySet()
@@ -105,6 +108,14 @@ func LoadOrCreateKeySet(dir string) (*KeySet, error) {
 			return nil, fmt.Errorf("failed to load key set from %q: %w", path, loadErr)
 		}
 		ks.storePath = dir
+
+		ks.mu.Lock()
+		defer ks.mu.Unlock()
+		if ks.dropExpiredRetiredKeysLocked(time.Now()) {
+			if err := ks.persistLocked(); err != nil {
+				return nil, fmt.Errorf("failed to remove expired retired keys from key store %q: %w", path, err)
+			}
+		}
 		return ks, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("failed to stat key store %q: %w", path, err)
@@ -155,6 +166,17 @@ func loadKeySet(path string) (*KeySet, error) {
 	createdAt := persisted.CreatedAt
 	if createdAt.IsZero() {
 		createdAt = time.Now()
+	}
+
+	// A store written before retirement times were recorded holds retired
+	// keys with no retired_at. created_at is the time of the last rotation,
+	// which retired the newest of them; the others were retired before that.
+	// So created_at is the latest any of them can have been retired, and each
+	// is kept as if retired then.
+	for i := range persisted.Retired {
+		if persisted.Retired[i].RetiredAt.IsZero() {
+			persisted.Retired[i].RetiredAt = createdAt
+		}
 	}
 
 	return &KeySet{

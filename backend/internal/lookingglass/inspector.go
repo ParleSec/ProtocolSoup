@@ -473,14 +473,13 @@ func (e *Engine) DecodeToken(tokenString string, keySet *crypto.KeySet) (*TokenI
 	// Add annotations based on token contents
 	inspection.addTokenAnnotations()
 
-	// Verify signature if key set provided
+	// Verify the signature with the key of the key set's JWK Set that the
+	// kid names: a current key, or a retired key the set still holds.
 	if keySet != nil {
-		jwtService := crypto.NewJWTService(keySet, "")
-		pubKey, alg, err := jwtService.GetPublicKeyForToken(tokenString)
-		if err == nil {
-			valid, _ := crypto.VerifySignatureWithKey(tokenString, pubKey)
+		inspection.Algorithm, _ = decoded.Header["alg"].(string)
+		if publicKey, err := keySet.VerificationKey(decoded.Header); err == nil {
+			valid, _ := crypto.VerifySignatureWithKey(tokenString, publicKey)
 			inspection.SignatureValid = valid
-			inspection.Algorithm = alg
 		}
 	}
 

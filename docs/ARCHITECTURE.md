@@ -70,6 +70,8 @@ type ProtocolPlugin interface {
 }
 ```
 
+The server mounts each plugin's routes at `/{id}`. A plugin that publishes a well-known document also implements `OriginPublisher`: `RegisterOriginRoutes` registers the document at the one path of the origin its specification forms, and it is served nowhere under the mount. Every `GET` route also answers `HEAD`, the same response without content (RFC 9110 Section 9.3.2).
+
 **Benefits:**
 - Each protocol is self-contained
 - Easy to add/remove protocols

@@ -63,11 +63,6 @@ func (p *Plugin) scopesOf(configurationIDs []string) []string {
 // handleAuthorizationCodeTokenGrant via the shared MockIdP.ValidateAuthorizationCode,
 // so this handler adds discovery only, not new authorization behavior.
 func (p *Plugin) handleAuthorizationServerMetadata(w http.ResponseWriter, r *http.Request) {
-	if !p.isAllowedASMetadataRequestPath(r.URL.Path) {
-		http.NotFound(w, r)
-		return
-	}
-
 	sessionID := p.getSessionFromRequest(r)
 	issuerID := p.issuerID()
 
@@ -171,11 +166,4 @@ func (p *Plugin) handleJWKS(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	_ = json.NewEncoder(w).Encode(jwks)
-}
-
-func (p *Plugin) isAllowedASMetadataRequestPath(requestPath string) bool {
-	normalized := normalizePathForMatch(requestPath)
-	canonical := normalizePathForMatch(p.authorizationServerMetadataWellKnownPath())
-	pluginLocal := normalizePathForMatch("/oid4vci/.well-known/oauth-authorization-server")
-	return normalized == canonical || normalized == pluginLocal
 }

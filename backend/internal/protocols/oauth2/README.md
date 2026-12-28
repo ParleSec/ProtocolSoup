@@ -337,6 +337,9 @@ token=ACCESS_TOKEN&token_type_hint=access_token
 
 `aud` is the protected resource the token is for and `client_id` is the client
 that requested it (RFC 7662 §2.2); access tokens follow RFC 9068.
+`/oauth2/resource` and `/oauth2/introspect` verify an access token with the
+key of the JWK Set that its `kid` names: a current key, or a key that a
+rotation retired and the set still holds.
 
 The endpoint requires authorization (RFC 7662 §2.1). The caller authenticates
 with a client password, over HTTP Basic or as `client_id` and `client_secret`
@@ -498,6 +501,7 @@ The authorization server advertises `response_types_supported: ["code", "token"]
 | `MOCKIDP_MACHINE_CLIENT_SECRET` | machine-client secret | (auto-generated) |
 | `SSF_STREAM_CLIENT_SECRET` | ssf-stream-client secret | (auto-generated) |
 | `SSF_TRANSMITTER_CLIENT_SECRET` | Secret of the `ssf-transmitter` resource server registration, which the split SSF Transmitter uses at `/oauth2/introspect` | (auto-generated) |
+| `SSF_RECEIVER_CLIENT_SECRET` | Secret of the `ssf-receiver` client, which the receiver beside the SSF Transmitter requests its `ssf.read` access token with | (auto-generated) |
 
 ### Registered Clients
 
@@ -507,6 +511,7 @@ The authorization server advertises `response_types_supported: ["code", "token"]
 | `demo-app` | Confidential | authorization_code, refresh_token | (env or auto) |
 | `machine-client` | Confidential | client_credentials | (env or auto) |
 | `ssf-stream-client` | Confidential | client_credentials (`ssf.read`, `ssf.manage`) | (env or auto) |
+| `ssf-receiver` | Confidential | client_credentials (`ssf.read`) | (env or auto) |
 
 ## Development
 

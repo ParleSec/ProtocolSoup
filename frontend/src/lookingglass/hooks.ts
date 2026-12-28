@@ -310,6 +310,8 @@ export interface UseRealFlowExecutorOptions {
   flowId: string | null
   /** Issuer Identifier of the OpenID Provider the client is configured with */
   openIDProviderIssuer: string
+  /** Issuer of the SSF Transmitter the stream lab is configured with */
+  ssfTransmitterIssuer: string
   /** Client ID */
   clientId: string
   /** Client secret (for confidential client flows) */
@@ -618,6 +620,7 @@ export function useRealFlowExecutor(options: UseRealFlowExecutorOptions): RealFl
     const config: ExecutorFactoryConfig = {
       protocolBaseUrl,
       openIDProviderIssuer: options.openIDProviderIssuer,
+      ssfTransmitterIssuer: options.ssfTransmitterIssuer,
       clientId: options.clientId,
       clientSecret: options.clientSecret,
       clientCredentialsAuthMethod: options.clientCredentialsAuthMethod,
@@ -672,6 +675,7 @@ export function useRealFlowExecutor(options: UseRealFlowExecutorOptions): RealFl
     executorFlowId,
     options.protocolId,
     options.openIDProviderIssuer,
+    options.ssfTransmitterIssuer,
     options.clientId,
     options.clientSecret,
     options.clientCredentialsAuthMethod,

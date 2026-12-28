@@ -21,6 +21,9 @@ primary_region = "syd"
   WALLET_DEVICE_KEY_PATH = "/data/device-key.pem"
   # WALLET_MDOC_IACA_ROOT_PEM is staged as a Fly secret by CI from the live
   # issuer IACA (/data/mdoc/iaca_root.pem), not baked into this file.
+  # WALLET_VERIFIER_ATTESTATION_TRUST_ANCHOR_PEM is staged the same way from
+  # the verifier's attestation issuer chain
+  # (/data/oid4vp/verifier_attestation_issuer_chain.pem, last certificate).
   # Optional WALLET_VERIFIER_X509_TRUST_ANCHOR_PEM may be set the same way when
   # the wallet must trust additional x509_hash / x509_san_dns request CAs.
 

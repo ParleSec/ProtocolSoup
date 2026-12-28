@@ -8,17 +8,26 @@ export const SSF_EXAMPLES: Record<string, CodeExample> = {
     code: `// SSF Stream Configuration (OpenID SSF 1.0 Final §7.2 / §8.1.1)
 // Configure a stream between a Transmitter (IdP) and Receiver (your app).
 
-// Step 1: Discover SSF capabilities via the well-known endpoint
-const config = await fetch('/.well-known/ssf-configuration')
+// Step 1: Retrieve the Transmitter Configuration Metadata from the
+// Transmitter's Issuer (SSF §7.2.1). This Issuer has no path, so the
+// well-known string follows the host.
+const ISSUER = 'https://idp.example.com';
+const config = await fetch(ISSUER + '/.well-known/ssf-configuration')
   .then(r => r.json());
 
-// Discovery response:
+// The issuer returned must be identical to the Issuer used (SSF §7.2.4).
+// Use nothing from metadata that names another issuer.
+if (config.issuer !== ISSUER) {
+  throw new Error('Transmitter Configuration Metadata names another issuer');
+}
+
+// Transmitter Configuration Response:
 // {
 //   "spec_version": "1_0",
 //   "issuer": "https://idp.example.com",
-//   "jwks_uri": "/ssf/jwks",
-//   "configuration_endpoint": "/ssf/stream",
-//   "status_endpoint": "/ssf/status",
+//   "jwks_uri": "https://idp.example.com/ssf/jwks",
+//   "configuration_endpoint": "https://idp.example.com/ssf/stream",
+//   "status_endpoint": "https://idp.example.com/ssf/status",
 //   "delivery_methods_supported": [
 //     "urn:ietf:rfc:8935",     ← Push Delivery
 //     "urn:ietf:rfc:8936"      ← Poll Delivery
@@ -47,8 +56,19 @@ const stream = await fetch(config.configuration_endpoint, {
 }).then(r => r.json());
 
 console.log('Stream ID:', stream.stream_id);
-console.log('Status:', stream.status);               // "enabled"
 console.log('Events delivered:', stream.events_delivered);
+console.log('Inactivity timeout:', stream.inactivity_timeout); // 86400 (seconds)
+// A Stream Management call that names the stream restarts this timeout, and
+// on a poll stream so does a poll. Once it passes with neither, the
+// Transmitter may pause, disable, or delete the stream (SSF §8.1.1). This one
+// deletes it.
+
+// A stream's status is not a member of its configuration: it is read from the
+// status_endpoint (SSF §8.1.2.1).
+const { status } = await fetch(config.status_endpoint + '?stream_id=' + stream.stream_id, {
+  headers: { 'Authorization': 'Bearer ' + MANAGEMENT_TOKEN },
+}).then(r => r.json());
+console.log('Status:', status);                      // "enabled"
 
 // Step 3: Fetch JWKS for verifying incoming SETs
 const jwks = await fetch(config.jwks_uri).then(r => r.json());
@@ -355,8 +375,10 @@ async function emitAccountDisabledEvent(
   .setProtectedHeader({ alg: 'RS256', kid: SIGNING_KEY_ID, typ: 'secevent+jwt' })
   .sign(privateKey);
 
-  // RISC events are high priority — retry aggressively
-  await deliverWithRetry(set, { maxRetries: 5, priority: 'high' });
+  // Only a 202 acknowledges the SET (RFC 8935 §2.2). Transmit it again only
+  // after an error that may be recoverable, such as no response or a 5xx,
+  // and after a delay (RFC 8935 §2).
+  await deliverSET(set);
 }
 
 // === RECEIVER: Handle Account Disabled (CRITICAL) ===
@@ -422,12 +444,9 @@ async function emitCredentialCompromiseEvent(
   .setProtectedHeader({ alg: 'RS256', kid: SIGNING_KEY_ID, typ: 'secevent+jwt' })
   .sign(privateKey);
 
-  // EMERGENCY: Aggressive delivery with failure alerting
-  await deliverWithRetry(set, {
-    maxRetries: 10,
-    priority: 'critical',
-    alertOnFailure: true,
-  });
+  // Only a 202 acknowledges the SET (RFC 8935 §2.2). A 400 is the Receiver's
+  // report that the SET is in error: alert on it, do not transmit it again.
+  await deliverSET(set);
 }
 
 // === RECEIVER: Handle Credential Compromise (EMERGENCY) ===

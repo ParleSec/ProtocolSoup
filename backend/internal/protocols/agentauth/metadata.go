@@ -3,7 +3,6 @@ package agentauth
 import (
 	"encoding/json"
 	"net/http"
-	"strings"
 
 	"github.com/ParleSec/ProtocolSoup/internal/plugin"
 )
@@ -25,21 +24,9 @@ var scopesSupported = []string{"agent:read", "agent:write"}
 
 // handleAuthorizationServerMetadata serves RFC 8414 Authorization Server
 // Metadata for the agentic registration server, extended with the auth.md
-// agent_auth block that tells an agent where to register.
-//
-// RFC 8414 Section 3 places the document "at a path formed by inserting a
-// well-known URI string into the authorization server's issuer identifier
-// between the host component and the path component, if any", which for
-// this issuer is /.well-known/oauth-authorization-server/agentauth. It is
-// also served under the issuer's own path. Any other suffix names a
-// different issuer, whose metadata this is not.
-func (p *Plugin) handleAuthorizationServerMetadata(w http.ResponseWriter, r *http.Request) {
-	switch strings.TrimRight(r.URL.Path, "/") {
-	case "/.well-known/oauth-authorization-server/agentauth", "/agentauth/.well-known/oauth-authorization-server":
-	default:
-		http.NotFound(w, r)
-		return
-	}
+// agent_auth block that tells an agent where to register. RegisterOriginRoutes
+// routes the one path formed from this server's issuer here.
+func (p *Plugin) handleAuthorizationServerMetadata(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	writeJSONCacheable(w, http.StatusOK, p.AuthorizationServerMetadata())
 }

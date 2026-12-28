@@ -249,8 +249,11 @@ func (d *jwtVCCredentialIssuerDriver) IssueCredential(_ string, configuration cr
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 	// Section 6.3.1: "typ, if present, MUST be set to JWT."
 	token.Header["typ"] = "JWT"
-	token.Header["kid"] = p.keySet.RSAKeyID()
-	signed, err := token.SignedString(p.keySet.RSAPrivateKey())
+	// The key and its kid are read together, so a key rotation between the
+	// two cannot put one key's kid on a Credential another key signed.
+	signingKey, kid := p.keySet.RSASigningKey()
+	token.Header["kid"] = kid
+	signed, err := token.SignedString(signingKey)
 	if err != nil {
 		return nil, err
 	}
@@ -298,10 +301,14 @@ func (d *ldpVCCredentialIssuerDriver) IssueCredential(_ string, configuration cr
 	}
 
 	issuedAt := roundCredentialIssuanceTime(time.Now().UTC())
-	issuerJWK, ok := d.plugin.keySet.GetJWKByID(d.plugin.keySet.ECKeyID())
-	if !ok {
-		return nil, fmt.Errorf("issuer ec jwk is unavailable")
+	// The key that signs the proof and the did:jwk that names it are taken
+	// from one read of the key set, so a key rotation during issuance cannot
+	// leave the proof signed by a key the issuer DID does not name.
+	signingKey, kid := d.plugin.keySet.ECSigningKey()
+	if signingKey == nil {
+		return nil, fmt.Errorf("issuer ec key is unavailable")
 	}
+	issuerJWK := crypto.JWKFromECPublicKey(&signingKey.PublicKey, kid)
 	issuerDID, err := vc.DIDJWKFromJSON(issuerJWK)
 	if err != nil {
 		return nil, fmt.Errorf("derive issuer did:jwk: %w", err)
@@ -328,7 +335,7 @@ func (d *ldpVCCredentialIssuerDriver) IssueCredential(_ string, configuration cr
 		issuerJWK,
 		func(data []byte) ([]byte, error) {
 			digest := sha256.Sum256(data)
-			rValue, sValue, signErr := ecdsa.Sign(rand.Reader, d.plugin.keySet.ECPrivateKey(), digest[:])
+			rValue, sValue, signErr := ecdsa.Sign(rand.Reader, signingKey, digest[:])
 			if signErr != nil {
 				return nil, signErr
 			}

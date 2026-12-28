@@ -1681,7 +1681,7 @@ paths:
       description: >
         Accepts grant_type=urn:ietf:params:oauth:grant-type:pre-authorized_code
         and grant_type=authorization_code (discoverable via
-        /oid4vci/.well-known/oauth-authorization-server). Optionally accepts
+        /.well-known/oauth-authorization-server/oid4vci). Optionally accepts
         an OAuth-Client-Attestation + OAuth-Client-Attestation-PoP header pair
         (draft-ietf-oauth-attestation-based-client-auth) as an alternative to
         client_secret/Basic authentication; when either header is present it
@@ -1982,60 +1982,26 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/OAuthError"
-  /oid4vp/verifier-attestation/.well-known/openid-configuration:
+  /oid4vp/verifier-attestation-ca.cer:
     get:
       tags: [OID4VP]
-      summary: Verifier attestation OpenID discovery
-      operationId: oid4vpVerifierAttestationDiscovery
-      description: Returns the OpenID Provider-style discovery document for the verifier attestation issuer, including the JWKS URI.
+      summary: Verifier Attestation issuer trust anchor
+      operationId: oid4vpVerifierAttestationCA
+      description: Returns the CA certificate of the issuer of this verifier's Verifier Attestation JWTs. Each attestation carries the issuer's certificate chain in its x5c header without this certificate; a wallet validates the chain against it. The issuer publishes no metadata and no key set (OpenID4VP 1.0 Section 12 leaves key retrieval out of scope).
       responses:
         "200":
-          description: Verifier attestation issuer metadata.
+          description: One DER certificate (RFC 2585 Section 3).
           content:
-            application/json:
+            application/pkix-cert:
               schema:
-                type: object
-                additionalProperties: true
+                type: string
+                format: binary
         "404":
-          description: Verifier attestation not configured.
+          description: The verifier has no Verifier Attestation issuer.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/OAuthError"
-  /oid4vp/verifier-attestation/.well-known/oauth-authorization-server:
-    get:
-      tags: [OID4VP]
-      summary: Verifier attestation AS metadata
-      operationId: oid4vpVerifierAttestationASMetadata
-      description: Returns OAuth 2.0 Authorization Server metadata for the verifier attestation issuer.
-      responses:
-        "200":
-          description: Verifier attestation AS metadata.
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: true
-        "404":
-          description: Verifier attestation not configured.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/OAuthError"
-  /oid4vp/verifier-attestation/jwks:
-    get:
-      tags: [OID4VP]
-      summary: Verifier attestation JWKS
-      operationId: oid4vpVerifierAttestationJwks
-      description: Returns the JSON Web Key Set containing the verifier attestation signing key(s). Used by wallets to validate verifier_attestation request object signatures.
-      responses:
-        "200":
-          description: Verifier attestation JWKS.
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: true
   /oid4vp/request-signer-ca.cer:
     get:
       tags: [OID4VP]

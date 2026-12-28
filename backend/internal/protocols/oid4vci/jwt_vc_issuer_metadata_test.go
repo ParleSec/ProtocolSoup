@@ -10,12 +10,20 @@ import (
 
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/ParleSec/ProtocolSoup/internal/vc"
+	"github.com/go-chi/chi/v5"
 )
 
+// fetchJWTVCIssuerMetadata asks for path of the origin, which is answered by
+// the routes the plugin registers there and under its mount.
 func fetchJWTVCIssuerMetadata(t *testing.T, p *Plugin, path string) (*httptest.ResponseRecorder, map[string]json.RawMessage) {
 	t.Helper()
+	router := chi.NewRouter()
+	router.Route("/oid4vci", func(r chi.Router) {
+		p.RegisterRoutes(r)
+	})
+	p.RegisterOriginRoutes(router)
 	rr := httptest.NewRecorder()
-	p.handleJWTVCIssuerMetadata(rr, httptest.NewRequest(http.MethodGet, path, nil))
+	router.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
 	var document map[string]json.RawMessage
 	if rr.Code == http.StatusOK {
 		if err := json.Unmarshal(rr.Body.Bytes(), &document); err != nil {

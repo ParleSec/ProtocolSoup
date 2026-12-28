@@ -14,7 +14,12 @@ import (
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
 	"github.com/ParleSec/ProtocolSoup/internal/plugin"
+	"github.com/ParleSec/ProtocolSoup/internal/protocols/agentauth"
+	"github.com/ParleSec/ProtocolSoup/internal/protocols/mcp"
 	"github.com/ParleSec/ProtocolSoup/internal/protocols/oauth2"
+	"github.com/ParleSec/ProtocolSoup/internal/protocols/oid4vci"
+	"github.com/ParleSec/ProtocolSoup/internal/protocols/oid4vp"
+	"github.com/go-chi/chi/v5"
 )
 
 // RFC 8414 Section 3: each authorization server makes its metadata available
@@ -51,6 +56,256 @@ func TestEachIssuerPublishesMetadataOnlyAtItsOwnLocation(t *testing.T) {
 		if response.Code != http.StatusNotFound {
 			t.Errorf("GET %s = %d, want 404; body = %s", path, response.Code, response.Body.String())
 		}
+	}
+}
+
+// originDocument is a document a plugin publishes at a path of the origin, and
+// the member of it that holds the identifier the path was formed from.
+type originDocument struct {
+	path       string
+	member     string
+	identifier string
+}
+
+// assertPublishedOnlyAt requests each document at the path its specification
+// forms from its identifier and at paths the specification forms from no
+// identifier the plugin has. The first are served to GET and HEAD and hold the
+// identifier; the second are answered 404 to both.
+func assertPublishedOnlyAt(t *testing.T, server *core.Server, published []originDocument, notFormed []string) {
+	t.Helper()
+
+	status := func(method, path string) int {
+		response := httptest.NewRecorder()
+		server.Router().ServeHTTP(response, httptest.NewRequest(method, "https://as.example"+path, nil))
+		return response.Code
+	}
+
+	for _, document := range published {
+		if document.member != "" {
+			if got := getJSON(t, server, document.path)[document.member]; got != document.identifier {
+				t.Errorf("GET %s: %s = %v, want %s", document.path, document.member, got, document.identifier)
+			}
+		}
+		if got := status(http.MethodGet, document.path); got != http.StatusOK {
+			t.Errorf("GET %s = %d, want 200", document.path, got)
+		}
+		if got := status(http.MethodHead, document.path); got != http.StatusOK {
+			t.Errorf("HEAD %s = %d, want 200", document.path, got)
+		}
+	}
+	for _, path := range notFormed {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			if got := status(method, path); got != http.StatusNotFound {
+				t.Errorf("%s %s = %d, want 404", method, path, got)
+			}
+		}
+	}
+}
+
+// RFC 8414 Section 3: "Authorization servers supporting metadata MUST make a
+// JSON document containing metadata as specified in Section 2 available at a
+// path formed by inserting a well-known URI string into the authorization
+// server's issuer identifier between the host component and the path
+// component, if any." Section 3.1: "If the issuer identifier value contains a
+// path component, any terminating "/" MUST be removed before inserting
+// "/.well-known/" and the well-known URI suffix between the host component and
+// the path component." The OAuth 2.0 plugin's issuer is the origin followed by
+// /oauth2. The plugin is mounted at /oauth2, and the well-known string
+// appended to the issuer is not a path Section 3 forms.
+func TestOAuth2MetadataIsServedOnlyAtThePathOfItsIssuer(t *testing.T) {
+	assertPublishedOnlyAt(t, newProxyTestServer(t, ""),
+		[]originDocument{
+			{"/.well-known/oauth-authorization-server/oauth2", "issuer", "https://as.example/oauth2"},
+		},
+		[]string{
+			"/oauth2/.well-known/oauth-authorization-server",
+			"/oauth2/.well-known/oauth-authorization-server/oauth2",
+			"/.well-known/oauth-authorization-server/oauth2/",
+			"/.well-known/oauth-authorization-server/oauth2/other",
+		})
+}
+
+// The agentic registration server's issuer is the origin followed by
+// /agentauth, and RFC 8414 Section 3 places its metadata as it does the OAuth
+// 2.0 plugin's above.
+func TestAgentAuthMetadataIsServedOnlyAtThePathOfItsIssuer(t *testing.T) {
+	assertPublishedOnlyAt(t, newProxyTestServer(t, "", agentauth.NewPlugin()),
+		[]originDocument{
+			{"/.well-known/oauth-authorization-server/agentauth", "issuer", "https://as.example/agentauth"},
+		},
+		[]string{
+			"/agentauth/.well-known/oauth-authorization-server",
+			"/agentauth/.well-known/oauth-authorization-server/",
+			"/agentauth/.well-known/oauth-authorization-server/agentauth",
+			"/.well-known/oauth-authorization-server/agentauth/",
+			"/.well-known/oauth-authorization-server/agentauth/other",
+		})
+}
+
+// OpenID4VCI 1.0 Section 12.2.2: "Credential Issuers publishing metadata MUST
+// make a JSON document available at the path formed by inserting the string
+// /.well-known/openid-credential-issuer into the Credential Issuer Identifier
+// between the host component and the path component, if any." Section 12.2.4
+// has the Wallet obtain the authorization server's metadata "from the
+// oauth-authorization-server well-known location as defined in Section 3 of
+// [RFC8414]", and SD-JWT VC draft 11 Section 5 places JWT VC Issuer Metadata
+// "at the location formed by inserting the well-known string
+// /.well-known/jwt-vc-issuer between the host component and the path
+// component (if any) of the iss claim value in the JWT." The identifier in all
+// three is the origin followed by /oid4vci. The bare well-known paths are
+// those of an identifier with no path component, and a path with a terminating
+// "/" is that of another Credential Issuer Identifier, compared as Section
+// 12.2.4 compares it: "using a simple string comparison with no normalization".
+func TestCredentialIssuerDocumentsAreServedOnlyAtThePathsOfItsIdentifier(t *testing.T) {
+	assertPublishedOnlyAt(t, newProxyTestServer(t, "", oid4vci.NewPlugin()),
+		[]originDocument{
+			{"/.well-known/openid-credential-issuer/oid4vci", "credential_issuer", "https://as.example/oid4vci"},
+			{"/.well-known/oauth-authorization-server/oid4vci", "issuer", "https://as.example/oid4vci"},
+			{"/.well-known/jwt-vc-issuer/oid4vci", "issuer", "https://as.example/oid4vci"},
+		},
+		[]string{
+			"/oid4vci/.well-known/openid-credential-issuer",
+			"/oid4vci/.well-known/openid-credential-issuer/",
+			"/oid4vci/.well-known/oauth-authorization-server",
+			"/oid4vci/.well-known/oauth-authorization-server/",
+			"/oid4vci/.well-known/jwt-vc-issuer",
+			"/.well-known/openid-credential-issuer",
+			"/.well-known/openid-credential-issuer/oid4vci/",
+			"/.well-known/openid-credential-issuer/oid4vci/other",
+			"/.well-known/oauth-authorization-server/oid4vci/",
+			"/.well-known/jwt-vc-issuer",
+			"/.well-known/jwt-vc-issuer/oid4vci/",
+		})
+}
+
+// AI Catalog 0.9, Well-Known URI: "To support automated discovery, hosts MAY
+// serve an AI Catalog at the following well-known URI". RFC 8615 Section 3: "A
+// well-known URI is a URI [RFC3986] whose path component begins with the
+// characters "/.well-known/"". The MCP plugin is mounted at /mcp, and a path
+// under it is not that URI.
+func TestAICatalogIsServedOnlyAtItsWellKnownURI(t *testing.T) {
+	server := newProxyTestServer(t, "", mcp.NewPlugin())
+	assertPublishedOnlyAt(t, server,
+		[]originDocument{{path: "/.well-known/ai-catalog.json"}},
+		[]string{
+			"/mcp/.well-known/ai-catalog.json",
+			"/.well-known/ai-catalog.json/",
+			"/.well-known/ai-catalog.json/mcp",
+		})
+
+	response := httptest.NewRecorder()
+	server.Router().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "https://as.example/.well-known/ai-catalog.json", nil))
+	if got := response.Header().Get("Content-Type"); !strings.HasPrefix(got, "application/ai-catalog+json") {
+		t.Errorf("Content-Type = %q, want application/ai-catalog+json", got)
+	}
+}
+
+// RFC 9728 Section 3: "Protected resources supporting metadata MUST make a
+// JSON document containing metadata as specified in Section 2 available at a
+// URL formed by inserting a well-known URI string into the protected
+// resource's resource identifier between the host component and the path
+// and/or query components, if any." The OpenID Connect plugin publishes the
+// metadata of two resource identifiers, the origin and the UserInfo endpoint,
+// beside the two documents of its Issuer. It is mounted at /oidc, and no
+// identifier it has forms a path under that mount.
+func TestOpenIDProviderDocumentsAreServedOnlyAtThePathsOfItsIdentifiers(t *testing.T) {
+	assertPublishedOnlyAt(t, newProxyTestServer(t, ""),
+		[]originDocument{
+			{"/.well-known/openid-configuration", "issuer", "https://as.example"},
+			{"/.well-known/oauth-authorization-server", "issuer", "https://as.example"},
+			{"/.well-known/oauth-protected-resource", "resource", "https://as.example"},
+			{"/.well-known/oauth-protected-resource/oidc/userinfo", "resource", "https://as.example/oidc/userinfo"},
+		},
+		[]string{
+			"/oidc/.well-known/openid-configuration",
+			"/oidc/.well-known/oauth-authorization-server",
+			"/oidc/.well-known/oauth-protected-resource",
+			"/oidc/.well-known/oauth-protected-resource/oidc/userinfo",
+			"/.well-known/oauth-protected-resource/oidc",
+			"/.well-known/oauth-protected-resource/oidc/userinfo/",
+		})
+}
+
+// OpenID SSF 1.0 Section 7.2: "Transmitters supporting Discovery MUST make a
+// JSON document available at the path formed by inserting the string
+// "/.well-known/ssf-configuration" into the Issuer between the host component
+// and the path component, if any." The Transmitter's Issuer is the origin.
+func TestTransmitterConfigurationIsServedOnlyAtThePathOfItsIssuerByTheServer(t *testing.T) {
+	assertPublishedOnlyAt(t, newProxyTestServer(t, "", ssfPlugin(t)),
+		[]originDocument{
+			{"/.well-known/ssf-configuration", "issuer", "https://as.example"},
+		},
+		[]string{
+			"/ssf/.well-known/ssf-configuration",
+			"/.well-known/ssf-configuration/",
+			"/.well-known/ssf-configuration/ssf",
+		})
+}
+
+// RFC 9110 Section 9.1: "All general-purpose servers MUST support the methods
+// GET and HEAD." Section 9.3.2: "The HEAD method is identical to GET except
+// that the server MUST NOT send content in the response." and "The server
+// SHOULD send the same header fields in response to a HEAD request as it would
+// have sent if the request method had been GET." Every route of the server and
+// of its plugins that is registered for GET is asked for with both methods.
+func TestEveryGetRouteAnswersHead(t *testing.T) {
+	server := newProxyTestServer(t, "", agentauth.NewPlugin(), oid4vci.NewPlugin(), oid4vp.NewPlugin(), ssfPlugin(t), mcp.NewPlugin())
+
+	send := func(method, path string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(method, "https://as.example"+path, nil)
+		// A request this host sends itself is not counted against a client's
+		// allowance, which two requests to every route would exhaust.
+		request.RemoteAddr = "127.0.0.1:49152"
+		response := httptest.NewRecorder()
+		server.Router().ServeHTTP(response, request)
+		return response
+	}
+
+	routes := 0
+	err := chi.Walk(server.Router(), func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		// A route with a parameter has no one path to ask for, and the
+		// WebSocket route answers GET by upgrading the connection.
+		if method != http.MethodGet || strings.ContainsAny(route, "{*") || strings.HasPrefix(route, "/ws/") {
+			return nil
+		}
+		routes++
+		get, head := send(http.MethodGet, route), send(http.MethodHead, route)
+		if head.Code != get.Code {
+			t.Errorf("HEAD %s = %d, GET = %d", route, head.Code, get.Code)
+		}
+		if head.Body.Len() != 0 {
+			t.Errorf("HEAD %s sent %d bytes of content", route, head.Body.Len())
+		}
+		if got, want := head.Header().Get("Content-Type"), get.Header().Get("Content-Type"); got != want {
+			t.Errorf("HEAD %s Content-Type = %q, GET sent %q", route, got, want)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if routes < 40 {
+		t.Fatalf("walked %d GET routes, want the routes of every plugin", routes)
+	}
+
+	// Section 15.5.6: "The origin server MUST generate an Allow header field
+	// in a 405 response containing a list of the target resource's currently
+	// supported methods."
+	for _, path := range []string{"/health", "/oidc/jwks", "/.well-known/openid-configuration"} {
+		response := send(http.MethodDelete, path)
+		allowed := strings.Join(response.Header().Values("Allow"), ", ")
+		if response.Code != http.StatusMethodNotAllowed || allowed != "GET, HEAD" {
+			t.Errorf("DELETE %s = %d with Allow %q, want 405 with GET, HEAD", path, response.Code, allowed)
+		}
+	}
+
+	// A cross-origin HEAD is answered with the CORS header fields of a GET.
+	request := httptest.NewRequest(http.MethodHead, "https://as.example/oidc/jwks", nil)
+	request.Header.Set("Origin", "https://client.example")
+	response := httptest.NewRecorder()
+	server.Router().ServeHTTP(response, request)
+	if got := response.Header().Get("Access-Control-Allow-Origin"); got != "https://client.example" {
+		t.Errorf("cross-origin HEAD: Access-Control-Allow-Origin = %q, want the allowed origin", got)
 	}
 }
 

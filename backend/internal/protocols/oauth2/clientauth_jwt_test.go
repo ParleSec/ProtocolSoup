@@ -159,6 +159,13 @@ func newOAuthAssertionTestServer(t *testing.T) *oauthAssertionTestServer {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return newOAuthAssertionTestServerWithKeySet(t, keySet)
+}
+
+// newOAuthAssertionTestServerWithKeySet starts the authorization server on
+// keySet, for tests that rotate its keys or load them from a key store.
+func newOAuthAssertionTestServerWithKeySet(t *testing.T, keySet *internalcrypto.KeySet) *oauthAssertionTestServer {
+	t.Helper()
 	idp := mockidp.NewMockIdP(keySet)
 	engine := lookingglass.NewEngine()
 	plugin := NewPlugin()
@@ -172,6 +179,7 @@ func newOAuthAssertionTestServer(t *testing.T) *oauthAssertionTestServer {
 	protocolRouter := chi.NewRouter()
 	plugin.RegisterRoutes(protocolRouter)
 	router.Mount("/oauth2", protocolRouter)
+	plugin.RegisterOriginRoutes(router)
 	server := httptest.NewServer(router)
 	plugin.baseURL = server.URL
 	idp.SetIssuer(server.URL)
@@ -1687,7 +1695,7 @@ func TestClientJWKSRefetchOnKidMissIsRateLimited(t *testing.T) {
 func TestOAuthAuthorizationServerMetadataAdvertisesImplementedJWTAuth(t *testing.T) {
 	testServer := newOAuthAssertionTestServer(t)
 	testServer.plugin.baseURL = "https://as.example"
-	response, err := http.Get(testServer.server.URL + "/oauth2/.well-known/oauth-authorization-server")
+	response, err := http.Get(testServer.server.URL + "/.well-known/oauth-authorization-server/oauth2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1720,7 +1728,7 @@ func TestOAuthAuthorizationServerMetadataAdvertisesImplementedJWTAuth(t *testing
 func TestOAuthAuthorizationServerMetadataAdvertisesDPoPAlgorithms(t *testing.T) {
 	testServer := newOAuthAssertionTestServer(t)
 	testServer.plugin.baseURL = "https://as.example"
-	response, err := http.Get(testServer.server.URL + "/oauth2/.well-known/oauth-authorization-server")
+	response, err := http.Get(testServer.server.URL + "/.well-known/oauth-authorization-server/oauth2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1743,7 +1751,7 @@ func TestOAuthAuthorizationServerMetadataAdvertisesDPoPAlgorithms(t *testing.T) 
 func TestOAuthAuthorizationServerMetadataRejectsNonHTTPSIssuer(t *testing.T) {
 	testServer := newOAuthAssertionTestServer(t)
 	testServer.plugin.baseURL = "http://as.example"
-	response, err := http.Get(testServer.server.URL + "/oauth2/.well-known/oauth-authorization-server")
+	response, err := http.Get(testServer.server.URL + "/.well-known/oauth-authorization-server/oauth2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2018,7 +2026,7 @@ func containsInterfaceString(values []interface{}, expected string) bool {
 func TestOAuthAuthorizationServerMetadataListsNoneForPublicClients(t *testing.T) {
 	testServer := newOAuthAssertionTestServer(t)
 	testServer.plugin.baseURL = "https://as.example"
-	response, err := http.Get(testServer.server.URL + "/oauth2/.well-known/oauth-authorization-server")
+	response, err := http.Get(testServer.server.URL + "/.well-known/oauth-authorization-server/oauth2")
 	if err != nil {
 		t.Fatal(err)
 	}

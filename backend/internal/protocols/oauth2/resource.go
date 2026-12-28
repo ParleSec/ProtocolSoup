@@ -288,7 +288,7 @@ func (p *Plugin) handleProtectedResource(w http.ResponseWriter, r *http.Request)
 		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "Protected Resource Access Denied", eventData, lookingglass.Annotation{
 			Type:        lookingglass.AnnotationTypeSecurityHint,
 			Title:       "JWT Access Token Validation",
-			Description: "A resource server accepts a JWT only when its typ header says at+jwt, its iss is the authorization server the resource trusts, its aud names the resource, its signature verifies and it has not expired. An ID Token, a refresh token or a token issued for another resource fails one of these checks.",
+			Description: "A resource server accepts a JWT only when its typ header says at+jwt, its iss is the authorization server the resource trusts, its aud names the resource, its signature verifies with the key of the authorization server's JWK Set that its kid names and it has not expired. An ID Token, a refresh token or a token issued for another resource fails one of these checks.",
 			Severity:    "warning",
 			Reference:   "RFC 9068 Section 4",
 		})

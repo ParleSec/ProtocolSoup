@@ -22,6 +22,10 @@ const (
 // receiverIdentity is the Event Receiver bound to a Stream Management request.
 // [SSF] §8: authorisation MUST associate a Receiver with one or more stream IDs
 // and aud values.
+// anonymousReceiverID is the Receiver that presents no credentials. It exists
+// only on a Transmitter that is not configured with an authorization server.
+const anonymousReceiverID = "anonymous"
+
 type receiverIdentity struct {
 	ID     string
 	Scopes []string
@@ -134,7 +138,7 @@ func (p *Plugin) authenticateReceiver(w http.ResponseWriter, r *http.Request, ne
 	}
 
 	return receiverIdentity{
-		ID:     "anonymous",
+		ID:     anonymousReceiverID,
 		Scopes: []string{ScopeSSFManage},
 	}, true
 }
@@ -172,6 +176,10 @@ func (p *Plugin) validateBearerJWT(tokenString string) (receiverIdentity, error)
 		Scopes: parseScopeClaim(claims["scope"]),
 	}, nil
 }
+
+// receiverClientID is the client the OAuth 2.0 authorization server seeds for
+// the receiver that runs beside this Transmitter (mockidp.SSFReceiverClientID).
+const receiverClientID = "ssf-receiver"
 
 // introspectionClientID is the resource server registration the OAuth 2.0
 // authorization server seeds for this Transmitter

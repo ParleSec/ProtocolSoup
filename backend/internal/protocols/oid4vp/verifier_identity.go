@@ -30,7 +30,6 @@ import (
 const (
 	verifierAttestationClientIDEnv   = "OID4VP_VERIFIER_ATTESTATION_CLIENT_ID"
 	verifierAttestationIssuerEnv     = "OID4VP_VERIFIER_ATTESTATION_ISSUER"
-	verifierAttestationPrivateKeyEnv = "OID4VP_VERIFIER_ATTESTATION_PRIVATE_KEY_PEM"
 	x509SANDNSClientIDEnv            = "OID4VP_X509_SANDNS_CLIENT_ID"
 	x509SANDNSCertificateChainPEMEnv = "OID4VP_X509_SANDNS_CERT_CHAIN_PEM"
 	x509SANDNSPrivateKeyPEMEnv       = "OID4VP_X509_SANDNS_PRIVATE_KEY_PEM"
@@ -46,17 +45,31 @@ const (
 	// default request, and a new leaf is a new Client Identifier.
 	x509SignerValidity = 365 * 24 * time.Hour
 
+	// verifierAttestationChainFile / verifierAttestationKeyFile are the
+	// persisted certificate chain and key of the Verifier Attestation issuer
+	// (relative to {DataDir}/oid4vp), kept so the CA a wallet trusts for that
+	// issuer stays the same across restarts.
+	verifierAttestationChainFile = "verifier_attestation_issuer_chain.pem"
+	verifierAttestationKeyFile   = "verifier_attestation_issuer_key.pem"
+
+	// verifierAttestationCAPath is where the verifier publishes the trust
+	// anchor of its Verifier Attestation issuer, relative to the plugin mount.
+	verifierAttestationCAPath = "/verifier-attestation-ca.cer"
+
 	// requestSignerCAPath is where the verifier publishes the trust anchor of
 	// its request-signing chain, relative to the plugin mount.
 	requestSignerCAPath = "/request-signer-ca.cer"
 )
 
+// verifierAttestationIssuer issues this verifier's Verifier Attestation JWTs.
+// certificates is its chain, leaf first: the leaf names the host of issuer and
+// certifies the key that signs each attestation.
 type verifierAttestationIssuer struct {
 	issuer        string
 	clientID      string
+	certificates  []*x509.Certificate
 	privateKey    interface{}
 	signingMethod jwt.SigningMethod
-	publicJWK     intcrypto.JWK
 }
 
 type x509RequestSigner struct {
@@ -73,7 +86,7 @@ func (p *Plugin) configureVerifierIdentities() error {
 		return nil
 	}
 
-	attestationIssuer, err := newVerifierAttestationIssuer(p.baseURL)
+	attestationIssuer, err := newVerifierAttestationIssuer(p.baseURL, p.dataDir)
 	if err != nil {
 		return err
 	}
@@ -110,7 +123,15 @@ func (s *x509RequestSigner) x509HashClientID() (string, error) {
 	return string(ClientIDPrefixX509Hash) + ":" + base64.RawURLEncoding.EncodeToString(digest[:]), nil
 }
 
-func newVerifierAttestationIssuer(baseURL string) (*verifierAttestationIssuer, error) {
+// newVerifierAttestationIssuer gives the issuer a key and a certificate chain
+// for it. OpenID4VP 1.0 Section 12 leaves how a Wallet obtains the key open:
+// "How the trust is established between Wallet and Issuer and how the public
+// key is obtained for validating the attestation's signature is out of scope
+// of this specification." Each attestation carries the chain in its x5c header
+// (RFC 7515 Section 4.1.6), and a Wallet validates it against the CA it has
+// been given for this issuer (handleVerifierAttestationCA), so the issuer
+// publishes no key set and a Wallet makes no request to it.
+func newVerifierAttestationIssuer(baseURL, dataDir string) (*verifierAttestationIssuer, error) {
 	issuer := strings.TrimSpace(os.Getenv(verifierAttestationIssuerEnv))
 	if issuer == "" {
 		issuer = strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/oid4vp/verifier-attestation"
@@ -119,12 +140,19 @@ func newVerifierAttestationIssuer(baseURL string) (*verifierAttestationIssuer, e
 	if err != nil || !parsedIssuer.IsAbs() || strings.TrimSpace(parsedIssuer.Host) == "" {
 		return nil, fmt.Errorf("verifier attestation issuer %q must be an absolute URL", issuer)
 	}
-	privateKey, publicJWK, signingMethod, err := resolveVerifierAttestationSigningMaterial(
-		strings.TrimSpace(os.Getenv(verifierAttestationPrivateKeyEnv)),
+	hostname := strings.ToLower(parsedIssuer.Hostname())
+	certificates, privateKey, source, err := provisionCertificateChain(
+		dataDir, verifierAttestationChainFile, verifierAttestationKeyFile, "ProtocolSoup Verifier Attestation CA", hostname,
 	)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("verifier attestation issuer certificate chain: %w", err)
 	}
+	signingMethod, err := signingMethodForPrivateKey(privateKey)
+	if err != nil {
+		return nil, fmt.Errorf("resolve verifier attestation signing method: %w", err)
+	}
+	log.Printf("[oid4vp] verifier_attestation: %s issuer certificate chain (leaf SAN: %s, CA: %s, expires: %s)",
+		source, hostname, certificates[len(certificates)-1].Subject.CommonName, certificates[0].NotAfter.Format(time.RFC3339))
 	clientID, err := normalizeConfiguredClientID(
 		ClientIDPrefixVerifierAttestation,
 		os.Getenv(verifierAttestationClientIDEnv),
@@ -136,46 +164,10 @@ func newVerifierAttestationIssuer(baseURL string) (*verifierAttestationIssuer, e
 	return &verifierAttestationIssuer{
 		issuer:        strings.TrimRight(parsedIssuer.String(), "/"),
 		clientID:      clientID,
+		certificates:  certificates,
 		privateKey:    privateKey,
 		signingMethod: signingMethod,
-		publicJWK:     publicJWK,
 	}, nil
-}
-
-func resolveVerifierAttestationSigningMaterial(rawPrivateKey string) (interface{}, intcrypto.JWK, jwt.SigningMethod, error) {
-	if strings.TrimSpace(rawPrivateKey) == "" {
-		keySet, err := intcrypto.NewKeySet()
-		if err != nil {
-			return nil, intcrypto.JWK{}, nil, fmt.Errorf("initialize verifier attestation issuer keyset: %w", err)
-		}
-		publicJWK, err := jwkFromPublicKey(keySet.ECPublicKey(), keySet.ECKeyID())
-		if err != nil {
-			return nil, intcrypto.JWK{}, nil, fmt.Errorf("resolve verifier attestation issuer jwk: %w", err)
-		}
-		return keySet.ECPrivateKey(), publicJWK, jwt.SigningMethodES256, nil
-	}
-
-	privateKey, err := parsePEMPrivateKey(rawPrivateKey)
-	if err != nil {
-		return nil, intcrypto.JWK{}, nil, fmt.Errorf("parse verifier attestation issuer private key: %w", err)
-	}
-	signingMethod, err := signingMethodForPrivateKey(privateKey)
-	if err != nil {
-		return nil, intcrypto.JWK{}, nil, fmt.Errorf("resolve verifier attestation signing method: %w", err)
-	}
-	publicKey, err := publicKeyFromPrivateKey(privateKey)
-	if err != nil {
-		return nil, intcrypto.JWK{}, nil, fmt.Errorf("resolve verifier attestation public key: %w", err)
-	}
-	publicJWK, err := jwkFromPublicKey(publicKey, "")
-	if err != nil {
-		return nil, intcrypto.JWK{}, nil, fmt.Errorf("resolve verifier attestation issuer jwk: %w", err)
-	}
-	publicJWK.Kid = publicJWK.Thumbprint()
-	if strings.TrimSpace(publicJWK.Kid) == "" {
-		return nil, intcrypto.JWK{}, nil, fmt.Errorf("resolve verifier attestation issuer kid")
-	}
-	return privateKey, publicJWK, signingMethod, nil
 }
 
 func newX509RequestSigner(baseURL, dataDir string) (*x509RequestSigner, error) {
@@ -236,75 +228,84 @@ func newEphemeralX509RequestSigner(baseURL, dataDir string) (*x509RequestSigner,
 		clientID = string(ClientIDPrefixX509SANDNS) + ":" + hostname
 	}
 
-	// With no persistence root the chain is new in every process. With a data
-	// dir it is persisted, so the x509_hash Client Identifier (the SHA-256 of
-	// the leaf) and the CA a wallet trusts stay the same across restarts.
-	if strings.TrimSpace(dataDir) == "" {
-		certificates, leafKey, err := generateX509RequestSignerChain(hostname, x509SignerValidity)
-		if err != nil {
-			return nil, fmt.Errorf("generate ephemeral x509_san_dns chain: %w", err)
-		}
-		log.Printf("[oid4vp] x509_san_dns: generated ephemeral certificate chain (leaf SAN: %s, CA: %s, expires: %s)",
-			hostname, certificates[1].Subject.CommonName, certificates[0].NotAfter.Format(time.RFC3339))
-		return &x509RequestSigner{clientID: clientID, certificates: certificates, privateKey: leafKey}, nil
-	}
-
-	dir := filepath.Join(dataDir, "oid4vp")
-	if signer, ok := loadPersistedX509Signer(dir, hostname, clientID); ok {
-		log.Printf("[oid4vp] x509_san_dns: loaded persisted certificate chain (leaf SAN: %s, expires: %s)",
-			hostname, signer.certificates[0].NotAfter.Format(time.RFC3339))
-		return signer, nil
-	}
-
-	certificates, leafKey, err := generateX509RequestSignerChain(hostname, x509SignerValidity)
+	// A persisted chain keeps the x509_hash Client Identifier (the SHA-256 of
+	// the leaf) the same across restarts; a new one changes it.
+	certificates, leafKey, source, err := provisionCertificateChain(
+		dataDir, x509SignerChainFile, x509SignerKeyFile, "ProtocolSoup Ephemeral CA", hostname,
+	)
 	if err != nil {
-		return nil, fmt.Errorf("generate persisted x509_san_dns chain: %w", err)
+		return nil, fmt.Errorf("x509_san_dns certificate chain: %w", err)
 	}
-	if err := persistX509Signer(dir, certificates, leafKey); err != nil {
-		return nil, fmt.Errorf("persist x509_san_dns chain: %w", err)
-	}
-	log.Printf("[oid4vp] x509_san_dns: generated and persisted certificate chain (leaf SAN: %s, CA: %s, expires: %s)",
-		hostname, certificates[1].Subject.CommonName, certificates[0].NotAfter.Format(time.RFC3339))
+	log.Printf("[oid4vp] x509_san_dns: %s certificate chain (leaf SAN: %s, CA: %s, expires: %s)",
+		source, hostname, certificates[len(certificates)-1].Subject.CommonName, certificates[0].NotAfter.Format(time.RFC3339))
 	return &x509RequestSigner{clientID: clientID, certificates: certificates, privateKey: leafKey}, nil
 }
 
-// loadPersistedX509Signer reloads a previously persisted request-signing chain
-// and key, returning ok=false (so the caller regenerates) if either file is
-// absent, fails to parse, no longer matches the verifier hostname/key, or is
-// within a day of expiry. Regenerating changes the x509_hash client_id, so it
-// only happens on first run or at renewal.
-func loadPersistedX509Signer(dir, hostname, clientID string) (*x509RequestSigner, bool) {
-	chainPEM, err := os.ReadFile(filepath.Join(dir, x509SignerChainFile))
-	if err != nil {
-		return nil, false
+// provisionCertificateChain returns a CA certificate and a leaf certificate
+// for hostname under it, leaf first, with the leaf's private key. With no
+// persistence root the chain is new in every process. With a data dir it is
+// kept under {dataDir}/oid4vp, so the CA a wallet trusts stays the same across
+// restarts. source says which of the three happened, for the startup log.
+func provisionCertificateChain(dataDir, chainFile, keyFile, caCommonName, hostname string) ([]*x509.Certificate, interface{}, string, error) {
+	if strings.TrimSpace(dataDir) == "" {
+		certificates, leafKey, err := generateCertificateChain(caCommonName, hostname, x509SignerValidity)
+		if err != nil {
+			return nil, nil, "", fmt.Errorf("generate: %w", err)
+		}
+		return certificates, leafKey, "generated ephemeral", nil
 	}
-	keyPEM, err := os.ReadFile(filepath.Join(dir, x509SignerKeyFile))
+
+	dir := filepath.Join(dataDir, "oid4vp")
+	if certificates, privateKey, ok := loadPersistedCertificateChain(dir, chainFile, keyFile, hostname); ok {
+		return certificates, privateKey, "loaded persisted", nil
+	}
+	certificates, leafKey, err := generateCertificateChain(caCommonName, hostname, x509SignerValidity)
 	if err != nil {
-		return nil, false
+		return nil, nil, "", fmt.Errorf("generate: %w", err)
+	}
+	if err := persistCertificateChain(dir, chainFile, keyFile, certificates, leafKey); err != nil {
+		return nil, nil, "", fmt.Errorf("persist: %w", err)
+	}
+	return certificates, leafKey, "generated and persisted", nil
+}
+
+// loadPersistedCertificateChain reloads a previously persisted chain and key,
+// returning ok=false (so the caller regenerates) if either file is absent,
+// fails to parse, no longer matches the hostname or key, or is within a day of
+// expiry.
+func loadPersistedCertificateChain(dir, chainFile, keyFile, hostname string) ([]*x509.Certificate, interface{}, bool) {
+	chainPEM, err := os.ReadFile(filepath.Join(dir, chainFile))
+	if err != nil {
+		return nil, nil, false
+	}
+	keyPEM, err := os.ReadFile(filepath.Join(dir, keyFile))
+	if err != nil {
+		return nil, nil, false
 	}
 	certificates, err := parsePEMCertificateChain(string(chainPEM))
 	if err != nil || len(certificates) == 0 {
-		return nil, false
+		return nil, nil, false
 	}
 	privateKey, err := parsePEMPrivateKey(string(keyPEM))
 	if err != nil {
-		return nil, false
+		return nil, nil, false
 	}
 	if err := certificates[0].VerifyHostname(hostname); err != nil {
-		return nil, false
+		return nil, nil, false
 	}
 	if err := verifyPrivateKeyMatchesCertificate(certificates[0], privateKey); err != nil {
-		return nil, false
+		return nil, nil, false
 	}
 	if time.Now().UTC().After(certificates[0].NotAfter.Add(-24 * time.Hour)) {
-		return nil, false
+		return nil, nil, false
 	}
-	return &x509RequestSigner{clientID: clientID, certificates: certificates, privateKey: privateKey}, true
+	return certificates, privateKey, true
 }
 
-// persistX509Signer writes the chain (leaf first) and the EC private key under
-// the data dir with 0600 permissions; the private key never leaves the verifier.
-func persistX509Signer(dir string, certificates []*x509.Certificate, leafKey *ecdsa.PrivateKey) error {
+// persistCertificateChain writes the chain (leaf first) and the EC private key
+// under the data dir with 0600 permissions; the private key never leaves the
+// verifier.
+func persistCertificateChain(dir, chainFile, keyFile string, certificates []*x509.Certificate, leafKey *ecdsa.PrivateKey) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -314,7 +315,7 @@ func persistX509Signer(dir string, certificates []*x509.Certificate, leafKey *ec
 			return err
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, x509SignerChainFile), chainBuf.Bytes(), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, chainFile), chainBuf.Bytes(), 0o600); err != nil {
 		return err
 	}
 	keyDER, err := x509.MarshalECPrivateKey(leafKey)
@@ -322,10 +323,10 @@ func persistX509Signer(dir string, certificates []*x509.Certificate, leafKey *ec
 		return err
 	}
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
-	return os.WriteFile(filepath.Join(dir, x509SignerKeyFile), keyPEM, 0o600)
+	return os.WriteFile(filepath.Join(dir, keyFile), keyPEM, 0o600)
 }
 
-func generateX509RequestSignerChain(hostname string, validity time.Duration) ([]*x509.Certificate, *ecdsa.PrivateKey, error) {
+func generateCertificateChain(caCommonName, hostname string, validity time.Duration) ([]*x509.Certificate, *ecdsa.PrivateKey, error) {
 	now := time.Now().UTC()
 
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -334,7 +335,7 @@ func generateX509RequestSignerChain(hostname string, validity time.Duration) ([]
 	}
 	caTemplate := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "ProtocolSoup Ephemeral CA", Organization: []string{"ProtocolSoup"}},
+		Subject:               pkix.Name{CommonName: caCommonName, Organization: []string{"ProtocolSoup"}},
 		NotBefore:             now.Add(-5 * time.Minute),
 		NotAfter:              now.Add(validity),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
@@ -472,18 +473,23 @@ func (p *Plugin) signAuthorizationRequestObject(
 		if p.verifierAttestation == nil {
 			return "", fmt.Errorf("verifier_attestation is not configured")
 		}
-		attestationJWT, err := p.createVerifierAttestationJWT(clientID, responseURI)
+		// The key that signs the Request Object, its kid and the cnf key of
+		// the Verifier Attestation JWT come from one read of the key set, so
+		// a key rotation while the request is built cannot leave the Request
+		// Object signed by a key the attestation does not confirm.
+		signingKey, kid := p.keySet.ECSigningKey()
+		attestationJWT, err := p.createVerifierAttestationJWT(clientID, responseURI, intcrypto.JWKFromECPublicKey(&signingKey.PublicKey, kid))
 		if err != nil {
 			return "", err
 		}
 		requestObject := jwt.NewWithClaims(jwt.SigningMethodES256, requestClaims)
 		requestObject.Header["typ"] = "oauth-authz-req+jwt"
-		requestObject.Header["kid"] = p.keySet.ECKeyID()
+		requestObject.Header["kid"] = kid
 		requestObject.Header["jwt"] = attestationJWT
 		if err := ValidateRequestObjectType(fmt.Sprint(requestObject.Header["typ"])); err != nil {
 			return "", err
 		}
-		return requestObject.SignedString(p.keySet.ECPrivateKey())
+		return requestObject.SignedString(signingKey)
 	case ClientIDPrefixX509SANDNS, ClientIDPrefixX509Hash:
 		if p.x509SANDNSSigner == nil {
 			return "", fmt.Errorf("%s is not configured", clientIDPrefix)
@@ -506,13 +512,15 @@ func (p *Plugin) signAuthorizationRequestObject(
 	}
 }
 
-func (p *Plugin) createVerifierAttestationJWT(clientID string, responseURI string) (string, error) {
+// createVerifierAttestationJWT issues the Verifier Attestation JWT for a
+// Request Object. cnfJWK is the public key of the key that signs that Request
+// Object. The x5c header carries the issuer's chain without its trust anchor,
+// leaf first (RFC 7515 Section 4.1.6: "The certificate containing the public
+// key corresponding to the key used to digitally sign the JWS MUST be the
+// first certificate.").
+func (p *Plugin) createVerifierAttestationJWT(clientID string, responseURI string, cnfJWK intcrypto.JWK) (string, error) {
 	if p.verifierAttestation == nil {
 		return "", fmt.Errorf("verifier_attestation is not configured")
-	}
-	cnfJWK, err := jwkFromPublicKey(p.keySet.ECPublicKey(), p.keySet.ECKeyID())
-	if err != nil {
-		return "", fmt.Errorf("resolve verifier confirmation key: %w", err)
 	}
 	now := time.Now().UTC()
 	claims := jwt.MapClaims{
@@ -526,41 +534,38 @@ func (p *Plugin) createVerifierAttestationJWT(clientID string, responseURI strin
 	}
 	token := jwt.NewWithClaims(p.verifierAttestation.signingMethod, claims)
 	token.Header["typ"] = "verifier-attestation+jwt"
-	token.Header["kid"] = p.verifierAttestation.publicJWK.Kid
+	token.Header["x5c"] = x5cHeaderOf(p.verifierAttestation.certificates)
 	return token.SignedString(p.verifierAttestation.privateKey)
 }
 
-func (p *Plugin) handleVerifierAttestationOpenIDConfiguration(w http.ResponseWriter, r *http.Request) {
-	_ = r
+// handleVerifierAttestationCA serves the trust anchor of the Verifier
+// Attestation issuer's chain, so that a wallet can be configured to trust the
+// attestations this verifier presents under the verifier_attestation Client
+// Identifier Prefix. OpenID4VP 1.0 Section 5.9.3: "The Wallet MUST validate
+// the signature on the Verifier attestation JWT. The iss claim value of the
+// Verifier Attestation JWT MUST identify a party the Wallet trusts for issuing
+// Verifier Attestation JWTs." The attestation does not carry the anchor.
+//
+// No specification defines this endpoint. Section 12: "The way this trust is
+// established is out of scope of this specification." The response follows
+// RFC 2585 Section 3: "Each ".cer" file contains exactly one certificate,
+// encoded in DER format.", with the media type application/pkix-cert that
+// Section 4.1 registers.
+func (p *Plugin) handleVerifierAttestationCA(w http.ResponseWriter, _ *http.Request) {
 	if p.verifierAttestation == nil {
-		writeOID4VPError(w, http.StatusServiceUnavailable, "server_error", "verifier_attestation is unavailable")
+		writeOID4VPError(w, http.StatusNotFound, "not_found", "this verifier has no Verifier Attestation issuer")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"issuer":                                p.verifierAttestation.issuer,
-		"jwks_uri":                              p.verifierAttestation.issuer + "/jwks",
-		"response_types_supported":              []string{"vp_token"},
-		"vp_formats_supported":                  defaultVPFormatsSupported(),
-		"token_endpoint_auth_methods_supported": []string{"private_key_jwt"},
-		"request_object_signing_alg_values_supported": []string{"ES256", "RS256", "EdDSA"},
-	})
-}
-
-func (p *Plugin) handleVerifierAttestationAuthorizationServerMetadata(w http.ResponseWriter, r *http.Request) {
-	p.handleVerifierAttestationOpenIDConfiguration(w, r)
-}
-
-func (p *Plugin) handleVerifierAttestationJWKS(w http.ResponseWriter, r *http.Request) {
-	_ = r
-	if p.verifierAttestation == nil {
-		writeOID4VPError(w, http.StatusServiceUnavailable, "server_error", "verifier_attestation is unavailable")
+	anchor := trustAnchorOf(p.verifierAttestation.certificates)
+	if anchor == nil {
+		writeOID4VPError(w, http.StatusNotFound, "not_found", "this verifier holds no trust anchor certificate for its Verifier Attestation issuer")
 		return
 	}
-	if strings.TrimSpace(p.verifierAttestation.publicJWK.Kid) == "" {
-		writeOID4VPError(w, http.StatusServiceUnavailable, "server_error", "verifier attestation jwks is unavailable")
-		return
-	}
-	writeJSON(w, http.StatusOK, intcrypto.JWKS{Keys: []intcrypto.JWK{p.verifierAttestation.publicJWK}})
+	w.Header().Set("Content-Type", "application/pkix-cert")
+	w.Header().Set("Content-Disposition", `attachment; filename="verifier-attestation-ca.cer"`)
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(anchor.Raw)
 }
 
 func normalizeConfiguredClientID(prefix ClientIDPrefix, raw string, baseURL string) (string, error) {
@@ -704,36 +709,6 @@ func signingMethodForPrivateKey(privateKey interface{}) (jwt.SigningMethod, erro
 	}
 }
 
-func publicKeyFromPrivateKey(privateKey interface{}) (interface{}, error) {
-	switch typed := privateKey.(type) {
-	case *rsa.PrivateKey:
-		return &typed.PublicKey, nil
-	case *ecdsa.PrivateKey:
-		return &typed.PublicKey, nil
-	case ed25519.PrivateKey:
-		publicKey, ok := typed.Public().(ed25519.PublicKey)
-		if !ok {
-			return nil, fmt.Errorf("resolve ed25519 public key")
-		}
-		return publicKey, nil
-	default:
-		return nil, fmt.Errorf("unsupported private key type %T", privateKey)
-	}
-}
-
-func jwkFromPublicKey(publicKey interface{}, kid string) (intcrypto.JWK, error) {
-	switch typed := publicKey.(type) {
-	case *rsa.PublicKey:
-		return intcrypto.JWKFromRSAPublicKey(typed, kid), nil
-	case *ecdsa.PublicKey:
-		return intcrypto.JWKFromECPublicKey(typed, kid), nil
-	case ed25519.PublicKey:
-		return intcrypto.JWKFromEd25519PublicKey(typed, kid), nil
-	default:
-		return intcrypto.JWK{}, fmt.Errorf("unsupported public key type %T", publicKey)
-	}
-}
-
 func (p *Plugin) describeX509Chain() map[string]interface{} {
 	if p.x509SANDNSSigner == nil || len(p.x509SANDNSSigner.certificates) == 0 {
 		return nil
@@ -780,10 +755,19 @@ func (p *Plugin) describeX509Chain() map[string]interface{} {
 // through OID4VP_X509_SANDNS_CERT_CHAIN_PEM may end below its root, and then
 // the verifier does not hold the trust anchor and this returns nil.
 func (s *x509RequestSigner) trustAnchor() *x509.Certificate {
-	if s == nil || len(s.certificates) == 0 {
+	if s == nil {
 		return nil
 	}
-	last := s.certificates[len(s.certificates)-1]
+	return trustAnchorOf(s.certificates)
+}
+
+// trustAnchorOf returns the self-signed CA certificate that ends a chain, or
+// nil when the chain ends below its root.
+func trustAnchorOf(certificates []*x509.Certificate) *x509.Certificate {
+	if len(certificates) == 0 {
+		return nil
+	}
+	last := certificates[len(certificates)-1]
 	if last == nil || !last.IsCA || last.CheckSignatureFrom(last) != nil {
 		return nil
 	}
@@ -791,13 +775,19 @@ func (s *x509RequestSigner) trustAnchor() *x509.Certificate {
 }
 
 func (s *x509RequestSigner) x5cHeader() []string {
-	anchor := s.trustAnchor()
-	values := make([]string, 0, len(s.certificates))
-	for _, certificate := range s.certificates {
+	return x5cHeaderOf(s.certificates)
+}
+
+// x5cHeaderOf encodes a chain for the x5c header of a JWS it signs.
+func x5cHeaderOf(certificates []*x509.Certificate) []string {
+	anchor := trustAnchorOf(certificates)
+	values := make([]string, 0, len(certificates))
+	for _, certificate := range certificates {
 		// RFC 7515 Section 4.1.6 carries the certificate chain used to sign the
 		// JWS. HAIP 1.0 Section 5: "The X.509 certificate of the trust anchor
 		// MUST NOT be included in the x5c JOSE header of the signed request."
-		// A wallet obtains it apart from the request (handleRequestSignerCA).
+		// A wallet obtains it apart from the JWS (handleRequestSignerCA,
+		// handleVerifierAttestationCA).
 		if certificate == nil || certificate == anchor {
 			continue
 		}

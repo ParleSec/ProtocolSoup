@@ -327,7 +327,7 @@ The hosted wallet accepts the prefix from other verifiers when the DID is a `did
 
 ### `verifier_attestation`
 
-Verifier presents a signed attestation JWT. The verifier's attestation issuer publishes OpenID discovery metadata and JWKS. The wallet validates the attestation JWT against the published JWKS. When `OID4VP_VERIFIER_ATTESTATION_PRIVATE_KEY_PEM` is unset, an ephemeral in-memory key is auto-provisioned at startup.
+The verifier signs the request with the key in the `cnf` claim of a Verifier Attestation JWT and carries that JWT in the `jwt` JOSE header. OpenID4VP 1.0 Section 12 leaves how a wallet obtains the issuer's key out of scope. Here the attestation carries its issuer's certificate chain in `x5c`. The wallet trusts the issuers listed in `WALLET_TRUSTED_VERIFIER_ATTESTATION_ISSUERS`, validates the chain against the CAs in `WALLET_VERIFIER_ATTESTATION_TRUST_ANCHOR_PEM`, and checks that the leaf certificate names the host of `iss`. It makes no request to the issuer. The verifier generates its issuer's chain at first start, keeps it under `{SHOWCASE_DATA_DIR}/oid4vp`, and serves the CA at `GET /oid4vp/verifier-attestation-ca.cer`.
 
 ### `x509_san_dns` (OpenID4VP Section 5.9)
 
@@ -405,9 +405,7 @@ may use `scope` and an unencrypted `direct_post` response.
 |---------------|---------|
 | Authorization Request Endpoint | Verifier creates the request: a request object published at a request URI, or unsigned parameters under `redirect_uri` |
 | Request URI Retrieval Endpoint | Wallet fetches a signed request object by `request_uri` |
-| Verifier Attestation Discovery | OpenID discovery metadata for the verifier attestation issuer |
-| Verifier Attestation AS Metadata | OAuth 2.0 Authorization Server metadata for the attestation issuer |
-| Verifier Attestation JWKS | Public signing keys used to validate `verifier_attestation` request objects |
+| Verifier Attestation CA | Trust anchor of the issuer of the verifier's Verifier Attestation JWTs, one DER certificate |
 | Response Endpoint | Wallet submits `direct_post` / `direct_post.jwt`, correlated by exact `state` |
 | Verification Result Endpoint (optional) | Verifier exposes policy evaluation outcome to client tooling |
 

@@ -16,7 +16,7 @@ This implementation provides:
 - **ISO mdoc Online Profile**: `mso_mdoc` presentations with DCQL-keyed base64url CBOR `DeviceResponse`, verifier-reconstructed `OpenID4VPHandover` (redirect, Appendix B.2.6.1) or `OpenID4VPDCAPIHandover` (DC API, Appendix B.2.6.2), and ECDH-ES + A128GCM/A256GCM encrypted responses
 - **W3C Digital Credentials API**: Handover/response-processing building blocks exist, but browser invocation is absent and the wallet harness rejects these modes
 - **Credential Evidence**: Produces deterministic verifier diagnostics and reason codes
-- **Verifier Attestation**: Signed attestation JWTs with published JWKS for the `verifier_attestation` Client Identifier Prefix
+- **Verifier Attestation**: Verifier Attestation JWTs that carry their issuer's certificate chain in `x5c`, for the `verifier_attestation` Client Identifier Prefix
 - **X.509 (`x509_san_dns` / `x509_hash`)**: PKIX chain validation with ephemeral auto-provisioning; `x509_hash` is the HAIP-mandated prefix
 - **Durable Session State**: Optional persistence of request sessions and verification outcomes
 - **Looking Glass Integration**: Live events for request generation, wallet submission, and policy decisions
@@ -134,10 +134,10 @@ Failures are emitted with deterministic machine-readable reason codes (for examp
 
 #### `verifier_attestation`
 
-- Verifier signs request objects with an attestation key pair
-- Attestation issuer metadata and JWKS are published at `.well-known/openid-configuration` under the attestation issuer URL
-- Wallet validates the attestation JWT against the published JWKS
-- Ephemeral in-memory key used by default; set `OID4VP_VERIFIER_ATTESTATION_PRIVATE_KEY_PEM` for production continuity
+- The verifier signs the request object with the key named in the `cnf` claim of a Verifier Attestation JWT, and carries that JWT in the `jwt` JOSE header
+- The attestation carries its issuer's certificate chain in `x5c`, without the CA. The issuer publishes no metadata and no key set (OpenID4VP 1.0 Section 12 leaves key retrieval out of scope)
+- A wallet validates the chain against the issuer's CA, served at `GET /oid4vp/verifier-attestation-ca.cer`, and checks that the leaf certificate names the host of `iss`
+- The chain is generated at first start and kept under `{SHOWCASE_DATA_DIR}/oid4vp` (`verifier_attestation_issuer_chain.pem`); without a data dir it is new in every process
 
 #### `x509_san_dns` (OpenID4VP Section 5.9)
 
@@ -173,9 +173,8 @@ Verifier policy denials are returned as successful transport responses with poli
 |----------|-------------|---------|
 | `SHOWCASE_BASE_URL` | Base URL used for generated `request_uri` and verifier endpoints | `http://localhost:8080` |
 | `SHOWCASE_DATA_DIR` | Durable state root for request and wallet credential persistence | (unset) |
-| `OID4VP_VERIFIER_ATTESTATION_ISSUER` | Issuer URL for `verifier_attestation` metadata and JWKS | `<SHOWCASE_BASE_URL>/oid4vp/verifier-attestation` |
+| `OID4VP_VERIFIER_ATTESTATION_ISSUER` | `iss` of the Verifier Attestation JWTs; the issuer's leaf certificate names its host | `<SHOWCASE_BASE_URL>/oid4vp/verifier-attestation` |
 | `OID4VP_VERIFIER_ATTESTATION_CLIENT_ID` | Verifier `client_id` for the `verifier_attestation` prefix | `verifier_attestation:<host>` |
-| `OID4VP_VERIFIER_ATTESTATION_PRIVATE_KEY_PEM` | PEM-encoded signing key for verifier attestation JWTs | Ephemeral in-memory key |
 | `OID4VP_X509_SANDNS_CLIENT_ID` | Verifier `client_id` for the `x509_san_dns` prefix | `x509_san_dns:<host>` |
 | `OID4VP_X509_SANDNS_CERT_CHAIN_PEM` | PEM-encoded certificate chain for `x5c` JOSE header | Generated chain, persisted under `{SHOWCASE_DATA_DIR}/oid4vp` when that is set |
 | `OID4VP_X509_SANDNS_PRIVATE_KEY_PEM` | PEM-encoded private key matching the leaf certificate | Ephemeral key |

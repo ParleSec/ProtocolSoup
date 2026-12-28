@@ -57,7 +57,6 @@
 
 - `GET /.well-known/openid-credential-issuer/oid4vci`
 - `GET /.well-known/oauth-protected-resource/oid4vci` (RFC 9728)
-- `GET /oid4vci/.well-known/openid-credential-issuer`
 - `GET /oid4vci/credential-offer/{offerID}`
 - `POST /oid4vci/offers/pre-authorized`
 - `POST /oid4vci/offers/pre-authorized/by-value`
@@ -79,9 +78,7 @@ code grants do not.
 
 - `POST /oid4vp/request/create`
 - `GET|POST /oid4vp/request/{requestID}`
-- `GET /oid4vp/verifier-attestation/.well-known/openid-configuration`
-- `GET /oid4vp/verifier-attestation/.well-known/oauth-authorization-server`
-- `GET /oid4vp/verifier-attestation/jwks`
+- `GET /oid4vp/verifier-attestation-ca.cer`
 - `GET /oid4vp/request-signer-ca.cer`
 - `POST /oid4vp/response`
 - `GET /oid4vp/result/{requestID}`

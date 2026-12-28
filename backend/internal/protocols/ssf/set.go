@@ -95,19 +95,32 @@ type EventPayload struct {
 	StreamStatus     string                 `json:"status,omitempty"` // SSF §8.1.5 stream-updated
 }
 
-// SETEncoder handles encoding security events into SET tokens
-type SETEncoder struct {
-	issuer     string
-	privateKey *rsa.PrivateKey
-	keyID      string
+// A SET has no expiry of its own (OpenID SSF 1.0 Section 4.1.7: "The "exp"
+// claim MUST NOT be used in SETs."), so what bounds its use is how long the
+// Transmitter holds it for delivery. A stream whose Receiver does nothing is
+// kept, with the SETs held for it, for StreamInactivityTimeout, and the key
+// that signed those SETs has to stay in the JWK Set at least that long. Past
+// that, a held SET is transmitted only while its key is still published
+// (Transmitter.transmittablePendingEvents).
+func init() {
+	crypto.DeclareSignedLifetime("Security Event Token held for a stream until its inactivity_timeout", StreamInactivityTimeout)
 }
 
-// NewSETEncoder creates a new SET encoder
-func NewSETEncoder(issuer string, privateKey *rsa.PrivateKey, keyID string) *SETEncoder {
+// SETEncoder handles encoding security events into SET tokens
+type SETEncoder struct {
+	issuer string
+	keySet *crypto.KeySet
+}
+
+// NewSETEncoder creates a new SET encoder. Each SET is signed with the RSA key
+// that is current in keySet when it is encoded, so a SET generated after a key
+// rotation carries the kid of a key the Transmitter's jwks_uri publishes as
+// current (SSF 1.0 Section 4.1.4: "The signature key can be obtained through
+// "jwks_uri", see Section 7.").
+func NewSETEncoder(issuer string, keySet *crypto.KeySet) *SETEncoder {
 	return &SETEncoder{
-		issuer:     issuer,
-		privateKey: privateKey,
-		keyID:      keyID,
+		issuer: issuer,
+		keySet: keySet,
 	}
 }
 
@@ -191,16 +204,38 @@ func (e *SETEncoder) Encode(event SecurityEvent, audience []string, jti string) 
 	}
 
 	// Create and sign token
+	if e.keySet == nil {
+		return "", fmt.Errorf("failed to sign SET: the Transmitter has no signing key set")
+	}
+	privateKey, keyID := e.keySet.RSASigningKey()
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
-	token.Header["kid"] = e.keyID
+	token.Header["kid"] = keyID
 	token.Header["typ"] = "secevent+jwt"
 
-	signedToken, err := token.SignedString(e.privateKey)
+	signedToken, err := token.SignedString(privateKey)
 	if err != nil {
 		return "", fmt.Errorf("failed to sign SET: %w", err)
 	}
 
 	return signedToken, nil
+}
+
+// SigningKeyPublished reports whether the key that signed a SET is in the
+// Transmitter's JWK Set, with the "kid" the SET names. That is where a Receiver
+// gets the key (OpenID SSF 1.0 Section 4.1.4: "The signature key can be
+// obtained through "jwks_uri", see Section 7."), so a SET whose key has left
+// the JWK Set can no longer be validated by any Receiver.
+func (e *SETEncoder) SigningKeyPublished(setToken string) (kid string, published bool) {
+	parsed, _, err := jwt.NewParser().ParseUnverified(setToken, jwt.MapClaims{})
+	if err != nil {
+		return "", false
+	}
+	kid, _ = parsed.Header["kid"].(string)
+	if e.keySet == nil {
+		return kid, false
+	}
+	_, err = e.keySet.VerificationKey(parsed.Header)
+	return kid, err == nil
 }
 
 // claimsFromCompactSET returns the decoded JWT payload of a compact SET.

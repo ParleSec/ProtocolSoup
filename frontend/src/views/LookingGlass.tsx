@@ -194,9 +194,11 @@ function displayDeviceUserCode(value?: string): string {
 export interface LookingGlassProps {
   /** Issuer Identifier of the OpenID Provider the client is configured with */
   openIDProviderIssuer: string
+  /** Issuer of the SSF Transmitter the stream lab is configured with */
+  ssfTransmitterIssuer: string
 }
 
-export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
+export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: LookingGlassProps) {
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
@@ -535,6 +537,7 @@ export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
     protocolId: selectedProtocol?.id || null,
     flowId: selectedProtocol?.id === 'ssf' ? 'ssf-lab' : (selectedFlow?.id || null),
     openIDProviderIssuer,
+    ssfTransmitterIssuer,
     clientId: clientConfig.clientId,
     clientSecret: clientConfig.clientSecret,
     clientCredentialsAuthMethod: isClientCredentialsFlow ? clientCredentialsAuthMethod : undefined,
@@ -562,11 +565,14 @@ export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
     if (!realExecutor.state) return null
     if (!surface) return realExecutor.state
     // SSF Flow/Tokens are Looking Glass bus only — never executor-local makeRequest steps.
+    // What the lab checks itself as the Receiver is not on the bus, so those
+    // events join the bus events here, in the order they happened.
     const sessionEvents = mapLookingGlassEventsToFlowEvents(lookingGlassEvents)
     const sessionTokens = setsFromLookingGlassEvents(lookingGlassEvents)
+    const receiverChecks = realExecutor.state.events.filter((event) => event.type === 'security' || event.type === 'error')
     return {
       ...realExecutor.state,
-      events: sessionEvents,
+      events: [...sessionEvents, ...receiverChecks].sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime()),
       decodedTokens: sessionTokens,
     }
   }, [lookingGlassEvents, realExecutor.state, surface])
@@ -1073,18 +1079,10 @@ export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
     injectWalletLifecycleEvents,
   ])
 
-  const syncUrlToSelection = useCallback(
-    (protocolId: string | null, flowId: string | null) => {
-      if (protocolId && flowId) {
-        const deepLink = buildLookingGlassPath({ protocolId, flowId })
-        router.replace(deepLink, { scroll: false })
-      } else {
-        router.replace(pathname || '/looking-glass', { scroll: false })
-      }
-    },
-    [router, pathname],
-  )
-
+  // A selection made in the view leaves no query in the URL. Writing the
+  // selection there would have the deep-link effect below handle it a second
+  // time, which for a protocol that keeps one session open starts a second
+  // session. The link to a flow is made by copyShareableLink.
   const clearUrlState = useCallback(() => {
     router.replace(pathname || '/looking-glass', { scroll: false })
   }, [router, pathname])
@@ -1186,8 +1184,8 @@ export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
       OID4VP_DCQL_PRESETS.find((preset) => preset.id === DEFAULT_OID4VP_DCQL_PRESET_ID)?.query || '{}',
     )
     setOID4VPScopeAliasInput(DEFAULT_OID4VP_PRESENTATION_SCOPE)
-    syncUrlToSelection(protocol.id, labFlow?.id || null)
-  }, [resetFlow, clearWireEvents, syncUrlToSelection])
+    clearUrlState()
+  }, [resetFlow, clearWireEvents, clearUrlState])
 
   const handleFlowSelect = useCallback((flow: LookingGlassFlow) => {
     const keepSession = getLookingGlassSurface(selectedProtocol?.id)?.session.resetOnFlowChange === false
@@ -1209,8 +1207,8 @@ export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
       setOID4VPStepwiseLastStep('')
       setOID4VPDisclosureClaims([])
     }
-    syncUrlToSelection(selectedProtocol?.id || null, flow.id)
-  }, [resetFlow, clearWireEvents, selectedProtocol, syncUrlToSelection])
+    clearUrlState()
+  }, [resetFlow, clearWireEvents, selectedProtocol, clearUrlState])
 
   const handleReset = useCallback(() => {
     const keepSession = surface?.session.accumulateWire
@@ -1274,6 +1272,40 @@ export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
     }
   }, [selectedProtocol, selectedFlow, clearWireEvents, surface])
 
+  /**
+   * Whether the server no longer has this page's session. A page left open
+   * across a backend restart, or past the removal of its session, holds an id
+   * the server does not know: the server refuses the session's WebSocket and
+   * answers 404 for the session. While the WebSocket is open the session
+   * exists, so the server is asked only when it is not.
+   */
+  const wireSessionEnded = useCallback(async () => {
+    if (!wireSessionId || wireConnected) {
+      return false
+    }
+    try {
+      const response = await fetch(`/api/lookingglass/sessions/${encodeURIComponent(wireSessionId)}`, {
+        headers: wireSessionToken ? { 'X-Looking-Glass-Session-Token': wireSessionToken } : undefined,
+      })
+      return response.status === 404
+    } catch {
+      return false
+    }
+  }, [wireSessionId, wireSessionToken, wireConnected])
+
+  /**
+   * Replaces a session the server no longer has and runs the flow in the new
+   * one. The run is queued only once the new session is held, so it cannot
+   * start in the one that ended.
+   */
+  const executeInNewSession = useCallback(async () => {
+    const created = await startWireSession()
+    if (created) {
+      setPendingExecute(true)
+    }
+    return created
+  }, [startWireSession])
+
   const handleExecute = useCallback(async () => {
     if (isOID4VPFlow && !canExecuteOID4VPRequest) {
       const message = oid4vpDCQLValidationError || oid4vpScopeAliasValidationError || 'OID4VP request configuration is invalid.'
@@ -1307,6 +1339,10 @@ export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
       }
       return
     }
+    if (await wireSessionEnded()) {
+      await executeInNewSession()
+      return
+    }
     executeFlow()
   }, [
     isOID4VPFlow,
@@ -1317,6 +1353,8 @@ export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
     wireSessionId,
     resetClientCredentialsCapture,
     startWireSession,
+    wireSessionEnded,
+    executeInNewSession,
     executeFlow,
     surface,
     ssfReady,
@@ -1337,8 +1375,14 @@ export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
       }
       return
     }
+    if (await wireSessionEnded()) {
+      if (!await executeInNewSession()) {
+        updateSSFLab({ intent: 'fire' })
+      }
+      return
+    }
     executeFlow()
-  }, [status, wireSessionId, startWireSession, executeFlow])
+  }, [status, wireSessionId, startWireSession, wireSessionEnded, executeInNewSession, executeFlow])
 
   useEffect(() => {
     if (!surface?.session.accumulateWire) return
@@ -1389,7 +1433,24 @@ export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
   useEffect(() => {
     if (protocolsLoading || protocols.length === 0) return
     const pair = parseFlowDeepLink(searchParams)
-    if (!pair) return
+    if (!pair) {
+      // A link that names a protocol and no flow selects the protocol, as the
+      // protocol selector does: the stream lab for SSF, no flow for the others.
+      const protocolId = (searchParams.get('protocol') ?? '').trim()
+      const protocol = protocolId && !(searchParams.get('flow') ?? '').trim()
+        ? protocols.find(candidate => candidate.id === protocolId)
+        : undefined
+      if (!protocol || lastHandledPairRef.current === protocolId) return
+      lastHandledPairRef.current = protocolId
+      const labFlow = protocol.id === 'ssf' ? pickSSFLabFlow(protocol) : undefined
+      if (labFlow) {
+        handleQuickSelect(protocol.id, labFlow.id)
+        router.replace(pathname || '/looking-glass', { scroll: false })
+      } else {
+        handleProtocolSelect(protocol)
+      }
+      return
+    }
     const key = [
       pair.protocolId,
       pair.flowId,
@@ -1416,7 +1477,7 @@ export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
     // Consume-and-clear: strip the deep-link params so they don't
     // re-trigger on remount after navigating away and back.
     router.replace(pathname || '/looking-glass', { scroll: false })
-  }, [searchParams, protocols, protocolsLoading, handleQuickSelect, router, pathname])
+  }, [searchParams, protocols, protocolsLoading, handleQuickSelect, handleProtocolSelect, router, pathname])
 
   const copyShareableLink = useCallback(() => {
     if (!selectedProtocol || !selectedFlow) return
@@ -1555,7 +1616,7 @@ export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
                 compact
                 onClick={() => {
                   handleQuickSelect(flow.protocolId, flow.flowId)
-                  syncUrlToSelection(flow.protocolId, flow.flowId)
+                  clearUrlState()
                 }}
               />
             ))}
@@ -1570,7 +1631,7 @@ export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
                 color={flow.color}
                 onClick={() => {
                   handleQuickSelect(flow.protocolId, flow.flowId)
-                  syncUrlToSelection(flow.protocolId, flow.flowId)
+                  clearUrlState()
                 }}
               />
             ))}
@@ -2103,7 +2164,7 @@ export function LookingGlass({ openIDProviderIssuer }: LookingGlassProps) {
                     <p className="text-[10px] sm:text-xs text-surface-500 leading-relaxed">
                       <code className="text-violet-300">x509_hash</code> names the verifier by the hash of its certificate. It is the prefix a HAIP wallet has to accept for signed requests (HAIP 1.0 Section 5).
                       {' '}<code className="text-violet-300">x509_san_dns</code> binds verifier identity to a DNS SAN.
-                      {' '}<code className="text-violet-300">verifier_attestation</code> uses a live attestation issuer and JWKS.
+                      {' '}<code className="text-violet-300">verifier_attestation</code> carries a Verifier Attestation JWT with its issuer's certificate chain (OpenID4VP 1.0 Section 12).
                       {' '}<code className="text-violet-300">redirect_uri</code> sends the request unsigned, as Authorization Request parameters (OpenID4VP 1.0 Section 5.9.3).
                     </p>
                     <p className="text-[10px] sm:text-xs text-surface-500 leading-relaxed">

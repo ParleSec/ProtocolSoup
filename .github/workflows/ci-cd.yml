@@ -337,6 +337,10 @@ jobs:
         working-directory: frontend
         run: npm run verify-token-inspector
 
+      - name: Verify SSF Receiver validation (OpenID SSF 1.0)
+        working-directory: frontend
+        run: npm run verify-ssf-receiver
+
       - name: Install wallet-ui dependencies
         working-directory: wallet-ui
         run: npm ci

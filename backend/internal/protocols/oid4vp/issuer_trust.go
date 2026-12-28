@@ -110,8 +110,10 @@ func (p *Plugin) trustedIssuerKeys(credentialFormat string, rawCredential string
 // trustedW3CIssuerKeys returns the verification keys for a jwt_vc_json,
 // jwt_vc_json-ld or ldp_vc credential. The verifier trusts one issuer for
 // these formats: the Credential Issuer of this deployment, by the public keys
-// in the key set that issuer signs with and publishes at its jwks_uri,
-// retired keys included. A JWT-secured credential names that issuer in iss.
+// in the key set that issuer signs with and publishes at its jwks_uri: the
+// current keys, and each retired key until its retention period ends
+// (crypto.RetiredKeyRetention), which is no sooner than a credential signed
+// with it expires. A JWT-secured credential names that issuer in iss.
 // A Data Integrity credential names it by the did:jwk of one of those keys.
 // A credential from any other issuer is refused; a signature that verifies
 // under a key the credential brings with it says nothing about who signed it.

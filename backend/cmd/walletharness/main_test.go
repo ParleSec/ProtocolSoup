@@ -1638,62 +1638,142 @@ func TestVerifyRequestObjectSignatureX509SANDNS(t *testing.T) {
 	}
 }
 
+// OpenID4VP 1.0 Section 5.9.3: "The Wallet MUST validate the signature on the
+// Verifier attestation JWT. The iss claim value of the Verifier Attestation JWT
+// MUST identify a party the Wallet trusts for issuing Verifier Attestation
+// JWTs. If the Wallet cannot establish trust, it MUST refuse the request." The
+// wallet takes the attestation's key from its x5c chain, and the key is the
+// issuer's only when the chain validates to a CA the wallet holds for
+// Verifier Attestation issuers and the leaf certificate names the host of iss.
 func TestVerifyRequestObjectSignatureVerifierAttestation(t *testing.T) {
-	attestationKey, attestationCertificateChain := createECDSACertificateChain(t, []string{"attestation.example"}, "Attestation Authority")
-	verifierKey := generateECDSAKey(t)
+	attestationKey, attestationChain := createECDSACertificateChain(t, []string{"attestation.example"}, "Attestation Authority")
+	otherHostKey, otherHostChain := createECDSACertificateChain(t, []string{"unrelated.example"}, "Attestation Authority")
+	unrelatedKey, unrelatedChain := createECDSACertificateChain(t, []string{"attestation.example"}, "Some Public CA")
+	attestationRoots := certificateRootsFromDERChain(t, attestationChain)
+	otherHostRoots := certificateRootsFromDERChain(t, otherHostChain)
+	unrelatedRoots := certificateRootsFromDERChain(t, unrelatedChain)
+	const issuer = "https://attestation.example/issuer"
+	trusted := map[string]struct{}{issuer: {}}
 
-	verifierJWK := intcrypto.JWKFromECPublicKey(&verifierKey.PublicKey, "verifier-key")
-	attestationJWT := signECDSAJWT(t, attestationKey, jwt.MapClaims{
-		"iss": "https://attestation.example",
-		"sub": "verifier.example",
-		"exp": time.Now().Add(5 * time.Minute).Unix(),
-		"cnf": map[string]interface{}{
-			"jwk": verifierJWK,
+	for _, test := range []struct {
+		name       string
+		signingKey *ecdsa.PrivateKey
+		x5c        [][]byte
+		wallet     *walletHarnessServer
+		wantErr    string
+	}{
+		{
+			name:       "chain to the issuer's CA, leaf names the issuer's host",
+			signingKey: attestationKey,
+			x5c:        attestationChain,
+			wallet:     &walletHarnessServer{trustedVerifierAttestationIssuers: trusted, verifierAttestationRoots: attestationRoots},
 		},
-		"redirect_uris": []string{"https://verifier.example/callback"},
-	}, map[string]interface{}{
-		"typ": "verifier-attestation+jwt",
-		"x5c": encodeCertificateChain(attestationCertificateChain),
-	})
-	requestJWT := signECDSAJWT(t, verifierKey, jwt.MapClaims{
-		"jti":           "req-attestation",
-		"client_id":     "verifier_attestation:verifier.example",
-		"nonce":         "nonce-456",
-		"response_mode": "direct_post",
-		"response_uri":  "https://verifier.example/callback",
-	}, map[string]interface{}{
-		"typ": "oauth-authz-req+jwt",
-		"jwt": attestationJWT,
-		"kid": verifierJWK.Kid,
-	})
-	decodedRequest, err := intcrypto.DecodeTokenWithoutValidation(requestJWT)
-	if err != nil {
-		t.Fatalf("DecodeTokenWithoutValidation(request): %v", err)
-	}
+		{
+			name:       "chain to a CA the wallet does not hold for attestation issuers",
+			signingKey: unrelatedKey,
+			x5c:        unrelatedChain,
+			wallet:     &walletHarnessServer{trustedVerifierAttestationIssuers: trusted, verifierAttestationRoots: attestationRoots},
+			wantErr:    "verifier attestation certificate chain",
+		},
+		{
+			name:       "chain to a CA the wallet holds for request signers only",
+			signingKey: unrelatedKey,
+			x5c:        unrelatedChain,
+			wallet:     &walletHarnessServer{trustedVerifierAttestationIssuers: trusted, verifierAttestationRoots: attestationRoots, verifierX509Roots: unrelatedRoots},
+			wantErr:    "verifier attestation certificate chain",
+		},
+		{
+			name:       "leaf certificate names another host",
+			signingKey: otherHostKey,
+			x5c:        otherHostChain,
+			wallet:     &walletHarnessServer{trustedVerifierAttestationIssuers: trusted, verifierAttestationRoots: otherHostRoots},
+			wantErr:    "does not name the host of issuer",
+		},
+		{
+			name:       "chain of another key",
+			signingKey: unrelatedKey,
+			x5c:        attestationChain,
+			wallet:     &walletHarnessServer{trustedVerifierAttestationIssuers: trusted, verifierAttestationRoots: attestationRoots},
+			wantErr:    "verifier attestation signature verification failed",
+		},
+		{
+			name:       "no x5c header",
+			signingKey: attestationKey,
+			wallet:     &walletHarnessServer{trustedVerifierAttestationIssuers: trusted, verifierAttestationRoots: attestationRoots},
+			wantErr:    "carries no x5c header",
+		},
+		{
+			name:       "wallet holds no trust anchor for attestation issuers",
+			signingKey: attestationKey,
+			x5c:        attestationChain,
+			wallet:     &walletHarnessServer{trustedVerifierAttestationIssuers: trusted, verifierX509Roots: attestationRoots},
+			wantErr:    "holds no trust anchor for Verifier Attestation issuers",
+		},
+		{
+			name:       "issuer the wallet does not trust",
+			signingKey: attestationKey,
+			x5c:        attestationChain,
+			wallet:     &walletHarnessServer{verifierAttestationRoots: attestationRoots},
+			wantErr:    "is not trusted",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			verifierKey := generateECDSAKey(t)
+			verifierJWK := intcrypto.JWKFromECPublicKey(&verifierKey.PublicKey, "verifier-key")
+			attestationHeader := map[string]interface{}{"typ": "verifier-attestation+jwt"}
+			if test.x5c != nil {
+				attestationHeader["x5c"] = encodeCertificateChain(test.x5c)
+			}
+			attestationJWT := signECDSAJWT(t, test.signingKey, jwt.MapClaims{
+				"iss": issuer,
+				"sub": "verifier.example",
+				"exp": time.Now().Add(5 * time.Minute).Unix(),
+				"cnf": map[string]interface{}{
+					"jwk": verifierJWK,
+				},
+				"redirect_uris": []string{"https://verifier.example/callback"},
+			}, attestationHeader)
+			requestJWT := signECDSAJWT(t, verifierKey, jwt.MapClaims{
+				"jti":           "req-attestation",
+				"client_id":     "verifier_attestation:verifier.example",
+				"nonce":         "nonce-456",
+				"response_mode": "direct_post",
+				"response_uri":  "https://verifier.example/callback",
+			}, map[string]interface{}{
+				"typ": "oauth-authz-req+jwt",
+				"jwt": attestationJWT,
+				"kid": verifierJWK.Kid,
+			})
+			decodedRequest, err := intcrypto.DecodeTokenWithoutValidation(requestJWT)
+			if err != nil {
+				t.Fatalf("DecodeTokenWithoutValidation(request): %v", err)
+			}
 
-	server := &walletHarnessServer{
-		trustedVerifierAttestationIssuers: map[string]struct{}{
-			"https://attestation.example": {},
-		},
-		verifierX509Roots: certificateRootsFromDERChain(t, attestationCertificateChain),
-	}
-	keyType, err := server.verifyRequestObjectSignature(
-		context.Background(),
-		&resolvedRequestEnvelope{
-			RequestJWT:    requestJWT,
-			DecodedHeader: decodedRequest.Header,
-		},
-		&resolvedRequestContext{
-			ClientID:    "verifier_attestation:verifier.example",
-			ResponseURI: "https://verifier.example/callback",
-		},
-		trustEvaluation{ClientIDPrefix: "verifier_attestation"},
-	)
-	if err != nil {
-		t.Fatalf("verifyRequestObjectSignature(verifier_attestation): %v", err)
-	}
-	if keyType != "EC" {
-		t.Fatalf("unexpected key type %q", keyType)
+			keyType, err := test.wallet.verifyRequestObjectSignature(
+				context.Background(),
+				&resolvedRequestEnvelope{
+					RequestJWT:    requestJWT,
+					DecodedHeader: decodedRequest.Header,
+				},
+				&resolvedRequestContext{
+					ClientID:    "verifier_attestation:verifier.example",
+					ResponseURI: "https://verifier.example/callback",
+				},
+				trustEvaluation{ClientIDPrefix: "verifier_attestation"},
+			)
+			if test.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+					t.Fatalf("verifyRequestObjectSignature = %v, want an error containing %q", err, test.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("verifyRequestObjectSignature(verifier_attestation): %v", err)
+			}
+			if keyType != "EC" {
+				t.Fatalf("unexpected key type %q", keyType)
+			}
+		})
 	}
 }
 
@@ -1964,7 +2044,7 @@ func TestSelectCredentialConfigurationFollowsTheCredentialQuery(t *testing.T) {
 func ownIssuerMetadataServer(t *testing.T, configurations map[string]interface{}) *httptest.Server {
 	t.Helper()
 	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/oid4vci/.well-known/openid-credential-issuer" {
+		if r.URL.Path != "/.well-known/openid-credential-issuer/oid4vci" {
 			http.NotFound(w, r)
 			return
 		}

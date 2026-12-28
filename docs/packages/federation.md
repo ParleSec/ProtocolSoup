@@ -41,6 +41,7 @@
 | `MOCKIDP_MACHINE_CLIENT_SECRET` | No | `(auto-generated)` | OAuth machine-client secret override |
 | `SSF_STREAM_CLIENT_SECRET` | No | `(auto-generated)` | Secret for the seeded `ssf-stream-client` Stream Management client. Pin in production so the secret survives restarts. |
 | `SSF_RESOURCE` | No | `SHOWCASE_BASE_URL` | Audience written into `ssf.read` / `ssf.manage` client-credentials tokens |
+| `SSF_RECEIVER_CLIENT_SECRET` | With a split SSF service | `(auto-generated)` | Secret for the seeded `ssf-receiver` client (`client_credentials`, `ssf.read`), which the receiver beside the SSF Transmitter reads its Stream Configuration data with. Set it to the SSF service's `SSF_RECEIVER_CLIENT_SECRET`. |
 | `SSF_TRANSMITTER_CLIENT_SECRET` | With a split SSF service | `(auto-generated)` | Secret for the seeded resource server registration `ssf-transmitter`, which the split SSF Transmitter uses at `/oauth2/introspect`. Set it to the SSF service's `SSF_AS_INTROSPECT_CLIENT_SECRET`. |
 | `SCIM_CLIENT_SECRET` | No | `(auto-generated)` | Secret for the seeded `scim-client` (`client_credentials`, `scim.read` / `scim.write`). Pin in production so the secret survives restarts. |
 | `SCIM_SERVICE_PROVIDER_CLIENT_SECRET` | With a split SCIM service | `(auto-generated)` | Secret for the seeded resource server registration `scim-service-provider`, which the split SCIM service uses at `/oauth2/introspect`. |
@@ -58,6 +59,8 @@
 - Container healthchecks typically probe `/health`.
 
 ## API Surface
+
+Every `GET` endpoint also answers `HEAD`: the same response without content (RFC 9110 Section 9.3.2).
 
 ### Health And Index
 
@@ -131,9 +134,7 @@ The IdP and SP are separate entities; each entityID is its metadata URL.
 - `POST /oid4vci/*`
 - `POST /oid4vp/request/create`
 - `GET|POST /oid4vp/request/{requestID}`
-- `GET /oid4vp/verifier-attestation/.well-known/openid-configuration`
-- `GET /oid4vp/verifier-attestation/.well-known/oauth-authorization-server`
-- `GET /oid4vp/verifier-attestation/jwks`
+- `GET /oid4vp/verifier-attestation-ca.cer`
 - `GET /oid4vp/request-signer-ca.cer`
 - `POST /oid4vp/response`
 - `GET /oid4vp/result/{requestID}`

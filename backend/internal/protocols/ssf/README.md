@@ -108,7 +108,7 @@ Lab action `sessions-revoked` emits CAEP `session-revoked` for all sessions (RIS
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/ssf/info` | GET | Plugin information |
-| `/.well-known/ssf-configuration` | GET | SSF transmitter metadata (issuer insertion, SSF §7.2) |
+| `/.well-known/ssf-configuration` | GET | SSF transmitter metadata (issuer insertion, SSF §7.2). Served at this path only; `/ssf/.well-known/ssf-configuration` answers **404** |
 | `/.well-known/oauth-protected-resource`, or the path of `SSF_RESOURCE` | GET | RFC 9728 metadata: the `aud`, issuer and scopes of Stream Management access tokens |
 | `/ssf/jwks` | GET | Public keys for SET verification |
 
@@ -116,15 +116,23 @@ Local/demo `issuer` may be `http://` (SSF §7.1 wants `https`). Same lab TLS sto
 
 ### Stream Management (SSF §8.1.1)
 
-When `SSF_AS_JWKS_URI` is set, these endpoints require `Authorization: Bearer` with `ssf.read` or `ssf.manage`, or a Looking Glass session header. The Transmitter runs the RFC 9068 §4 checks (`typ` header `at+jwt`, `iss` equal to `SSF_AS_ISSUER`, which defaults to `SHOWCASE_BASE_URL` + `/oauth2`, `aud` containing `SSF_RESOURCE`, signature, expiry), then scope and revocation status (in-process MockIdP, or `SSF_AS_INTROSPECT_URI` on the split SSF image, where it authenticates as the resource server `ssf-transmitter` with `SSF_AS_INTROSPECT_CLIENT_SECRET`). Federation seeds confidential client `ssf-stream-client` for those scopes (`GET /oauth2/demo/clients`).
+When `SSF_AS_JWKS_URI` is set, these endpoints require `Authorization: Bearer` with `ssf.read` or `ssf.manage`, or a Looking Glass session header. The Transmitter runs the RFC 9068 §4 checks (`typ` header `at+jwt`, `iss` equal to `SSF_AS_ISSUER`, which defaults to `SHOWCASE_BASE_URL` + `/oauth2`, `aud` containing `SSF_RESOURCE`, signature, expiry), then scope and revocation status (in-process MockIdP, or `SSF_AS_INTROSPECT_URI` on the split SSF image, where it authenticates as the resource server `ssf-transmitter` with `SSF_AS_INTROSPECT_CLIENT_SECRET`). Federation seeds confidential client `ssf-stream-client` for those scopes (`GET /oauth2/demo/clients`), and confidential client `ssf-receiver` (`ssf.read`) for the built-in receiver. The stream `default` belongs to `ssf-receiver` then, and to the Receiver that presents no credentials when `SSF_AS_JWKS_URI` is unset.
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/ssf/stream` | POST | Create a new stream (**201**; nested `delivery`; default method poll if omitted) |
-| `/ssf/stream` | GET | List this Receiver's streams, or one stream with `?stream_id=` |
+| `/ssf/stream` | GET | List this Receiver's streams, or one stream with `?stream_id=`. A stream configuration holds the members of SSF §8.1.1; its status is read at `/ssf/status` |
 | `/ssf/stream` | PUT | Replace Receiver-Supplied properties (`stream_id` required) |
 | `/ssf/stream` | PATCH | Update a stream (`stream_id` required) |
 | `/ssf/stream` | DELETE | Delete a stream (`stream_id` query required; **204**) |
+
+Every stream configuration states `min_verification_interval` `10` ([SSF] §8.1.1, `MinVerificationInterval`), the interval the Verification Endpoint enforces. `PATCH` and `PUT` on `/ssf/stream` answer **400** when the body carries a Transmitter-Supplied property (`iss`, `aud`, `events_supported`, `events_delivered`, `min_verification_interval` or `inactivity_timeout`) with a value other than the stream's ([SSF] §8.1.1.3 and §8.1.1.4, `transmitterSuppliedMismatch`).
+
+Every stream a Receiver creates carries `inactivity_timeout` `86400` ([SSF] §8.1.1). A poll on the stream, or a Stream Management request that names it (a `GET /ssf/stream` list counts for each stream it returns), restarts the timer. An hourly pass deletes the streams whose timer has passed, with their subjects, RP state and held SETs. The stream `default`, which the Transmitter configures for its built-in Receiver, has no `inactivity_timeout` and is not deleted. `PATCH` and `PUT` answer **400** when `iss`, `events_delivered` or `inactivity_timeout` is present with a value other than the stream's ([SSF] §8.1.1.3, §8.1.1.4).
+
+A SET is signed once, when it is issued. A poll returns an unacknowledged SET only while the key its `kid` names is in `/ssf/jwks`; after that the Transmitter discards it (RFC 8936 §2). The package declares the timeout as a signed lifetime (`crypto.DeclareSignedLifetime`), so a retired key stays in the JWK Set at least that long.
+
+The Transmitter keeps a SET only until its delivery is settled and then deletes the row (RFC 8936 §2 and §2.2, RFC 8935 §2). A pushed SET is settled when the SET Recipient acknowledges it with **202**, or when the Transmitter stops transmitting it: after a response it does not transmit again for, or after three attempts. It transmits a SET again only after no response, a 5xx, a 408 or a 429 (RFC 8935 §2); a 400 or any other response ends the delivery. A polled SET is settled when its Recipient names it in `ack` or `setErrs` on that stream's own poll URL. `GET /ssf/events` lists the SETs still held, and `POST /ssf/actions/{action}` returns the SET it made as `set_token`. A SET still held on an enabled push stream is one whose push was cut off, by the process stopping for one; the hourly pass pushes it again (`Transmitter.RetransmitInterruptedPushes`), which settles it either way.
 
 ### Stream Status & Verification (SSF §8.1.4)
 
@@ -132,7 +140,12 @@ When `SSF_AS_JWKS_URI` is set, these endpoints require `Authorization: Bearer` w
 |----------|--------|-------------|
 | `/ssf/status` | GET | Get stream status (`stream_id` required; `{stream_id, status}`) |
 | `/ssf/status` | POST | Update stream status (enabled/paused/disabled) |
-| `/ssf/verify` | POST | Trigger verification SET (`stream_id` required; `state` optional; **204**) |
+| `/ssf/verify` | POST | Trigger verification SET (`stream_id` required; `state` optional; **204**; **400** on a disabled stream; **429** inside `min_verification_interval`) |
+
+`POST /ssf/status` is the only place the status is set; `status` in a `PATCH /ssf/stream` body is ignored. What the Transmitter does in each status follows [SSF] §8.1.2.1 (`Transmitter.GenerateEvent`, `Transmitter.SetStreamStatus`, `handlePoll`):
+
+- `paused`: nothing is pushed, and a poll is answered with an empty `sets` (its `ack` / `setErrs` are still recorded). Events fired and Verification Events requested meanwhile are signed and held. When the stream is enabled again a push stream is sent the held SETs oldest first, and a poll stream returns them on its next poll.
+- `disabled`: the SETs held for the stream are dropped, no SET is made for it, a poll is answered with an empty `sets`, and a verification request is answered **400**.
 
 ### Subject Management
 
@@ -150,7 +163,8 @@ When `SSF_AS_JWKS_URI` is set, these endpoints require `Authorization: Bearer` w
 
 A security event is a Transmitter-wide fact. POST `/ssf/actions/{action}`
 delivers a SET to every **enabled** stream that listed the event in
-`events_requested` and has not removed the subject. Looking Glass sessions
+`events_requested` and has not removed the subject, and holds one for every
+**paused** stream that did. Looking Glass sessions
 are not mixed: a Fire in session A does not queue SETs on session B's stream.
 OAuth Stream Management Receivers (empty `session_id`), including OIDF poll
 streams, are included.
@@ -172,11 +186,11 @@ streams, are included.
 | `/ssf/receiver/push` | POST | Push delivery endpoint (RFC 8935; **202**) |
 | `/ssf/poll/{stream_id}` | POST | Poll for pending events (RFC 8936; Transmitter-supplied URL) |
 
-### Event History & Logs
+### Held SETs & Logs
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/ssf/events` | GET | Get event history |
+| `/ssf/events` | GET | SETs the Transmitter holds for delivery on the stream |
 | `/ssf/received-events` | GET | Get received events log |
 | `/ssf/response-actions` | GET | Get response actions log |
 
@@ -200,7 +214,7 @@ streams, are included.
 ```
 ssf/
 ├── plugin.go           # Main plugin, registers routes, manages lifecycle
-├── storage.go          # SQLite persistence for streams, subjects, events
+├── storage.go          # SQLite persistence for streams, subjects, events, received SETs
 ├── transmitter.go      # Event generation and delivery
 ├── receiver.go         # Shared receiver types, constants, and event processing
 ├── receiver_service.go # Standalone receiver service (real HTTP, JWKS fetch, signature verification)
@@ -221,6 +235,8 @@ ssf/
 | `SSF_DATA_DIR` | Directory for SQLite data | `./data` |
 | `SSF_RECEIVER_PORT` | Standalone receiver port | `8081` |
 | `SSF_RECEIVER_TOKEN` | Bearer token for receiver push | (auto-generated) |
+| `SSF_AS_TOKEN_URI` | Token endpoint the receiver requests its `ssf.read` access token at when `SSF_AS_JWKS_URI` is set | `SSF_AS_ISSUER` + `/token` |
+| `SSF_RECEIVER_CLIENT_SECRET` | Secret of the receiver's client `ssf-receiver` on the split SSF image; the monolith takes it in-process | (empty) |
 
 When running behind the gateway, set `SHOWCASE_BASE_URL` to the gateway URL so metadata uses the shared origin.
 
@@ -232,13 +248,22 @@ SQLite-based persistence with session support:
 
 ```go
 // Session-specific stream
-stream, err := storage.GetSessionStream(ctx, sessionID, baseURL)
+stream, err := storage.GetSessionStream(ctx, sessionID, baseURL, deliveryEndpoint, bearerToken)
 
 // Seed demo data for a session
-storage.SeedSessionDemoData(ctx, sessionID, baseURL)
+storage.SeedSessionDemoData(ctx, sessionID, baseURL, deliveryEndpoint, bearerToken)
 
-// Cleanup old sessions
-storage.CleanupOldSessions(24 * time.Hour)
+// Restart a stream's inactivity timeout on Receiver activity
+storage.RecordReceiverActivity(ctx, streamID, time.Now())
+
+// Delete the streams whose inactivity_timeout has passed
+deleted, err := storage.DeleteInactiveStreams(ctx, time.Now())
+
+// Stop holding SETs of a stream whose delivery is settled
+settled, err := storage.DeleteEvents(ctx, streamID, []string{jti})
+
+// Receiver: store a validated SET, or learn it is a retransmission
+firstReceivedAt, repeated, err := storage.PersistReceivedSET(ctx, received)
 ```
 
 ### Transmitter (`transmitter.go`)
@@ -258,14 +283,53 @@ event, err := transmitter.TriggerSessionsRevokedWithSession(
 
 ### Receiver (`receiver.go`, `receiver_service.go`)
 
-Validates and processes incoming SETs:
+Validates and stores each SET, answers for it, then acts on it:
 
 ```go
-// Process push delivery (session ID passed via X-Looking-Glass-Session header)
-response, err := receiver.ProcessPushDelivery(ctx, setToken, sessionID)
+// Pushed SET (RFC 8935): POST /ssf/push on the receiver listener, with the
+// session ID in the X-Looking-Glass-Session header.
+// Polled SET (RFC 8936): the SETs a session's poller acknowledged.
+receiver.ActOnAcknowledgedSETs(ctx, acknowledged)
 
-// JTI replay detection per RFC 8935 §2 / RFC 8417 §2.2
-// Duplicate SETs are rejected automatically
+// RFC 8935 §2 validation, each failure answered with its registered error code:
+// typ secevent+jwt and no sub or exp, per the profile of OpenID SSF 1.0 §4.1,
+// and an nbf that has passed (invalid_request),
+// signature by the key the Transmitter's JWK Set holds for the kid
+// (invalid_key), iss equal to the Transmitter's Issuer and to the iss of each
+// of this receiver's streams (invalid_issuer, OpenID SSF 1.0 §4.1.6), aud
+// holding this receiver's identifier {baseURL}/receiver (invalid_audience)
+
+// What the receiver validates a SET against comes from the Transmitter:
+// the Transmitter Configuration Metadata at the well-known path of its Issuer
+// (issuer identical to the Issuer, §7.2.4), the JWK Set at the jwks_uri the
+// metadata gives, and its Stream Configuration data at the
+// configuration_endpoint the metadata gives (each iss equal to the Issuer,
+// §8.1.1.2). It reads the streams as the Looking Glass session the delivery
+// names, or with the ssf.read access token of its client ssf-receiver where
+// Stream Management requires one. Data that cannot be obtained and validated
+// is answered with 503 and no SET error code; no stream of this receiver with
+// access_denied. Requests go only to the Issuer's origin, with no redirects.
+
+// jti, iat and events are REQUIRED (RFC 8417 §2 and §2.2; invalid_request):
+// jti a string, iat a number (RFC 7519 §4.1.6), events a JSON object with at
+// least one member, each named by a URI and holding a JSON object.
+// The age of a SET is not limited: a SET held for a paused stream or
+// retransmitted arrives long after it was issued.
+
+// A validated SET is stored in the receiver_sets table before the receiver
+// answers 202, and acted on after the response is sent (RFC 8935 §2). A polled
+// SET is acted on once its poller has acknowledged it (RFC 8936 §2.4), never
+// one it reported in setErrs. SETs stored and not acted on when the service
+// stopped are acted on at the next start.
+receiver.ActOnStoredSETs(ctx)
+
+// A SET the receiver already holds is answered 202 again, as RFC 8935 §2 has
+// a retransmitted SET answered, and is acted on once. The receiver tells one
+// by its jti (RFC 8417 §2.2). It keeps a SET while the key its kid names is in
+// the Transmitter's JWK Set, the period in which the SET can be retransmitted.
+
+// Reads of the receiver's logs and of RP state wait for the actions under way
+receiver.AwaitActions()
 
 // Execute real actions
 actionExecutor.RevokeUserSessionsForSession(ctx, sessionID, email)
@@ -298,7 +362,7 @@ RFC 8417 compliant Security Event Token:
 ```json
 {
   "iss": "https://protocolsoup.com",
-  "aud": ["https://protocolsoup.com/ssf/push"],
+  "aud": ["https://protocolsoup.com/receiver"],
   "iat": 1704825600,
   "jti": "unique-event-id",
   "sub_id": {
@@ -347,11 +411,12 @@ curl -H "X-Looking-Glass-Session: $SESSION_ID" \
 1. **Event Trigger** → Transmitter creates SecurityEvent with sessionID stored in DB
 2. **SET Generation** → Encoder creates a spec-compliant SET (no custom claims)
 3. **Push Delivery** → HTTP POST to `/ssf/receiver/push` with `X-Looking-Glass-Session` header
-4. **SET Verification** → Receiver validates signature via JWKS
-5. **Replay Detection** → Receiver checks JTI against seen-set to reject duplicates
-6. **Session Extraction** → Session ID extracted from `X-Looking-Glass-Session` delivery header
-7. **Action Execution** → ActionExecutor updates session-scoped state
-8. **State Query** → Frontend fetches updated state with session header
+4. **SET Verification** → Receiver retrieves the Transmitter Configuration Metadata, verifies the signature with the JWK Set at its `jwks_uri`, reads its Stream Configuration data, then validates `iss` and `aud`
+5. **Storage and response** → Receiver stores the SET and answers **202** with an empty body
+6. **Retransmission** → Receiver answers a SET it already holds, by `jti`, as it answered the first delivery, and does not act on it again
+7. **Session Extraction** → Session ID extracted from `X-Looking-Glass-Session` delivery header
+8. **Action Execution** → After the response, ActionExecutor updates session-scoped state
+9. **State Query** → Frontend fetches updated state with session header
 
 ## Specifications
 

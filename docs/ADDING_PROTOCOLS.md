@@ -390,7 +390,7 @@ When adding Verifiable Credential flows, follow these additional constraints:
 - For wallet-mediated flows, expose deep-link/QR payloads and support an external wallet agent that performs real HTTP + signing operations.
 - Enforce actor key separation: issuer, verifier, and wallet roles must use distinct key material, and validators must reject cross-role signatures.
 - Present credentials the wallet obtained through issuance, not ad hoc hardcoded claims. The verifier accepts a credential because it trusts the issuer's key through a mechanism the credential format defines, never because the issuer kept a record of it.
-- For OID4VCI metadata, serve the issuer-derived canonical `.well-known` path from the root router (for path-bound issuer identifiers).
+- For OID4VCI metadata, register the issuer-derived `.well-known` path in `RegisterOriginRoutes`. It is not served under `/oid4vci`.
 - Emit parameter-level denial diagnostics (nonce/audience/expiry/holder-binding plus policy reasons) so failures are teachable, not opaque.
 - Keep negative/replay validation in handler logic, tests, and conformance checks; avoid exposing diagnostic-only failure scenarios as primary executable flow catalog entries.
 - Document only behavior exercised by tests or live Looking Glass flows.
