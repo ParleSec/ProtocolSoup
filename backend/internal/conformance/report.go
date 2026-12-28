@@ -1,7 +1,6 @@
 package conformance
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -136,7 +135,9 @@ type goTestEvent struct {
 // GenerateReport runs every registry test in backendDir and records the
 // result against repoRoot's provenance. A test-execution failure still
 // returns the populated report alongside the error so callers can persist
-// the true verdicts.
+// the true verdicts. That error names every failing test with its output, or
+// carries a package's whole run output when none failed, so the cause can be
+// read from wherever the caller prints it.
 func GenerateReport(ctx context.Context, registry Registry, repoRoot, backendDir string) (Report, error) {
 	provenance, err := ResolveProvenance(ctx, repoRoot, os.Getenv)
 	if err != nil {
@@ -201,7 +202,7 @@ func GenerateReport(ctx context.Context, registry Registry, repoRoot, backendDir
 	}
 
 	if len(packageErrors) > 0 {
-		return report, fmt.Errorf("one or more test packages failed: %s", strings.Join(packageErrors, "; "))
+		return report, fmt.Errorf("one or more test packages failed:\n%s", strings.Join(packageErrors, "\n\n"))
 	}
 	return report, nil
 }
@@ -223,23 +224,44 @@ func runPackageTests(
 	command.Dir = backendDir
 	output, commandErr := command.CombinedOutput()
 
+	results, runOutput := parseTestEvents(packageName, output, wanted)
+	if commandErr != nil {
+		return results, fmt.Errorf("%w\n%s", commandErr, failureDetail(results, runOutput))
+	}
+	return results, nil
+}
+
+// parseTestEvents reads the output of one `go test -json` package run. It
+// returns the result of each wanted test, and everything the run printed as
+// text: each event's output, and each line that is not an event (the go
+// command's own messages). A line may be of any length.
+func parseTestEvents(packageName string, output []byte, wanted map[string]struct{}) (map[string]TestResult, string) {
 	results := make(map[string]TestResult, len(wanted))
 	testOutput := make(map[string]*strings.Builder, len(wanted))
-	scanner := bufio.NewScanner(bytes.NewReader(output))
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for scanner.Scan() {
+	var runOutput strings.Builder
+	for line := range bytes.Lines(output) {
+		line = bytes.TrimRight(line, "\r\n")
 		var event goTestEvent
-		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
+		if err := json.Unmarshal(line, &event); err != nil {
+			runOutput.Write(line)
+			runOutput.WriteByte('\n')
 			continue
 		}
-		if _, ok := wanted[event.Test]; !ok {
+		runOutput.WriteString(event.Output)
+		// go test attributes a subtest's output to the subtest, so it is kept
+		// with the registry test the subtest belongs to.
+		owner, _, isSubtest := strings.Cut(event.Test, "/")
+		if _, ok := wanted[owner]; !ok {
 			continue
 		}
 		if event.Output != "" {
-			if testOutput[event.Test] == nil {
-				testOutput[event.Test] = &strings.Builder{}
+			if testOutput[owner] == nil {
+				testOutput[owner] = &strings.Builder{}
 			}
-			testOutput[event.Test].WriteString(event.Output)
+			testOutput[owner].WriteString(event.Output)
+		}
+		if isSubtest {
+			continue
 		}
 		var verdict Verdict
 		switch event.Action {
@@ -252,19 +274,39 @@ func runPackageTests(
 		default:
 			continue
 		}
-		result := TestResult{Package: packageName, Name: event.Test, Verdict: verdict}
-		if verdict != VerdictPass && testOutput[event.Test] != nil {
-			result.Output = strings.TrimSpace(testOutput[event.Test].String())
+		results[event.Test] = TestResult{Package: packageName, Name: event.Test, Verdict: verdict}
+	}
+	// Output is set once the whole stream is read: a subtest's result lines
+	// can follow its parent's.
+	for name, result := range results {
+		if result.Verdict != VerdictPass && testOutput[name] != nil {
+			result.Output = strings.TrimSpace(testOutput[name].String())
+			results[name] = result
 		}
-		results[event.Test] = result
 	}
-	if err := scanner.Err(); err != nil {
-		return results, fmt.Errorf("parse go test output: %w", err)
+	return results, runOutput.String()
+}
+
+// failureDetail is what a package run that exited non-zero adds to its error:
+// each failing test with its output, in name order. When no test failed (a
+// build failure, or an exit or panic outside a test) it is everything the run
+// printed, since nothing else records that.
+func failureDetail(results map[string]TestResult, runOutput string) string {
+	var failed []string
+	for name, result := range results {
+		if result.Verdict == VerdictFail {
+			failed = append(failed, name)
+		}
 	}
-	if commandErr != nil {
-		return results, fmt.Errorf("%w", commandErr)
+	if len(failed) == 0 {
+		return "no test failed; go test printed:\n" + strings.TrimSpace(runOutput)
 	}
-	return results, nil
+	sort.Strings(failed)
+	sections := make([]string, 0, len(failed))
+	for _, name := range failed {
+		sections = append(sections, "failing test "+name+":\n"+results[name].Output)
+	}
+	return strings.Join(sections, "\n")
 }
 
 func requirementVerdict(requirement Requirement, tests []TestResult) Verdict {
