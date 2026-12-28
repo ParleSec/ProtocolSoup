@@ -19,6 +19,7 @@ import (
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
 	"github.com/ParleSec/ProtocolSoup/internal/plugin"
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/cors"
 )
 
 const testIssuer = "https://sandbox.example"
@@ -1069,6 +1070,43 @@ func TestServerCardIsCacheableAndRevalidates(t *testing.T) {
 	}
 	if revalidated.Body.Len() != 0 {
 		t.Fatalf("a 304 must not carry a body, got %q", revalidated.Body.String())
+	}
+}
+
+// The server answers an allowed origin by name and with credentials allowed.
+// The two discovery documents answer every origin instead, and a wildcard
+// answer is not one a browser accepts for a request made with credentials,
+// so they are sent without the credentials header: to the origin the server
+// allows and to any other, the same answer.
+func TestDiscoveryDocumentsAnswerEveryOriginWithoutCredentials(t *testing.T) {
+	p := newTestPlugin(t)
+	router := chi.NewRouter()
+	// As the core server and the gateway configure it.
+	router.Use(cors.Handler(cors.Options{
+		AllowedOrigins:   []string{"https://client.example"},
+		AllowedMethods:   []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
+		AllowCredentials: true,
+	}))
+	p.RegisterRoutes(router)
+	p.RegisterOriginRoutes(router)
+
+	for _, path := range []string{"/server-card", aiCatalogPath} {
+		for _, origin := range []string{"https://client.example", "https://elsewhere.example"} {
+			request := httptest.NewRequest(http.MethodGet, path, nil)
+			request.Header.Set("Origin", origin)
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s from %s = %d", path, origin, response.Code)
+			}
+			if got := response.Header().Values("Access-Control-Allow-Origin"); len(got) != 1 || got[0] != "*" {
+				t.Errorf("GET %s from %s: Access-Control-Allow-Origin = %q, want * once", path, origin, got)
+			}
+			if got := response.Header().Values("Access-Control-Allow-Credentials"); len(got) != 0 {
+				t.Errorf("GET %s from %s: Access-Control-Allow-Credentials = %q beside a wildcard origin", path, origin, got)
+			}
+		}
 	}
 }
 
