@@ -646,9 +646,17 @@ const noSETLimit = -1
 // indicating the maximum number of unacknowledged SETs to be returned."). 0 is
 // an acknowledge-only request, which is returned no SET, and noSETLimit
 // returns every SET held.
+//
+// Whether more are held is the response's moreAvailable (Section 2.3: "A JSON
+// boolean value that indicates if more unacknowledged SETs are available to be
+// returned."), so an acknowledge-only request is told of the SETs it left.
 func (t *Transmitter) GetPendingEventsForPoll(ctx context.Context, streamID string, maxEvents int) (map[string]string, bool, error) {
 	if maxEvents == 0 {
-		return map[string]string{}, false, nil
+		held, err := t.transmittablePendingEvents(ctx, streamID, 1)
+		if err != nil {
+			return nil, false, fmt.Errorf("failed to get pending events: %w", err)
+		}
+		return map[string]string{}, len(held) > 0, nil
 	}
 
 	// One SET more than the maximum tells whether more are available.

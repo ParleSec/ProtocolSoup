@@ -1022,7 +1022,18 @@ func (rs *ReceiverService) validateAndStoreSET(ctx context.Context, setToken, se
 		// The SET is valid and the receiver cannot keep it, so it neither
 		// answers for it nor refuses it (RFC 8935 Section 2.3).
 		log.Printf("[SSF Receiver] Failed to store SET %s: %v", jti, err)
-		return notValidatedSET("The receiver could not store the SET, so it does not answer for it"), nil
+		description := "The receiver could not store the SET, so it does not answer for it"
+		rs.broadcast(ReceiverEvent{
+			Type:      ReceiverEventNotStored,
+			Timestamp: time.Now(),
+			EventID:   jti,
+			SessionID: sessionID,
+			Data: map[string]interface{}{
+				"delivery_method": deliveryMethod,
+				"description":     description,
+			},
+		})
+		return notValidatedSET(description), nil
 	}
 
 	// RFC 8935 Section 2: "The SET Transmitter MAY transmit the same SET to

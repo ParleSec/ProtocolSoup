@@ -951,9 +951,12 @@ func (p *Plugin) handlePoll(w http.ResponseWriter, r *http.Request) {
 	// MUST NOT transmit events over the stream." Of a disabled one: "The
 	// Transmitter MUST NOT transmit events over the stream and will not hold
 	// any events for later transmission."
+	// No SET is available to be returned over such a stream, so the response
+	// carries none and moreAvailable is false.
 	if stream.Status == StreamStatusPaused || stream.Status == StreamStatusDisabled {
-		maxEvents = 0
 		p.transmitter.glass.emitNotTransmitted(getSessionID(r), *stream)
+		writeJSON(w, http.StatusOK, PollResponse{Sets: map[string]string{}})
+		return
 	}
 
 	sets, moreAvailable, err := p.transmitter.GetPendingEventsForPoll(r.Context(), stream.ID, maxEvents)

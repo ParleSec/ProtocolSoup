@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -88,14 +89,11 @@ func TestStreamIDLifecycleWithoutLookingGlassHeader(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("empty list %d: %s", status, body)
 	}
-	if strings.TrimSpace(string(body)) != "[]" && !bytes.Equal(bytes.TrimSpace(body), []byte("[]\n")) {
-		var listed []Stream
-		if err := json.Unmarshal(body, &listed); err != nil {
-			t.Fatalf("list must be a JSON array, got %s", body)
-		}
-		if len(listed) != 0 {
-			t.Fatalf("want empty list for new receiver, got %#v", listed)
-		}
+	// OpenID SSF 1.0 Section 8.1.1.2: "In the event that there are no Event
+	// Streams configured, the Transmitter MUST return an empty list." A null
+	// is not a list.
+	if strings.TrimSpace(string(body)) != "[]" {
+		t.Fatalf("list for a Receiver with no stream is %s, want []", body)
 	}
 	req, err := http.NewRequest(http.MethodGet, env.server.URL+"/ssf/stream", nil)
 	if err != nil {
@@ -134,9 +132,16 @@ func TestStreamIDLifecycleWithoutLookingGlassHeader(t *testing.T) {
 	if created.DeliveryMethod != DeliveryMethodPush || created.DeliveryEndpoint != "https://receiver.example/ssf-push" {
 		t.Fatalf("delivery %#v %#v", created.DeliveryMethod, created.DeliveryEndpoint)
 	}
-	delivered := eventsDelivered(created.EventsSupported, created.EventsRequested)
-	if len(delivered) != 1 || delivered[0] != EventTypeSessionRevoked {
-		t.Fatalf("events_delivered %v (unknown URIs must be ignored)", delivered)
+	// OpenID SSF 1.0 Section 8.1.1, of events_requested: "A Transmitter MUST
+	// ignore any array values that it does not understand." The request was
+	// taken, and the value the Transmitter does not understand is in no
+	// events_delivered.
+	var createdWire map[string]interface{}
+	if err := json.Unmarshal(body, &createdWire); err != nil {
+		t.Fatal(err)
+	}
+	if delivered := fmt.Sprint(createdWire["events_delivered"]); delivered != fmt.Sprint([]string{EventTypeSessionRevoked}) {
+		t.Fatalf("events_delivered on the wire is %s, want the one requested value the Transmitter understands", delivered)
 	}
 
 	status, body = env.doJSON(t, http.MethodPost, "/ssf/stream", "", map[string]any{})
@@ -484,6 +489,18 @@ func TestPushDeliveryToReceiverEndpointURL(t *testing.T) {
 	if gotLG != "" {
 		t.Fatalf("must not send Looking Glass header to an external push URL, got %q", gotLG)
 	}
+	// RFC 8935 Section 2.1: "The request body MUST consist of the SET itself,
+	// represented as a JSON Web Token (JWT) [RFC7519]." The body is one JWS
+	// in the compact serialization, signed by the Transmitter, and no byte
+	// more.
+	if !regexp.MustCompile(`^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$`).Match(gotBody) {
+		t.Fatalf("the body of the push request is not one compact JWS and nothing else: %q", gotBody)
+	}
+	if signed, err := jwt.Parse(string(gotBody), func(*jwt.Token) (interface{}, error) {
+		return env.plugin.keySet.RSAPublicKey(), nil
+	}, jwt.WithValidMethods([]string{"RS256"})); err != nil || !signed.Valid {
+		t.Fatalf("the body of the push request does not verify with the Transmitter's key: %v", err)
+	}
 	decoded, err := DecodeWithoutValidation(string(gotBody))
 	if err != nil {
 		t.Fatal(err)
@@ -747,8 +764,8 @@ func TestActionFansOutToSpecPollStream(t *testing.T) {
 	}
 }
 
-// oidfCAEPInteropEvents is what OIDSSFPrepareStreamConfigObjectAddRequestedEvents
-// puts on the CAEP Interop transmitter create body.
+// oidfCAEPInteropEvents are the CAEP event types the interop tests request
+// when they create a stream.
 var oidfCAEPInteropEvents = []string{
 	EventTypeSessionRevoked,
 	EventTypeCredentialChange,
@@ -1142,7 +1159,7 @@ func TestOIDFCAEPInteropPollModuleLocal(t *testing.T) {
 	}
 	for key, val := range metadata {
 		if arr, ok := val.([]interface{}); ok && len(arr) == 0 {
-			t.Errorf("metadata %s is an empty array [OIDSSFEnsureNonEmptyArrayClaimsCheck]", key)
+			t.Errorf("metadata %s is an empty array", key)
 		}
 	}
 	jwksKids := map[string]bool{}
@@ -1178,7 +1195,7 @@ func TestOIDFCAEPInteropPollModuleLocal(t *testing.T) {
 	}
 
 	status, body = env.doBearerJSON(t, http.MethodPost, "/ssf/stream", token, map[string]any{
-		"description":      "Stream for OIDF Conformance Test-Suite",
+		"description":      "CAEP interop poll stream",
 		"delivery":         map[string]string{"method": DeliveryMethodPoll},
 		"events_requested": oidfCAEPInteropEvents,
 	})
@@ -1197,6 +1214,7 @@ func TestOIDFCAEPInteropPollModuleLocal(t *testing.T) {
 	if wire["iss"] != metadata["issuer"] {
 		t.Fatalf("stream iss %v != metadata issuer %v [SSF §8.1.1.1]", wire["iss"], metadata["issuer"])
 	}
+	streamIss := wire["iss"]
 	streamAud := jsonAudience(wire["aud"])
 	if len(streamAud) == 0 {
 		t.Fatal("stream aud missing")
@@ -1211,7 +1229,7 @@ func TestOIDFCAEPInteropPollModuleLocal(t *testing.T) {
 	}
 	for _, uri := range oidfCAEPInteropEvents {
 		if !gotDelivered[uri] {
-			t.Errorf("events_delivered missing %s (suite expects these CAEP types)", uri)
+			t.Errorf("events_delivered missing %s, which the stream requested and the Transmitter supports", uri)
 		}
 	}
 	delivery, _ := wire["delivery"].(map[string]interface{})
@@ -1327,6 +1345,12 @@ func TestOIDFCAEPInteropPollModuleLocal(t *testing.T) {
 		if fmt.Sprint(claims["jti"]) != jti {
 			t.Fatalf("poll key %s != SET jti %v", jti, claims["jti"])
 		}
+		// OpenID SSF 1.0 Section 4.1.6: "The "iss" claim MUST match the "iss"
+		// value in the Stream Configuration data for the stream that the
+		// event is sent on."
+		if claims["iss"] != streamIss {
+			t.Fatalf("SET iss %v is not the iss %v of the stream configuration it was polled from", claims["iss"], streamIss)
+		}
 		received[eventURI] = true
 		requireJSONNumber(t, payload, "event_timestamp")
 		if raw, ok := payload["initiating_entity"]; ok {
@@ -1366,7 +1390,7 @@ func TestOIDFCAEPInteropPollModuleLocal(t *testing.T) {
 	}
 	for _, uri := range oidfCAEPInteropEvents {
 		if !received[uri] {
-			t.Errorf("POLL_AND_ACK missing %s (OIDF OIDSSFEnsureAllCaepInteropEventsReceived)", uri)
+			t.Errorf("POLL_AND_ACK missing %s, whose action was triggered before the poll", uri)
 		}
 	}
 
@@ -1439,7 +1463,7 @@ func TestOIDFCAEPInteropPushModuleLocal(t *testing.T) {
 	t.Cleanup(listener.Close)
 
 	status, body := env.doBearerJSON(t, http.MethodPost, "/ssf/stream", token, map[string]any{
-		"description": "Stream for OIDF Conformance Test-Suite",
+		"description": "CAEP interop push stream",
 		"delivery": map[string]string{
 			"method":               DeliveryMethodPush,
 			"endpoint_url":         listener.URL,

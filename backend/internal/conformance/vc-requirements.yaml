@@ -10517,6 +10517,9 @@ requirements:
         file: backend/internal/protocols/ssf/plugin_test.go
         name: TestSETClaimsRequired
       - package: ./internal/protocols/ssf
+        file: backend/internal/protocols/ssf/plugin_test.go
+        name: TestEverySETCarriesATopLevelSubID
+      - package: ./internal/protocols/ssf
         file: backend/internal/protocols/ssf/caep_interop_test.go
         name: TestOIDFCAEPInteropPollModuleLocal
   - id: SSF-003
@@ -10765,6 +10768,7 @@ requirements:
     implementation:
       - backend/internal/protocols/ssf/handlers.go
       - backend/internal/protocols/ssf/set.go
+      - backend/internal/core/bootstrap.go
     tests:
       - package: ./internal/protocols/ssf
         file: backend/internal/protocols/ssf/plugin_test.go
@@ -10772,6 +10776,9 @@ requirements:
       - package: ./internal/protocols/ssf
         file: backend/internal/protocols/ssf/caep_interop_test.go
         name: TestCAEPInteropTransmitterMetadata
+      - package: ./internal/core
+        file: backend/internal/core/bootstrap_test.go
+        name: TestProductionBaseURLRequiresHTTPSIssuer
     notes: >-
       A local development run reaches the app over loopback http, where the
       Issuer is an http URL. Production mode refuses to start unless the base
@@ -12487,7 +12494,8 @@ requirements:
     notes: >-
       A poll that states a maximum is returned at most that many SETs, with
       moreAvailable true when the stream holds more. A poll that states none
-      is returned every SET the stream holds.
+      is returned every SET the stream holds. A poll with maxEvents 0 is
+      returned no SET, with moreAvailable true while the stream holds one.
 
 examples:
   - id: dpop-proof

@@ -82,6 +82,9 @@ const (
 	// ReceiverEventPersisted: the receiver validated a SET and stored it,
 	// which is when it answers for the SET.
 	ReceiverEventPersisted = "set_persisted"
+	// ReceiverEventNotStored: the receiver validated a SET and could not
+	// store it, so it does not answer for the SET.
+	ReceiverEventNotStored = "set_not_stored"
 	// ReceiverEventRefused: the receiver found a SET invalid.
 	ReceiverEventRefused = "set_refused"
 )

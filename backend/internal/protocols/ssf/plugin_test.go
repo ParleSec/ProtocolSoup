@@ -506,6 +506,10 @@ func TestPollReturnsNoMoreSETsThanMaxEventsAndEverySETHeldWithoutIt(t *testing.T
 		{"maxEvents of the number held", map[string]any{"maxEvents": held}, held, false},
 		{"maxEvents above the number held", map[string]any{"maxEvents": held + 1}, held, false},
 		{"maxEvents below 0, which is no maximum", map[string]any{"maxEvents": -1}, held, false},
+		// RFC 8936 Section 2.3, of moreAvailable: "A JSON boolean value that
+		// indicates if more unacknowledged SETs are available to be
+		// returned." An acknowledge-only request leaves every one of them.
+		{"maxEvents 0", map[string]any{"maxEvents": 0}, 0, true},
 	} {
 		tc.body["returnImmediately"] = true
 		status, body := env.doJSON(t, http.MethodPost, "/ssf/poll/"+streamID, sessionID, tc.body)
@@ -518,6 +522,72 @@ func TestPollReturnsNoMoreSETsThanMaxEventsAndEverySETHeldWithoutIt(t *testing.T
 		}
 		if len(response.Sets) != tc.sets || response.MoreAvailable != tc.more {
 			t.Errorf("poll with %s: %d SET(s) and moreAvailable %v, want %d and %v", tc.name, len(response.Sets), response.MoreAvailable, tc.sets, tc.more)
+		}
+	}
+
+	// No SET is available to be returned over a paused stream, and none is
+	// left once every one has been acknowledged.
+	ackOnly := func(when string, ack []string) {
+		t.Helper()
+		status, body := env.doJSON(t, http.MethodPost, "/ssf/poll/"+streamID, sessionID, map[string]any{"ack": ack, "maxEvents": 0, "returnImmediately": true})
+		var response PollResponse
+		if err := json.Unmarshal(body, &response); status != http.StatusOK || err != nil {
+			t.Fatalf("acknowledge-only poll %s: status %d, %v: %s", when, status, err, body)
+		}
+		if len(response.Sets) != 0 || response.MoreAvailable {
+			t.Errorf("acknowledge-only poll %s: %d SET(s) and moreAvailable %v, want none and false", when, len(response.Sets), response.MoreAvailable)
+		}
+	}
+	setStatus := func(to string) {
+		t.Helper()
+		if status, body := env.doJSON(t, http.MethodPost, "/ssf/status", sessionID, map[string]string{"stream_id": streamID, "status": to}); status != http.StatusOK {
+			t.Fatalf("set the stream status to %s: status %d: %s", to, status, body)
+		}
+	}
+	setStatus(StreamStatusPaused)
+	ackOnly("on a paused stream that holds SETs", nil)
+	setStatus(StreamStatusEnabled)
+	ackOnly("that acknowledges every SET held", heldEventIDs(t, env, streamID))
+}
+
+// OpenID SSF 1.0 Section 3.1.1, of the CAEP and RISC event types that existed
+// before the framework: "SSF Transmitters MUST include the top-level sub_id
+// claim even for these existing event types." Every event the Transmitter
+// can be asked to make is given one, and none carries its subject inside the
+// event.
+func TestEverySETCarriesATopLevelSubID(t *testing.T) {
+	env := startSSFTestEnv(t)
+	sessionID, _ := env.session(t)
+	for _, action := range []string{
+		"session-revoked", "credential-change", "device-compliance-change", "assurance-level-change", "token-claims-change",
+		"credential-compromise", "account-disabled", "account-enabled", "account-purged", "identifier-changed",
+		"identifier-recycled", "account-credential-change-required", "sessions-revoked",
+	} {
+		status, body := env.doJSON(t, http.MethodPost, "/ssf/actions/"+action, sessionID, map[string]string{
+			"subject_identifier": "alice@example.com",
+		})
+		var fired ActionResponse
+		if err := json.Unmarshal(body, &fired); status != http.StatusOK || err != nil || fired.SETToken == "" {
+			t.Errorf("%s: status %d, %v, no SET in the response: %s", action, status, err, body)
+			continue
+		}
+		parsed, _, err := jwt.NewParser().ParseUnverified(fired.SETToken, jwt.MapClaims{})
+		if err != nil {
+			t.Errorf("%s: parse the SET: %v", action, err)
+			continue
+		}
+		claims := parsed.Claims.(jwt.MapClaims)
+		if subID, ok := claims["sub_id"].(map[string]interface{}); !ok || fmt.Sprint(subID["format"]) == "" {
+			t.Errorf("%s: the SET has the top-level sub_id %v, want a Subject Identifier", action, claims["sub_id"])
+		}
+		events, _ := claims["events"].(map[string]interface{})
+		if len(events) != 1 {
+			t.Errorf("%s: the SET has %d events, want 1", action, len(events))
+		}
+		for uri, raw := range events {
+			if payload, _ := raw.(map[string]interface{}); payload["subject"] != nil {
+				t.Errorf("%s: the event %s carries its own subject %v", action, uri, payload["subject"])
+			}
 		}
 	}
 }
@@ -734,6 +804,10 @@ func TestReceiverAnswers503ForASETItCouldNotStore(t *testing.T) {
 	}
 	if _, stored := lookingGlassEvent(t, env, sessionID, "Receiver: SET validated and stored"); stored {
 		t.Error("the session was shown the SET as stored")
+	}
+	notStored, shown := lookingGlassEvent(t, env, sessionID, "Receiver: SET validated and not stored")
+	if !shown || notStored.Data["jti"] != "not-stored" {
+		t.Errorf("the session was not shown that the receiver could not store the SET: %v", notStored.Data)
 	}
 	if acted := responseActionsFor(env, "not-stored"); acted != 0 {
 		t.Errorf("the receiver recorded %d response action(s) for a SET it does not hold", acted)
@@ -2587,6 +2661,16 @@ func TestStreamConfigurationCarriesItsTransmitterSuppliedProperties(t *testing.T
 	}
 	if status, body := env.doJSON(t, http.MethodPost, "/ssf/verify", sessionID, map[string]string{"stream_id": streamID}); status != http.StatusTooManyRequests {
 		t.Errorf("second verification request inside min_verification_interval: status %d, want 429: %s", status, body)
+	}
+	// OpenID SSF 1.0 Section 8.1.1: "An Event Transmitter SHOULD NOT respond
+	// with a 429 status code if an Event Receiver is not exceeding this
+	// frequency." The last request the Transmitter took is put the interval
+	// back, and the next one is taken.
+	if err := env.plugin.storage.RecordVerification(t.Context(), streamID, time.Now().Add(-MinVerificationInterval)); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := env.doJSON(t, http.MethodPost, "/ssf/verify", sessionID, map[string]string{"stream_id": streamID}); status != http.StatusNoContent {
+		t.Errorf("verification request once min_verification_interval has passed: status %d, want 204: %s", status, body)
 	}
 
 	// The Transmitter's own stream to its built-in Receiver has no Receiver
