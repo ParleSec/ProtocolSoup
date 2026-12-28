@@ -2,10 +2,10 @@ openapi: 3.1.0
 info:
   title: ProtocolSoup Federation API
   version: 1.0.0
-  summary: OAuth 2.0, OIDC, SAML, and VC protocol endpoints.
+  summary: OAuth 2.0, OIDC, SAML, VC, agentic registration, and MCP endpoints.
   description: |
     Public contract for the ProtocolSoup federation service.
-    This service exposes OAuth 2.0, OpenID Connect, SAML 2.0, and VC protocol modules mounted in the federation runtime.
+    This service exposes OAuth 2.0, OpenID Connect, SAML 2.0, and VC protocol modules, agentic registration, and the MCP server mounted in the federation runtime.
 servers:
   - url: https://protocolsoup.com
     description: Production federation service
@@ -23,6 +23,10 @@ tags:
     description: Credential issuance endpoints.
   - name: OID4VP
     description: Verifiable presentation endpoints. The verifier creates requests under the redirect_uri, verifier_attestation, x509_san_dns, and x509_hash Client Identifier Prefixes.
+  - name: AgentAuth
+    description: Agentic registration per the auth.md profile. Anonymous registration, the claim ceremony, and the token endpoint.
+  - name: MCP
+    description: Model Context Protocol server over Streamable HTTP, its Server Card, and the AI Catalog.
 paths:
   /health:
     get:
@@ -2237,6 +2241,418 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/OAuthError"
+  /.well-known/oauth-authorization-server/agentauth:
+    get:
+      tags: [AgentAuth]
+      summary: Agentic registration authorization server metadata
+      description: >-
+        RFC 8414 metadata of the agentic registration server, whose issuer is
+        the deployment's origin followed by /agentauth, so RFC 8414 Section 3
+        places the document at this path. It carries the auth.md agent_auth
+        block that tells an agent where to register and which identity types
+        and grant types the server accepts, and (RFC 9728 Section 4)
+        protected_resources listing the origin. It has no
+        authorization_endpoint and no response_types_supported, because no
+        grant type here uses the authorization endpoint.
+      operationId: agentAuthAuthorizationServerMetadata
+      responses:
+        "200":
+          description: Authorization server metadata.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /agentauth/identity:
+    post:
+      tags: [AgentAuth]
+      summary: Register an agent
+      description: >-
+        Registers an anonymous agent (auth.md, Anonymous Registration with
+        Claim Ceremony) and returns an identity assertion signed by this
+        server, with the claim_token the agent later uses to bind itself to a
+        person. The assertion is a JWT the agent presents at the token
+        endpoint (RFC 7523 Section 2.1). Only the identity type anonymous is
+        accepted; any other type, an ID-JAG included, is refused with
+        unsupported_identity_type.
+      operationId: agentAuthRegisterIdentity
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type]
+              properties:
+                type:
+                  type: string
+                  enum: [anonymous]
+                agent_name:
+                  type: string
+      responses:
+        "200":
+          description: The agent's identity assertion and claim token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentIdentityResponse"
+        "400":
+          description: >-
+            invalid_request when the body is not a JSON object or has no type;
+            unsupported_identity_type for a type other than anonymous.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+        "503":
+          description: temporarily_unavailable; the server has no signing key.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+  /agentauth/identity/claim:
+    post:
+      tags: [AgentAuth]
+      summary: Start a claim ceremony
+      description: >-
+        Starts the ceremony that binds a registered agent to a person. The
+        response follows the device authorization response of RFC 8628
+        Section 3.2: a user_code the person enters at verification_uri, and
+        the interval at which the agent polls the token endpoint with the
+        claim grant.
+      operationId: agentAuthStartClaim
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [claim_token, email]
+              properties:
+                claim_token:
+                  type: string
+                  description: The claim_token returned by the identity endpoint.
+                email:
+                  type: string
+                  format: email
+                  description: Email address of the person who will approve the agent.
+      responses:
+        "200":
+          description: The user code and where the person enters it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentClaimStartResponse"
+        "400":
+          description: >-
+            invalid_request when the body is not a JSON object or lacks
+            claim_token or an email address; invalid_grant when the
+            claim_token is unknown, expired or revoked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+  /agentauth/identity/claim/complete:
+    post:
+      tags: [AgentAuth]
+      summary: Approve an agent
+      description: >-
+        Records the person's approval of the agent the user_code names. The
+        page at /agentauth/claim posts its form here. The agent then receives
+        its tokens from the token endpoint with the claim grant.
+      operationId: agentAuthCompleteClaim
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_code]
+              properties:
+                user_code:
+                  type: string
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [user_code]
+              properties:
+                user_code:
+                  type: string
+      responses:
+        "200":
+          description: The agent is claimed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [claimed, agent_id, email, user_code]
+                properties:
+                  claimed:
+                    type: boolean
+                  agent_id:
+                    type: string
+                  email:
+                    type: string
+                  user_code:
+                    type: string
+        "400":
+          description: >-
+            invalid_request when user_code is missing or the body is
+            malformed; invalid_grant when the user_code is unknown or expired.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+  /agentauth/claim:
+    get:
+      tags: [AgentAuth]
+      summary: Agent approval page
+      description: >-
+        The page a person opens to approve an agent, the verification_uri of
+        the claim ceremony. It posts the user code to
+        /agentauth/identity/claim/complete.
+      operationId: agentAuthClaimPage
+      parameters:
+        - in: query
+          name: user_code
+          required: false
+          schema:
+            type: string
+          description: Fills in the code, as verification_uri_complete does.
+      responses:
+        "200":
+          description: The approval page. Sent with Cache-Control no-store.
+          content:
+            text/html:
+              schema:
+                type: string
+  /agentauth/token:
+    post:
+      tags: [AgentAuth]
+      summary: Agentic registration token endpoint
+      description: >-
+        Issues an access token whose audience is the deployment's origin.
+        With grant_type urn:ietf:params:oauth:grant-type:jwt-bearer (RFC 7523
+        Section 2.1) the agent presents its identity assertion in assertion;
+        an unclaimed agent is granted agent:read. With grant_type
+        urn:workos:agent-auth:grant-type:claim the agent polls with its
+        claim_token while a person decides, with the polling errors of RFC
+        8628 Section 3.5: authorization_pending, slow_down and expired_token.
+        Once the person has approved, the response also carries a new
+        identity assertion with claimed true, and the scope is agent:read
+        agent:write.
+      operationId: agentAuthToken
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [grant_type]
+              properties:
+                grant_type:
+                  type: string
+                  enum:
+                    - urn:ietf:params:oauth:grant-type:jwt-bearer
+                    - urn:workos:agent-auth:grant-type:claim
+                assertion:
+                  type: string
+                  description: The identity assertion, with the JWT bearer grant.
+                claim_token:
+                  type: string
+                  description: The claim_token, with the claim grant.
+      responses:
+        "200":
+          description: Access token response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentTokenResponse"
+        "400":
+          description: >-
+            invalid_request, unsupported_grant_type or invalid_grant; with
+            the claim grant also authorization_pending, slow_down and
+            expired_token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+  /agentauth/revoke:
+    post:
+      tags: [AgentAuth]
+      summary: Revoke an agent registration
+      description: >-
+        Revokes the registration a claim_token names, in the request form of
+        RFC 7009 Section 2.1. Identity assertions of that agent are no longer
+        accepted at the token endpoint; access tokens already issued stay
+        valid until they expire. A token the server does not know is also
+        answered 200 (RFC 7009 Section 2.2).
+      operationId: agentAuthRevoke
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token:
+                  type: string
+                  description: The claim_token of the registration.
+      responses:
+        "200":
+          description: The registration is revoked, or the token was not known. No content.
+        "400":
+          description: invalid_request when the body is malformed or has no token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+  /mcp:
+    post:
+      tags: [MCP]
+      summary: MCP endpoint
+      description: >-
+        The Model Context Protocol server over Streamable HTTP, revision
+        2026-07-28. Each request is one JSON-RPC 2.0 message; there is no
+        initialize handshake and no session. The methods are server/discover,
+        tools/list and tools/call. The tools are read-only: list_protocols,
+        list_protocol_flows, describe_protocol_flow, decode_jwt,
+        list_requirements, list_artefacts and fetch_artefact. The request
+        names the protocol revision, client and client capabilities in
+        params._meta, and repeats the revision, the method and, for
+        tools/call, the tool name in the three headers below. GET and DELETE
+        are answered 405.
+      operationId: mcpRequest
+      parameters:
+        - in: header
+          name: MCP-Protocol-Version
+          required: true
+          schema:
+            type: string
+            enum: ["2026-07-28"]
+        - in: header
+          name: Mcp-Method
+          required: true
+          schema:
+            type: string
+          description: The JSON-RPC method of the body.
+        - in: header
+          name: Mcp-Name
+          required: false
+          schema:
+            type: string
+          description: The tool name, with tools/call.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JSONRPCRequest"
+      responses:
+        "200":
+          description: >-
+            JSON-RPC response. A tool that fails answers 200 with isError true
+            in its result.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JSONRPCResponse"
+        "202":
+          description: The message was a notification. No content.
+        "400":
+          description: >-
+            JSON-RPC error: the body is not one valid JSON-RPC message, a
+            header is missing or does not match the body, the protocol
+            revision is not supported, or the parameters are invalid.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JSONRPCResponse"
+        "403":
+          description: The Origin header names an origin this deployment does not allow.
+          content:
+            text/plain:
+              schema:
+                type: string
+        "404":
+          description: JSON-RPC error; the server does not implement the method.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JSONRPCResponse"
+        "413":
+          description: JSON-RPC error; the request body is too large.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JSONRPCResponse"
+  /mcp/server-card:
+    get:
+      tags: [MCP]
+      summary: MCP Server Card
+      description: >-
+        The SEP-2127 Server Card: the server's identity, its Streamable HTTP
+        endpoint and the protocol revisions it supports. It does not list tools; a client reads
+        those with tools/list. Any origin may read it
+        (Access-Control-Allow-Origin is *), and it is sent with an ETag.
+      operationId: mcpServerCard
+      parameters:
+        - in: header
+          name: If-None-Match
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The Server Card.
+          content:
+            application/mcp-server-card+json:
+              schema:
+                type: object
+                additionalProperties: true
+        "304":
+          description: The card still has the entity tag in If-None-Match.
+  /.well-known/ai-catalog.json:
+    get:
+      tags: [MCP]
+      summary: AI Catalog
+      description: >-
+        The origin's index of AI artifacts. Its one entry names the MCP Server
+        Card at /mcp/server-card. Any origin may read it
+        (Access-Control-Allow-Origin is *), and it is sent with an ETag.
+      operationId: aiCatalog
+      parameters:
+        - in: header
+          name: If-None-Match
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The AI Catalog.
+          content:
+            application/ai-catalog+json:
+              schema:
+                type: object
+                required: [specVersion, entries]
+                properties:
+                  specVersion:
+                    type: string
+                  entries:
+                    type: array
+                    items:
+                      type: object
+                      required: [identifier, type, url]
+                      properties:
+                        identifier:
+                          type: string
+                        type:
+                          type: string
+                        url:
+                          type: string
+        "304":
+          description: The catalog still has the entity tag in If-None-Match.
 components:
   securitySchemes:
     bearerAuth:
@@ -2394,6 +2810,118 @@ components:
           example: Authorization code has expired
         error_uri:
           type: string
+    AgentIdentityResponse:
+      type: object
+      required: [identity_assertion, identity_assertion_type, identity_type, agent_id, claimed, expires_in, claim_token, claim_uri, token_endpoint, grant_type]
+      properties:
+        identity_assertion:
+          type: string
+          description: JWT signed by this server; iss and aud are the agentic registration issuer and sub is the agent_id.
+        identity_assertion_type:
+          type: string
+        identity_type:
+          type: string
+          enum: [anonymous]
+        agent_id:
+          type: string
+        claimed:
+          type: boolean
+        expires_in:
+          type: integer
+          description: Lifetime of the identity assertion in seconds.
+        claim_token:
+          type: string
+        claim_uri:
+          type: string
+        token_endpoint:
+          type: string
+        grant_type:
+          type: string
+          description: The grant type to present the assertion with at token_endpoint.
+    AgentClaimStartResponse:
+      type: object
+      required: [claim_attempt_token, user_code, verification_uri, verification_uri_complete, expires_in, interval, grant_type]
+      properties:
+        claim_attempt_token:
+          type: string
+        user_code:
+          type: string
+        verification_uri:
+          type: string
+        verification_uri_complete:
+          type: string
+        expires_in:
+          type: integer
+          description: Lifetime of the user_code in seconds.
+        interval:
+          type: integer
+          description: Least number of seconds between two polls of the token endpoint.
+        grant_type:
+          type: string
+          description: The grant type to poll the token endpoint with.
+    AgentTokenResponse:
+      type: object
+      required: [access_token, token_type, expires_in, scope]
+      properties:
+        access_token:
+          type: string
+        token_type:
+          type: string
+          enum: [Bearer]
+        expires_in:
+          type: integer
+        scope:
+          type: string
+        identity_assertion:
+          type: string
+          description: With the claim grant, the agent's new identity assertion.
+        claimed:
+          type: boolean
+          description: With the claim grant.
+        owner_email:
+          type: string
+          description: With the claim grant, the email address of the person who approved the agent.
+    JSONRPCRequest:
+      type: object
+      required: [jsonrpc, method]
+      properties:
+        jsonrpc:
+          type: string
+          enum: ["2.0"]
+        id:
+          oneOf:
+            - type: string
+            - type: number
+          description: Omitted in a notification.
+        method:
+          type: string
+        params:
+          type: object
+          additionalProperties: true
+    JSONRPCResponse:
+      type: object
+      required: [jsonrpc, id]
+      properties:
+        jsonrpc:
+          type: string
+          enum: ["2.0"]
+        id:
+          oneOf:
+            - type: string
+            - type: number
+            - type: "null"
+        result:
+          type: object
+          additionalProperties: true
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: integer
+            message:
+              type: string
+            data: {}
     OAuthTokenResponse:
       type: object
       required: [access_token, token_type, expires_in]
