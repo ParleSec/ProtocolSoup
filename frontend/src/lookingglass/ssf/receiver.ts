@@ -3,7 +3,8 @@
  * validates the Transmitter Configuration Metadata (OpenID SSF 1.0 Section
  * 7.2), it checks that the stream it is given is its own (Section 8.1.1), and
  * it validates each SET it is given as a SET Recipient (RFC 8935 Section 2,
- * OpenID SSF 1.0 Section 4.1).
+ * OpenID SSF 1.0 Section 4.1), and it builds the poll requests it sends for a
+ * stream (RFC 8936 Section 2.2).
  *
  * The lab is configured with the Issuer of its Transmitter, and its own
  * identifier follows from that Issuer. It retrieves the metadata from the
@@ -471,4 +472,45 @@ export async function validateSET(set: string, context: SETContext): Promise<Rec
   }
 
   return claims
+}
+
+/** What a SET Recipient reports in setErrs for a SET that failed validation (RFC 8936 Section 2.2). */
+export interface SETErrorReport {
+  err: SETErrorCode
+  description: string
+}
+
+/** The JSON object of a poll request the lab sends (RFC 8936 Section 2.2). */
+export interface PollRequest {
+  ack?: string[]
+  setErrs?: Record<string, SETErrorReport>
+  maxEvents: number
+  returnImmediately: true
+}
+
+/**
+ * The request that asks for the SETs the Transmitter holds for the stream.
+ * The lab polls when its user runs the step and shows the answer then, so it
+ * asks for short polling. RFC 8936 Section 2.2, returnImmediately: "An
+ * OPTIONAL JSON boolean value that indicates the SET Transmitter SHOULD return
+ * an immediate response even if no results are available (short polling)."
+ */
+export function pollRequest(): PollRequest {
+  return { maxEvents: 10, returnImmediately: true }
+}
+
+/**
+ * The acknowledge-only request for the SETs of a poll response: ack names
+ * those that passed validation, setErrs those that failed. The lab reads no
+ * SET from the answer and goes on once it has it. RFC 8936 Section 2.4.2: "If
+ * the poll needs to return immediately, then "returnImmediately" MUST also be
+ * present with the value "true"."
+ */
+export function acknowledgementRequest(ack: string[], setErrs: Record<string, SETErrorReport> = {}): PollRequest {
+  return {
+    ...(ack.length > 0 ? { ack } : {}),
+    ...(Object.keys(setErrs).length > 0 ? { setErrs } : {}),
+    maxEvents: 0,
+    returnImmediately: true,
+  }
 }
