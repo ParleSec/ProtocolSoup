@@ -27,7 +27,12 @@ const CONFIGURATION_PHASE = 'Transmitter Configuration Metadata'
 /** The Flow card the lab's own checks of its stream's configuration go under. */
 const STREAM_PHASE = 'Stream Configuration'
 
-/** The URL of one stream's configuration at the Configuration Endpoint (OpenID SSF 1.0 Section 8.1.1). */
+/**
+ * The URL a GET for one stream's configuration is sent to: the Configuration
+ * Endpoint with the stream_id query parameter (OpenID SSF 1.0 Section
+ * 8.1.1.2). A PATCH names its stream in the body (Section 8.1.1.3) and is sent
+ * to the Configuration Endpoint itself.
+ */
 function streamUrl(configurationEndpoint: string, streamId: string): string {
   const url = new URL(configurationEndpoint)
   url.searchParams.set('stream_id', streamId)
@@ -178,13 +183,13 @@ export class SSFLabExecutor extends FlowExecutorBase {
   }
 
   private async patchDelivery(configurationEndpoint: string, streamId: string, method: string): Promise<void> {
-    await this.jsonRequest('PATCH', streamUrl(configurationEndpoint, streamId), {
+    await this.jsonRequest('PATCH', configurationEndpoint, {
       body: {
         stream_id: streamId,
         delivery: { method },
       },
       step: 'Update stream delivery method',
-      rfcReference: 'OpenID SSF 1.0 Section 8.1.1',
+      rfcReference: 'OpenID SSF 1.0 Section 8.1.1.3',
     })
   }
 

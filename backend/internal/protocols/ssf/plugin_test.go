@@ -326,7 +326,7 @@ func TestPollSetsAndAcks(t *testing.T) {
 	sessionID, _ := env.session(t)
 	streamID := env.sessionStreamID(t, sessionID)
 
-	status, body := env.doJSON(t, http.MethodPatch, "/ssf/stream?stream_id="+streamID, sessionID, map[string]any{
+	status, body := env.doJSON(t, http.MethodPatch, "/ssf/stream", sessionID, map[string]any{
 		"stream_id": streamID,
 		"delivery":  map[string]string{"method": DeliveryMethodPoll},
 	})
@@ -416,7 +416,7 @@ func TestPollSetErrsStopsRetransmit(t *testing.T) {
 	sessionID, _ := env.session(t)
 	streamID := env.sessionStreamID(t, sessionID)
 
-	status, body := env.doJSON(t, http.MethodPatch, "/ssf/stream?stream_id="+streamID, sessionID, map[string]any{
+	status, body := env.doJSON(t, http.MethodPatch, "/ssf/stream", sessionID, map[string]any{
 		"stream_id": streamID,
 		"delivery":  map[string]string{"method": DeliveryMethodPoll},
 	})
@@ -473,6 +473,52 @@ func TestPollSetErrsStopsRetransmit(t *testing.T) {
 	}
 	if len(after.Sets) != 0 {
 		t.Fatal("SETs reported in setErrs must not be retransmitted")
+	}
+}
+
+// RFC 8936 Section 2.2, maxEvents: "An OPTIONAL integer value indicating the
+// maximum number of unacknowledged SETs to be returned. The SET Transmitter
+// SHOULD NOT send more SETs than the specified maximum." and "If this
+// parameter is omitted, no limit is placed on the number of SETs to be
+// returned."
+func TestPollReturnsNoMoreSETsThanMaxEventsAndEverySETHeldWithoutIt(t *testing.T) {
+	env := startSSFTestEnv(t)
+	sessionID, _ := env.session(t)
+	streamID := sessionPollStream(t, env, sessionID)
+	const held = 12
+	for i := 0; i < held; i++ {
+		if _, err := env.plugin.transmitter.TriggerVerification(t.Context(), streamID, fmt.Sprintf("state-%d", i), sessionID); err != nil {
+			t.Fatalf("verification %d: %v", i, err)
+		}
+	}
+	if holds := len(heldEventIDs(t, env, streamID)); holds != held {
+		t.Fatalf("the stream holds %d SET(s), want %d", holds, held)
+	}
+
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+		sets int
+		more bool
+	}{
+		{"no maxEvents member", map[string]any{}, held, false},
+		{"maxEvents 5", map[string]any{"maxEvents": 5}, 5, true},
+		{"maxEvents of the number held", map[string]any{"maxEvents": held}, held, false},
+		{"maxEvents above the number held", map[string]any{"maxEvents": held + 1}, held, false},
+		{"maxEvents below 0, which is no maximum", map[string]any{"maxEvents": -1}, held, false},
+	} {
+		tc.body["returnImmediately"] = true
+		status, body := env.doJSON(t, http.MethodPost, "/ssf/poll/"+streamID, sessionID, tc.body)
+		if status != http.StatusOK {
+			t.Fatalf("poll with %s: status %d: %s", tc.name, status, body)
+		}
+		var response PollResponse
+		if err := json.Unmarshal(body, &response); err != nil {
+			t.Fatalf("poll with %s: %v", tc.name, err)
+		}
+		if len(response.Sets) != tc.sets || response.MoreAvailable != tc.more {
+			t.Errorf("poll with %s: %d SET(s) and moreAvailable %v, want %d and %v", tc.name, len(response.Sets), response.MoreAvailable, tc.sets, tc.more)
+		}
 	}
 }
 
@@ -566,8 +612,9 @@ func TestRetransmittedSETIsAnsweredAsItsFirstDeliveryWas(t *testing.T) {
 			continue
 		}
 		shown++
-		if ev.Data["jti"] != "retransmitted-set" || ev.Data["first_processed_at"] == "" {
-			t.Errorf("the event for the retransmitted SET carries %v", ev.Data)
+		first, _ := ev.Data["first_received_at"].(string)
+		if at, err := time.Parse(time.RFC3339, first); ev.Data["jti"] != "retransmitted-set" || err != nil || at.After(time.Now()) {
+			t.Errorf("the event for the retransmitted SET carries %v, want its jti and when it was first received", ev.Data)
 		}
 		if len(ev.Annotations) == 0 || ev.Annotations[0].Reference != repeated {
 			t.Errorf("the event for the retransmitted SET is not annotated with %s: %v", repeated, ev.Annotations)
@@ -656,6 +703,50 @@ func TestReceiverAnswersForASETBeforeItActsOnIt(t *testing.T) {
 	}
 	if processed := lookingGlassEventIDs(t, env, sessionID, "Receiver: SET processed", "answered-first"); len(processed) != 1 {
 		t.Errorf("the receiver processed the SET %d times, want 1", len(processed))
+	}
+}
+
+// RFC 8935 Section 2 has the SET Recipient validate that "The SET Recipient
+// persists the SET in a way that is sufficient to meet the SET Recipient's own
+// reliability requirements." before it answers that the SET was delivered. A
+// valid SET the built-in receiver cannot store is answered 503 with no SET
+// error code (Section 2.3: "In the event of a general HTTP error condition,
+// the SET Recipient responds with the applicable HTTP Status Code, as defined
+// in Section 6 of [RFC7231]."), is not acted on, and is taken when it is
+// transmitted again and the store accepts it.
+func TestReceiverAnswers503ForASETItCouldNotStore(t *testing.T) {
+	env := startSSFTestEnv(t)
+	sessionID, _ := env.session(t)
+	env.sessionStreamID(t, sessionID)
+	db := env.plugin.storage.db
+
+	// The store refuses every SET it is given to keep. Everything else it
+	// does goes on.
+	if _, err := db.ExecContext(t.Context(), `CREATE TRIGGER refuse_received_sets BEFORE INSERT ON receiver_sets BEGIN SELECT RAISE(ABORT, 'refused by the test'); END`); err != nil {
+		t.Fatal(err)
+	}
+	set := signSETWithClaims(t, env, "not-stored", nil)
+	if status, code := pushSET(t, env, sessionID, set); status != http.StatusServiceUnavailable || code != "" {
+		t.Fatalf("valid SET the receiver could not store: status %d, err %q; want 503 and no err", status, code)
+	}
+	if verified := lookingGlassEventIDs(t, env, sessionID, "Receiver: SET verified", "not-stored"); len(verified) != 1 {
+		t.Errorf("the session holds %d events for the validation of the SET, want 1: the 503 is for a SET that passed every check", len(verified))
+	}
+	if _, stored := lookingGlassEvent(t, env, sessionID, "Receiver: SET validated and stored"); stored {
+		t.Error("the session was shown the SET as stored")
+	}
+	if acted := responseActionsFor(env, "not-stored"); acted != 0 {
+		t.Errorf("the receiver recorded %d response action(s) for a SET it does not hold", acted)
+	}
+
+	if _, err := db.ExecContext(t.Context(), `DROP TRIGGER refuse_received_sets`); err != nil {
+		t.Fatal(err)
+	}
+	if status, code := pushSET(t, env, sessionID, set); status != http.StatusAccepted {
+		t.Fatalf("the same SET transmitted again once the store takes it: status %d, err %q; want 202", status, code)
+	}
+	if acted := responseActionsFor(env, "not-stored"); acted == 0 {
+		t.Error("the receiver recorded no response action for the SET once it had stored it")
 	}
 }
 
@@ -1252,8 +1343,10 @@ type transmitterStub struct {
 	keySet   *crypto.KeySet
 	metadata func() (int, interface{})
 	streams  func() (int, interface{})
-	// requests holds "path session" for each request, in the order received.
+	// requests holds "path session" for each request, in the order received,
+	// and methods the method of each.
 	requests []string
+	methods  []string
 }
 
 // startTransmitterStub starts a stub whose Issuer is its origin followed by
@@ -1269,6 +1362,7 @@ func startTransmitterStub(t *testing.T, issuerPath string) *transmitterStub {
 	stub := &transmitterStub{t: t, keySet: keySet}
 	stub.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		stub.requests = append(stub.requests, strings.TrimSpace(r.URL.Path+" "+r.Header.Get(lookingGlassSessionHeader)))
+		stub.methods = append(stub.methods, r.Method)
 		status, document := http.StatusNotFound, interface{}(map[string]string{"error": "not found"})
 		switch r.URL.Path {
 		case "/.well-known/ssf-configuration" + issuerPath:
@@ -1341,8 +1435,10 @@ func (s *transmitterStub) push(sessionID, issuer string, audience []string) (int
 // OpenID SSF 1.0 Section 7.2 has a Receiver retrieve the Transmitter
 // Configuration Metadata from the Issuer, at the path formed by inserting
 // "/.well-known/ssf-configuration" between the host and the path, and Section
-// 4.1.4 has it obtain the signature key through the metadata's jwks_uri. The
-// built-in receiver requests that path, takes the JWK Set and the
+// 4.1.4 has it obtain the signature key through the metadata's jwks_uri.
+// Section 7.2.1: "A Transmitter Configuration Document MUST be queried using
+// an HTTP "GET" request at the previously specified path." The built-in
+// receiver requests that path with GET, takes the JWK Set and the
 // Configuration Endpoint from the metadata, and reads its streams as the
 // Looking Glass session the delivery names.
 func TestReceiverUsesTheTransmitterConfigurationMetadata(t *testing.T) {
@@ -1357,6 +1453,9 @@ func TestReceiverUsesTheTransmitterConfigurationMetadata(t *testing.T) {
 		want := []string{"/.well-known/ssf-configuration" + issuerPath, "/keys/set.json", "/streams session-1"}
 		if strings.Join(stub.requests, ", ") != strings.Join(want, ", ") {
 			t.Errorf("Issuer path %q: the receiver requested %q, want %q", issuerPath, stub.requests, want)
+		}
+		if len(stub.methods) == 0 || stub.methods[0] != http.MethodGet {
+			t.Errorf("Issuer path %q: the receiver queried the Transmitter Configuration Document with %q, want one GET", issuerPath, stub.methods)
 		}
 	}
 
@@ -1538,6 +1637,9 @@ func TestTransmitterConfigurationURL(t *testing.T) {
 		"https://tr.example.com/":            "https://tr.example.com/.well-known/ssf-configuration",
 		"https://tr.example.com/issuer1":     "https://tr.example.com/.well-known/ssf-configuration/issuer1",
 		"https://tr.example.com/issuer1/":    "https://tr.example.com/.well-known/ssf-configuration/issuer1",
+		"https://tr.example.com/issuer1//":   "https://tr.example.com/.well-known/ssf-configuration/issuer1",
+		"https://tr.example.com//":           "https://tr.example.com/.well-known/ssf-configuration",
+		"https://tr.example.com/a//b/":       "https://tr.example.com/.well-known/ssf-configuration/a//b",
 		"https://tr.example.com/a/b":         "https://tr.example.com/.well-known/ssf-configuration/a/b",
 		"http://localhost:8080":              "http://localhost:8080/.well-known/ssf-configuration",
 		"https://TR.example.com:8443/Tenant": "https://TR.example.com:8443/.well-known/ssf-configuration/Tenant",
@@ -1731,7 +1833,7 @@ func TestStreamCRUD(t *testing.T) {
 		t.Fatal("events_delivered required")
 	}
 
-	status, body = env.doJSON(t, http.MethodPatch, "/ssf/stream?stream_id="+streamID, sessionID, map[string]any{
+	status, body = env.doJSON(t, http.MethodPatch, "/ssf/stream", sessionID, map[string]any{
 		"stream_id": streamID,
 		"delivery":  map[string]string{"method": DeliveryMethodPoll},
 	})
@@ -1743,6 +1845,43 @@ func TestStreamCRUD(t *testing.T) {
 	}
 	if stream.DeliveryMethod != DeliveryMethodPoll {
 		t.Fatalf("delivery method %s", stream.DeliveryMethod)
+	}
+
+	// OpenID SSF 1.0 Section 8.1.1.3: "Any Receiver-Supplied property present
+	// in the request MUST be updated by the Transmitter. Any properties
+	// missing in the request MUST NOT be changed by the Transmitter." A
+	// property present with an empty value is present.
+	patch := func(property string, value any) map[string]interface{} {
+		t.Helper()
+		status, body := env.doJSON(t, http.MethodPatch, "/ssf/stream", sessionID, map[string]any{"stream_id": streamID, property: value})
+		if status != http.StatusOK {
+			t.Fatalf("PATCH of %s: status %d: %s", property, status, body)
+		}
+		var updated map[string]interface{}
+		if err := json.Unmarshal(body, &updated); err != nil {
+			t.Fatalf("decode the stream configuration after a PATCH of %s: %v", property, err)
+		}
+		if method := updated["delivery"].(map[string]interface{})["method"]; method != DeliveryMethodPoll {
+			t.Errorf("PATCH of %s changed delivery.method to %v", property, method)
+		}
+		return updated
+	}
+	if updated := patch("description", "first description"); updated["description"] != "first description" {
+		t.Errorf("description after a PATCH that states one = %v", updated["description"])
+	}
+	updated := patch("events_requested", []string{EventTypeSessionRevoked})
+	if requested := fmt.Sprint(updated["events_requested"]); requested != fmt.Sprint([]string{EventTypeSessionRevoked}) {
+		t.Errorf("events_requested after a PATCH that states it = %s", requested)
+	}
+	if updated["description"] != "first description" {
+		t.Errorf("a PATCH with no description changed it to %v", updated["description"])
+	}
+	updated = patch("description", "")
+	if description, has := updated["description"]; has {
+		t.Errorf("description after a PATCH that states an empty one = %v, want none", description)
+	}
+	if requested := fmt.Sprint(updated["events_requested"]); requested != fmt.Sprint([]string{EventTypeSessionRevoked}) {
+		t.Errorf("a PATCH with no events_requested changed it to %s", requested)
 	}
 
 	status, body = env.doJSON(t, http.MethodPatch, "/ssf/stream", sessionID, map[string]any{
@@ -1901,6 +2040,14 @@ func TestVerifyNoContentRequiresStreamID(t *testing.T) {
 	if status != http.StatusBadRequest {
 		t.Fatalf("verify without stream_id %d: %s", status, body)
 	}
+	// OpenID SSF 1.0 Section 8.1.4.2 lists stream_id among the properties of
+	// the request's JSON object. One in the query is not the request's.
+	status, body = env.doJSON(t, http.MethodPost, "/ssf/verify?stream_id="+streamID, sessionID, map[string]string{
+		"state": "abc",
+	})
+	if status != http.StatusBadRequest {
+		t.Fatalf("verify with stream_id in the query and none in the body %d: %s", status, body)
+	}
 
 	status, body = env.doJSON(t, http.MethodPost, "/ssf/verify", sessionID, map[string]string{
 		"stream_id": streamID,
@@ -1925,6 +2072,86 @@ func TestVerifyNoContentRequiresStreamID(t *testing.T) {
 	subID, _ := claims["sub_id"].(map[string]interface{})
 	if fmt.Sprint(subID["format"]) != SubjectFormatOpaque || fmt.Sprint(subID["id"]) != streamID {
 		t.Fatalf("verification sub_id %#v", subID)
+	}
+}
+
+// A Stream Management request names its stream where its section of OpenID
+// SSF 1.0 puts stream_id. For PATCH that is the body (Section 8.1.1.3: "The
+// PATCH body contains a JSON [RFC7159] representation of the stream
+// configuration properties to change." and "The stream_id property MUST be
+// present in the request."), as it is for PUT (Section 8.1.1.4: "The stream_id
+// and the full set of Receiver-Supplied properties MUST be present in the PUT
+// body, not only those specifically intended to be changed."), a status
+// update, a subject and a verification request (Section 8.1.4.2: "stream_id
+// REQUIRED. A string identifying the stream that the Verification Event is
+// being requested on."). For DELETE it is the query (Section 8.1.1.5: "The
+// DELETE request MUST include the "stream_id" as a query parameter in order to
+// identify the correct Event Stream."). A stream_id anywhere else is not the
+// request's, and the Transmitter answers 400 and changes nothing.
+func TestStreamManagementRequestNamesItsStreamWhereItsSectionPutsStreamID(t *testing.T) {
+	env := startSSFTestEnv(t)
+	sessionID, _ := env.session(t)
+	streamID := sessionPollStream(t, env, sessionID)
+	query := "?stream_id=" + streamID
+	subject := map[string]string{"format": "email", "email": "alice@example.com"}
+	poll := map[string]string{"method": DeliveryMethodPoll}
+
+	for _, misplaced := range []struct {
+		name   string
+		method string
+		path   string
+		body   map[string]any
+	}{
+		{"a PATCH (Section 8.1.1.3) with stream_id in the query", http.MethodPatch, "/ssf/stream" + query, map[string]any{"description": "misplaced"}},
+		{"a PUT (Section 8.1.1.4) with stream_id in the query", http.MethodPut, "/ssf/stream" + query, map[string]any{"delivery": poll, "description": "misplaced"}},
+		{"a status update (Section 8.1.2.2) with stream_id in the query", http.MethodPost, "/ssf/status" + query, map[string]any{"status": StreamStatusPaused}},
+		{"an added subject (Section 8.1.3.2) with stream_id in the query", http.MethodPost, "/ssf/subjects/add" + query, map[string]any{"subject": subject}},
+		{"a removed subject (Section 8.1.3.3) with stream_id in the query", http.MethodPost, "/ssf/subjects/remove" + query, map[string]any{"subject": subject}},
+		{"a verification request (Section 8.1.4.2) with stream_id in the query", http.MethodPost, "/ssf/verify" + query, map[string]any{"state": "misplaced"}},
+		{"a DELETE (Section 8.1.1.5) with stream_id in a body", http.MethodDelete, "/ssf/stream", map[string]any{"stream_id": streamID}},
+	} {
+		status, body := env.doJSON(t, misplaced.method, misplaced.path, sessionID, misplaced.body)
+		if status != http.StatusBadRequest || !strings.Contains(string(body), "stream_id") {
+			t.Errorf("%s: status %d, want 400 naming stream_id: %s", misplaced.name, status, body)
+		}
+	}
+
+	// None of them reached the stream.
+	status, body := env.doJSON(t, http.MethodGet, "/ssf/stream"+query, sessionID, nil)
+	var configuration map[string]interface{}
+	if err := json.Unmarshal(body, &configuration); status != http.StatusOK || err != nil {
+		t.Fatalf("read stream %d: %v %s", status, err, body)
+	}
+	if configuration["description"] == "misplaced" {
+		t.Error("a request with its stream_id in the query changed the stream's description")
+	}
+	status, body = env.doJSON(t, http.MethodGet, "/ssf/status"+query, sessionID, nil)
+	var current map[string]string
+	if err := json.Unmarshal(body, &current); status != http.StatusOK || err != nil || current["status"] != StreamStatusEnabled {
+		t.Errorf("stream status after the refused requests: %d %v %s, want %s", status, err, body, StreamStatusEnabled)
+	}
+	if held := heldEventIDs(t, env, streamID); len(held) != 0 {
+		t.Errorf("the stream holds %v after a refused verification request", held)
+	}
+
+	// A request is for the stream its body names, whatever its query says.
+	status, body = env.doJSON(t, http.MethodPost, "/ssf/stream", sessionID, map[string]any{"delivery": poll, "description": "the other stream"})
+	var other Stream
+	if err := json.Unmarshal(body, &other); status != http.StatusCreated || err != nil || other.ID == "" || other.ID == streamID {
+		t.Fatalf("create a second stream %d: %v %s", status, err, body)
+	}
+	status, body = env.doJSON(t, http.MethodPatch, "/ssf/stream?stream_id="+other.ID, sessionID, map[string]any{
+		"stream_id":   streamID,
+		"description": "named in the body",
+	})
+	var patched Stream
+	if err := json.Unmarshal(body, &patched); status != http.StatusOK || err != nil || patched.ID != streamID || patched.Description != "named in the body" {
+		t.Errorf("PATCH whose body names one stream and whose query names another: %d %v %s, want the stream of the body updated", status, err, body)
+	}
+	status, body = env.doJSON(t, http.MethodGet, "/ssf/stream?stream_id="+other.ID, sessionID, nil)
+	var untouched Stream
+	if err := json.Unmarshal(body, &untouched); status != http.StatusOK || err != nil || untouched.Description != "the other stream" {
+		t.Errorf("the stream the query named after that PATCH: %d %v %s, want it unchanged", status, err, body)
 	}
 }
 
@@ -2108,7 +2335,7 @@ func pollStreamWithHeldSET(t *testing.T, env *ssfTestEnv, sessionID string) stri
 func sessionPollStream(t *testing.T, env *ssfTestEnv, sessionID string) string {
 	t.Helper()
 	streamID := env.sessionStreamID(t, sessionID)
-	status, body := env.doJSON(t, http.MethodPatch, "/ssf/stream?stream_id="+streamID, sessionID, map[string]any{
+	status, body := env.doJSON(t, http.MethodPatch, "/ssf/stream", sessionID, map[string]any{
 		"stream_id": streamID,
 		"delivery":  map[string]string{"method": DeliveryMethodPoll},
 	})
@@ -2286,7 +2513,7 @@ func TestStreamConfigurationCarriesItsTransmitterSuppliedProperties(t *testing.T
 	}
 
 	for _, method := range []string{http.MethodPatch, http.MethodPut} {
-		status, body = env.doJSON(t, method, "/ssf/stream?stream_id="+streamID, sessionID, map[string]any{
+		status, body = env.doJSON(t, method, "/ssf/stream", sessionID, map[string]any{
 			"stream_id":          streamID,
 			"delivery":           map[string]string{"method": DeliveryMethodPoll},
 			"inactivity_timeout": want,
@@ -2294,7 +2521,7 @@ func TestStreamConfigurationCarriesItsTransmitterSuppliedProperties(t *testing.T
 		if status != http.StatusOK {
 			t.Errorf("%s with the Transmitter's inactivity_timeout: status %d, want 200: %s", method, status, body)
 		}
-		status, body = env.doJSON(t, method, "/ssf/stream?stream_id="+streamID, sessionID, map[string]any{
+		status, body = env.doJSON(t, method, "/ssf/stream", sessionID, map[string]any{
 			"stream_id":          streamID,
 			"delivery":           map[string]string{"method": DeliveryMethodPoll},
 			"inactivity_timeout": want + 1,
@@ -2331,7 +2558,7 @@ func TestStreamConfigurationCarriesItsTransmitterSuppliedProperties(t *testing.T
 	} {
 		for _, method := range []string{http.MethodPatch, http.MethodPut} {
 			request := func(value any) (int, []byte) {
-				return env.doJSON(t, method, "/ssf/stream?stream_id="+streamID, sessionID, map[string]any{
+				return env.doJSON(t, method, "/ssf/stream", sessionID, map[string]any{
 					"stream_id":        streamID,
 					"delivery":         map[string]string{"method": DeliveryMethodPoll},
 					"events_requested": current["events_requested"],
@@ -2347,7 +2574,7 @@ func TestStreamConfigurationCarriesItsTransmitterSuppliedProperties(t *testing.T
 		}
 	}
 	// aud is "A string or an array of strings".
-	if status, body := env.doJSON(t, http.MethodPatch, "/ssf/stream?stream_id="+streamID, sessionID, map[string]any{
+	if status, body := env.doJSON(t, http.MethodPatch, "/ssf/stream", sessionID, map[string]any{
 		"stream_id": streamID,
 		"aud":       aud[0],
 	}); status != http.StatusOK {
@@ -2422,7 +2649,7 @@ func TestStreamIsDeletedAfterItsInactivityTimeout(t *testing.T) {
 		{"reading the stream configuration", http.MethodGet, "/ssf/stream?stream_id=" + streamID, nil},
 		{"listing the Receiver's streams", http.MethodGet, "/ssf/stream", nil},
 		{"reading the stream status", http.MethodGet, "/ssf/status?stream_id=" + streamID, nil},
-		{"updating the stream configuration", http.MethodPatch, "/ssf/stream?stream_id=" + streamID,
+		{"updating the stream configuration", http.MethodPatch, "/ssf/stream",
 			map[string]any{"stream_id": streamID, "description": "still in use"}},
 		{"adding a subject", http.MethodPost, "/ssf/subjects/add",
 			map[string]any{"stream_id": streamID, "subject": map[string]string{"format": "email", "email": "alice@example.com"}}},
@@ -2690,7 +2917,7 @@ func TestDisabledStreamTransmitsNothingAndHoldsNoEvents(t *testing.T) {
 
 	// The status is not a member of the stream configuration (Section 8.1.1):
 	// a PATCH of the configuration does not change it.
-	status, body = env.doJSON(t, http.MethodPatch, "/ssf/stream?stream_id="+streamID, sessionID, map[string]string{
+	status, body = env.doJSON(t, http.MethodPatch, "/ssf/stream", sessionID, map[string]string{
 		"stream_id": streamID,
 		"status":    StreamStatusEnabled,
 	})
@@ -2766,6 +2993,10 @@ func TestPushedSETIsAcknowledgedBy202AndRetransmittedOnlyAfterARecoverableError(
 		{"a 204 acknowledges nothing", http.StatusNoContent, "", 1, false, "RFC 8935 Section 2.2", "202 (Accepted)"},
 		{"a 403 is not answered differently a second time", http.StatusForbidden, "", 1, false, "RFC 8935 Section 2.3", "general HTTP error condition"},
 		{"a 503 is a temporary service interruption", http.StatusServiceUnavailable, "", maxDeliveryRetries, true, "RFC 8935 Section 2.3", "general HTTP error condition"},
+		{"a 408 is a request the Recipient gave up waiting for", http.StatusRequestTimeout, "", maxDeliveryRetries, true, "RFC 8935 Section 2.3", "general HTTP error condition"},
+		{"a 429 is a Recipient that asks for fewer requests", http.StatusTooManyRequests, "", maxDeliveryRetries, true, "RFC 8935 Section 2.3", "general HTTP error condition"},
+		// status 0: the Recipient closes the connection and sends no response.
+		{"no response may be a network outage", 0, "", maxDeliveryRetries, true, "RFC 8935 Section 2", "regardless of the response from the SET Recipient"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2776,6 +3007,15 @@ func TestPushedSETIsAcknowledgedBy202AndRetransmittedOnlyAfterARecoverableError(
 			var pushes atomic.Int32
 			recipient := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				pushes.Add(1)
+				if tc.status == 0 {
+					conn, _, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						t.Errorf("take over the connection: %v", err)
+						return
+					}
+					_ = conn.Close()
+					return
+				}
 				if tc.body != "" {
 					w.Header().Set("Content-Type", "application/json")
 				}
@@ -3091,8 +3331,28 @@ func TestLongPollIsAnsweredOnceASETIsAvailable(t *testing.T) {
 		}
 	}
 
+	// RFC 8936 Section 2.2, returnImmediately: "An OPTIONAL JSON boolean value
+	// that indicates the SET Transmitter SHOULD return an immediate response
+	// even if no results are available (short polling)." The timeout interval
+	// here is an hour, so an answer within seconds is one that did not wait
+	// for it.
 	t.Run("returnImmediately true with no SET", func(t *testing.T) {
-		if sets, _ := timedPoll(t, env, sessionID, streamID, map[string]any{"returnImmediately": true}); len(sets) != 0 {
+		req, err := http.NewRequest(http.MethodPost, env.server.URL+"/ssf/poll/"+streamID, strings.NewReader(`{"returnImmediately":true}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(lookingGlassSessionHeader, sessionID)
+		resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatalf("the Transmitter did not answer a poll with returnImmediately true and no SET to return at once: %v", err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("poll %d: %v %s", resp.StatusCode, err, body)
+		}
+		if sets := pollSetsObject(t, body); len(sets) != 0 {
 			t.Fatalf("the poll returned %d SET(s), want none", len(sets))
 		}
 	})

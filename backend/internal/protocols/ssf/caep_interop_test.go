@@ -154,6 +154,22 @@ func TestStreamIDLifecycleWithoutLookingGlassHeader(t *testing.T) {
 	if pollStream.DeliveryEndpoint != wantPollURL {
 		t.Fatalf("poll endpoint_url %q want %q [SSF §6.1.2 unique per stream]", pollStream.DeliveryEndpoint, wantPollURL)
 	}
+	// OpenID SSF 1.0 Section 6.1.2, of a poll stream's endpoint_url: "These
+	// URLs MAY be reused across Receivers, but MUST be unique per stream for
+	// a given Receiver." A second poll stream of the same Receiver has
+	// another.
+	status, body = env.doJSON(t, http.MethodPost, "/ssf/stream", "", map[string]any{})
+	if status != http.StatusCreated {
+		t.Fatalf("create a second poll stream %d: %s", status, body)
+	}
+	var secondPollStream Stream
+	if err := json.Unmarshal(body, &secondPollStream); err != nil {
+		t.Fatal(err)
+	}
+	if secondPollStream.DeliveryMethod != DeliveryMethodPoll || secondPollStream.DeliveryEndpoint == "" ||
+		secondPollStream.DeliveryEndpoint == pollStream.DeliveryEndpoint {
+		t.Fatalf("two poll streams of one Receiver have the endpoint_url %q and %q, want two URLs", pollStream.DeliveryEndpoint, secondPollStream.DeliveryEndpoint)
+	}
 
 	status, body = env.doJSON(t, http.MethodGet, "/ssf/stream?stream_id="+created.ID, "", nil)
 	if status != http.StatusOK {
@@ -393,27 +409,30 @@ func TestSETProfileConformance(t *testing.T) {
 		}
 	})
 
-	bad := SETClaims{
-		RegisteredClaims: jwt.RegisteredClaims{
-			Issuer:    env.plugin.baseURL,
-			Subject:   "must-not-be-present",
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
-			ID:        "bad-jti",
-			Audience:  jwt.ClaimStrings{env.plugin.baseURL},
-		},
-		Events:    map[string]interface{}{EventTypeSessionRevoked: map[string]string{}},
-		SubjectID: &SETSubject{Format: SubjectFormatEmail, Email: "alice@example.com"},
-	}
-	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, bad)
-	tok.Header["typ"] = "secevent+jwt"
-	signed, err := tok.SignedString(env.plugin.keySet.RSAPrivateKey())
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Each of the two claims is refused on its own: a JWT that carries one of
+	// them and is a SET in every other respect.
 	decoder := NewSETDecoder(env.plugin.keySet.RSAPublicKey(), env.plugin.baseURL, "")
-	if _, err := decoder.Decode(signed); err == nil {
-		t.Fatal("SET carrying sub or exp must fail validation [SSF §4.1.2 / §4.1.7]")
+	for claim, registered := range map[string]jwt.RegisteredClaims{
+		"sub": {Subject: "must-not-be-present"},
+		"exp": {ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour))},
+	} {
+		registered.Issuer = env.plugin.baseURL
+		registered.IssuedAt = jwt.NewNumericDate(time.Now())
+		registered.ID = "bad-jti-" + claim
+		registered.Audience = jwt.ClaimStrings{env.plugin.baseURL}
+		tok := jwt.NewWithClaims(jwt.SigningMethodRS256, SETClaims{
+			RegisteredClaims: registered,
+			Events:           map[string]interface{}{EventTypeSessionRevoked: map[string]string{}},
+			SubjectID:        &SETSubject{Format: SubjectFormatEmail, Email: "alice@example.com"},
+		})
+		tok.Header["typ"] = "secevent+jwt"
+		signed, err := tok.SignedString(env.plugin.keySet.RSAPrivateKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := decoder.Decode(signed); err == nil || !strings.Contains(err.Error(), "MUST NOT contain JWT "+claim) {
+			t.Fatalf("SET carrying %s and nothing else outside the profile: %v, want it refused for %s [SSF §4.1.2 / §4.1.7]", claim, err, claim)
+		}
 	}
 
 	if bits := env.plugin.keySet.RSAPrivateKey().N.BitLen(); bits < 2048 {
@@ -561,7 +580,7 @@ func TestReplaceStreamPUT(t *testing.T) {
 		t.Fatalf("poll URL %s [SSF §6.1.2]", replaced.DeliveryEndpoint)
 	}
 	if replaced.Description != "" {
-		t.Fatalf("missing description MUST be deleted, got %q [SSF §8.1.1.3]", replaced.Description)
+		t.Fatalf("missing description MUST be deleted, got %q [SSF §8.1.1.4]", replaced.Description)
 	}
 	if len(replaced.EventsRequested) != 1 || replaced.EventsRequested[0] != EventTypeSessionRevoked {
 		t.Fatalf("events_requested %#v", replaced.EventsRequested)

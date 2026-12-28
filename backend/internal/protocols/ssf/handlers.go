@@ -126,18 +126,26 @@ func (p *Plugin) handleGetStream(w http.ResponseWriter, r *http.Request) {
 	writeStreamJSON(w, http.StatusOK, stream)
 }
 
+// streamConfigBody is the stream_id and the Receiver-Supplied properties of a
+// stream configuration request body. OpenID SSF 1.0 Section 8.1.1.1 lists the
+// Receiver-Supplied properties: events_requested, delivery and description.
+//
+// A request names its stream where its section puts stream_id, and nowhere
+// else. That is the request body for PATCH (Section 8.1.1.3: "The PATCH body
+// contains a JSON [RFC7159] representation of the stream configuration
+// properties to change." and "The stream_id property MUST be present in the
+// request."), PUT (Section 8.1.1.4: "The stream_id and the full set of
+// Receiver-Supplied properties MUST be present in the PUT body, not only those
+// specifically intended to be changed."), a status update (Section 8.1.2.2),
+// a subject (Sections 8.1.3.2 and 8.1.3.3) and a verification request (Section
+// 8.1.4.2), and the query for GET and DELETE (Section 8.1.1.5: "The DELETE
+// request MUST include the "stream_id" as a query parameter in order to
+// identify the correct Event Stream.").
 type streamConfigBody struct {
 	StreamID        string          `json:"stream_id"`
 	EventsRequested []string        `json:"events_requested"`
 	Delivery        *StreamDelivery `json:"delivery"`
 	Description     string          `json:"description"`
-}
-
-func requestStreamID(r *http.Request, bodyID string) string {
-	if q := strings.TrimSpace(r.URL.Query().Get("stream_id")); q != "" {
-		return q
-	}
-	return strings.TrimSpace(bodyID)
 }
 
 // ownedStream resolves the stream a Stream Management or poll request names
@@ -229,12 +237,16 @@ func (p *Plugin) pollEndpointURL(streamID string) string {
 
 // applyTransmitterPollURL sets delivery.endpoint_url for RFC 8936. SSF §6.1.2:
 // the URL is specified by the Transmitter and MUST be unique per stream for a
-// given Receiver.
+// given Receiver. A poll stream has no authorization_header, which is a
+// parameter of push delivery (SSF §6.1.1).
 func (p *Plugin) applyTransmitterPollURL(stream *Stream) {
 	stream.DeliveryMethod = DeliveryMethodPoll
 	stream.DeliveryEndpoint = p.pollEndpointURL(stream.ID)
+	stream.AuthorizationHeader = ""
 }
 
+// applyDelivery sets the stream's delivery from a request. A request with no
+// delivery is one for poll delivery (SSF §8.1.1.1).
 func (p *Plugin) applyDelivery(stream *Stream, delivery *StreamDelivery, ident receiverIdentity, w http.ResponseWriter) bool {
 	if delivery == nil {
 		p.applyTransmitterPollURL(stream)
@@ -260,7 +272,6 @@ func (p *Plugin) applyDelivery(stream *Stream, delivery *StreamDelivery, ident r
 		stream.AuthorizationHeader = delivery.AuthorizationHeader
 	case DeliveryMethodPoll:
 		p.applyTransmitterPollURL(stream)
-		stream.AuthorizationHeader = ""
 	default:
 		writeError(w, http.StatusBadRequest,
 			fmt.Sprintf("Invalid delivery.method: %q (must be %q or %q)", method, DeliveryMethodPush, DeliveryMethodPoll))
@@ -292,9 +303,9 @@ func (p *Plugin) handleUpdateStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	streamID := requestStreamID(r, update.StreamID)
+	streamID := strings.TrimSpace(update.StreamID)
 	if streamID == "" {
-		writeSSFError(w, http.StatusBadRequest, "invalid_request", "stream_id is required")
+		writeSSFError(w, http.StatusBadRequest, "invalid_request", "the stream_id property is required in the PATCH body")
 		return
 	}
 
@@ -308,15 +319,20 @@ func (p *Plugin) handleUpdateStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if update.Delivery != nil {
+	// OpenID SSF 1.0 Section 8.1.1.3: "Any Receiver-Supplied property present
+	// in the request MUST be updated by the Transmitter. Any properties
+	// missing in the request MUST NOT be changed by the Transmitter." Whether
+	// a property is present is read from the members of the body, not from
+	// its value, so a description sent as "" replaces the one the stream had.
+	if _, present := raw["delivery"]; present {
 		if !p.applyDelivery(stream, update.Delivery, ident, w) {
 			return
 		}
 	}
-	if update.EventsRequested != nil {
+	if _, present := raw["events_requested"]; present {
 		stream.EventsRequested = update.EventsRequested
 	}
-	if update.Description != "" {
+	if _, present := raw["description"]; present {
 		stream.Description = update.Description
 	}
 
@@ -328,7 +344,7 @@ func (p *Plugin) handleUpdateStream(w http.ResponseWriter, r *http.Request) {
 	writeStreamJSON(w, http.StatusOK, stream)
 }
 
-// handleReplaceStream replaces stream configuration (SSF §8.1.1.3).
+// handleReplaceStream replaces stream configuration (SSF §8.1.1.4).
 // The stream_id and the full set of Receiver-Supplied properties MUST be present.
 func (p *Plugin) handleReplaceStream(w http.ResponseWriter, r *http.Request) {
 	ident, ok := p.authenticateReceiver(w, r, ScopeSSFManage)
@@ -352,9 +368,9 @@ func (p *Plugin) handleReplaceStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	streamID := requestStreamID(r, req.StreamID)
+	streamID := strings.TrimSpace(req.StreamID)
 	if streamID == "" {
-		writeSSFError(w, http.StatusBadRequest, "invalid_request", "stream_id is required")
+		writeSSFError(w, http.StatusBadRequest, "invalid_request", "the stream_id property is required in the PUT body")
 		return
 	}
 
@@ -368,23 +384,16 @@ func (p *Plugin) handleReplaceStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, ok := raw["delivery"]; !ok {
-		p.applyTransmitterPollURL(stream)
-		stream.AuthorizationHeader = ""
-	} else if !p.applyDelivery(stream, req.Delivery, ident, w) {
+	// OpenID SSF 1.0 Section 8.1.1.4: "Missing Receiver-Supplied properties
+	// MUST be interpreted as requested to be deleted." A property the body
+	// does not hold decodes to its empty value, which is what replaces the
+	// stream's: no events_requested, no description, and poll delivery, which
+	// a stream configuration with no delivery has (Section 8.1.1.1).
+	if !p.applyDelivery(stream, req.Delivery, ident, w) {
 		return
 	}
-
-	if _, ok := raw["events_requested"]; !ok {
-		stream.EventsRequested = nil
-	} else {
-		stream.EventsRequested = req.EventsRequested
-	}
-	if _, ok := raw["description"]; !ok {
-		stream.Description = ""
-	} else {
-		stream.Description = req.Description
-	}
+	stream.EventsRequested = req.EventsRequested
+	stream.Description = req.Description
 
 	if err := p.storage.UpdateStream(r.Context(), *stream); err != nil {
 		writeError(w, http.StatusInternalServerError, "Failed to replace stream")
@@ -473,13 +482,9 @@ func (p *Plugin) handleDeleteStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req streamConfigBody
-	if r.Body != nil && r.Body != http.NoBody {
-		_ = json.NewDecoder(r.Body).Decode(&req)
-	}
-	streamID := requestStreamID(r, req.StreamID)
+	streamID := strings.TrimSpace(r.URL.Query().Get("stream_id"))
 	if streamID == "" {
-		writeSSFError(w, http.StatusBadRequest, "invalid_request", "stream_id is required")
+		writeSSFError(w, http.StatusBadRequest, "invalid_request", "the stream_id query parameter is required")
 		return
 	}
 
@@ -552,9 +557,9 @@ func (p *Plugin) readSubjectManagement(w http.ResponseWriter, r *http.Request) (
 		writeError(w, http.StatusBadRequest, "Invalid request body")
 		return receiverIdentity{}, nil, nil, false
 	}
-	streamID := requestStreamID(r, req.StreamID)
+	streamID := strings.TrimSpace(req.StreamID)
 	if streamID == "" {
-		writeSSFError(w, http.StatusBadRequest, "invalid_request", "stream_id is required")
+		writeSSFError(w, http.StatusBadRequest, "invalid_request", "stream_id is required in the request body")
 		return receiverIdentity{}, nil, nil, false
 	}
 	if len(bytes.TrimSpace(req.Subject)) == 0 {
@@ -891,13 +896,12 @@ func (p *Plugin) handlePoll(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	maxEvents := 10
-	if req.MaxEvents != nil {
-		if *req.MaxEvents == 0 {
-			maxEvents = 0
-		} else if *req.MaxEvents > 0 {
-			maxEvents = *req.MaxEvents
-		}
+	// RFC 8936 Section 2.2, of maxEvents: "If this parameter is omitted, no
+	// limit is placed on the number of SETs to be returned." A value below 0
+	// is not a maximum number of SETs, and places no limit either.
+	maxEvents := noSETLimit
+	if req.MaxEvents != nil && *req.MaxEvents >= 0 {
+		maxEvents = *req.MaxEvents
 	}
 
 	// RFC 8936 Section 2.2, of returnImmediately: "The default value is
@@ -992,9 +996,13 @@ func (p *Plugin) handleVerification(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	streamID := requestStreamID(r, req.StreamID)
+	// OpenID SSF 1.0 Section 8.1.4.2 has the request made "with a JSON
+	// [RFC7159] object containing the parameters of the verification request,
+	// if any", and stream_id is one of them: "REQUIRED. A string identifying
+	// the stream that the Verification Event is being requested on."
+	streamID := strings.TrimSpace(req.StreamID)
 	if streamID == "" {
-		writeSSFError(w, http.StatusBadRequest, "invalid_request", "stream_id is required")
+		writeSSFError(w, http.StatusBadRequest, "invalid_request", "stream_id is required in the request body")
 		return
 	}
 
@@ -1078,9 +1086,9 @@ func (p *Plugin) handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	streamID := requestStreamID(r, req.StreamID)
+	streamID := strings.TrimSpace(req.StreamID)
 	if streamID == "" {
-		writeSSFError(w, http.StatusBadRequest, "invalid_request", "stream_id is required")
+		writeSSFError(w, http.StatusBadRequest, "invalid_request", "stream_id is required in the request body")
 		return
 	}
 

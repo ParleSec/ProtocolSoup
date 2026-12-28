@@ -65,6 +65,8 @@ function verifyConfigurationUrl() {
     ['https://tr.example.com', 'https://tr.example.com/.well-known/ssf-configuration'],
     ['https://tr.example.com/issuer1', 'https://tr.example.com/.well-known/ssf-configuration/issuer1'],
     ['https://tr.example.com/issuer1/', 'https://tr.example.com/.well-known/ssf-configuration/issuer1'],
+    ['https://tr.example.com/issuer1//', 'https://tr.example.com/.well-known/ssf-configuration/issuer1'],
+    ['https://tr.example.com//', 'https://tr.example.com/.well-known/ssf-configuration'],
     ['https://tr.example.com/', 'https://tr.example.com/.well-known/ssf-configuration'],
     ['https://tr.example.com/tenant/issuer1', 'https://tr.example.com/.well-known/ssf-configuration/tenant/issuer1'],
     ['https://tr.example.com:8443/issuer1', 'https://tr.example.com:8443/.well-known/ssf-configuration/issuer1'],

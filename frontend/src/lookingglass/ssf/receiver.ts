@@ -128,7 +128,12 @@ export function transmitterConfigurationUrl(issuer: string | undefined): string 
     )
   }
   const path = parts[2] ?? ''
-  return `${parts[1]}/.well-known/ssf-configuration${path.endsWith('/') ? path.slice(0, -1) : path}`
+  // Every "/" the path ends in is removed, so a path that ends in two keeps none.
+  let end = path.length
+  while (end > 0 && path[end - 1] === '/') {
+    end -= 1
+  }
+  return `${parts[1]}/.well-known/ssf-configuration${path.slice(0, end)}`
 }
 
 /**

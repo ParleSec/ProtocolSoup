@@ -184,7 +184,9 @@ func (t *Transmitter) GenerateEvent(ctx context.Context, streamID string, event 
 	if event.EventTimestamp.IsZero() {
 		event.EventTimestamp = event.IssuedAt
 	}
-	// SSF §4.1.9 SHOULD set txn; ProtocolSoup demos share one cause across SETs.
+	// OpenID SSF 1.0 Section 4.1.9: "Transmitters SHOULD set the "txn" claim
+	// value in Security Event Tokens (SETs)." No caller states one, so every
+	// SET is given a value of its own.
 	if event.TransactionID == "" {
 		event.TransactionID = uuid.New().String()
 	}
@@ -630,21 +632,36 @@ func (t *Transmitter) RecordPollAcknowledgements(ctx context.Context, streamID s
 	return acknowledged, nil
 }
 
-// GetPendingEventsForPoll returns events pending for poll delivery.
-// RFC 8936: unacknowledged SETs MUST be retransmitted — do not mark delivered
-// on first poll. maxEvents 0 is acknowledge-only (no SETs in the response).
-// Returns: sets (JTI -> SET token), moreAvailable, error.
+// noSETLimit is the maxEvents of a poll request that states none. RFC 8936
+// Section 2.2: "If this parameter is omitted, no limit is placed on the number
+// of SETs to be returned."
+const noSETLimit = -1
+
+// GetPendingEventsForPoll returns the SETs held for a poll stream, oldest
+// first, as a poll response carries them: by jti, and whether more are held
+// than it returns. A SET stays held, and is returned again, until its
+// Recipient names it in "ack" or "setErrs" (RecordPollAcknowledgements).
+//
+// maxEvents is the request's (RFC 8936 Section 2.2: "An OPTIONAL integer value
+// indicating the maximum number of unacknowledged SETs to be returned."). 0 is
+// an acknowledge-only request, which is returned no SET, and noSETLimit
+// returns every SET held.
 func (t *Transmitter) GetPendingEventsForPoll(ctx context.Context, streamID string, maxEvents int) (map[string]string, bool, error) {
 	if maxEvents == 0 {
 		return map[string]string{}, false, nil
 	}
 
-	events, err := t.transmittablePendingEvents(ctx, streamID, maxEvents+1)
+	// One SET more than the maximum tells whether more are available.
+	limit := noSETLimit
+	if maxEvents > 0 {
+		limit = maxEvents + 1
+	}
+	events, err := t.transmittablePendingEvents(ctx, streamID, limit)
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to get pending events: %w", err)
 	}
 
-	moreAvailable := len(events) > maxEvents
+	moreAvailable := maxEvents > 0 && len(events) > maxEvents
 	if moreAvailable {
 		events = events[:maxEvents]
 	}
@@ -1153,8 +1170,7 @@ func (t *Transmitter) SetStreamStatus(ctx context.Context, stream *Stream, statu
 
 // pushHeldEvents pushes the SETs held for a push stream, oldest first.
 func (t *Transmitter) pushHeldEvents(ctx context.Context, stream *Stream) error {
-	// A limit of -1 is no limit.
-	heldEvents, err := t.transmittablePendingEvents(ctx, stream.ID, -1)
+	heldEvents, err := t.transmittablePendingEvents(ctx, stream.ID, noSETLimit)
 	if err != nil {
 		return err
 	}
