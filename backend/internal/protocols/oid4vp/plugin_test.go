@@ -675,6 +675,15 @@ func TestCreateAuthorizationRequestBuildsVerifierAttestationRequestObject(t *tes
 	if !ok || len(redirectURIs) != 1 || asVPString(redirectURIs[0]) != env.Server.URL+"/oid4vp/response" {
 		t.Fatalf("unexpected redirect_uris claim %v", decodedAttestation.Payload["redirect_uris"])
 	}
+	// OpenID4VP 1.0 Section 12: "exp: REQUIRED."
+	if exp, ok := decodedAttestation.Payload["exp"].(float64); !ok || !time.Unix(int64(exp), 0).After(time.Now()) {
+		t.Fatalf("verifier attestation exp = %v, want a time that has not passed", decodedAttestation.Payload["exp"])
+	}
+	// OpenID4VP 1.0 Section 5.9.3: "All Verifier metadata other than the
+	// public key MUST be obtained from the client_metadata parameter."
+	if clientMetadata, ok := decodedRequest.Payload["client_metadata"].(map[string]interface{}); !ok || clientMetadata["vp_formats_supported"] == nil {
+		t.Fatalf("request object client_metadata = %v, want the verifier's metadata", decodedRequest.Payload["client_metadata"])
+	}
 
 	if _, ok := decodedAttestation.Header["kid"]; ok {
 		t.Fatal("the attestation names its key by x5c, not by kid")

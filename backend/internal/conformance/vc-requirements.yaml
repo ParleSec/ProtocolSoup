@@ -654,6 +654,280 @@ requirements:
       Prefix associates with the client, including any Request Object under
       the redirect_uri prefix.
 
+  - id: VP-021
+    specification: oid4vp
+    section: "5.9.3"
+    level: MUST
+    title: Client Identifier without its prefix equals the attestation sub
+    question: "What must the sub claim of a Verifier Attestation JWT equal?"
+    statement: >-
+      When the Client Identifier Prefix is verifier_attestation, the original
+      Client Identifier (the part without the verifier_attestation: prefix)
+      MUST equal the sub claim value in the Verifier attestation JWT.
+    roles: [verifier, wallet]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oid4vp/verifier_identity.go
+      - backend/cmd/walletharness/main.go
+    tests:
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/plugin_test.go
+        name: TestCreateAuthorizationRequestBuildsVerifierAttestationRequestObject
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestVerifierAttestationClaimsAndRequestBinding
+    notes: >-
+      Behavior covered by this row: the verifier's attestation issuer writes
+      the Client Identifier without its prefix to sub, and the wallet refuses
+      a request whose client_id, without the prefix, is not the sub of the
+      attestation in its jwt JOSE header.
+
+  - id: VP-022
+    specification: oid4vp
+    section: "5.9.3"
+    level: MUST
+    title: Request is signed with the cnf key and carries the attestation
+    question: "Which key signs an OpenID4VP request under the verifier_attestation Client Identifier Prefix?"
+    statement: >-
+      The request MUST be signed with the private key corresponding to the
+      public key in the cnf claim in the Verifier attestation JWT. This serves
+      as proof of possession of this key. The Verifier attestation JWT MUST be
+      added to the jwt JOSE Header of the request object (see Section 12).
+    roles: [verifier, wallet]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oid4vp/verifier_identity.go
+      - backend/cmd/walletharness/main.go
+    tests:
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/plugin_test.go
+        name: TestCreateAuthorizationRequestBuildsVerifierAttestationRequestObject
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestVerifierAttestationClaimsAndRequestBinding
+    notes: >-
+      Behavior covered by this row: the verifier signs the Request Object with
+      the key whose public half it has its attestation issuer write to cnf,
+      and puts the attestation in the jwt JOSE header; the wallet refuses a
+      Request Object that has no jwt JOSE header, and one whose signature does
+      not validate with the cnf key.
+
+  - id: VP-023
+    specification: oid4vp
+    section: "5.9.3"
+    level: MUST
+    title: Wallet validates the attestation signature and trusts its issuer
+    question: "When must a wallet refuse a request that carries a Verifier Attestation JWT?"
+    statement: >-
+      The Wallet MUST validate the signature on the Verifier attestation JWT.
+      The iss claim value of the Verifier Attestation JWT MUST identify a
+      party the Wallet trusts for issuing Verifier Attestation JWTs. If the
+      Wallet cannot establish trust, it MUST refuse the request.
+    roles: [wallet]
+    applicability: applicable
+    implementation:
+      - backend/cmd/walletharness/main.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestVerifyRequestObjectSignatureVerifierAttestation
+    notes: >-
+      Section 12 leaves how the wallet obtains the issuer's key out of scope.
+      Behavior covered by this row: the wallet accepts an attestation only
+      when its iss is an issuer the wallet is configured to trust, the x5c
+      certificate chain in its header validates to a CA the wallet holds for
+      Verifier Attestation issuers, the leaf certificate names the host of
+      iss, and the signature validates with the leaf certificate's key. It
+      makes no request to the issuer.
+
+  - id: VP-024
+    specification: oid4vp
+    section: "5.9.3"
+    level: MUST
+    title: Wallet matches redirect_uri to the attestation redirect_uris claim
+    question: "What does a redirect_uris claim in a Verifier Attestation JWT require of the wallet?"
+    statement: >-
+      If the issuer of the Verifier Attestation JWT adds a redirect_uris claim
+      to the attestation, the Wallet MUST ensure the redirect_uri request
+      parameter value exactly matches one of the redirect_uris claim entries.
+    roles: [wallet]
+    applicability: applicable
+    implementation:
+      - backend/cmd/walletharness/main.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestVerifierAttestationClaimsAndRequestBinding
+    notes: >-
+      The hosted wallet supports the direct_post and direct_post.jwt Response
+      Modes, whose requests carry response_uri and no redirect_uri. Section
+      8.2 says of it: "The response_uri value MUST be a value that the client
+      would be permitted to use as redirect_uri when following the rules
+      defined in Section 5.9." Behavior covered by this row: the wallet
+      refuses a request whose response_uri is not exactly one of the
+      redirect_uris entries of its attestation. The verifier's attestation
+      issuer adds the claim, holding the request's response_uri.
+
+  - id: VP-025
+    specification: oid4vp
+    section: "5.9.3"
+    level: MUST
+    title: Verifier metadata other than the key comes from client_metadata
+    question: "Where does a wallet obtain the metadata of a Verifier that presents a Verifier Attestation JWT?"
+    statement: >-
+      All Verifier metadata other than the public key MUST be obtained from
+      the client_metadata parameter.
+    roles: [verifier, wallet]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oid4vp/handlers.go
+      - backend/cmd/walletharness/main.go
+    tests:
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/plugin_test.go
+        name: TestCreateAuthorizationRequestBuildsVerifierAttestationRequestObject
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestSubmitToVerifierRefusesDirectPostJWTWithoutEncryptionKey
+    notes: >-
+      Section 5.9.3 has this sentence for the x509_san_dns and x509_hash
+      prefixes too; this row is its use for verifier_attestation, where the
+      public key is the one in the cnf claim of the attestation (VP-022).
+      Behavior covered by this row: the verifier puts vp_formats_supported
+      and, for direct_post.jwt, its response encryption key and enc values in
+      client_metadata; the wallet reads them from there and refuses a
+      direct_post.jwt request whose client_metadata has no encryption key.
+
+  - id: VP-026
+    specification: oid4vp
+    section: "12"
+    level: MUST
+    title: Wallet rejects a Verifier Attestation JWT whose exp has passed
+    question: "Must a wallet reject an expired Verifier Attestation JWT?"
+    statement: >-
+      exp: REQUIRED. A number representing the time at which the Verifier
+      Attestation JWT expires using the syntax defined in [RFC7519]. The
+      Wallet MUST reject any Verifier Attestation JWT with an expiration time
+      that has passed, subject to allowable clock skew between systems.
+    roles: [verifier, wallet]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oid4vp/verifier_identity.go
+      - backend/cmd/walletharness/main.go
+    tests:
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/plugin_test.go
+        name: TestCreateAuthorizationRequestBuildsVerifierAttestationRequestObject
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestVerifierAttestationClaimsAndRequestBinding
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestVerifyCompactJWTSignatureReadsNoClaim
+    notes: >-
+      Behavior covered by this row: the verifier's attestation issuer sets
+      exp to the time the Request Object expires; the wallet refuses an
+      attestation that has no exp, one whose exp is not a number, and one
+      whose exp passed more than 30 seconds ago, the clock skew it allows.
+
+  - id: VP-027
+    specification: oid4vp
+    section: "12"
+    level: MUST
+    title: Verifier Attestation JWT typ is verifier-attestation+jwt
+    question: "What typ JOSE header does a Verifier Attestation JWT carry?"
+    statement: >-
+      A Verifier Attestation JWT MUST set the typ JOSE header to
+      verifier-attestation+jwt.
+    roles: [verifier, wallet]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oid4vp/verifier_identity.go
+      - backend/cmd/walletharness/main.go
+    tests:
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/plugin_test.go
+        name: TestCreateAuthorizationRequestBuildsVerifierAttestationRequestObject
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestVerifierAttestationClaimsAndRequestBinding
+    notes: >-
+      Section 12 repeats the rule for the JWT in the jwt JOSE header.
+      Behavior covered by this row: the verifier's attestation issuer sets
+      the header, and the wallet refuses a JWT in the jwt JOSE header whose
+      typ is any other value.
+
+  - id: VP-028
+    specification: oid4vp
+    section: "12"
+    level: MUST NOT
+    title: Wallet does not accept a Verifier Attestation JWT before its nbf
+    question: "Can a wallet accept a Verifier Attestation JWT before the time in its nbf claim?"
+    statement: >-
+      nbf: OPTIONAL. A number representing the time before which the token
+      MUST NOT be accepted for processing.
+    roles: [wallet]
+    applicability: applicable
+    implementation:
+      - backend/cmd/walletharness/main.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestVerifierAttestationClaimsAndRequestBinding
+    notes: >-
+      Behavior covered by this row: the wallet refuses an attestation whose
+      nbf is not a number or is more than 30 seconds away, the clock skew it
+      allows. The verifier's attestation issuer sets no nbf.
+
+  - id: VP-029
+    specification: oid4vp
+    section: "12"
+    level: MUST
+    title: Verifier Attestation JWT cnf claim contains a JSON Web Key
+    question: "What does the cnf claim of a Verifier Attestation JWT contain?"
+    statement: >-
+      cnf: REQUIRED. This claim contains the confirmation method as defined in
+      [RFC7800]. It MUST contain a JSON Web Key [RFC7517] as defined in
+      Section 3.2 of [RFC7800].
+    roles: [verifier, wallet]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oid4vp/verifier_identity.go
+      - backend/cmd/walletharness/main.go
+    tests:
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/plugin_test.go
+        name: TestCreateAuthorizationRequestBuildsVerifierAttestationRequestObject
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestVerifierAttestationClaimsAndRequestBinding
+    notes: >-
+      Behavior covered by this row: the verifier's attestation issuer writes
+      the public key of the key that signs the Request Object to cnf.jwk; the
+      wallet refuses an attestation that has no cnf claim and one whose cnf
+      has no jwk member.
+
+  - id: VP-030
+    specification: oid4vp
+    section: "12"
+    level: MUST
+    title: Wallet ignores unrecognized Verifier Attestation JWT claims
+    question: "What does a wallet do with a Verifier Attestation JWT claim it does not recognize?"
+    statement: >-
+      The Wallet MUST ignore any unrecognized claims.
+    roles: [wallet]
+    applicability: applicable
+    implementation:
+      - backend/cmd/walletharness/main.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestVerifierAttestationClaimsAndRequestBinding
+    notes: >-
+      Behavior covered by this row: the wallet reads iss, sub, exp, nbf, cnf
+      and redirect_uris, and accepts an attestation that carries other claims
+      beside them. The verifier's attestation issuer adds jti.
+
   - id: CI-005
     specification: oid4vci
     section: "8.2"
