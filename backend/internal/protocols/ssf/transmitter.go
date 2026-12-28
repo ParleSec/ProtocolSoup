@@ -657,6 +657,48 @@ func (t *Transmitter) GetPendingEventsForPoll(ctx context.Context, streamID stri
 	return sets, moreAvailable, nil
 }
 
+// errStreamGone reports that a stream was deleted while a poll waited on it.
+var errStreamGone = errors.New("the stream no longer exists")
+
+// AwaitTransmittableSET returns once the Transmitter has a SET it may
+// transmit over the stream, or once timeout has passed, with the stream as it
+// is then and whether the timeout ended the wait. RFC 8936 Section 2.5: "If no SETs are available at the time of the
+// request, the SET Transmitter SHALL delay responding until a SET is
+// available or the timeout interval has elapsed unless the poll request
+// parameter "returnImmediately" is present with the value "true"." A paused
+// or disabled stream has no SET available: the Transmitter transmits nothing
+// over it (OpenID SSF 1.0 Section 8.1.2.1).
+func (t *Transmitter) AwaitTransmittableSET(ctx context.Context, streamID string, timeout time.Duration) (*Stream, bool, error) {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		changed := t.storage.Changed()
+		stream, err := t.storage.GetStreamByID(ctx, streamID)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, false, ctx.Err()
+			}
+			return nil, false, errStreamGone
+		}
+		if stream.Status != StreamStatusPaused && stream.Status != StreamStatusDisabled {
+			events, err := t.transmittablePendingEvents(ctx, streamID, 1)
+			if err != nil {
+				return nil, false, err
+			}
+			if len(events) > 0 {
+				return stream, false, nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+		case <-timer.C:
+			return stream, true, nil
+		case <-changed:
+		}
+	}
+}
+
 // transmittablePendingEvents returns up to limit SETs held for the stream,
 // oldest first, after discarding the held SETs that no Receiver can validate
 // any more because the key that signed them has left the JWK Set. RFC 8936

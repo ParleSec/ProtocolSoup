@@ -70,7 +70,7 @@
 - `GET /ssf/subjects` (Looking Glass demo identities)
 - `POST /ssf/subjects/add` (SSF §8.1.3.1; `stream_id` + RFC 9493 `subject`; 200 empty)
 - `POST /ssf/subjects/remove` (SSF §8.1.3.2; `stream_id` + RFC 9493 `subject`; 204)
-- `POST /ssf/poll/{stream_id}` (RFC 8936; URL is Transmitter-supplied)
+- `POST /ssf/poll/{stream_id}` (RFC 8936; URL is Transmitter-supplied; a long poll of up to 10 seconds unless the body carries `returnImmediately: true`)
 
 ### Lab And Inspection APIs
 

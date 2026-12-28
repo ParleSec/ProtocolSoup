@@ -536,6 +536,7 @@ export const PROTOCOL_CATALOG_DATA: ProtocolCatalogDataItem[] = [
     description: 'OpenID Shared Signals Framework for real-time security event sharing. Enables continuous access evaluation (CAEP) and risk incident coordination (RISC) between identity providers and relying parties.',
     spec: 'SSF 1.0, CAEP 1.0, RISC 1.0, RFC 8417',
     specUrl: 'https://openid.net/specs/openid-sharedsignals-framework-1_0.html',
+    specs: ['ssf', 'rfc8417', 'rfc8935', 'rfc8936'],
     flows: [
       {
         id: 'ssf-stream-configuration',

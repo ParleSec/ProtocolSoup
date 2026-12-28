@@ -152,6 +152,31 @@ func (g *glassBox) emitNotTransmitted(sessionID string, stream Stream) {
 		rfcAnnotation("OpenID SSF 1.0 Section 8.1.2.1", sentence))
 }
 
+// emitLongPoll tells a Looking Glass session how long the Transmitter held a
+// poll request on its stream open, and what ended the wait.
+func (g *glassBox) emitLongPoll(sessionID string, stream Stream, waited, timeout time.Duration, timedOut bool) {
+	if g == nil || g.engine == nil || sessionID == "" {
+		return
+	}
+	title := "Transmitter: long poll answered, a SET is available"
+	if timedOut {
+		title = "Transmitter: long poll answered, the timeout interval has elapsed"
+	}
+	data := map[string]interface{}{
+		"ssf_source":      "transmitter",
+		"ssf_stage":       "long_poll",
+		"stream_id":       stream.ID,
+		"stream_status":   stream.Status,
+		"delivery_method": stream.DeliveryMethod,
+		"waited_ms":       waited.Milliseconds(),
+		"timeout_seconds": timeout.Seconds(),
+		"timed_out":       timedOut,
+	}
+	g.engine.NewEventBroadcaster(sessionID).Emit(lookingglass.EventTypeFlowStep,
+		title, withActors(data, "Transmitter", "Receiver"),
+		rfcAnnotation("RFC 8936 Section 2.5", `"If no SETs are available at the time of the request, the SET Transmitter SHALL delay responding until a SET is available or the timeout interval has elapsed unless the poll request parameter "returnImmediately" is present with the value "true"."`))
+}
+
 func (g *glassBox) emitReceiver(ev ReceiverEvent) {
 	if g == nil || g.engine == nil || ev.SessionID == "" {
 		return

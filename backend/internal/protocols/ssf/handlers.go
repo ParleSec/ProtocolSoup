@@ -848,6 +848,13 @@ type ActionResponse struct {
 // Event Delivery
 // ====================
 
+// PollTimeout is how long the Transmitter holds a long poll open while it has
+// no SET for the stream. RFC 8936 Section 2.2 leaves the value to the
+// participants: "The timeout for the request is part of the configuration
+// between the participants, which is out of scope of this specification." It
+// is shorter than the write timeout of the servers that carry the response.
+const PollTimeout = 10 * time.Second
+
 // handlePoll handles RFC 8936 poll requests for the stream identified by the
 // Transmitter-supplied poll URL (SSF §6.1.2). Acks belong in this POST body.
 func (p *Plugin) handlePoll(w http.ResponseWriter, r *http.Request) {
@@ -893,20 +900,10 @@ func (p *Plugin) handlePoll(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// OpenID SSF 1.0 Section 8.1.2.1, of a paused stream: "The Transmitter
-	// MUST NOT transmit events over the stream." Of a disabled one: "The
-	// Transmitter MUST NOT transmit events over the stream and will not hold
-	// any events for later transmission." The acknowledgements in the request
-	// are still recorded.
-	if stream.Status == StreamStatusPaused || stream.Status == StreamStatusDisabled {
-		maxEvents = 0
-		p.transmitter.glass.emitNotTransmitted(getSessionID(r), *stream)
-	}
-
-	returnImmediately := true
-	if req.ReturnImmediately != nil {
-		returnImmediately = *req.ReturnImmediately
-	}
+	// RFC 8936 Section 2.2, of returnImmediately: "The default value is
+	// "false", which indicates the request is to be treated as an HTTP long
+	// poll, per Section 2 of [RFC6202]."
+	returnImmediately := req.ReturnImmediately != nil && *req.ReturnImmediately
 
 	acknowledged, err := p.transmitter.RecordPollAcknowledgements(r.Context(), stream.ID, req.Ack, req.SetErrs)
 	if err != nil {
@@ -920,30 +917,45 @@ func (p *Plugin) handlePoll(w http.ResponseWriter, r *http.Request) {
 		p.receiverService.ActOnAcknowledgedSETs(r.Context(), acknowledged)
 	}
 
+	// RFC 8936 Section 2.5: "If no SETs are available at the time of the
+	// request, the SET Transmitter SHALL delay responding until a SET is
+	// available or the timeout interval has elapsed unless the poll request
+	// parameter "returnImmediately" is present with the value "true"." The
+	// wait does not depend on maxEvents. Section 2.4.2, of a request that
+	// only acknowledges: "If it is "false", then a long poll will still occur
+	// until an event is ready to be returned, even though no events will be
+	// returned." The acknowledgements above are recorded before the wait.
+	if !returnImmediately {
+		started := time.Now()
+		var timedOut bool
+		stream, timedOut, err = p.transmitter.AwaitTransmittableSET(r.Context(), stream.ID, p.pollTimeout)
+		switch {
+		case r.Context().Err() != nil:
+			// The Receiver gave the request up.
+			return
+		case errors.Is(err, errStreamGone):
+			writeError(w, http.StatusNotFound, "Stream not found")
+			return
+		case err != nil:
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		p.transmitter.glass.emitLongPoll(getSessionID(r), *stream, time.Since(started), p.pollTimeout, timedOut)
+	}
+
+	// OpenID SSF 1.0 Section 8.1.2.1, of a paused stream: "The Transmitter
+	// MUST NOT transmit events over the stream." Of a disabled one: "The
+	// Transmitter MUST NOT transmit events over the stream and will not hold
+	// any events for later transmission."
+	if stream.Status == StreamStatusPaused || stream.Status == StreamStatusDisabled {
+		maxEvents = 0
+		p.transmitter.glass.emitNotTransmitted(getSessionID(r), *stream)
+	}
+
 	sets, moreAvailable, err := p.transmitter.GetPendingEventsForPoll(r.Context(), stream.ID, maxEvents)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
-	}
-
-	if !returnImmediately && maxEvents > 0 && len(sets) == 0 {
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			select {
-			case <-r.Context().Done():
-				writeJSON(w, http.StatusOK, PollResponse{Sets: map[string]string{}, MoreAvailable: false})
-				return
-			case <-time.After(50 * time.Millisecond):
-			}
-			sets, moreAvailable, err = p.transmitter.GetPendingEventsForPoll(r.Context(), stream.ID, maxEvents)
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
-			}
-			if len(sets) > 0 {
-				break
-			}
-		}
 	}
 
 	writeJSON(w, http.StatusOK, PollResponse{

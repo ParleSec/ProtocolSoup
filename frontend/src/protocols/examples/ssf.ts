@@ -155,7 +155,7 @@ app.post('/ssf/push', async (req, res) => {
     language: 'typescript',
     label: 'TypeScript (Receiver — Polling Client)',
     code: `// SSF Poll Delivery — Receiver Implementation (RFC 8936)
-// The Receiver periodically polls the Transmitter for queued SETs.
+// The Receiver polls the Transmitter for queued SETs.
 
 import * as jose from 'jose';
 
@@ -163,7 +163,7 @@ const POLL_ENDPOINT = stream.delivery.endpoint_url; // Transmitter-supplied, uni
 const pendingAcks: string[] = [];
 
 async function pollForEvents() {
-  // RFC 8936 §3: POST to the poll endpoint
+  // RFC 8936 §2.1: POST to the poll endpoint
   const response = await fetch(POLL_ENDPOINT, {
     method: 'POST',
     headers: {
@@ -173,7 +173,9 @@ async function pollForEvents() {
     body: JSON.stringify({
       maxEvents: 10,
       ack: pendingAcks.splice(0),  // Acknowledge previously processed SETs
-      // returnImmediately: false   // Long-polling (optional)
+      // RFC 8936 §2.2: without returnImmediately the request is a long poll.
+      // The Transmitter answers once it has a SET, or when its timeout elapses.
+      // returnImmediately: true    // Short polling: answer at once, even with no SET
     }),
   }).then(r => r.json());
 
