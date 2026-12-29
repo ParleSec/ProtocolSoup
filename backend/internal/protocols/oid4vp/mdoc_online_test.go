@@ -112,7 +112,7 @@ func TestEncryptDecryptMdocResponseRoundTrip(t *testing.T) {
 		t.Fatalf("expected a compact JWE with 5 parts, got %d", len(parts))
 	}
 
-	gotVPToken, gotState, err := decryptMdocResponse(compactJWE, priv)
+	gotVPToken, gotState, _, err := decryptMdocResponse(compactJWE, priv)
 	if err != nil {
 		t.Fatalf("decryptMdocResponse: %v", err)
 	}

@@ -33,8 +33,8 @@ the pages are published.
 
 | Flow ID | Name | Steps | Description |
 |---------|------|-------|-------------|
-| `oid4vp-direct-post` | DCQL + direct_post | 4 | Verifier creates the Authorization Request (a signed Request Object the wallet fetches from `request_uri`, or unsigned parameters under the `redirect_uri` prefix), wallet posts `vp_token` + `state` to `response_uri`, verifier validates and evaluates policy |
-| `oid4vp-direct-post-jwt` | DCQL + direct_post.jwt | 4 | Verifier creates the Authorization Request (signed and fetched from `request_uri`, or unsigned under `redirect_uri`), wallet posts an ECDH-ES `response` JWE whose payload is the JSON Authorization Response (`vp_token` + `state`), verifier decrypts and evaluates policy |
+| `oid4vp-direct-post` | DCQL + direct_post | 6 | Verifier creates the Authorization Request (a signed Request Object the wallet fetches from `request_uri`, or unsigned parameters under the `redirect_uri` prefix), wallet posts `vp_token` + `state` to `response_uri`, verifier validates, evaluates policy, answers the wallet, and releases the result to the session that created the request |
+| `oid4vp-direct-post-jwt` | DCQL + direct_post.jwt | 6 | Verifier creates the Authorization Request (signed and fetched from `request_uri`, or unsigned under `redirect_uri`), wallet posts an ECDH-ES `response` JWE whose payload is the JSON Authorization Response (`vp_token` + `state`), verifier decrypts, evaluates policy, answers the wallet, and releases the result to the session that created the request |
 
 The table lists the flows available in Looking Glass. `profile: "haip"` and
 `dc_api.jwt` are backend API capabilities covered by Go tests; there is no
@@ -401,7 +401,64 @@ may use `scope` and an unencrypted `direct_post` response.
   - credential evidence (issuer signature, subject binding, disclosure integrity, and trust policy checks)
    - DCQL claim-path completeness: all required claim paths present in disclosed claims, or, when a Credential Query declares `claim_sets`, at least one alternative combination of claim `id`s fully disclosed
    - DCQL `credential_sets` (when present): each required Credential Set Query's `options` has at least one fully-matched combination of Credential Query `id`s; `required: false` entries do not block the decision
-5. **Result** — Policy decision is stored and returned as `allowed`/`denied` with `code`, `message`, `reasons`, and `reason_codes`.
+5. **Response Endpoint Answer** — Verifier answers the wallet's POST with `200`, `application/json` and a JSON object (Section 8.2). Under the HAIP profile the object carries `redirect_uri`, and the wallet redirects the user agent there. Outside the profile the object is empty. An [Authorization Error Response](#authorization-error-response-openid4vp-82-85) gets the same answer.
+6. **Result Release** — The session that created the request reads the policy decision (`allowed`/`denied` with `code`, `message`, `reasons`, and `reason_codes`) at `POST /oid4vp/result`. See [Result release](#result-release-openid4vp-82-133-142-haip-51).
+
+## Result release (OpenID4VP §8.2, §13.3, §14.2; HAIP §5.1)
+
+The verifier follows the design of OpenID4VP 1.0 Section 13.3 and keeps three values apart:
+
+| Value | Created | Held by | Used for |
+|-------|---------|---------|----------|
+| `request_id` | At request creation | Anyone shown the request: it is in the `request_uri` and is the `jti` of the Request Object | Fetching the Request Object |
+| `transaction_id` | At request creation | The caller of `POST /oid4vp/request/create` only | Finding the result at `POST /oid4vp/result` |
+| Response Code | When the Authorization Response is processed | The user agent the wallet redirects | Releasing the result after a `redirect_uri` |
+
+`transaction_id` and the Response Code are each 256 random bits, base64url encoded. Both travel in the JSON body of `POST /oid4vp/result`, never in a URL, and neither appears in a Looking Glass event.
+
+Under the HAIP profile the Response Endpoint returns `redirect_uri`. HAIP 1.0 Section 5.1: "Verifiers MUST include redirect_uri in the HTTP response to the Wallet's HTTP POST to the response_uri, as defined in Section 8.2 of [OIDF.OID4VP]." The URI is `/callback` at the origin of the request's `response_uri`, with the Response Code as `response_code` in the fragment. OpenID4VP 1.0 Section 8.2: "The Verifier MUST include a fresh, cryptographically random value in the URL."
+
+`POST /oid4vp/result` then answers:
+
+| Request | Answer |
+|---------|--------|
+| No `transaction_id` | `400 invalid_request` |
+| Unknown or expired `transaction_id` | `404 invalid_request` |
+| Wallet has not responded | `200`, `status: "pending"` |
+| `redirect_uri` returned, no `response_code` sent | `200`, `status: "awaiting_redirect"`, no result |
+| `redirect_uri` returned, `response_code` is not the one issued | `403 access_denied` |
+| `redirect_uri` returned, `response_code` matches | `200`, `status: "completed"`, `result` |
+| No `redirect_uri` returned (general profile) | `200`, `status: "completed"`, `result` |
+| Wallet answered with an Authorization Error Response | `200`, `status: "authorization_error"`, `authorization_error`, under the same `response_code` rules |
+
+OpenID4VP 1.0 Section 14.2: "The Verifier's Response URI MUST include a fresh secret (Response Code) into the redirect URI returned to the Wallet and the Verifier's Response URI MUST require the frontend to pass the respective Response Code when fetching the Authorization Response." HAIP 1.0 Section 5.1: "Verifiers MUST reject presentations if Wallets do not follow the redirect back or the redirect back arrives in a different user session to the one the request was initiated in." A redirect that is not followed delivers no Response Code. A redirect that arrives in another session finds no `transaction_id` there. In both cases the presentation is released to no one.
+
+In Looking Glass the browser opens the wallet's redirect route (`wallet_redirect_path`) in a new tab. The wallet answers `303 See Other` and the tab lands on `/callback`. The page shows the `response_code`, removes it from the address, and hands it to the Looking Glass tab that created the request in the same browser. That tab holds the `transaction_id` and reads the result. If the browser blocks the new tab, use **Open redirect_uri**. The result stays `awaiting_redirect` until the redirect has been followed.
+
+Earlier releases served the result at `GET /oid4vp/result/{requestID}`. That route is gone, which is a breaking change for callers that read results: send the `transaction_id` from `POST /oid4vp/request/create` to `POST /oid4vp/result`.
+
+## Authorization Error Response (OpenID4VP §8.2, §8.5)
+
+A wallet can answer a request with an error in place of a presentation. It posts `error` and `state` to the `response_uri`, with `error_description` and `error_uri` if it has them, and no `vp_token`:
+
+```http
+POST /oid4vp/response HTTP/1.1
+Content-Type: application/x-www-form-urlencoded
+
+error=access_denied&error_description=The%20End-User%20did%20not%20give%20consent&state=...
+```
+
+OpenID4VP 1.0 Section 8.2: "If the Response URI has successfully processed the Authorization Response or Authorization Error Response, it MUST respond with an HTTP status code of 200 with Content-Type of application/json and a JSON object in the response body." The verifier records the error as the outcome of the request and evaluates no presentation. Its answer is the JSON object a presentation gets, with `redirect_uri` under the HAIP profile.
+
+Under `direct_post.jwt` the verifier reads the error from the form body or from the encrypted `response` payload. Section 8.3.1: "If a Wallet is unable to generate an encrypted response, it MAY send an error response without encryption as per Section 8.2."
+
+`POST /oid4vp/result` then answers `200` with `status: "authorization_error"` and the wallet's parameters, unchanged, in `authorization_error`. Looking Glass shows the error when it is received and when it is released.
+
+The Response Endpoint answers `400 invalid_request` and the request stays `pending` when:
+
+- `state` maps to no request
+- `error` is sent with `vp_token` or `response`
+- a parameter has a character outside the sets of RFC 6749 Section 4.1.2.1
 
 ## Endpoints
 
@@ -411,7 +468,7 @@ may use `scope` and an unencrypted `direct_post` response.
 | Request URI Retrieval Endpoint | Wallet fetches a signed request object by `request_uri` |
 | Verifier Attestation CA | Trust anchor of the issuer of the verifier's Verifier Attestation JWTs, one DER certificate |
 | Response Endpoint | Wallet submits `direct_post` / `direct_post.jwt`, correlated by exact `state` |
-| Verification Result Endpoint (optional) | Verifier exposes policy evaluation outcome to client tooling |
+| Verification Result Endpoint | The session that created the request reads the policy evaluation outcome with its `transaction_id` and, after a `redirect_uri`, the Response Code |
 
 ## Illustrative Examples (Non-Normative)
 

@@ -2973,7 +2973,7 @@ func TestResolveRequestContextRejectsRedirectURIWithResponseURI(t *testing.T) {
 		"response_type": "vp_token",
 		"response_mode": "direct_post",
 		"response_uri":  responseURI,
-		"redirect_uri":  "https://protocolsoup.com/oid4vp/result/req-123",
+		"redirect_uri":  "https://protocolsoup.com/callback",
 		"dcql_query": map[string]interface{}{
 			"credentials": []interface{}{map[string]interface{}{"id": "credential-query"}},
 		},

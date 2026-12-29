@@ -376,6 +376,63 @@ func (l *AnnotationLibrary) OID4VPAnnotations() map[string][]Annotation {
 				Severity:    "warning",
 			},
 		},
+		"response_code": {
+			{
+				Type:        AnnotationTypeRFCReference,
+				Title:       "Response Code in redirect_uri",
+				Description: "\"The Verifier MUST include a fresh, cryptographically random value in the URL. This value is used to ensure only the receiver of the redirect can fetch and process the Authorization Response.\" The Response Endpoint creates the value once it has processed the Authorization Response and returns it as response_code in the fragment of redirect_uri, which a user agent sends to no server.",
+				Reference:   "OpenID4VP 1.0 Section 8.2",
+			},
+		},
+		"haip_redirect": {
+			{
+				Type:        AnnotationTypeRFCReference,
+				Title:       "redirect_uri Is Required in the Same-Device Flow",
+				Description: "\"Verifiers MUST include redirect_uri in the HTTP response to the Wallet's HTTP POST to the response_uri, as defined in Section 8.2 of [OIDF.OID4VP].\"",
+				Reference:   "HAIP 1.0 Section 5.1",
+			},
+		},
+		"haip_redirect_back": {
+			{
+				Type:        AnnotationTypeSecurityHint,
+				Title:       "No Redirect Back, No Presentation",
+				Description: "\"Verifiers MUST reject presentations if Wallets do not follow the redirect back or the redirect back arrives in a different user session to the one the request was initiated in.\" A redirect that is not followed delivers no Response Code, and one that arrives in another user session finds no transaction_id there, so the result is released to no one.",
+				Reference:   "HAIP 1.0 Section 5.1",
+				Severity:    "warning",
+			},
+		},
+		"result_release": {
+			{
+				Type:        AnnotationTypeSecurityHint,
+				Title:       "Response Code Required to Fetch the Result",
+				Description: "\"The Verifier's Response URI MUST include a fresh secret (Response Code) into the redirect URI returned to the Wallet and the Verifier's Response URI MUST require the frontend to pass the respective Response Code when fetching the Authorization Response.\" A session that started the request on one device and relayed it to a Wallet on another never receives the Response Code.",
+				Reference:   "OpenID4VP 1.0 Section 14.2",
+				Severity:    "warning",
+			},
+		},
+		"error_response": {
+			{
+				Type:        AnnotationTypeRFCReference,
+				Title:       "Authorization Error Response at the Response URI",
+				Description: "\"If the Response URI has successfully processed the Authorization Response or Authorization Error Response, it MUST respond with an HTTP status code of 200 with Content-Type of application/json and a JSON object in the response body.\" The Wallet sent error parameters in place of a VP Token. The Verifier records them as the outcome of the request and evaluates no presentation.",
+				Reference:   "OpenID4VP 1.0 Section 8.2",
+			},
+			{
+				Type:        AnnotationTypeExplanation,
+				Title:       "Error Parameters Follow RFC 6749",
+				Description: "\"The error response follows the rules as defined in [RFC6749], with the following additional clarifications:\" The parameters are error, error_description, error_uri and state. Section 8.5 gives access_denied for a Wallet that does not hold the requested Credentials, an End-User who did not consent, and a Wallet that failed to authenticate the End-User.",
+				Reference:   "OpenID4VP 1.0 Section 8.5",
+			},
+		},
+		"transaction_id": {
+			{
+				Type:        AnnotationTypeSecurityHint,
+				Title:       "Result Found by transaction_id Only",
+				Description: "\"Implementations of this specification MUST have security mechanisms in place to prevent inadvertent requests against this internal interface.\" The Verifier returns transaction_id to the caller that creates a request and puts it in nothing the Wallet is sent. request_id, which is in the request_uri and the Request Object, reads no result.",
+				Reference:   "OpenID4VP 1.0 Section 14.3.3",
+				Severity:    "warning",
+			},
+		},
 		"w3c_presentation": {
 			{
 				Type:        AnnotationTypeRFCReference,

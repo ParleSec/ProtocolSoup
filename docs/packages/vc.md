@@ -81,7 +81,7 @@ code grants do not.
 - `GET /oid4vp/verifier-attestation-ca.cer`
 - `GET /oid4vp/request-signer-ca.cer`
 - `POST /oid4vp/response`
-- `GET /oid4vp/result/{requestID}`
+- `POST /oid4vp/result`
 
 ## Quick Start
 

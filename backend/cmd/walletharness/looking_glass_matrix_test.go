@@ -506,9 +506,9 @@ func (env *lookingGlassMatrixEnv) submitLookingGlassVP(t *testing.T, tc lookingG
 			if step == "submit_response" {
 				requireAuthorizationResponseHop(t, submitted)
 				requirePresentedInstanceDiscarded(t, submitted)
+				env.requirePresentationAllowed(t, created, submitted)
 			}
 		}
-		env.requirePresentationAllowed(t, requestID)
 		return
 	}
 	body := map[string]interface{}{}
@@ -522,7 +522,7 @@ func (env *lookingGlassMatrixEnv) submitLookingGlassVP(t *testing.T, tc lookingG
 	}
 	requireAuthorizationResponseHop(t, submitted)
 	requirePresentedInstanceDiscarded(t, submitted)
-	env.requirePresentationAllowed(t, requestID)
+	env.requirePresentationAllowed(t, created, submitted)
 }
 
 // requirePresentedInstanceDiscarded checks that the wallet reports having
@@ -547,29 +547,74 @@ func requirePresentedInstanceDiscarded(t *testing.T, submitted map[string]interf
 
 // requirePresentationAllowed checks the verifier's own decision on the
 // response the wallet posted: an Authorization Response that reached the
-// verifier and was denied is not a working flow.
-func (env *lookingGlassMatrixEnv) requirePresentationAllowed(t *testing.T, requestID string) {
+// verifier and was denied is not a working flow. It reads the result as the
+// session that created the request does: with the transaction_id that
+// session was given and, when the Response Endpoint answered the wallet with
+// a redirect_uri, the Response Code in its fragment (OID4VP 1.0 Section 14.2).
+// The Response Code is taken from where the wallet redirects the user agent:
+// the Location of the 303 its redirect route answers (Section 8.2).
+func (env *lookingGlassMatrixEnv) requirePresentationAllowed(t *testing.T, created, submitted map[string]interface{}) {
 	t.Helper()
-	resp, err := env.httpClient.Get(env.baseURL + "/oid4vp/result/" + requestID)
+	body := map[string]interface{}{"transaction_id": asString(created["transaction_id"])}
+	upstream, _ := submitted["upstream_body"].(map[string]interface{})
+	redirectURI := strings.TrimSpace(asString(upstream["redirect_uri"]))
+	if haip := asString(created["profile"]) == "haip"; haip != (redirectURI != "") {
+		t.Fatalf("profile %q request was answered with redirect_uri %q", asString(created["profile"]), redirectURI)
+	}
+	if redirectURI != "" {
+		status, withheld := env.postJSON(t, env.baseURL+"/oid4vp/result", body)
+		if status != http.StatusOK || withheld["status"] != "awaiting_redirect" || withheld["result"] != nil {
+			t.Fatalf("result before the wallet's redirect is followed: %d %v", status, withheld)
+		}
+		location := env.followWalletRedirect(t, submitted)
+		if location != redirectURI {
+			t.Fatalf("wallet redirected the user agent to %q, want the redirect_uri %q", location, redirectURI)
+		}
+		parsed, err := url.Parse(location)
+		if err != nil {
+			t.Fatalf("redirect_uri %q: %v", location, err)
+		}
+		fragment, err := url.ParseQuery(parsed.Fragment)
+		if err != nil || fragment.Get("response_code") == "" {
+			t.Fatalf("redirect_uri %q carries no response_code in its fragment (%v)", location, err)
+		}
+		body["response_code"] = fragment.Get("response_code")
+	}
+	status, decoded := env.postJSON(t, env.baseURL+"/oid4vp/result", body)
+	if status != http.StatusOK || decoded["status"] != "completed" {
+		t.Fatalf("result status %d: %v", status, decoded)
+	}
+	result, _ := decoded["result"].(map[string]interface{})
+	policy, _ := result["policy"].(map[string]interface{})
+	if policy["allowed"] != true {
+		t.Fatalf("verifier denied the presentation: %v %v", policy["reason_codes"], policy["reasons"])
+	}
+}
+
+// followWalletRedirect requests the wallet's redirect route as the user agent
+// does after a presentation, without following the redirect it answers, and
+// returns the Location the wallet sends the user agent to.
+func (env *lookingGlassMatrixEnv) followWalletRedirect(t *testing.T, submitted map[string]interface{}) string {
+	t.Helper()
+	redirectPath := asString(submitted["wallet_redirect_path"])
+	if !strings.HasPrefix(redirectPath, verifierRedirectPath) {
+		t.Fatalf("wallet returned wallet_redirect_path %q (redirect_uri_not_followed %q)", redirectPath, asString(submitted["redirect_uri_not_followed"]))
+	}
+	userAgent := &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := userAgent.Get(env.walletURL + redirectPath)
 	if err != nil {
-		t.Fatalf("GET result: %v", err)
+		t.Fatalf("request wallet redirect route: %v", err)
 	}
 	defer resp.Body.Close()
-	var decoded struct {
-		Result struct {
-			Policy struct {
-				Allowed     bool     `json:"allowed"`
-				ReasonCodes []string `json:"reason_codes"`
-				Reasons     []string `json:"reasons"`
-			} `json:"policy"`
-		} `json:"result"`
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("wallet redirect route answered %d, want 303", resp.StatusCode)
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&decoded); err != nil {
-		t.Fatalf("decode result: %v", err)
-	}
-	if !decoded.Result.Policy.Allowed {
-		t.Fatalf("verifier denied the presentation: %v %v", decoded.Result.Policy.ReasonCodes, decoded.Result.Policy.Reasons)
-	}
+	return resp.Header.Get("Location")
 }
 
 // requireAuthorizationResponseHop checks that the wallet returned its own
@@ -737,6 +782,7 @@ func startLookingGlassMatrixEnv(t *testing.T) *lookingGlassMatrixEnv {
 	mux.HandleFunc("/api/preview", wallet.handleAPIPreview)
 	mux.HandleFunc("/api/present", wallet.handleAPIPresent)
 	mux.HandleFunc("/submit", wallet.handleSubmit)
+	mux.HandleFunc(verifierRedirectPath+"{handle}", wallet.handleVerifierRedirect)
 	walletServer := httptest.NewServer(mux)
 	t.Cleanup(walletServer.Close)
 

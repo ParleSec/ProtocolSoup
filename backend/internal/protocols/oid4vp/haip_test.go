@@ -99,24 +99,6 @@ func TestDCAPIAudienceAndOrigin(t *testing.T) {
 	}
 }
 
-func TestHAIPDirectPostAcknowledgementIncludesRedirectURI(t *testing.T) {
-	p := NewPlugin()
-	p.baseURL = "https://verifier.example"
-
-	acknowledgement := p.directPostAcknowledgement(&requestSession{
-		ID:      "request-123",
-		Profile: profileHAIP,
-	})
-	if got := acknowledgement["redirect_uri"]; got != "https://verifier.example/oid4vp/result/request-123" {
-		t.Fatalf("redirect_uri = %v, want HAIP result URI", got)
-	}
-
-	generalAcknowledgement := p.directPostAcknowledgement(&requestSession{ID: "request-456"})
-	if _, exists := generalAcknowledgement["redirect_uri"]; exists {
-		t.Fatal("general-profile direct_post acknowledgement must not include redirect_uri")
-	}
-}
-
 // newHAIPMdocVerifierServer is newMdocVerifierServer with a DNS-name base URL so
 // the HAIP-mandated x509_hash Client Identifier Prefix signer is available
 // (the ephemeral x509 signer is only created for DNS-name hosts).

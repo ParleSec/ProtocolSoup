@@ -57,6 +57,8 @@ import { toDataURL as toQRCodeDataURL } from 'qrcode'
 
 import { describeWalletAPIError, walletAPIURL, LOOKING_GLASS_HAIP_COERCION_GUIDANCE, OID4VP_REQUEST_SIGNER_CA_PATH } from '../lookingglass/wallet-client'
 
+import { walletRedirectURL } from '../lookingglass/oid4vp-redirect'
+
 const OID4VP_WALLET_SUBMIT_URL = walletAPIURL('/submit')
 const SAFE_QR_DATA_URL_PREFIX = 'data:image/png;base64,'
 // Credential Configurations advertised in Credential Issuer Metadata.
@@ -236,6 +238,8 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
   const [oid4vpWalletSubmitError, setOID4VPWalletSubmitError] = useState<string | null>(null)
   const [oid4vpWalletSubmitMessage, setOID4VPWalletSubmitMessage] = useState<string | null>(null)
   const [oid4vpLastPromptedRequestID, setOID4VPLastPromptedRequestID] = useState('')
+  // The verifier's redirect_uri, when the browser did not let this page open it.
+  const [oid4vpBlockedRedirectURI, setOID4VPBlockedRedirectURI] = useState('')
   const [oid4vpQueryMode, setOID4VPQueryMode] = useState<'dcql' | 'scope'>('dcql')
   const [oid4vpDCQLPresetId, setOID4VPDCQLPresetID] = useState(DEFAULT_OID4VP_DCQL_PRESET_ID)
   const [oid4vpDCQLInput, setOID4VPDCQLInput] = useState(
@@ -863,6 +867,31 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
     setOID4VPWalletModalOpen(false)
   }, [oid4vpWalletSubmitPending])
 
+  const oid4vpFlowCompleted = selectedProtocol?.id === 'oid4vp' && status === 'completed'
+  useEffect(() => {
+    setOID4VPBlockedRedirectURI('')
+  }, [oid4vpRequestID, oid4vpFlowCompleted])
+
+  // OpenID4VP 1.0 Section 8.2: "When this parameter is present the Wallet MUST
+  // redirect the user agent to this URI." The wallet holds the redirect_uri
+  // and returns wallet_redirect_path, its own route that answers 303 with the
+  // URI in Location. This browser is the wallet's user agent, so it opens that
+  // route, and only when the redirect_uri is this verifier's own. The page the
+  // redirect loads hands the Response Code to this session. Returns whether
+  // the wallet returned a redirect to follow.
+  const followOID4VPRedirect = useCallback((responsePayload: Record<string, unknown> | null): boolean => {
+    const redirectURL = walletRedirectURL(
+      String(responsePayload?.redirect_uri || '').trim(),
+      String(responsePayload?.wallet_redirect_path || '').trim(),
+    )
+    if (!redirectURL) {
+      return false
+    }
+    const opened = window.open(redirectURL, '_blank')
+    setOID4VPBlockedRedirectURI(opened ? '' : redirectURL)
+    return true
+  }, [])
+
   const injectWalletLifecycleEvents = useCallback((responsePayload: Record<string, unknown> | null) => {
     if (!responsePayload) return
     const events = responsePayload._looking_glass_events
@@ -920,6 +949,7 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
         throw new Error(describeWalletSubmitError(responsePayload, `Wallet submission failed (${response.status})`))
       }
       injectWalletLifecycleEvents(responsePayload)
+      const redirected = followOID4VPRedirect(responsePayload)
       const upstreamStatus = Number(responsePayload?.upstream_status || 0)
       const credentialSource = String(responsePayload?.credential_source || '').trim()
       const effectiveWalletSubject = String(responsePayload?.wallet_subject || '').trim()
@@ -943,6 +973,7 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
           effectiveWalletSubject ? `Wallet subject: ${effectiveWalletSubject}.` : '',
           disclosureClaims.length > 0 ? `Disclosed claims: ${disclosureClaims.join(', ')}.` : '',
           sourceMessage,
+          redirected ? 'Wallet redirected to redirect_uri.' : '',
           'Checking verifier result...',
         ].filter(Boolean).join(' '),
       )
@@ -968,6 +999,7 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
     wireSessionId,
     executeFlow,
     injectWalletLifecycleEvents,
+    followOID4VPRedirect,
   ])
 
   const executeOID4VPWalletStep = useCallback(async (
@@ -1035,6 +1067,7 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
       }
       setOID4VPStepwiseLastStep(step)
 
+      const redirected = step === 'submit_response' && followOID4VPRedirect(responsePayload)
       const upstreamStatus = Number(responsePayload?.upstream_status || 0)
       const credentialSource = String(responsePayload?.credential_source || '').trim()
       const disclosureClaims = Array.isArray(responsePayload?.disclosure_claims)
@@ -1048,6 +1081,7 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
           disclosureClaims.length > 0 ? `Disclosed claims: ${disclosureClaims.join(', ')}.` : '',
           step === 'build_presentation' && nextVPToken ? 'vp_token generated and cached for submit step.' : '',
           step === 'submit_response' && upstreamStatus > 0 ? `Verifier callback accepted (upstream ${upstreamStatus}).` : '',
+          redirected ? 'Wallet redirected to redirect_uri.' : '',
         ].filter(Boolean).join(' '),
       )
 
@@ -1077,6 +1111,7 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
     oid4vpStepwiseVPToken,
     executeFlow,
     injectWalletLifecycleEvents,
+    followOID4VPRedirect,
   ])
 
   // A selection made in the view leaves no query in the URL. Writing the
@@ -2451,6 +2486,22 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
             {selectedProtocol?.id === 'oid4vp' && oid4vpWalletSubmitMessage && !oid4vpWalletSubmitError && (
               <div className="mb-3 p-3 rounded-lg border border-green-500/30 bg-green-500/5 text-xs text-green-300">
                 {oid4vpWalletSubmitMessage}
+              </div>
+            )}
+            {selectedProtocol?.id === 'oid4vp' && oid4vpBlockedRedirectURI && (
+              <div className="mb-3 p-3 rounded-lg border border-amber-500/30 bg-amber-500/5 text-xs text-amber-300 flex flex-wrap items-center gap-2" role="status">
+                <Hand className="w-4 h-4 flex-shrink-0" aria-hidden />
+                <span>The browser blocked the redirect. The verifier withholds the result until it is followed (HAIP 1.0 Section 5.1).</span>
+                <a
+                  href={oid4vpBlockedRedirectURI}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => setOID4VPBlockedRedirectURI('')}
+                  className="inline-flex items-center gap-1 text-accent-cyan underline underline-offset-2 hover:text-white"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" aria-hidden />
+                  Open redirect_uri
+                </a>
               </div>
             )}
             <RealFlowPanel

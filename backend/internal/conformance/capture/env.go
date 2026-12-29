@@ -51,6 +51,9 @@ type Env struct {
 
 	mu        sync.Mutex
 	expiresAt time.Time
+	// transactions holds, by request_id, the transaction_id the verifier
+	// returned to this client when it created the request.
+	transactions map[string]string
 }
 
 // NewEnv builds an Env whose recorded requests go through recorder. Both
@@ -224,6 +227,33 @@ func (e *Env) PublishAfter() time.Time {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.expiresAt
+}
+
+// noteTransaction keeps the transaction_id of a request the verifier created
+// for this client, as the frontend of a Verifier keeps it in its session.
+func (e *Env) noteTransaction(created map[string]any) {
+	requestID, _ := created["request_id"].(string)
+	transactionID, _ := created["transaction_id"].(string)
+	if requestID == "" || transactionID == "" {
+		return
+	}
+	e.mu.Lock()
+	if e.transactions == nil {
+		e.transactions = map[string]string{}
+	}
+	e.transactions[requestID] = transactionID
+	e.mu.Unlock()
+}
+
+// TransactionID is the transaction_id the verifier returned for requestID.
+func (e *Env) TransactionID(requestID string) (string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	transactionID := e.transactions[requestID]
+	if transactionID == "" {
+		return "", fmt.Errorf("request creation returned no transaction_id for request %s", requestID)
+	}
+	return transactionID, nil
 }
 
 // NewForm builds a form-encoded POST.

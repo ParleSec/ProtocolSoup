@@ -2,12 +2,14 @@ package oid4vp
 
 import (
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -70,6 +72,68 @@ type walletResponsePayload struct {
 	// Appendix A.2), so the Verifier frontend, which holds the request_id from
 	// the same browser context, submits it here for correlation.
 	RequestID string `json:"request_id,omitempty"`
+	// Error, ErrorDescription and ErrorURI are the parameters of an
+	// Authorization Error Response (OID4VP 1.0 Section 8.5). A Wallet posts
+	// them form-encoded to the Response Endpoint, so the JSON body of the
+	// Digital Credentials API path does not carry them.
+	Error            string `json:"-"`
+	ErrorDescription string `json:"-"`
+	ErrorURI         string `json:"-"`
+}
+
+// authorizationError returns the Authorization Error Response in the payload,
+// or nil when the payload has no error parameter.
+func (payload *walletResponsePayload) authorizationError() *authorizationErrorResponse {
+	if payload.Error == "" {
+		return nil
+	}
+	return &authorizationErrorResponse{
+		Error:            payload.Error,
+		ErrorDescription: payload.ErrorDescription,
+		ErrorURI:         payload.ErrorURI,
+	}
+}
+
+// authorizationErrorResponse is the Authorization Error Response a Wallet
+// sent in place of a VP Token. OID4VP 1.0 Section 8.5: "The error response
+// follows the rules as defined in [RFC6749], with the following additional
+// clarifications:". The parameters are kept as the Wallet sent them.
+type authorizationErrorResponse struct {
+	Error            string `json:"error"`
+	ErrorDescription string `json:"error_description,omitempty"`
+	ErrorURI         string `json:"error_uri,omitempty"`
+}
+
+// validate checks the parameters against the character sets of RFC 6749
+// Section 4.1.2.1: "Values for the "error" parameter MUST NOT include
+// characters outside the set %x20-21 / %x23-5B / %x5D-7E." The same set
+// holds for error_description, and error_uri has it without the space.
+func (e *authorizationErrorResponse) validate() error {
+	if !inErrorCharacterSet(e.Error, true) {
+		return errors.New("error includes a character outside the set %x20-21 / %x23-5B / %x5D-7E")
+	}
+	if !inErrorCharacterSet(e.ErrorDescription, true) {
+		return errors.New("error_description includes a character outside the set %x20-21 / %x23-5B / %x5D-7E")
+	}
+	if !inErrorCharacterSet(e.ErrorURI, false) {
+		return errors.New("error_uri includes a character outside the set %x21 / %x23-5B / %x5D-7E")
+	}
+	return nil
+}
+
+// inErrorCharacterSet reports whether value stays inside %x21 / %x23-5B /
+// %x5D-7E, with %x20 as well when space is allowed.
+func inErrorCharacterSet(value string, space bool) bool {
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		switch {
+		case c == 0x20 && space:
+		case c == 0x21, c >= 0x23 && c <= 0x5B, c >= 0x5D && c <= 0x7E:
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http.Request) {
@@ -271,6 +335,15 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 
 	now := time.Now().UTC()
 	requestID := p.randomValue(24)
+	// request_id names the request to the Wallet: it is the path of the
+	// request_uri and the jti of the Request Object. transaction_id is the
+	// second random number of OID4VP 1.0 Section 14.3.3 and goes only to the
+	// caller that is creating this request.
+	transactionID, err := randomSecret()
+	if err != nil {
+		writeServerError(w, "generate transaction_id", err)
+		return
+	}
 	// requestClaims holds the Authorization Request parameters (OID4VP 1.0
 	// Section 5.1). A signed request adds the Request Object claims to them
 	// below; an unsigned request sends them as they are.
@@ -372,6 +445,7 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 	}
 	session := &requestSession{
 		ID:                    requestID,
+		TransactionID:         transactionID,
 		ClientID:              req.ClientID,
 		ClientIDPrefix:        clientIDPrefix,
 		Nonce:                 nonce,
@@ -396,6 +470,7 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 	p.mu.Lock()
 	p.requests[requestID] = session
 	p.requestsByState[state] = requestID
+	p.requestsByTransaction[transactionID] = requestID
 	if err := p.persistRequestSessionLocked(session); err != nil {
 		p.mu.Unlock()
 		writeServerError(w, "persist request session", err)
@@ -464,6 +539,7 @@ func (p *Plugin) handleCreateAuthorizationRequest(w http.ResponseWriter, r *http
 
 	responsePayload := map[string]interface{}{
 		"request_id":          requestID,
+		"transaction_id":      transactionID,
 		"response_mode":       req.ResponseMode,
 		"response_uri":        req.ResponseURI,
 		"state":               state,
@@ -710,7 +786,17 @@ func (p *Plugin) handleWalletResponse(w http.ResponseWriter, r *http.Request) {
 	}
 
 	vpToken := payload.VPToken
-	if isEncryptedResponseMode(session.ResponseMode) {
+	// OID4VP 1.0 Section 8.3.1: "If a Wallet is unable to generate an
+	// encrypted response, it MAY send an error response without encryption as
+	// per Section 8.2." So error parameters in the form body are read under
+	// either Response Mode. Under an encrypted Response Mode they can also
+	// arrive as members of the encrypted response.
+	errorResponse := payload.authorizationError()
+	if errorResponse != nil && strings.TrimSpace(payload.Response) != "" {
+		writeOID4VPError(w, http.StatusBadRequest, "invalid_request", "error and response must not be sent together")
+		return
+	}
+	if isEncryptedResponseMode(session.ResponseMode) && errorResponse == nil {
 		if strings.TrimSpace(payload.Response) == "" {
 			writeOID4VPError(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("response is required for %s", session.ResponseMode))
 			return
@@ -725,7 +811,7 @@ func (p *Plugin) handleWalletResponse(w http.ResponseWriter, r *http.Request) {
 			writeOID4VPError(w, http.StatusBadRequest, "invalid_request", "request session has no response encryption key")
 			return
 		}
-		extractedVPToken, extractedState, err := decryptMdocResponse(payload.Response, *session.ResponseEncryptionJWK)
+		extractedVPToken, extractedState, extractedError, err := decryptMdocResponse(payload.Response, *session.ResponseEncryptionJWK)
 		if err != nil {
 			writeOID4VPError(w, http.StatusBadRequest, "invalid_request", err.Error())
 			return
@@ -740,6 +826,11 @@ func (p *Plugin) handleWalletResponse(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		vpToken = extractedVPToken
+		errorResponse = extractedError
+	}
+	if errorResponse != nil {
+		p.processAuthorizationErrorResponse(w, sessionID, session, vpToken, errorResponse)
+		return
 	}
 	if strings.TrimSpace(vpToken) == "" {
 		writeOID4VPError(w, http.StatusBadRequest, "invalid_request", "vp_token is required")
@@ -747,19 +838,10 @@ func (p *Plugin) handleWalletResponse(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result := p.evaluateVPToken(session, vpToken)
-	p.mu.Lock()
-	if session.Result != nil {
-		p.mu.Unlock()
-		writeOID4VPError(w, http.StatusBadRequest, "invalid_request", "request session already completed")
+	acknowledgement, concluded := p.concludeRequest(w, session, result, nil)
+	if !concluded {
 		return
 	}
-	session.Result = result
-	if err := p.persistRequestSessionLocked(session); err != nil {
-		p.mu.Unlock()
-		writeServerError(w, "persist request result", err)
-		return
-	}
-	p.mu.Unlock()
 
 	eventType := lookingglass.EventTypeFlowStep
 	eventTitle := "OID4VP Response Evaluated"
@@ -806,12 +888,12 @@ func (p *Plugin) handleWalletResponse(w http.ResponseWriter, r *http.Request) {
 
 	// The browser-mediated direct_post response endpoint is an
 	// authorization-response receiver, not a result API. Keep the full
-	// verification result in the request session (and expose it through
-	// GET /result/{requestID}). Return a JSON object without internal policy
-	// fields: OID4VP wallets require a response body, while extra result keys
-	// are not part of the direct_post contract.
+	// verification result in the request session (and release it through
+	// POST /result). Return a JSON object without internal policy fields:
+	// OID4VP wallets require a response body, while extra result keys are not
+	// part of the direct_post contract.
 	if !session.isDCAPI() {
-		writeJSON(w, http.StatusOK, p.directPostAcknowledgement(session))
+		p.answerResponseEndpoint(w, sessionID, session, acknowledgement)
 		return
 	}
 
@@ -825,6 +907,102 @@ func (p *Plugin) handleWalletResponse(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// processAuthorizationErrorResponse records the Authorization Error Response
+// a Wallet sent for a request and answers it. OID4VP 1.0 Section 8.2: "If the
+// Response URI has successfully processed the Authorization Response or
+// Authorization Error Response, it MUST respond with an HTTP status code of
+// 200 with Content-Type of application/json and a JSON object in the response
+// body." The error is the outcome of the request: no presentation is
+// evaluated, and the session that created the request reads the error
+// through POST /result.
+func (p *Plugin) processAuthorizationErrorResponse(w http.ResponseWriter, sessionID string, session *requestSession, vpToken string, errorResponse *authorizationErrorResponse) {
+	if session.isDCAPI() {
+		// OID4VP 1.0 Appendix A.4 returns a protocol error to the Verifier's
+		// page through the Digital Credentials API, not to this endpoint.
+		writeOID4VPError(w, http.StatusBadRequest, "invalid_request", "vp_token is required")
+		return
+	}
+	if strings.TrimSpace(vpToken) != "" {
+		writeOID4VPError(w, http.StatusBadRequest, "invalid_request", "error and vp_token must not be sent together")
+		return
+	}
+	if err := errorResponse.validate(); err != nil {
+		writeOID4VPError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	acknowledgement, concluded := p.concludeRequest(w, session, nil, errorResponse)
+	if !concluded {
+		return
+	}
+	p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "OID4VP Authorization Error Response Received", map[string]interface{}{
+		"request_id":             session.ID,
+		"response_mode":          session.ResponseMode,
+		"error":                  errorResponse.Error,
+		"error_description":      errorResponse.ErrorDescription,
+		"error_uri":              errorResponse.ErrorURI,
+		"vp_token_present":       false,
+		"presentation_evaluated": false,
+	}, append(p.vpAnnotation("error_response"), p.vpAnnotation("direct_post")...)...)
+	p.answerResponseEndpoint(w, sessionID, session, acknowledgement)
+}
+
+// concludeRequest records how a request ended, with a verification result or
+// with the Wallet's Authorization Error Response, and returns the JSON object
+// the Response Endpoint answers with. When the request cannot be concluded it
+// writes the error answer itself and reports false.
+func (p *Plugin) concludeRequest(w http.ResponseWriter, session *requestSession, result *models.OID4VPVerificationResult, errorResponse *authorizationErrorResponse) (map[string]interface{}, bool) {
+	// OID4VP 1.0 Section 8.2: "The Verifier MUST include a fresh,
+	// cryptographically random value in the URL." It is made here, once the
+	// Authorization Response has been processed, so no party holds it before
+	// the Wallet is handed the redirect_uri that carries it.
+	responseCode := ""
+	if session.returnsRedirectURI() {
+		var err error
+		responseCode, err = randomSecret()
+		if err != nil {
+			writeServerError(w, "generate response_code", err)
+			return nil, false
+		}
+	}
+	acknowledgement, err := p.directPostAcknowledgement(session, responseCode)
+	if err != nil {
+		writeServerError(w, "build redirect_uri", err)
+		return nil, false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if session.Result != nil || session.ErrorResponse != nil {
+		writeOID4VPError(w, http.StatusBadRequest, "invalid_request", "request session already completed")
+		return nil, false
+	}
+	session.Result = result
+	session.ErrorResponse = errorResponse
+	session.ResponseCode = responseCode
+	if err := p.persistRequestSessionLocked(session); err != nil {
+		writeServerError(w, "persist request result", err)
+		return nil, false
+	}
+	return acknowledgement, true
+}
+
+// answerResponseEndpoint writes the JSON object a Wallet's POST to the
+// Response Endpoint is answered with, and reports a redirect_uri it carries.
+func (p *Plugin) answerResponseEndpoint(w http.ResponseWriter, sessionID string, session *requestSession, acknowledgement map[string]interface{}) {
+	if redirectURI, returned := acknowledgement["redirect_uri"].(string); returned {
+		// The event names where the Wallet is sent, not the Response Code:
+		// that is for the receiver of the redirect and no one else.
+		endpoint, _, _ := strings.Cut(redirectURI, "#")
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityInfo, "OID4VP redirect_uri Returned", map[string]interface{}{
+			"request_id":             session.ID,
+			"redirect_uri_endpoint":  endpoint,
+			"response_code_location": "fragment",
+			"response_code_bits":     256,
+			"result_release":         "transaction_id and response_code",
+		}, append(p.vpAnnotation("response_code"), p.vpAnnotation("haip_redirect")...)...)
+	}
+	writeJSON(w, http.StatusOK, acknowledgement)
+}
+
 // requestsW3CCredential reports whether a dcql_query asks for a W3C Verifiable
 // Credential format.
 func requestsW3CCredential(dcqlQuery string) bool {
@@ -836,41 +1014,173 @@ func requestsW3CCredential(dcqlQuery string) bool {
 	return false
 }
 
-func (p *Plugin) directPostAcknowledgement(session *requestSession) map[string]interface{} {
+// verifierRedirectPath is where the Verifier's frontend receives the Wallet's
+// redirect: the page that reads the Response Code from the fragment and hands
+// it to the session that created the request.
+const verifierRedirectPath = "/callback"
+
+// directPostAcknowledgement is the JSON object the Response Endpoint answers
+// a processed Authorization Response or Authorization Error Response with
+// (OID4VP 1.0 Section 8.2). It carries redirect_uri when responseCode is set.
+func (p *Plugin) directPostAcknowledgement(session *requestSession, responseCode string) (map[string]interface{}, error) {
 	acknowledgement := map[string]interface{}{}
-	if session != nil && session.Profile == profileHAIP {
-		// HAIP 1.0 §5.1 requires redirect_uri in the response to the Wallet's
-		// POST to response_uri.
-		acknowledgement["redirect_uri"] = strings.TrimRight(p.baseURL, "/") + "/oid4vp/result/" + session.ID
+	if responseCode == "" {
+		return acknowledgement, nil
 	}
-	return acknowledgement
+	redirectURI, err := p.redirectURI(session, responseCode)
+	if err != nil {
+		return nil, err
+	}
+	acknowledgement["redirect_uri"] = redirectURI
+	return acknowledgement, nil
 }
 
-func (p *Plugin) handleGetVerificationResult(w http.ResponseWriter, r *http.Request) {
-	requestID := strings.TrimSpace(chi.URLParam(r, "requestID"))
-	if requestID == "" {
-		writeOID4VPError(w, http.StatusBadRequest, "invalid_request", "requestID is required")
+// redirectURI builds the redirect_uri the Response Endpoint returns. OID4VP
+// 1.0 Section 8.2: "The value can be added as a path component, as a fragment
+// or as a parameter to the URL." The Response Code goes in the fragment, the
+// one of the three a user agent sends to no server, so it reaches no access
+// log and no Referer header.
+//
+// The URI is at the origin the Wallet posted the Authorization Response to,
+// so the user agent returns to the frontend that named that response_uri. A
+// request whose response_uri is not an http or https URL has the Verifier's
+// own origin.
+func (p *Plugin) redirectURI(session *requestSession, responseCode string) (string, error) {
+	origin, err := url.Parse(p.baseURL)
+	if err != nil {
+		return "", fmt.Errorf("verifier base URL: %w", err)
+	}
+	if responseURI, err := url.Parse(session.ResponseURI); err == nil && responseURI.Host != "" &&
+		(responseURI.Scheme == "https" || responseURI.Scheme == "http") {
+		origin = responseURI
+	}
+	redirect := url.URL{
+		Scheme:   origin.Scheme,
+		Host:     origin.Host,
+		Path:     verifierRedirectPath,
+		Fragment: url.Values{"response_code": {responseCode}}.Encode(),
+	}
+	return redirect.String(), nil
+}
+
+// verificationResultRequest is what the Verifier's frontend sends to read the
+// result of a request it created. Both values are secrets, so they travel in
+// the body of a POST and never in a URL.
+type verificationResultRequest struct {
+	TransactionID string `json:"transaction_id"`
+	ResponseCode  string `json:"response_code,omitempty"`
+}
+
+// handleVerificationResult is the interface the Verifier's frontend reads
+// Authorization Response data through (OID4VP 1.0 Section 13.3, steps 8 and
+// 9). Section 14.3.3: "Implementations of this specification MUST have
+// security mechanisms in place to prevent inadvertent requests against this
+// internal interface." The result is found by transaction_id alone, which
+// only the session that created the request holds, and, when the Response
+// Endpoint returned a redirect_uri, is released only with the Response Code
+// that redirect carried.
+func (p *Plugin) handleVerificationResult(w http.ResponseWriter, r *http.Request) {
+	sessionID := p.getSessionFromRequest(r)
+
+	var req verificationResultRequest
+	if err := jsonDecode(r, &req); err != nil {
+		writeOID4VPError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	transactionID := strings.TrimSpace(req.TransactionID)
+	presentedCode := strings.TrimSpace(req.ResponseCode)
+	if transactionID == "" {
+		writeOID4VPError(w, http.StatusBadRequest, "invalid_request", "transaction_id is required")
 		return
 	}
 
 	p.mu.RLock()
-	session, ok := p.requests[requestID]
+	var (
+		found         bool
+		requestID     string
+		responseCode  string
+		result        *models.OID4VPVerificationResult
+		errorResponse *authorizationErrorResponse
+	)
+	if session := p.requests[p.requestsByTransaction[transactionID]]; session != nil &&
+		!time.Now().UTC().After(session.ExpiresAt.Add(requestSessionGrace)) {
+		found = true
+		requestID = session.ID
+		responseCode = session.ResponseCode
+		result = session.Result
+		errorResponse = session.ErrorResponse
+	}
 	p.mu.RUnlock()
-	if !ok {
-		writeOID4VPError(w, http.StatusNotFound, "invalid_request", "request not found")
+	if !found {
+		writeOID4VPError(w, http.StatusNotFound, "invalid_request", "transaction not found")
 		return
 	}
-	if session.Result == nil {
+	if result == nil && errorResponse == nil {
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"request_id": requestID,
 			"status":     "pending",
 		})
 		return
 	}
+
+	eventData := map[string]interface{}{
+		"request_id":              requestID,
+		"transaction_id_matched":  true,
+		"response_code_required":  responseCode != "",
+		"response_code_presented": presentedCode != "",
+	}
+	if responseCode != "" {
+		// OID4VP 1.0 Section 14.2: "the Verifier's Response URI MUST require
+		// the frontend to pass the respective Response Code when fetching the
+		// Authorization Response." HAIP 1.0 Section 5.1: "Verifiers MUST
+		// reject presentations if Wallets do not follow the redirect back or
+		// the redirect back arrives in a different user session to the one
+		// the request was initiated in." A redirect that was not followed
+		// delivers no Response Code, and one that arrives in another user
+		// session finds no transaction_id there, so in both cases the
+		// presentation is released to no one.
+		if presentedCode == "" {
+			eventData["result_released"] = false
+			p.emitEvent(sessionID, lookingglass.EventTypeSecurityInfo, "OID4VP Result Withheld Until Redirect", eventData,
+				append(p.vpAnnotation("result_release"), p.vpAnnotation("haip_redirect_back")...)...)
+			writeJSON(w, http.StatusOK, map[string]interface{}{
+				"request_id": requestID,
+				"status":     "awaiting_redirect",
+			})
+			return
+		}
+		if subtle.ConstantTimeCompare([]byte(presentedCode), []byte(responseCode)) != 1 {
+			eventData["response_code_matched"] = false
+			eventData["result_released"] = false
+			p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "OID4VP Response Code Rejected", eventData,
+				append(p.vpAnnotation("result_release"), p.vpAnnotation("haip_redirect_back")...)...)
+			writeOID4VPError(w, http.StatusForbidden, "access_denied", "response_code is not the Response Code returned for this transaction")
+			return
+		}
+		eventData["response_code_matched"] = true
+	}
+	eventData["result_released"] = true
+	if errorResponse != nil {
+		// The Wallet answered the request with an Authorization Error
+		// Response, so there is no presentation and no policy decision. The
+		// error is released as the Wallet sent it.
+		eventData["authorization_error"] = errorResponse
+		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "OID4VP Authorization Error Response Released", eventData,
+			append(p.vpAnnotation("transaction_id"), p.vpAnnotation("error_response")...)...)
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"request_id":          requestID,
+			"status":              "authorization_error",
+			"authorization_error": errorResponse,
+		})
+		return
+	}
+	eventData["policy_allowed"] = result.Policy.Allowed
+	p.emitEvent(sessionID, lookingglass.EventTypeFlowStep, "OID4VP Result Released", eventData,
+		append(p.vpAnnotation("transaction_id"), p.vpAnnotation("result_release")...)...)
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"request_id": requestID,
 		"status":     "completed",
-		"result":     session.Result,
+		"result":     result,
 	})
 }
 
@@ -933,7 +1243,7 @@ func (p *Plugin) requestSessionForEncryptedResponse(compactJWE string) (string, 
 		matchedSession *requestSession
 	)
 	for candidateID, candidate := range candidates {
-		_, extractedState, err := decryptMdocResponse(compactJWE, *candidate.ResponseEncryptionJWK)
+		_, extractedState, _, err := decryptMdocResponse(compactJWE, *candidate.ResponseEncryptionJWK)
 		if err != nil || extractedState != candidate.State {
 			continue
 		}
@@ -2016,9 +2326,12 @@ func parseWalletResponsePayload(r *http.Request) (*walletResponsePayload, error)
 		return nil, fmt.Errorf("invalid response payload")
 	}
 	return &walletResponsePayload{
-		State:    strings.TrimSpace(r.FormValue("state")),
-		VPToken:  strings.TrimSpace(r.FormValue("vp_token")),
-		Response: strings.TrimSpace(r.FormValue("response")),
+		State:            strings.TrimSpace(r.FormValue("state")),
+		VPToken:          strings.TrimSpace(r.FormValue("vp_token")),
+		Response:         strings.TrimSpace(r.FormValue("response")),
+		Error:            r.FormValue("error"),
+		ErrorDescription: r.FormValue("error_description"),
+		ErrorURI:         r.FormValue("error_uri"),
 	}, nil
 }
 

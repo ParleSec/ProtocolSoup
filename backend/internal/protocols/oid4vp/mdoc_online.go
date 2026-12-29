@@ -156,10 +156,13 @@ func encryptECDHESResponse(verifierEncJWK crypto.JWK, vpToken string, state stri
 // the JWE payload. The verifier reconstructs the handover from its own enc key
 // thumbprint, so an attacker re-encrypting to a different key is detectable via
 // the device-authentication failure (OID4VP 1.0 Appendix B.2.6 anti-substitution).
-func decryptMdocResponse(compactJWE string, encPrivJWK crypto.JWK) (vpToken string, state string, err error) {
+//
+// A payload with an error member is an Authorization Error Response (OID4VP
+// 1.0 Section 8.5): it is returned as errorResponse and needs no vp_token.
+func decryptMdocResponse(compactJWE string, encPrivJWK crypto.JWK) (vpToken string, state string, errorResponse *authorizationErrorResponse, err error) {
 	priv, err := ecPrivateKeyFromJWK(encPrivJWK)
 	if err != nil {
-		return "", "", fmt.Errorf("load response decryption key: %w", err)
+		return "", "", nil, fmt.Errorf("load response decryption key: %w", err)
 	}
 	object, err := jose.ParseEncrypted(
 		strings.TrimSpace(compactJWE),
@@ -167,21 +170,34 @@ func decryptMdocResponse(compactJWE string, encPrivJWK crypto.JWK) (vpToken stri
 		ecdhesContentEncryptions,
 	)
 	if err != nil {
-		return "", "", fmt.Errorf("parse mdoc encrypted response: %w", err)
+		return "", "", nil, fmt.Errorf("parse mdoc encrypted response: %w", err)
 	}
 	plaintext, err := object.Decrypt(priv)
 	if err != nil {
-		return "", "", fmt.Errorf("decrypt mdoc encrypted response: %w", err)
+		return "", "", nil, fmt.Errorf("decrypt mdoc encrypted response: %w", err)
 	}
 	var payload struct {
-		VPToken json.RawMessage `json:"vp_token"`
-		State   string          `json:"state"`
+		VPToken          json.RawMessage `json:"vp_token"`
+		State            string          `json:"state"`
+		Error            string          `json:"error"`
+		ErrorDescription string          `json:"error_description"`
+		ErrorURI         string          `json:"error_uri"`
 	}
 	if err := json.Unmarshal(plaintext, &payload); err != nil {
-		return "", "", fmt.Errorf("parse mdoc encrypted response payload: %w", err)
+		return "", "", nil, fmt.Errorf("parse mdoc encrypted response payload: %w", err)
+	}
+	if payload.Error != "" {
+		errorResponse = &authorizationErrorResponse{
+			Error:            payload.Error,
+			ErrorDescription: payload.ErrorDescription,
+			ErrorURI:         payload.ErrorURI,
+		}
 	}
 	if len(payload.VPToken) == 0 {
-		return "", "", fmt.Errorf("mdoc encrypted response is missing vp_token")
+		if errorResponse != nil {
+			return "", payload.State, errorResponse, nil
+		}
+		return "", "", nil, fmt.Errorf("mdoc encrypted response is missing vp_token")
 	}
 	// vp_token may be a JSON object/array (DCQL-keyed) or a JSON string (bare
 	// DeviceResponse). Re-serialize objects/arrays; unwrap a JSON string.
@@ -192,7 +208,7 @@ func decryptMdocResponse(compactJWE string, encPrivJWK crypto.JWK) (vpToken stri
 			vpToken = unwrapped
 		}
 	}
-	return vpToken, payload.State, nil
+	return vpToken, payload.State, errorResponse, nil
 }
 
 // dcqlRequestsMdoc reports whether a DCQL query asks for at least one mso_mdoc
