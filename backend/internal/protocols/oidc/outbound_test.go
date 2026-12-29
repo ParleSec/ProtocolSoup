@@ -12,32 +12,10 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
+	"github.com/ParleSec/ProtocolSoup/internal/outbound"
 	"github.com/ParleSec/ProtocolSoup/internal/protocols/oauth2"
 	"github.com/ParleSec/ProtocolSoup/pkg/models"
 )
-
-// A URL a client supplies is fetched only from a public address.
-func TestOutboundFetchBlocksNonPublicAddresses(t *testing.T) {
-	blocked := []string{
-		"127.0.0.1", "127.8.8.8", "10.0.0.1", "172.16.0.1", "172.31.255.254", "192.168.1.1",
-		"169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1", "255.255.255.255",
-		"::1", "::", "fe80::1", "fd00::1", "fdaa::3", "ff02::1", "::ffff:10.0.0.1", "::ffff:127.0.0.1",
-		"64:ff9b::a00:1", "2001:db8::1",
-	}
-	for _, address := range blocked {
-		if !isBlockedOutboundAddress(net.ParseIP(address)) {
-			t.Errorf("%s must be refused", address)
-		}
-	}
-	for _, address := range []string{"8.8.8.8", "1.1.1.1", "2606:4700:4700::1111"} {
-		if isBlockedOutboundAddress(net.ParseIP(address)) {
-			t.Errorf("%s is a public address and must be allowed", address)
-		}
-	}
-	if !isBlockedOutboundAddress(nil) {
-		t.Error("an address that cannot be parsed must be refused")
-	}
-}
 
 // loopbackListener listens on a loopback address and counts the TCP
 // connections it accepts, closing each at once. A fetch that is refused
@@ -71,20 +49,20 @@ func TestRequestURIAndSectorIdentifierAreNeverFetchedFromALoopbackAddress(t *tes
 		t.Fatal(err)
 	}
 
-	if _, err := guardedHTTPSGet("request_uri", target, "", 1024, 1); !errors.Is(err, errBlockedOutboundAddress) {
+	if _, err := guardedHTTPSGet("request_uri", target, "", 1024, 1); !errors.Is(err, outbound.ErrBlockedAddress) {
 		t.Errorf("guardedHTTPSGet: err = %v, want the blocked address error", err)
 	}
 	p := newTestPlugin(t)
-	if _, err := p.fetchRequestObject(origin + "/request.jwt#hash"); !errors.Is(err, errBlockedOutboundAddress) {
+	if _, err := p.fetchRequestObject(origin + "/request.jwt#hash"); !errors.Is(err, outbound.ErrBlockedAddress) {
 		t.Errorf("fetchRequestObject: err = %v, want the blocked address error", err)
 	}
-	if _, err := fetchSectorIdentifierDocument(origin + "/sector.json"); !errors.Is(err, errBlockedOutboundAddress) {
+	if _, err := fetchSectorIdentifierDocument(origin + "/sector.json"); !errors.Is(err, outbound.ErrBlockedAddress) {
 		t.Errorf("fetchSectorIdentifierDocument: err = %v, want the blocked address error", err)
 	}
 	// The dial is guarded as well as the lookup before it, for a name that
 	// resolves to a public address first and a private one afterwards.
-	if _, err := secureOutboundDialContext(t.Context(), "tcp", target.Host); !errors.Is(err, errBlockedOutboundAddress) {
-		t.Errorf("secureOutboundDialContext: err = %v, want the blocked address error", err)
+	if _, err := (outbound.Guard{}).DialContext(t.Context(), "tcp", target.Host); !errors.Is(err, outbound.ErrBlockedAddress) {
+		t.Errorf("DialContext: err = %v, want the blocked address error", err)
 	}
 	if got := connections.Load(); got != 0 {
 		t.Fatalf("the loopback listener accepted %d connections, want none", got)
