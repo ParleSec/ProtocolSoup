@@ -12,13 +12,13 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
+	"github.com/ParleSec/ProtocolSoup/internal/outbound"
 	"github.com/ParleSec/ProtocolSoup/internal/vc"
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -380,27 +380,23 @@ func ownStatusListHTTPClient(plugin *Plugin) *http.Client {
 	}
 }
 
+// externalFetchTimeout bounds one fetch of a URL that arrives in a credential
+// or presentation, and the lookup of its host before the fetch.
+const externalFetchTimeout = 5 * time.Second
+
 // validateExternalHTTPSURL refuses a URL this verifier did not choose itself
-// unless it is https and its host resolves only to public addresses. resource
-// names what the URL is for in the error text.
+// unless it is https and its host resolves only to public addresses, by the
+// rule of package outbound. resource names what the URL is for in the error
+// text.
 func validateExternalHTTPSURL(resource string, raw string) error {
 	parsed, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
 		return fmt.Errorf("%s URI must be an absolute HTTPS URL without userinfo", resource)
 	}
-	addresses, err := net.LookupIP(parsed.Hostname())
-	if err != nil {
-		return fmt.Errorf("%s host could not be resolved", resource)
-	}
-	for _, address := range addresses {
-		value, ok := netip.AddrFromSlice(address)
-		if !ok {
-			continue
-		}
-		value = value.Unmap()
-		if value.IsLoopback() || value.IsPrivate() || value.IsLinkLocalUnicast() || value.IsLinkLocalMulticast() || value.IsMulticast() || value.IsUnspecified() {
-			return fmt.Errorf("%s URI must not target private or local addresses", resource)
-		}
+	ctx, cancel := context.WithTimeout(context.Background(), externalFetchTimeout)
+	defer cancel()
+	if err := (outbound.Guard{}).RejectBlockedHost(ctx, parsed.Hostname()); err != nil {
+		return fmt.Errorf("%s URI %w", resource, err)
 	}
 	return nil
 }
@@ -408,33 +404,13 @@ func validateExternalHTTPSURL(resource string, raw string) error {
 // externalHTTPSClient returns the client for a URL that arrives in a
 // credential or presentation: a status list URI, or the document a holder's
 // verification method leads to. It connects only to public addresses, checked
-// again when dialing so a second DNS answer cannot redirect the request, and
-// validates every redirect the same way.
+// on each connection it makes so a second DNS answer cannot redirect the
+// request, and validates every redirect the same way.
 func externalHTTPSClient(resource string) *http.Client {
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
-	transport := &http.Transport{
-		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(address)
-			if err != nil {
-				return nil, fmt.Errorf("invalid %s network address", resource)
-			}
-			addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-			if err != nil || len(addresses) == 0 {
-				return nil, fmt.Errorf("%s host could not be resolved", resource)
-			}
-			for _, address := range addresses {
-				value := address.Unmap()
-				if value.IsLoopback() || value.IsPrivate() || value.IsLinkLocalUnicast() || value.IsLinkLocalMulticast() || value.IsMulticast() || value.IsUnspecified() {
-					continue
-				}
-				return dialer.DialContext(ctx, network, net.JoinHostPort(value.String(), port))
-			}
-			return nil, fmt.Errorf("%s host resolved only to private or local addresses", resource)
-		},
-	}
+	guard := outbound.Guard{Dial: (&net.Dialer{Timeout: externalFetchTimeout}).DialContext}
 	return &http.Client{
-		Timeout:   5 * time.Second,
-		Transport: transport,
+		Timeout:   externalFetchTimeout,
+		Transport: &http.Transport{DialContext: guard.DialContext},
 		CheckRedirect: func(request *http.Request, via []*http.Request) error {
 			if len(via) >= 3 {
 				return fmt.Errorf("%s redirected too many times", resource)

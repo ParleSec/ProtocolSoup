@@ -5,6 +5,7 @@ import (
 	"compress/zlib"
 	"crypto/ecdsa"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
+	"github.com/ParleSec/ProtocolSoup/internal/outbound"
 	"github.com/golang-jwt/jwt/v5"
 )
 
@@ -152,6 +154,41 @@ func TestOwnStatusListURIRejectsUnrelatedPaths(t *testing.T) {
 	}
 	if !verifier.isOwnStatusListURI("https://protocolsoup.com/oid4vci/status-lists/haip-sd-jwt-1") {
 		t.Fatal("expected own status list URI")
+	}
+}
+
+// A URL that arrives in a credential or presentation is fetched only at a
+// public address, by the rule the other outbound fetches share: shared
+// address space is not public, and the address is checked again on the
+// connection.
+func TestExternalURLIsFetchedOnlyAtAPublicAddress(t *testing.T) {
+	for _, raw := range []string{
+		"https://127.0.0.1/status",
+		"https://10.0.0.8/status",
+		"https://169.254.169.254/status",
+		"https://100.64.0.1/status",
+		"https://198.18.0.1/status",
+		"https://[fd00::1]/status",
+		"https://[64:ff9b::a00:1]/status",
+	} {
+		if err := validateExternalHTTPSURL("status list", raw); !errors.Is(err, outbound.ErrBlockedAddress) {
+			t.Errorf("validateExternalHTTPSURL(%s): err = %v, want the blocked address error", raw, err)
+		}
+		response, err := externalHTTPSClient("status list").Get(raw)
+		if err == nil {
+			_ = response.Body.Close()
+		}
+		if !errors.Is(err, outbound.ErrBlockedAddress) {
+			t.Errorf("GET %s: err = %v, want the blocked address error", raw, err)
+		}
+	}
+	if err := validateExternalHTTPSURL("status list", "https://8.8.8.8/status"); err != nil {
+		t.Errorf("a public address was refused: %v", err)
+	}
+	for _, raw := range []string{"http://8.8.8.8/status", "https://user@8.8.8.8/status", "/status"} {
+		if err := validateExternalHTTPSURL("status list", raw); err == nil {
+			t.Errorf("validateExternalHTTPSURL(%s) accepted a URL that is not https without userinfo", raw)
+		}
 	}
 }
 
