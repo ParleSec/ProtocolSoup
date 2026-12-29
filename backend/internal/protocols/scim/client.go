@@ -4,13 +4,24 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/ParleSec/ProtocolSoup/internal/outbound"
 )
+
+// outboundGuard resolves and dials the targets of the outbound client in
+// production. Tests replace its resolver and dialer.
+var outboundGuard outbound.Guard
+
+// maxOutboundRedirects is the number of redirects net/http follows when a
+// client has no redirect policy of its own.
+const maxOutboundRedirects = 10
 
 // Client is a SCIM 2.0 client for outbound provisioning
 type Client struct {
@@ -19,15 +30,54 @@ type Client struct {
 	httpClient *http.Client
 }
 
-// NewClient creates a new SCIM client
-func NewClient(baseURL, authToken string) *Client {
+// NewClient creates a SCIM client for a target the caller of a lab endpoint
+// supplied.
+//
+// With publicOnly set, which the handlers do in production, the client
+// connects only to public addresses. The rule of package outbound is applied
+// when each connection is dialled, so it holds for a name that resolves
+// differently from when the target was first checked and for every location
+// the target redirects to, and a redirect is followed only to an https URL.
+// Without publicOnly, a local or Compose run reaches the loopback and
+// container-network addresses its targets are on.
+//
+// Redirects are followed and not refused: RFC 7644 Section 3.12 directs a
+// client that receives 307 or 308 to repeat the request at the location
+// identified.
+func NewClient(baseURL, authToken string, publicOnly bool) *Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	// The client connects to the target itself, so the address the rule
+	// checks is the target's and not a proxy's.
+	transport.Proxy = nil
+	if publicOnly {
+		transport.DialContext = outboundGuard.DialContext
+	}
 	return &Client{
 		baseURL:   strings.TrimRight(baseURL, "/"),
 		authToken: authToken,
 		httpClient: &http.Client{
-			Timeout: 30 * time.Second,
+			Timeout:   30 * time.Second,
+			Transport: transport,
+			CheckRedirect: func(next *http.Request, via []*http.Request) error {
+				if len(via) >= maxOutboundRedirects {
+					return fmt.Errorf("stopped after %d redirects", maxOutboundRedirects)
+				}
+				// A location is held to what a target is held to.
+				if next.URL.User != nil {
+					return errors.New("redirect location must not contain credentials")
+				}
+				if publicOnly && next.URL.Scheme != "https" {
+					return errors.New("redirect location must use HTTPS")
+				}
+				return nil
+			},
 		},
 	}
+}
+
+// Close closes the connections the client keeps open to its target.
+func (c *Client) Close() {
+	c.httpClient.CloseIdleConnections()
 }
 
 // ================== Service Provider Discovery ==================

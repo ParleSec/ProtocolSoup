@@ -126,14 +126,14 @@ func TestHandleClientSyncCreatesThenUpdatesRemoteUsers(t *testing.T) {
 }
 
 func TestNormalizeSCIMTargetURLRequiresHTTPSInProduction(t *testing.T) {
-	if _, err := normalizeSCIMTargetURL("http://203.0.113.10/v2", "production"); err == nil {
+	if _, err := normalizeSCIMTargetURL("http://8.8.8.8/v2", "production"); err == nil {
 		t.Fatal("production HTTP target should be rejected")
 	}
-	got, err := normalizeSCIMTargetURL("https://203.0.113.10/v2/", "production")
+	got, err := normalizeSCIMTargetURL("https://8.8.8.8/v2/", "production")
 	if err != nil {
 		t.Fatalf("normalize HTTPS target: %v", err)
 	}
-	if got != "https://203.0.113.10/v2" {
+	if got != "https://8.8.8.8/v2" {
 		t.Fatalf("normalized target = %q", got)
 	}
 }
@@ -144,6 +144,8 @@ func TestNormalizeSCIMTargetURLRejectsPrivateTargetsInProduction(t *testing.T) {
 		"https://10.0.0.5/scim/v2",        // RFC 1918 private
 		"https://169.254.169.254/scim/v2", // link-local (cloud metadata endpoint)
 		"https://[::1]/scim/v2",           // IPv6 loopback
+		"https://100.64.0.1/scim/v2",      // shared address space
+		"https://203.0.113.10/scim/v2",    // documentation range
 	}
 	for _, target := range privateTargets {
 		if _, err := normalizeSCIMTargetURL(target, "production"); err == nil {

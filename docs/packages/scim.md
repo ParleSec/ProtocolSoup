@@ -93,7 +93,7 @@ A request that carries `X-Looking-Glass-Session` is recorded in that session: ea
 - Successful source-to-target ID mappings from `sync` are persisted in SQLite and reused as `PUT` targets on later runs.
 - `200` means every user succeeded; `sync` returns `207` when it includes per-user failures.
 - The operation is intentionally one-way and never deletes remote users without an explicit deprovisioning policy.
-- In production, target URLs must use HTTPS and must not resolve to a loopback, private, or link-local address (SSRF hardening).
+- In production, a target URL must use HTTPS and resolve only to public addresses. A redirect is followed only to an HTTPS location. Outside production, HTTP and private targets are accepted.
 
 ## Quick Start
 
@@ -133,7 +133,7 @@ services:
 - The service does not start unless it can validate tokens: in the monolith the authorization server is in the process, and the standalone image needs `SCIM_AS_JWKS_URI`.
 - Set `SCIM_AS_INTROSPECT_URI` on the standalone image so a revoked token is refused before it expires.
 - `/scim/client/*` needs the `scim.write` scope; use HTTPS target URLs in production.
-- `/scim/client/*` target URLs are rejected in production if they resolve to a loopback, private, or link-local address, preventing use of the endpoints for SSRF against internal infrastructure.
+- In production, `/scim/client/*` connects only to public addresses. The address is checked when each connection is made, for the target and for every location it redirects to. Outside production the rule is off so that local and Compose targets work: run a deployment that others can reach with `SHOWCASE_ENV=production`.
 - Use HTTPS at the edge between IdP and SCIM endpoint.
 - Restrict `SHOWCASE_CORS_ORIGINS` to trusted origins.
 - Persist data to a managed volume and protect that volume as sensitive identity state.

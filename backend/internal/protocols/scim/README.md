@@ -174,7 +174,7 @@ Both endpoints require an access token that grants `scim.write` and accept the t
 
 The sync endpoint additionally creates unmapped users, updates mapped users, persists successful mappings, and emits operation-level Looking Glass events. It returns `207 Multi-Status` when individual users fail. It does not infer remote deletions; deprovisioning requires an explicit policy.
 
-In production, target URLs must use HTTPS and must not resolve to a loopback, private, or link-local address — this prevents an authenticated caller from using either endpoint to reach internal infrastructure (SSRF). Non-production environments allow HTTP and private targets so the endpoints can be exercised against docker-compose networks and local IdP emulators.
+In production, a target URL must use HTTPS and resolve only to public addresses. The address is checked when each connection is made, for the target and for every location it redirects to, and a redirect is followed only to an HTTPS location. Non-production environments allow HTTP and private targets so the endpoints can be exercised against docker-compose networks and local IdP emulators.
 
 ## Authentication
 
