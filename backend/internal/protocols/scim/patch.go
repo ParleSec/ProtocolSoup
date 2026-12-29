@@ -1,6 +1,7 @@
 package scim
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -28,8 +29,8 @@ type patchOperation struct {
 // parsePatchRequest reads the body of a PATCH request.
 func parsePatchRequest(body []byte) ([]patchOperation, *SCIMError) {
 	var request struct {
-		Schemas    []string                     `json:"schemas"`
-		Operations []map[string]json.RawMessage `json:"Operations"`
+		Schemas    []string          `json:"schemas"`
+		Operations []json.RawMessage `json:"Operations"`
 	}
 	if err := json.Unmarshal(body, &request); err != nil {
 		return nil, ErrInvalidSyntax("Invalid JSON: " + err.Error())
@@ -45,11 +46,18 @@ func parsePatchRequest(body []byte) ([]patchOperation, *SCIMError) {
 		return nil, ErrInvalidSyntax("Operations must be an array of one or more PATCH operations")
 	}
 	operations := make([]patchOperation, 0, len(request.Operations))
-	for i, raw := range request.Operations {
+	for i, object := range request.Operations {
 		var operation patchOperation
+		raw, ops, err := patchOperationMembers(object)
+		if err != nil {
+			return nil, ErrInvalidSyntax(fmt.Sprintf("operation %d: a PATCH operation is a JSON object", i))
+		}
 		// 'Each PATCH operation object MUST have exactly one "op" member,
 		// whose value indicates the operation to perform and MAY be one of
 		// "add", "remove", or "replace".'
+		if ops != 1 {
+			return nil, ErrInvalidSyntax(fmt.Sprintf("operation %d: it has %d op members, and must have exactly one", i, ops))
+		}
 		if err := json.Unmarshal(raw["op"], &operation.op); err != nil || (operation.op != "add" && operation.op != "remove" && operation.op != "replace") {
 			return nil, ErrInvalidSyntax(fmt.Sprintf("operation %d: op must be add, remove or replace", i))
 		}
@@ -70,27 +78,101 @@ func parsePatchRequest(body []byte) ([]patchOperation, *SCIMError) {
 	return operations, nil
 }
 
+// patchOperationMembers reads the members of one PATCH operation object and
+// counts those named "op": a JSON decoder keeps the last of a repeated name
+// and says nothing of the others.
+func patchOperationMembers(object json.RawMessage) (map[string]json.RawMessage, int, error) {
+	decoder := json.NewDecoder(bytes.NewReader(object))
+	if opening, err := decoder.Token(); err != nil || opening != json.Delim('{') {
+		return nil, 0, fmt.Errorf("not an object")
+	}
+	members, ops := map[string]json.RawMessage{}, 0
+	for decoder.More() {
+		name, err := decoder.Token()
+		if err != nil {
+			return nil, 0, err
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, 0, err
+		}
+		key, _ := name.(string)
+		if key == "op" {
+			ops++
+		}
+		members[key] = value
+	}
+	return members, ops, nil
+}
+
 // applyPatch applies operations to resource, in place.
 func applyPatch(resource map[string]interface{}, schema *resourceSchema, operations []patchOperation) *SCIMError {
 	for i, operation := range operations {
-		if scimErr := applyPatchOperation(resource, schema, operation); scimErr != nil {
+		before := namedSchemas(resource)
+		scimErr := applyPatchOperation(resource, schema, operation)
+		if scimErr == nil {
+			scimErr = settleSchemas(resource, schema, before)
+		}
+		if scimErr != nil {
 			scimErr.Detail = fmt.Sprintf("operation %d (%s): %s", i, operation.op, scimErr.Detail)
 			return scimErr
 		}
 	}
-	// 'Clients MAY implicitly modify the "schemas" attribute by adding (or
-	// replacing) an attribute with its fully qualified name, including schema
-	// URN.' "schemas" names an extension exactly when the resource carries
-	// attributes of it.
-	schemas := []interface{}{schema.core.ID}
-	for _, extension := range schema.extensions {
-		if object, ok := resource[extension.ID].(map[string]interface{}); ok && len(object) > 0 {
-			schemas = append(schemas, extension.ID)
-		} else {
-			delete(resource, extension.ID)
+	return nil
+}
+
+// namedSchemas returns the URIs in the "schemas" attribute of a resource.
+func namedSchemas(resource map[string]interface{}) map[string]bool {
+	named := map[string]bool{}
+	values, _ := resource["schemas"].([]interface{})
+	for _, value := range values {
+		if uri, ok := value.(string); ok {
+			named[uri] = true
 		}
 	}
-	resource["schemas"] = schemas
+	return named
+}
+
+// settleSchemas brings "schemas" and the attributes of the resource into
+// agreement after one operation, so the next operation works on that state:
+// 'If one of the PATCH operations modifies the "schemas" attribute,
+// subsequent operations SHALL assume the modified state of the "schemas"
+// attribute.' before holds the URIs "schemas" named before the operation.
+func settleSchemas(resource map[string]interface{}, schema *resourceSchema, before map[string]bool) *SCIMError {
+	named := namedSchemas(resource)
+	settled := []interface{}{schema.core.ID}
+	uris := []string{schema.core.ID}
+	for _, extension := range schema.extensions {
+		uris = append(uris, extension.ID)
+		object, _ := resource[extension.ID].(map[string]interface{})
+		switch {
+		case len(object) == 0:
+			delete(resource, extension.ID)
+			if !named[extension.ID] {
+				continue
+			}
+		case !named[extension.ID] && before[extension.ID]:
+			// The operation took the extension out of "schemas" and left its
+			// attributes on the resource.
+			return ErrInvalidValue(fmt.Sprintf("schemas does not name %s, and the resource has attributes of it: remove them first", extension.ID))
+		}
+		// 'Clients MAY implicitly modify the "schemas" attribute by adding
+		// (or replacing) an attribute with its fully qualified name,
+		// including schema URN.'
+		settled = append(settled, extension.ID)
+	}
+	// What an operation wrote to "schemas" is held to the rules of RFC 7643
+	// Section 3, as it is in a POST or a PUT.
+	list := make([]string, 0, len(named))
+	values, _ := resource["schemas"].([]interface{})
+	for _, value := range values {
+		uri, _ := value.(string)
+		list = append(list, uri)
+	}
+	if scimErr := checkSchemas(list, uris[0], uris[1:]...); scimErr != nil {
+		return ErrInvalidValue(scimErr.Detail)
+	}
+	resource["schemas"] = settled
 	return nil
 }
 
@@ -112,6 +194,11 @@ func applyPatchOperation(resource map[string]interface{}, schema *resourceSchema
 		attributes, ok := operation.value.(map[string]interface{})
 		if !ok {
 			return ErrInvalidValue("with no path, the value must be an object of attributes")
+		}
+		// replace: 'In this case, the "value" attribute SHALL contain a list
+		// of one or more attributes that are to be replaced.'
+		if operation.op == "replace" && len(attributes) == 0 {
+			return ErrInvalidValue("with no path, the value of a replace operation must hold one or more attributes")
 		}
 		for name, value := range attributes {
 			// An extension's attributes may come as one object under its URI.
@@ -163,10 +250,18 @@ func (s *resourceSchema) extension(uri string) *Schema {
 // the attribute's mutability and schema as defined in Sections 2.2 and 2.3 of
 // [RFC7643]. For example, a client MUST NOT modify an attribute that has
 // mutability "readOnly" or "immutable".'
-func target(schema *resourceSchema, path patchPath) (located, *Attribute, *SCIMError) {
+//
+// A name without its schema URI is resolved against the schemas the resource
+// names: 'For all operations, the value of the "schemas" attribute on the
+// SCIM service provider's representation of the resource SHALL be assumed by
+// default.'
+func target(resource map[string]interface{}, schema *resourceSchema, path patchPath) (located, *Attribute, *SCIMError) {
 	found, ok := schema.locate(path.Attr)
 	if !ok {
 		return found, nil, ErrInvalidPath(fmt.Sprintf("%s is not an attribute of the %s resource type", path.Attr, schema.resourceType))
+	}
+	if found.extension != "" && path.Attr.Schema == "" && !namedSchemas(resource)[found.extension] {
+		return found, nil, ErrInvalidPath(fmt.Sprintf("%s is an attribute of %s, which the schemas of the resource does not name: give the attribute its fully qualified name", path.Attr, found.extension))
 	}
 	if found.def.Mutability == "readOnly" {
 		return found, nil, ErrMutability(found.def.Name)
@@ -194,6 +289,9 @@ func target(schema *resourceSchema, path patchPath) (located, *Attribute, *SCIME
 // matching returns the indexes of the values of a multi-valued complex
 // attribute that a value filter selects.
 func matching(def *Attribute, values []interface{}, filter filterNode) ([]int, *SCIMError) {
+	if err := checkValueFilter(filter, def); err != nil {
+		return nil, ErrInvalidFilter(err.Error())
+	}
 	var indexes []int
 	for i, value := range values {
 		object, _ := value.(map[string]interface{})
@@ -210,7 +308,7 @@ func matching(def *Attribute, values []interface{}, filter filterNode) ([]int, *
 
 // setAttribute performs an add or a replace (Sections 3.5.2.1 and 3.5.2.3).
 func setAttribute(resource map[string]interface{}, schema *resourceSchema, path patchPath, value interface{}, op string) *SCIMError {
-	found, sub, scimErr := target(schema, path)
+	found, sub, scimErr := target(resource, schema, path)
 	if scimErr != nil {
 		return scimErr
 	}
@@ -237,6 +335,14 @@ func setAttribute(resource map[string]interface{}, schema *resourceSchema, path 
 			return nil
 		}
 		values, _ := current.([]interface{})
+		if path.Filter == nil && len(values) == 0 {
+			// add: "If the target location does not exist, the attribute and
+			// value are added." replace: 'If the target location path
+			// specifies an attribute that does not exist, the service
+			// provider SHALL treat the operation as an "add".'
+			container[def.Name] = []interface{}{map[string]interface{}{sub.Name: checked}}
+			return nil
+		}
 		indexes := make([]int, len(values))
 		for i := range values {
 			indexes[i] = i
@@ -353,7 +459,7 @@ func setAttribute(resource map[string]interface{}, schema *resourceSchema, path 
 
 // removeAttribute performs a remove (Section 3.5.2.2).
 func removeAttribute(resource map[string]interface{}, schema *resourceSchema, path patchPath) *SCIMError {
-	found, sub, scimErr := target(schema, path)
+	found, sub, scimErr := target(resource, schema, path)
 	if scimErr != nil {
 		return scimErr
 	}
@@ -408,11 +514,13 @@ func removeAttribute(resource map[string]interface{}, schema *resourceSchema, pa
 			return scimErr
 		}
 		if len(indexes) == 0 {
-			// Table 9, noTarget: 'The specified "path" did not yield an
-			// attribute or attribute value that could be operated on. This
-			// occurs when the specified "path" value contains a filter that
-			// yields no match.'
-			return ErrNoTarget(fmt.Sprintf("no value of %s matches the path", def.Name))
+			// Section 3.5.2.2, on the removal of a member by its value: "If
+			// the user was not a member of this group, no changes should be
+			// made to the resource, and a success response should be
+			// returned." The section asks for "noTarget" from a remove with
+			// no path, and Section 3.5.2.3 from a replace whose filter
+			// matches nothing.
+			return nil
 		}
 	}
 	selected := map[int]bool{}

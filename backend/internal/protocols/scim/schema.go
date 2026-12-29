@@ -147,6 +147,16 @@ func assigned(value interface{}) bool {
 	}
 }
 
+// defaulted is the value a sub-attribute of a multi-valued attribute's value
+// has when the value does not carry it. RFC 7643 Section 2.4 on primary: 'If
+// not specified, the value of "primary" SHALL be assumed to be "false".'
+func defaulted(leaf *Attribute, value interface{}) interface{} {
+	if value == nil && leaf.Name == "primary" && leaf.Type == "boolean" {
+		return false
+	}
+	return value
+}
+
 // leaves returns the definition and the assigned values a path selects from a
 // resource. A multi-valued attribute yields each of its values. A complex
 // attribute named without a sub-attribute yields its "value" sub-attribute
@@ -189,7 +199,7 @@ func subLeaves(def *Attribute, raw interface{}, sub string) (*Attribute, []inter
 		var values []interface{}
 		for _, element := range elements {
 			object, _ := element.(map[string]interface{})
-			if value := object[leaf.Name]; assigned(value) {
+			if value := defaulted(leaf, object[leaf.Name]); assigned(value) {
 				values = append(values, value)
 			}
 		}

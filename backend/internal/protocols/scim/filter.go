@@ -6,6 +6,9 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 )
 
 // SCIM filters (RFC 7644 Section 3.4.2.2) and PATCH paths (Section 3.5.2).
@@ -93,18 +96,60 @@ type filterToken struct {
 }
 
 // lexFilter splits a filter into brackets, JSON strings and words. A word is
-// an attribute path, an operator or a literal.
+// an attribute path, an operator or a literal. "SCIM filters MUST conform to
+// the following ABNF [RFC5234] rules", and the rules say where a space
+// stands: one SP between an attribute path, an operator and a value and on
+// each side of "and" and "or", and none inside a bracket or before a square
+// bracket. The one space the rules do not have and this lexer takes is the
+// one between "not" and its bracket, which the RFC's own examples write
+// (reported erratum 7319 proposes it for the grammar).
 func lexFilter(input string) ([]filterToken, error) {
 	var tokens []filterToken
+	follows := func(i int, allowed string) bool {
+		return i == 0 || strings.IndexByte(allowed, input[i-1]) >= 0
+	}
+	precedes := func(i int, allowed string) bool {
+		return i+1 == len(input) || strings.IndexByte(allowed, input[i+1]) >= 0
+	}
 	for i := 0; i < len(input); {
 		c := input[i]
 		switch c {
-		case ' ', '\t', '\r', '\n':
+		case ' ':
+			if i == 0 || i+1 == len(input) || follows(i, " ([") || precedes(i, " )]") {
+				return nil, fmt.Errorf("the space at position %d is not one the filter grammar has: one space separates the parts of an expression", i+1)
+			}
 			i++
-		case '(', ')', '[', ']':
+		case '\t', '\r', '\n':
+			return nil, fmt.Errorf("the character at position %d is not a space: the parts of a filter are separated by spaces", i+1)
+		case '(':
+			// FILTER = attrExp / logExp / valuePath / *1"not" "(" FILTER ")"
+			if last := len(tokens) - 1; !follows(i, " ([") && (tokens[last].kind != "word" || !strings.EqualFold(tokens[last].text, "not")) {
+				return nil, fmt.Errorf("the bracket at position %d does not follow a space", i+1)
+			}
+			tokens = append(tokens, filterToken{kind: "("})
+			i++
+		case '[':
+			// valuePath = attrPath "[" valFilter "]"
+			if last := len(tokens) - 1; last < 0 || tokens[last].kind != "word" || input[i-1] == ' ' {
+				return nil, fmt.Errorf("the square bracket at position %d does not follow an attribute path", i+1)
+			}
+			tokens = append(tokens, filterToken{kind: "["})
+			i++
+		case ')', ']':
+			// logExp = FILTER SP ("and" / "or") SP FILTER. In the path of a
+			// PATCH operation a sub-attribute follows the square bracket:
+			// PATH = attrPath / valuePath [subAttr].
+			if !precedes(i, " )]") && (c != ']' || input[i+1] != '.') {
+				return nil, fmt.Errorf("the bracket at position %d is not followed by a space", i+1)
+			}
 			tokens = append(tokens, filterToken{kind: string(c)})
 			i++
 		case '"':
+			// attrExp = attrPath SP compareOp SP compValue: a space stands
+			// before the value and after it.
+			if i > 0 && !strings.ContainsRune(" ([", rune(input[i-1])) {
+				return nil, fmt.Errorf("the string that starts at position %d does not follow a space", i+1)
+			}
 			end := i + 1
 			for end < len(input) && input[end] != '"' {
 				if input[end] == '\\' {
@@ -117,6 +162,9 @@ func lexFilter(input string) ([]filterToken, error) {
 			}
 			tokens = append(tokens, filterToken{kind: "string", text: input[i : end+1]})
 			i = end + 1
+			if i < len(input) && !strings.ContainsRune(" )]", rune(input[i])) {
+				return nil, fmt.Errorf("the string that ends at position %d is not followed by a space", i)
+			}
 		default:
 			end := i
 			for end < len(input) && !strings.ContainsRune(" \t\r\n()[]\"", rune(input[end])) {
@@ -399,23 +447,98 @@ func matchResource(node filterNode, resource map[string]interface{}, schema *res
 		})
 }
 
+// subAttributeOf resolves a path inside the valFilter of a valuePath: it
+// names a sub-attribute of the complex attribute before the bracket.
+func subAttributeOf(def *Attribute, path attrPath) *Attribute {
+	if path.Schema != "" || path.Sub != "" {
+		return nil
+	}
+	return findAttribute(def.SubAttributes, path.Name)
+}
+
 // matchValue evaluates the valFilter of a valuePath against one value of a
 // complex attribute: its paths name that attribute's sub-attributes.
 func matchValue(node filterNode, def *Attribute, value map[string]interface{}) (bool, error) {
 	return evalFilter(node, func(path attrPath) (*Attribute, []interface{}) {
-		sub := findAttribute(def.SubAttributes, path.Name)
-		if sub == nil || path.Schema != "" || path.Sub != "" {
+		sub := subAttributeOf(def, path)
+		if sub == nil {
 			return nil, nil
 		}
-		if raw := value[sub.Name]; assigned(raw) {
+		if raw := defaulted(sub, value[sub.Name]); assigned(raw) {
 			return sub, []interface{}{raw}
 		}
 		return sub, nil
 	}, nil)
 }
 
-// evalFilter walks a filter. leaves gives the values a path selects; elements
-// gives the values of a complex attribute, for a valuePath.
+// checkFilter refuses a filter that compares an attribute in a way its type
+// does not support. It reads the filter and the schema alone, so the answer
+// is the same whatever resources the service provider holds, and whether or
+// not one of them has a value to compare.
+func (s *resourceSchema) checkFilter(node filterNode) error {
+	return checkFilter(node, func(path attrPath) *Attribute {
+		def, _ := s.leaves(nil, path)
+		return def
+	}, func(path attrPath) *Attribute {
+		found, _ := s.locate(path)
+		return found.def
+	})
+}
+
+// checkValueFilter is checkFilter for the valFilter of a valuePath on def.
+// "The expression within square brackets ("[" and "]") MUST be a valid filter
+// expression based upon sub-attributes of the parent attribute."
+func checkValueFilter(node filterNode, def *Attribute) error {
+	var undefined error
+	err := checkFilter(node, func(path attrPath) *Attribute {
+		sub := subAttributeOf(def, path)
+		if sub == nil && undefined == nil {
+			undefined = fmt.Errorf("%s is not a sub-attribute of %s", path, def.Name)
+		}
+		return sub
+	}, nil)
+	if undefined != nil {
+		return undefined
+	}
+	return err
+}
+
+// checkFilter walks a filter. leaf gives the definition of the attribute a
+// path compares, element that of the attribute before a value filter. An
+// attribute the schema does not define is not checked: it has no value.
+func checkFilter(node filterNode, leaf, element func(attrPath) *Attribute) error {
+	switch expr := node.(type) {
+	case *logExpr:
+		if err := checkFilter(expr.Left, leaf, element); err != nil {
+			return err
+		}
+		return checkFilter(expr.Right, leaf, element)
+	case *notExpr:
+		return checkFilter(expr.Expr, leaf, element)
+	case *valuePathExpr:
+		if element == nil {
+			return nil
+		}
+		def := element(expr.Path)
+		if def == nil {
+			return nil
+		}
+		if def.Type != "complex" {
+			return fmt.Errorf("%s is not a complex attribute, so it takes no value filter", expr.Path)
+		}
+		return checkValueFilter(expr.Filter, def)
+	case *attrExpr:
+		// "pr" and a comparison to null ask whether there is a value.
+		if def := leaf(expr.Path); def != nil && expr.Op != "pr" && expr.Value != nil {
+			return checkComparison(def, expr)
+		}
+	}
+	return nil
+}
+
+// evalFilter walks a filter that checkFilter has accepted. leaves gives the
+// values a path selects; elements gives the values of a complex attribute,
+// for a valuePath.
 func evalFilter(node filterNode, leaves, elements func(attrPath) (*Attribute, []interface{})) (bool, error) {
 	switch expr := node.(type) {
 	case *logExpr:
@@ -438,11 +561,8 @@ func evalFilter(node filterNode, leaves, elements func(attrPath) (*Attribute, []
 		// "expressions MUST be applied to the same value of a parent
 		// attribute specified immediately before the left square bracket".
 		def, values := elements(expr.Path)
-		if def == nil {
+		if def == nil || def.Type != "complex" {
 			return false, nil
-		}
-		if def.Type != "complex" {
-			return false, fmt.Errorf("%s is not a complex attribute, so it takes no value filter", expr.Path)
 		}
 		for _, value := range values {
 			object, _ := value.(map[string]interface{})
@@ -468,9 +588,6 @@ func evalFilter(node filterNode, leaves, elements func(attrPath) (*Attribute, []
 			// An undefined attribute has no value: "a presence or equality
 			// filter for an undefined attribute evaluates to false".
 			return expr.Op == "ne", nil
-		}
-		if err := checkComparison(def, expr); err != nil {
-			return false, err
 		}
 		if expr.Op == "ne" {
 			// "The attribute and operator values are not identical."
@@ -574,9 +691,8 @@ func compareValue(def *Attribute, op string, actual, expected interface{}) (bool
 		// for String type attributes SHALL be determined by the attribute's
 		// "caseExact" characteristic". A reference is case exact (RFC 7643
 		// Section 2.3.7), and so is binary data.
-		if !def.CaseExact && def.Type == "string" {
-			a, e = strings.ToLower(a), strings.ToLower(e)
-		}
+		caseExact := def.CaseExact || def.Type != "string"
+		a, e = prepared(a, caseExact), prepared(e, caseExact)
 		// RFC 7644 Section 5: "Before comparing or evaluating the uniqueness
 		// of a "userName" or "password" attribute, service providers MUST use
 		// the preparation, enforcement, and comparison of internationalized
@@ -608,8 +724,20 @@ func compareValue(def *Attribute, op string, actual, expected interface{}) (bool
 	return false, nil
 }
 
-// compareText applies an operator to two strings: "For string attribute
-// types, this is a lexicographical comparison".
+// prepared puts a string into the form it is compared in. RFC 7644 Section
+// 7.8: "When comparing Unicode strings such as those in query filters or
+// testing for uniqueness of usernames and passwords, strings MUST be
+// appropriately prepared before comparison." A character has more than one
+// encoding in Unicode, composed and decomposed, so both strings are brought
+// to Normalization Form C, and a string that is not case exact is case
+// folded first.
+func prepared(text string, caseExact bool) string {
+	if !caseExact {
+		text = cases.Fold().String(text)
+	}
+	return norm.NFC.String(text)
+}
+
 func compareText(op, actual, expected string) bool {
 	switch op {
 	case "eq":

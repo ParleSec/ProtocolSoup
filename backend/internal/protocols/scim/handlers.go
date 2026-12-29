@@ -35,8 +35,18 @@ func (p *Plugin) handleServiceProviderConfig(w http.ResponseWriter, r *http.Requ
 		"status": 200,
 	}, "RFC 7644 Section 4")
 
+	writeDiscovered(w, config.Meta, config)
+}
+
+// writeDiscovered writes one ServiceProviderConfig, ResourceType or Schema
+// resource. RFC 7643 Section 3.1 on meta.location: "This value MUST be the
+// same as the "Content-Location" HTTP response header".
+func writeDiscovered(w http.ResponseWriter, meta *Meta, resource interface{}) {
 	w.Header().Set("Content-Type", ContentTypeSCIM)
-	json.NewEncoder(w).Encode(config)
+	if meta != nil && meta.Location != "" {
+		w.Header().Set("Content-Location", meta.Location)
+	}
+	json.NewEncoder(w).Encode(resource)
 }
 
 // refuseDiscoveryFilter answers a filtered query of ResourceTypes or Schemas.
@@ -82,8 +92,7 @@ func (p *Plugin) handleResourceType(w http.ResponseWriter, r *http.Request) {
 	resourceTypes := GetResourceTypes(p.baseURL)
 	for _, rt := range resourceTypes {
 		if rt.ID == id {
-			w.Header().Set("Content-Type", ContentTypeSCIM)
-			json.NewEncoder(w).Encode(rt)
+			writeDiscovered(w, rt.Meta, rt)
 			return
 		}
 	}
@@ -125,9 +134,7 @@ func (p *Plugin) handleSchema(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, ErrResourceNotFound("Schema", decodedID))
 		return
 	}
-
-	w.Header().Set("Content-Type", ContentTypeSCIM)
-	json.NewEncoder(w).Encode(schema)
+	writeDiscovered(w, schema.Meta, schema)
 }
 
 // ================== Resource Requests And Responses ==================
@@ -164,9 +171,10 @@ func checkSchemas(schemas []string, core string, extensions ...string) *SCIMErro
 }
 
 // checkUser validates a User a client sent with POST or PUT, or that a PATCH
-// produced. RFC 7643 Section 4.1.1: "Each User MUST include a non-empty
-// userName value." Extended attributes sit under the schema extension URI
-// (Section 3), which "schemas" must then name.
+// produced, and puts its values into their canonical forms. RFC 7643 Section
+// 4.1.1: "Each User MUST include a non-empty userName value." Extended
+// attributes sit under the schema extension URI (Section 3), which "schemas"
+// must then name.
 func checkUser(user *User) *SCIMError {
 	if scimErr := checkSchemas(user.Schemas, SchemaURNUser, SchemaURNEnterpriseUser); scimErr != nil {
 		return scimErr
@@ -175,14 +183,21 @@ func checkUser(user *User) *SCIMError {
 		return ErrInvalidValue("userName is required")
 	}
 	if user.EnterpriseUser != nil {
+		named := false
 		for _, uri := range user.Schemas {
-			if uri == SchemaURNEnterpriseUser {
-				return nil
-			}
+			named = named || uri == SchemaURNEnterpriseUser
 		}
-		return ErrInvalidSyntax(fmt.Sprintf("the resource carries %q attributes and schemas does not name that schema", SchemaURNEnterpriseUser))
+		if !named {
+			return ErrInvalidSyntax(fmt.Sprintf("the resource carries %q attributes and schemas does not name that schema", SchemaURNEnterpriseUser))
+		}
+		// RFC 7643 Section 4.3 on manager.displayName: 'This attribute is
+		// OPTIONAL, and mutability is "readOnly".' A client's value is
+		// ignored; describeUser gives the manager's own displayName.
+		if user.EnterpriseUser.Manager != nil {
+			user.EnterpriseUser.Manager.DisplayName = ""
+		}
 	}
-	return nil
+	return checkUserValues(user)
 }
 
 // checkGroup validates a Group a client sent, or that a PATCH produced. RFC
@@ -202,9 +217,14 @@ func (p *Plugin) checkGroup(ctx context.Context, group *Group) *SCIMError {
 		if member.Type != "" && member.Type != "User" {
 			return ErrInvalidValue(fmt.Sprintf("member type %q is not supported: members of a Group here are Users", member.Type))
 		}
-		if _, err := p.storage.GetUser(ctx, member.Value); err != nil {
+		user, err := p.storage.GetUser(ctx, member.Value)
+		if err != nil {
 			return ErrInvalidValue(fmt.Sprintf("member %q is not a User of this service provider", member.Value))
 		}
+		// "display" is readOnly in the Group schema this service provider
+		// publishes: it is the member's own displayName, whatever the client
+		// sent.
+		member.Display = user.DisplayName
 		if !seen[member.Value] {
 			seen[member.Value] = true
 			members = append(members, member)
@@ -233,8 +253,9 @@ func storeError(resourceType, id, unique string, err error) *SCIMError {
 	}
 }
 
-// describeUser completes a stored User for a response: its location, and the
-// groups it belongs to, which are derived from group membership. RFC 7643
+// describeUser completes a stored User for a response: its location, the
+// displayName of its manager, and the groups it belongs to, which are derived
+// from group membership. RFC 7643
 // Section 4.1.2 defines the type "direct" for membership through the Group
 // itself.
 func (p *Plugin) describeUser(ctx context.Context, user *User) {
@@ -245,6 +266,14 @@ func (p *Plugin) describeUser(ctx context.Context, user *User) {
 		groups[i].Type = "direct"
 	}
 	user.Groups = groups
+	// manager.displayName is "The displayName of the user's manager." (RFC
+	// 7643 Section 4.3), read from the manager when it is a User here.
+	if user.EnterpriseUser != nil && user.EnterpriseUser.Manager != nil {
+		user.EnterpriseUser.Manager.DisplayName = ""
+		if manager, err := p.storage.GetUser(ctx, user.EnterpriseUser.Manager.Value); err == nil {
+			user.EnterpriseUser.Manager.DisplayName = manager.DisplayName
+		}
+	}
 }
 
 // describeGroup completes a stored Group for a response: its location and the
@@ -408,6 +437,22 @@ func handleMethodNotAllowed(w http.ResponseWriter, r *http.Request) {
 	WriteError(w, &SCIMError{Status: http.StatusMethodNotAllowed, Detail: fmt.Sprintf("%s is not a method of %s", r.Method, r.URL.Path)})
 }
 
+// handleUnsupportedVersion refuses a request whose path names a SCIM protocol
+// version other than v2. Table 9, invalidVers: "The specified SCIM protocol
+// version is not supported (see Section 3.13)."
+func (p *Plugin) handleUnsupportedVersion(w http.ResponseWriter, r *http.Request) {
+	scimErr := &SCIMError{Status: http.StatusBadRequest, ScimType: ErrorTypeInvalidVers,
+		Detail: fmt.Sprintf("SCIM protocol version v%s is not supported: this service provider serves v2", chi.URLParam(r, "version"))}
+	p.emitEvent(r, lookingglass.EventTypeSecurityWarning, "SCIM Protocol Version Refused", map[string]interface{}{
+		"endpoint": r.Method + " " + r.URL.Path,
+		"version":  "v" + chi.URLParam(r, "version"),
+		"status":   scimErr.Status,
+		"scimType": scimErr.ScimType,
+		"detail":   scimErr.Detail,
+	}, "RFC 7644 Section 3.13")
+	WriteError(w, scimErr)
+}
+
 // handleMe answers the "/Me" alias, which this service provider does not
 // offer. RFC 7644 Section 3.11: "A service provider that does NOT support
 // this feature SHOULD respond with HTTP status code 501 (Not Implemented)."
@@ -458,6 +503,16 @@ func (p *Plugin) queryItems(ctx context.Context, users, groups bool) ([]queryIte
 func (p *Plugin) answerQuery(w http.ResponseWriter, r *http.Request, q query, scimErr *SCIMError, users, groups bool) {
 	data := map[string]interface{}{"endpoint": r.Method + " " + r.URL.Path}
 	if scimErr == nil {
+		var schemas []*resourceSchema
+		if users {
+			schemas = append(schemas, userResourceSchema)
+		}
+		if groups {
+			schemas = append(schemas, groupResourceSchema)
+		}
+		scimErr = q.check(schemas...)
+	}
+	if scimErr == nil {
 		var items []queryItem
 		items, err := p.queryItems(r.Context(), users, groups)
 		if err != nil {
@@ -478,9 +533,14 @@ func (p *Plugin) answerQuery(w http.ResponseWriter, r *http.Request, q query, sc
 			return
 		}
 	}
+	data["status"] = scimErr.Status
 	data["scimType"] = scimErr.ScimType
 	data["detail"] = scimErr.Detail
-	p.emitEvent(r, lookingglass.EventTypeSecurityWarning, "SCIM Query Refused", data, "RFC 7644 Section 3.4.2.2")
+	reference := "RFC 7644 Section 3.4.2.2"
+	if scimErr.ScimType == ErrorTypeSensitive {
+		reference = "RFC 7644 Section 7.5.2"
+	}
+	p.emitEvent(r, lookingglass.EventTypeSecurityWarning, "SCIM Query Refused", data, reference)
 	WriteError(w, scimErr)
 }
 

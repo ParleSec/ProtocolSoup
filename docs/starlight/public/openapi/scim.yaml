@@ -17,6 +17,11 @@ info:
     Responses are application/scim+json. A client that sends "Accept:
     application/json" and not application/scim+json gets the same JSON
     labelled application/json (RFC 7644 Section 3.8).
+
+    v2 in the path is the protocol version (RFC 7644 Section 3.13). A path
+    with no version segment, such as /scim/Users, is served as version 2.
+    Another version, such as /scim/v1/Users, gets 400 with scimType
+    invalidVers.
 servers:
   - url: https://protocolsoup.com
     description: Production SCIM service
@@ -103,6 +108,12 @@ paths:
       responses:
         "200":
           description: SCIM service provider configuration.
+          headers:
+            Content-Location:
+              description: Equal to meta.location (RFC 7643 Section 3.1).
+              schema:
+                type: string
+                format: uri
           content:
             application/scim+json:
               schema:
@@ -162,6 +173,12 @@ paths:
       responses:
         "200":
           description: Resource type descriptor.
+          headers:
+            Content-Location:
+              description: Equal to meta.location (RFC 7643 Section 3.1).
+              schema:
+                type: string
+                format: uri
           content:
             application/scim+json:
               schema:
@@ -240,6 +257,12 @@ paths:
       responses:
         "200":
           description: Schema descriptor.
+          headers:
+            Content-Location:
+              description: Equal to meta.location (RFC 7643 Section 3.1).
+              schema:
+                type: string
+                format: uri
           content:
             application/scim+json:
               schema:
@@ -382,7 +405,12 @@ paths:
             userName is missing or the userName cannot be prepared for
             comparison (RFC 7644 Section 5), and invalidSyntax when schemas
             names a schema the User resource type does not define, repeats a
-            value, or omits the schema of the attributes sent.
+            value, or omits the schema of the attributes sent. scimType is
+            invalidValue too when a multi-valued attribute has two primary
+            values (RFC 7643 Section 2.4), a reference such as profileUrl is
+            not a URI (Section 2.3.7), addresses.country is not an ISO 3166-1
+            alpha-2 code, or an x509Certificates value is not one DER-encoded
+            certificate in base64 (Section 4.1.2).
           content:
             application/scim+json:
               schema:
@@ -545,6 +573,15 @@ paths:
       tags: [Users]
       summary: Patch user attributes
       operationId: patchUser
+      description: >-
+        The operations are applied in order and as one: if one fails, none is
+        applied (RFC 7644 Section 3.5.2). Each operation has exactly one op
+        member, add, remove or replace. A replace whose value filter matches
+        nothing gets 400 with scimType noTarget; a remove whose value filter
+        matches nothing changes nothing and gets 200. An extension attribute
+        named without its schema URI is resolved against the schemas the
+        resource names. An operation may change schemas, which has to name
+        every extension whose attributes the resource carries.
       parameters:
         - in: header
           name: If-Match
@@ -842,6 +879,15 @@ paths:
       tags: [Groups]
       summary: Patch group
       operationId: patchGroup
+      description: >-
+        The operations are applied in order and as one: if one fails, none is
+        applied (RFC 7644 Section 3.5.2). Each operation has exactly one op
+        member, add, remove or replace. A replace whose value filter matches
+        nothing gets 400 with scimType noTarget; a remove whose value filter
+        matches nothing changes nothing and gets 200. An extension attribute
+        named without its schema URI is resolved against the schemas the
+        resource names. An operation may change schemas, which has to name
+        every extension whose attributes the resource carries.
       parameters:
         - in: header
           name: If-Match
@@ -957,10 +1003,16 @@ paths:
         Each operation is performed as the single request it stands for, with
         the same checks. The response lists every processed operation with
         its status and location, and the error body of each that failed.
-        A value "bulkId:{id}" in data or path is replaced with the id of the
-        resource the POST operation with that bulkId created, whatever the
-        order of the operations. failOnErrors stops the job after that many
-        errors.
+        The operations are performed in the order sent. A value "bulkId:{id}"
+        in data or path is replaced with the id of the resource the POST
+        operation with that bulkId created; when that POST comes later, it is
+        performed first. A bulkId is unique within the request: a second
+        POST with the same bulkId gets 400 with scimType invalidValue. A
+        circle of bulkId references is resolved
+        when the attribute can be set after its resource is created, as a
+        User's manager can. Operations of a circle that cannot be resolved
+        are reported with the status 409 (RFC 7644 Section 3.7.1).
+        failOnErrors stops the job after that many errors.
       security:
         - bearerAuth: []
       requestBody:
@@ -1348,9 +1400,19 @@ components:
         co, sw, ew, pr, gt, ge, lt and le, joined with and, or and not,
         grouped with round brackets, and value filters in square brackets
         such as emails[type eq "work" and value co "@example.com"]. An
-        attribute may carry its schema URI. Comparison follows the
-        attribute's type and caseExact. An invalid filter gets 400 with
-        scimType invalidFilter.
+        attribute may carry its schema URI. One space separates an attribute,
+        an operator and a value and stands on each side of and and or; a
+        filter with a tab, a line break, two spaces in a row or a space just
+        inside a bracket is invalid. Comparison follows the attribute's type and
+        caseExact; strings are compared in Unicode Normalization Form C, case
+        folded when the attribute is not case exact. A value sent without
+        primary compares as primary eq false. An invalid filter gets 400 with
+        scimType invalidFilter, whatever resources are held: a comparison the
+        attribute's type does not support, or a value filter that names what
+        is no sub-attribute of its attribute. A filter that names password
+        gets 403 with
+        scimType sensitive: send that query with POST to /.search (RFC 7644
+        Section 7.5.2).
       example: userName eq "alice@example.com"
     SortBy:
       in: query

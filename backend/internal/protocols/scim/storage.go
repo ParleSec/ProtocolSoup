@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -40,19 +39,6 @@ func userNameKey(userName string) (string, error) {
 		return "", fmt.Errorf("%w: %v", ErrUserNameNotAllowed, err)
 	}
 	return key, nil
-}
-
-// canonicalizeEmails lower-cases the domain of each address. RFC 7643
-// Section 4.1.2 on emails: "Service providers SHOULD canonicalize the value
-// according to [RFC5321], e.g., "bjensen@example.com" instead of
-// "bjensen@EXAMPLE.COM"." RFC 5321 Section 2.4 has the local part case
-// sensitive and the domain not.
-func canonicalizeEmails(emails []MultiValue) {
-	for i := range emails {
-		if at := strings.LastIndex(emails[i].Value, "@"); at >= 0 {
-			emails[i].Value = emails[i].Value[:at] + strings.ToLower(emails[i].Value[at:])
-		}
-	}
 }
 
 // userNameInUse reports whether another user already has userName. RFC 7643
@@ -250,7 +236,6 @@ func (s *Storage) CreateUser(ctx context.Context, user *User) (*User, error) {
 	// readOnly (Section 4.1.2), so whatever the caller put there is dropped.
 	user.ID = uuid.New().String()
 	user.Groups = nil
-	canonicalizeEmails(user.Emails)
 
 	if inUse, err := s.userNameInUse(ctx, user.UserName, ""); err != nil {
 		return nil, err
@@ -383,7 +368,6 @@ func (s *Storage) UpdateUser(ctx context.Context, id string, user *User, expecte
 	// derived from group membership and never stored with the user.
 	user.ID = id
 	user.Groups = nil
-	canonicalizeEmails(user.Emails)
 	now := time.Now().UTC()
 	// meta.created keeps the instant the resource was created, to the
 	// precision it was first returned with.
@@ -939,10 +923,12 @@ func (s *Storage) SeedDemoData(ctx context.Context, baseURL string) error {
 		return nil // Already seeded
 	}
 
-	// Create demo users
+	// The demo users carry no externalId. RFC 7643 Section 3.1: 'The value of
+	// the "externalId" attribute is always issued by the provisioning client
+	// and MUST NOT be specified by the service provider.'
 	demoUsers := []*User{
 		{
-			BaseResource: BaseResource{Schemas: []string{SchemaURNUser, SchemaURNEnterpriseUser}, ExternalID: "ext-alice"},
+			BaseResource: BaseResource{Schemas: []string{SchemaURNUser, SchemaURNEnterpriseUser}},
 			UserName:     "alice@example.com",
 			DisplayName:  "Alice Johnson",
 			Name:         &Name{GivenName: "Alice", FamilyName: "Johnson", Formatted: "Alice Johnson"},
@@ -955,7 +941,7 @@ func (s *Storage) SeedDemoData(ctx context.Context, baseURL string) error {
 			},
 		},
 		{
-			BaseResource: BaseResource{Schemas: []string{SchemaURNUser, SchemaURNEnterpriseUser}, ExternalID: "ext-bob"},
+			BaseResource: BaseResource{Schemas: []string{SchemaURNUser, SchemaURNEnterpriseUser}},
 			UserName:     "bob@example.com",
 			DisplayName:  "Bob Smith",
 			Name:         &Name{GivenName: "Bob", FamilyName: "Smith", Formatted: "Bob Smith"},
@@ -968,7 +954,7 @@ func (s *Storage) SeedDemoData(ctx context.Context, baseURL string) error {
 			},
 		},
 		{
-			BaseResource: BaseResource{Schemas: []string{SchemaURNUser, SchemaURNEnterpriseUser}, ExternalID: "ext-carol"},
+			BaseResource: BaseResource{Schemas: []string{SchemaURNUser, SchemaURNEnterpriseUser}},
 			UserName:     "carol@example.com",
 			DisplayName:  "Carol Williams",
 			Name:         &Name{GivenName: "Carol", FamilyName: "Williams", Formatted: "Carol Williams"},

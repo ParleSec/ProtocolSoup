@@ -140,6 +140,17 @@ func ErrPreconditionFailed(detail string) *SCIMError {
 	}
 }
 
+// ErrSensitive returns the 403 of RFC 7644 Section 7.5.2: 'A "scimType" error
+// code of "sensitive" may be returned to indicate that the request must be
+// submitted using POST.'
+func ErrSensitive(detail string) *SCIMError {
+	return &SCIMError{
+		Status:   http.StatusForbidden,
+		ScimType: ErrorTypeSensitive,
+		Detail:   detail,
+	}
+}
+
 // ErrTooMany returns a 400 error when too many results would be returned
 func ErrTooMany(detail string) *SCIMError {
 	return &SCIMError{

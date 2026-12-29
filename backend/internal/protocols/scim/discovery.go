@@ -354,7 +354,7 @@ func getUserSchema(baseURL string) *Schema {
 				Returned:    "default",
 				SubAttributes: []Attribute{
 					{Name: "value", Type: "string", Description: "Group ID", Mutability: "readOnly", Returned: "default"},
-					{Name: "$ref", Type: "reference", Description: "Group URI", Mutability: "readOnly", Returned: "default", ReferenceTypes: []string{"User", "Group"}},
+					{Name: "$ref", Type: "reference", Description: "Group URI", Mutability: "readOnly", Returned: "default", ReferenceTypes: []string{"Group"}},
 					{Name: "display", Type: "string", Description: "Group display name", Mutability: "readOnly", Returned: "default"},
 					{Name: "type", Type: "string", Description: "Group type", CanonicalValues: []string{"direct", "indirect"}, Mutability: "readOnly", Returned: "default"},
 				},
@@ -514,7 +514,7 @@ func getEnterpriseUserSchema(baseURL string) *Schema {
 				Mutability:  "readWrite",
 				Returned:    "default",
 				SubAttributes: []Attribute{
-					{Name: "value", Type: "string", Description: "Manager's user ID", Mutability: "readWrite", Returned: "default"},
+					{Name: "value", Type: "string", Description: "Manager's user ID", CaseExact: true, Mutability: "readWrite", Returned: "default"},
 					{Name: "$ref", Type: "reference", Description: "Manager URI", Mutability: "readWrite", Returned: "default", ReferenceTypes: []string{"User"}},
 					{Name: "displayName", Type: "string", Description: "Manager's display name", Mutability: "readOnly", Returned: "default"},
 				},

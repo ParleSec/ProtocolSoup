@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -42,7 +44,10 @@ func TestPatchRequestMustBeWellFormed(t *testing.T) {
 		// 'Each PATCH operation object MUST have exactly one "op" member,
 		// whose value indicates the operation to perform and MAY be one of
 		// "add", "remove", or "replace".'
-		"an unknown op": {`{"schemas":["` + patchURN + `"],"Operations":[{"op":"move","path":"title","value":"X"}]}`, "invalidSyntax"},
+		"an unknown op":                  {`{"schemas":["` + patchURN + `"],"Operations":[{"op":"move","path":"title","value":"X"}]}`, "invalidSyntax"},
+		"no op member":                   {`{"schemas":["` + patchURN + `"],"Operations":[{"path":"title","value":"X"}]}`, "invalidSyntax"},
+		"two op members":                 {`{"schemas":["` + patchURN + `"],"Operations":[{"op":"add","op":"replace","path":"title","value":"X"}]}`, "invalidSyntax"},
+		"an operation that is no object": {`{"schemas":["` + patchURN + `"],"Operations":["replace"]}`, "invalidSyntax"},
 		// 'If "path" is unspecified, the operation fails with HTTP status code
 		// 400 and a "scimType" error code of "noTarget".'
 		"remove, no path": {`{"schemas":["` + patchURN + `"],"Operations":[{"op":"remove"}]}`, "noTarget"},
@@ -52,15 +57,27 @@ func TestPatchRequestMustBeWellFormed(t *testing.T) {
 		"an unknown attribute":                {`{"schemas":["` + patchURN + `"],"Operations":[{"op":"replace","path":"shoeSize","value":"9"}]}`, "invalidPath"},
 		"a value of the wrong type":           {`{"schemas":["` + patchURN + `"],"Operations":[{"op":"replace","path":"active","value":"yes"}]}`, "invalidValue"},
 		"an unknown sub-attribute in a value": {`{"schemas":["` + patchURN + `"],"Operations":[{"op":"add","path":"emails","value":[{"address":"a@example.com"}]}]}`, "invalidValue"},
+		// "If the target location specifies a complex attribute, a set of
+		// sub-attributes SHALL be specified in the "value" parameter."
+		"a complex attribute given a string":         {`{"schemas":["` + patchURN + `"],"Operations":[{"op":"add","path":"name","value":"Zed Alpha"}]}`, "invalidValue"},
+		"a complex attribute replaced with a string": {`{"schemas":["` + patchURN + `"],"Operations":[{"op":"replace","path":"name","value":"Zed Alpha"}]}`, "invalidValue"},
+		// With no path, 'the "value" attribute SHALL contain a list of one or
+		// more attributes that are to be replaced.'
+		"replace, no path, a string":      {`{"schemas":["` + patchURN + `"],"Operations":[{"op":"replace","value":"Principal"}]}`, "invalidValue"},
+		"replace, no path, no attributes": {`{"schemas":["` + patchURN + `"],"Operations":[{"op":"replace","value":{}}]}`, "invalidValue"},
 	}
 	for name, testCase := range cases {
 		t.Run(name, func(t *testing.T) {
 			recorder := f.request(t, http.MethodPatch, user, nil, testCase.body)
 			body := scimErrorBody(t, recorder)
-			if recorder.Code != http.StatusBadRequest || body["scimType"] != testCase.scimType {
-				t.Errorf("status = %d, body = %v; want 400 %s", recorder.Code, body, testCase.scimType)
+			schemas, _ := body["schemas"].([]interface{})
+			if recorder.Code != http.StatusBadRequest || body["scimType"] != testCase.scimType || body["status"] != "400" || len(schemas) != 1 || schemas[0] != SchemaURNError {
+				t.Errorf("status = %d, body = %v; want 400 %s in an Error message", recorder.Code, body, testCase.scimType)
 			}
 		})
+	}
+	if got := f.get(t, user); got["title"] != "Engineer" || got["meta"].(map[string]interface{})["version"] != `W/"1"` {
+		t.Errorf("a refused request changed the User: title = %v, meta = %v", got["title"], got["meta"])
 	}
 }
 
@@ -174,6 +191,8 @@ func TestPatchRespectsMutability(t *testing.T) {
 	group := "/scim/v2/Groups/" + f.group
 	for name, target := range map[string][2]string{
 		"remove a required attribute":     {user, `[{"op":"remove","path":"userName"}]`},
+		"remove a readOnly attribute":     {user, `[{"op":"remove","path":"groups"}]`},
+		"remove id":                       {user, `[{"op":"remove","path":"id"}]`},
 		"replace id":                      {user, `[{"op":"replace","path":"id","value":"x"}]`},
 		"replace a sub-attribute of meta": {user, `[{"op":"replace","path":"meta.created","value":"1999-01-01T00:00:00Z"}]`},
 		"add groups to a User":            {user, `[{"op":"add","path":"groups","value":[{"value":"g"}]}]`},
@@ -330,5 +349,221 @@ func TestGroupMembership(t *testing.T) {
 	// displayName is REQUIRED (RFC 7643 Section 4.2).
 	if recorder := f.request(t, http.MethodPut, group, nil, `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:Group"]}`); recorder.Code != http.StatusBadRequest {
 		t.Errorf("PUT without displayName = %d, want 400", recorder.Code)
+	}
+}
+
+// RFC 7644 Section 3.5.2.2, the four targets of a remove operation.
+func TestPatchRemove(t *testing.T) {
+	f := newQueryFixture(t)
+	user := "/scim/v2/Users/" + f.alpha
+	remove := func(path string) map[string]interface{} {
+		t.Helper()
+		recorder := f.patch(t, user, `[{"op":"remove","path":"`+strings.ReplaceAll(path, `"`, `\"`)+`"}]`, nil)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("remove %s = %d %s", path, recorder.Code, recorder.Body.String())
+		}
+		var resource map[string]interface{}
+		_ = json.Unmarshal(recorder.Body.Bytes(), &resource)
+		return resource
+	}
+	present := func(expression string) bool {
+		names, _ := listed(t, f.filter(t, `userName eq "q.alpha@example.com" and `+expression, ""))
+		return len(names) == 1
+	}
+
+	// "If the target location is a single-value attribute, the attribute and
+	// its associated value is removed, and the attribute SHALL be considered
+	// unassigned."
+	if got := remove("title"); got["title"] != nil || present("title pr") {
+		t.Errorf("title = %v after remove, title pr = %v", got["title"], present("title pr"))
+	}
+	// "If the target location is a complex multi-valued attribute and a
+	// complex filter is specified based on the attribute's sub-attributes,
+	// the matching records are removed."
+	got := remove(`emails[type eq "home"]`)
+	if emails, _ := got["emails"].([]interface{}); len(emails) != 1 || emails[0].(map[string]interface{})["type"] != "work" {
+		t.Errorf("emails = %v after the home value was removed", got["emails"])
+	}
+	// 'a complex filter is specified comparing a "value"': "If no other
+	// values remain after removal of the selected values, the multi-valued
+	// attribute SHALL be considered unassigned."
+	if got = remove(`emails[value eq "alpha@work.example.com"]`); got["emails"] != nil || present("emails pr") {
+		t.Errorf("emails = %v after its last value was removed, emails pr = %v", got["emails"], present("emails pr"))
+	}
+	// "If the target location is a multi-valued attribute and no filter is
+	// specified, the attribute and all values are removed, and the attribute
+	// SHALL be considered unassigned."
+	if recorder := f.patch(t, user, `[{"op":"add","path":"phoneNumbers","value":[{"value":"tel:+1-201-555-0123","type":"work"},{"value":"tel:+1-201-555-0124","type":"mobile"}]}]`, nil); recorder.Code != http.StatusOK {
+		t.Fatalf("add phoneNumbers = %d %s", recorder.Code, recorder.Body.String())
+	}
+	if got = remove("phoneNumbers"); got["phoneNumbers"] != nil || present("phoneNumbers pr") {
+		t.Errorf("phoneNumbers = %v after remove, phoneNumbers pr = %v", got["phoneNumbers"], present("phoneNumbers pr"))
+	}
+
+	// Section 3.5.2.2, on removing a member by its value: "If the user was
+	// not a member of this group, no changes should be made to the resource,
+	// and a success response should be returned."
+	group := "/scim/v2/Groups/" + f.group
+	before := f.get(t, group)
+	recorder := f.patch(t, group, `[{"op":"remove","path":"members[value eq \"`+f.bravo+`\"]"}]`, nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("remove of a User that is no member = %d %s", recorder.Code, recorder.Body.String())
+	}
+	if after := f.get(t, group); !reflect.DeepEqual(before, after) {
+		t.Errorf("the Group changed:\n%v\n%v", before, after)
+	}
+}
+
+// RFC 7644 Section 3.5.2.3 on a replace operation whose target has no value,
+// and on one whose filter selects several values.
+func TestPatchReplace(t *testing.T) {
+	f := newQueryFixture(t)
+	// "If the target location path specifies an attribute that does not
+	// exist, the service provider SHALL treat the operation as an "add"."
+	charlie := "/scim/v2/Users/" + f.charlie
+	if recorder := f.patch(t, charlie, `[{"op":"replace","path":"nickName","value":"Chaz"},{"op":"replace","path":"name.givenName","value":"Charlie"}]`, nil); recorder.Code != http.StatusOK {
+		t.Fatalf("replace of unassigned attributes = %d %s", recorder.Code, recorder.Body.String())
+	}
+	if got := f.get(t, charlie); got["nickName"] != "Chaz" || !reflect.DeepEqual(got["name"], map[string]interface{}{"givenName": "Charlie"}) {
+		t.Errorf("nickName = %v, name = %v", got["nickName"], got["name"])
+	}
+
+	// 'a value selection ("valuePath") filter is specified that matches one
+	// or more values of the multi-valued attribute, then all matching record
+	// values SHALL be replaced.'
+	alpha := "/scim/v2/Users/" + f.alpha
+	recorder := f.patch(t, alpha, `[{"op":"add","path":"emails","value":[{"value":"alpha@second.example.com","type":"work"}]},
+		{"op":"replace","path":"emails[type eq \"work\"].display","value":"Work"}]`, nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("replace with a value filter = %d %s", recorder.Code, recorder.Body.String())
+	}
+	displays := map[string]interface{}{}
+	for _, raw := range f.get(t, alpha)["emails"].([]interface{}) {
+		email := raw.(map[string]interface{})
+		displays[email["value"].(string)] = email["display"]
+	}
+	if want := map[string]interface{}{"alpha@work.example.com": "Work", "alpha@second.example.com": "Work", "alpha@home.example.com": nil}; !reflect.DeepEqual(displays, want) {
+		t.Errorf("display by address = %v, want both work values replaced and the home value left", displays)
+	}
+
+	// With no sub-attribute in the path, the matching record itself is
+	// replaced by the value.
+	bravo := "/scim/v2/Users/" + f.bravo
+	recorder = f.patch(t, bravo, `[{"op":"replace","path":"emails[type eq \"work\"]","value":{"value":"bravo@new.example.com","type":"work","display":"New"}}]`, nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("replace of a matching record = %d %s", recorder.Code, recorder.Body.String())
+	}
+	if got, want := f.get(t, bravo)["emails"], []interface{}{map[string]interface{}{"value": "bravo@new.example.com", "type": "work", "display": "New"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("emails = %v, want the record replaced: %v", got, want)
+	}
+
+	// A sub-attribute of a multi-valued attribute that has no value: the
+	// target does not exist, so the replace is an add, and for an add "If
+	// the target location does not exist, the attribute and value are added."
+	if recorder := f.patch(t, charlie, `[{"op":"replace","path":"ims.type","value":"xmpp"}]`, nil); recorder.Code != http.StatusOK {
+		t.Fatalf("replace of a sub-attribute of an unassigned attribute = %d %s", recorder.Code, recorder.Body.String())
+	}
+	if got, want := f.get(t, charlie)["ims"], []interface{}{map[string]interface{}{"type": "xmpp"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("ims = %v, want %v", got, want)
+	}
+}
+
+// RFC 7644 Section 3.5.2: 'For all operations, the value of the "schemas"
+// attribute on the SCIM service provider's representation of the resource
+// SHALL be assumed by default. If one of the PATCH operations modifies the
+// "schemas" attribute, subsequent operations SHALL assume the modified state
+// of the "schemas" attribute.'
+func TestPatchAssumesTheResourcesSchemas(t *testing.T) {
+	f := newQueryFixture(t)
+	charlie := "/scim/v2/Users/" + f.charlie
+	var list struct {
+		Resources []map[string]interface{} `json:"Resources"`
+	}
+	recorder := f.request(t, http.MethodGet, "/scim/v2/Groups?filter="+url.QueryEscape(`displayName eq "Query Group"`), nil, "")
+	if err := json.Unmarshal(recorder.Body.Bytes(), &list); err != nil || len(list.Resources) != 1 {
+		t.Fatalf("group query: %v %s", err, recorder.Body.String())
+	}
+	group := "/scim/v2/Groups/" + list.Resources[0]["id"].(string)
+
+	// The same path names an attribute of a User and none of a Group: the
+	// schemas of the resource decide.
+	if recorder := f.patch(t, charlie, `[{"op":"replace","path":"title","value":"Engineer"}]`, nil); recorder.Code != http.StatusOK {
+		t.Errorf("title on a User = %d %s", recorder.Code, recorder.Body.String())
+	}
+	recorder = f.patch(t, group, `[{"op":"replace","path":"title","value":"Engineer"}]`, nil)
+	if body := scimErrorBody(t, recorder); recorder.Code != http.StatusBadRequest || body["scimType"] != "invalidPath" {
+		t.Errorf("title on a Group = %d %v, want 400 invalidPath", recorder.Code, body)
+	}
+
+	// The first operation adds the extension to "schemas"; the second works
+	// on that state and the response lists the extension.
+	recorder = f.patch(t, charlie, `[{"op":"add","path":"`+enterpriseURN+`:department","value":"Ops"},`+
+		`{"op":"replace","path":"`+enterpriseURN+`:department","value":"Platform"},`+
+		`{"op":"add","path":"`+enterpriseURN+`:costCenter","value":"4130"}]`, nil)
+	var user map[string]interface{}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &user); err != nil || recorder.Code != http.StatusOK {
+		t.Fatalf("PATCH = %d %s", recorder.Code, recorder.Body.String())
+	}
+	if schemas := user["schemas"].([]interface{}); len(schemas) != 2 || schemas[0] != userURN || schemas[1] != enterpriseURN {
+		t.Errorf("schemas = %v", schemas)
+	}
+	if extension, _ := user[enterpriseURN].(map[string]interface{}); extension["department"] != "Platform" || extension["costCenter"] != "4130" {
+		t.Errorf("extension = %v", user[enterpriseURN])
+	}
+
+	// A name without its schema URI is resolved against the schemas the
+	// resource names, and Bravo's do not name the extension.
+	bravo := "/scim/v2/Users/" + f.bravo
+	recorder = f.patch(t, bravo, `[{"op":"add","path":"department","value":"Ops"}]`, nil)
+	if body := scimErrorBody(t, recorder); recorder.Code != http.StatusBadRequest || body["scimType"] != "invalidPath" {
+		t.Errorf("an extension attribute by its short name, the extension not in schemas = %d %v, want 400 invalidPath", recorder.Code, body)
+	}
+	// An operation that modifies "schemas" changes what the next assumes.
+	recorder = f.patch(t, bravo, `[{"op":"add","path":"schemas","value":["`+enterpriseURN+`"]},{"op":"add","path":"department","value":"Ops"}]`, nil)
+	user = nil
+	if err := json.Unmarshal(recorder.Body.Bytes(), &user); err != nil || recorder.Code != http.StatusOK {
+		t.Fatalf("schemas modified, then the short name = %d %s", recorder.Code, recorder.Body.String())
+	}
+	if extension, _ := user[enterpriseURN].(map[string]interface{}); !reflect.DeepEqual(user["schemas"], []interface{}{userURN, enterpriseURN}) || extension["department"] != "Ops" {
+		t.Errorf("schemas = %v, extension = %v", user["schemas"], user[enterpriseURN])
+	}
+	// "schemas" names every schema whose attributes the resource carries, and
+	// only schemas of the resource type (RFC 7643 Section 3).
+	for name, value := range map[string]string{"leaves out the extension in use": userURN, "names a schema of no resource type here": userURN + `","urn:example:params:scim:schemas:extension:other:2.0:User`,
+		"repeats a URI": userURN + `","` + enterpriseURN + `","` + enterpriseURN} {
+		recorder = f.patch(t, bravo, `[{"op":"replace","path":"schemas","value":["`+value+`"]}]`, nil)
+		if body := scimErrorBody(t, recorder); recorder.Code != http.StatusBadRequest || body["scimType"] != "invalidValue" {
+			t.Errorf("schemas that %s = %d %v, want 400 invalidValue", name, recorder.Code, body)
+		}
+	}
+	recorder = f.patch(t, bravo, `[{"op":"remove","path":"`+enterpriseURN+`:department"},{"op":"replace","path":"schemas","value":["`+userURN+`"]}]`, nil)
+	user = nil
+	if err := json.Unmarshal(recorder.Body.Bytes(), &user); err != nil || recorder.Code != http.StatusOK {
+		t.Fatalf("the extension removed from the resource and from schemas = %d %s", recorder.Code, recorder.Body.String())
+	}
+	if _, carried := user[enterpriseURN]; carried || !reflect.DeepEqual(user["schemas"], []interface{}{userURN}) {
+		t.Errorf("schemas = %v, extension = %v, want the core schema alone", user["schemas"], user[enterpriseURN])
+	}
+}
+
+// RFC 7644 Sections 3.5.2.1 and 3.5.2.3: "If the target location specifies a
+// complex attribute, a set of sub-attributes SHALL be specified in the
+// "value" parameter", and for a replace it "replaces any existing values or
+// adds where an attribute did not previously exist. Sub-attributes that are
+// not specified in the "value" parameter are left unchanged."
+func TestPatchOfAComplexAttributeTakesSubAttributes(t *testing.T) {
+	f := newQueryFixture(t)
+	user := "/scim/v2/Users/" + f.alpha
+	if recorder := f.patch(t, user, `[{"op":"add","path":"name","value":{"middleName":"Quincy"}}]`, nil); recorder.Code != http.StatusOK {
+		t.Fatalf("add = %d %s", recorder.Code, recorder.Body.String())
+	}
+	if got, want := f.get(t, user)["name"], map[string]interface{}{"givenName": "Zed", "familyName": "Alpha", "middleName": "Quincy"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("name after the add = %v, want %v", got, want)
+	}
+	if recorder := f.patch(t, user, `[{"op":"replace","path":"name","value":{"givenName":"Zoe","honorificPrefix":"Dr."}}]`, nil); recorder.Code != http.StatusOK {
+		t.Fatalf("replace = %d %s", recorder.Code, recorder.Body.String())
+	}
+	if got, want := f.get(t, user)["name"], map[string]interface{}{"givenName": "Zoe", "familyName": "Alpha", "middleName": "Quincy", "honorificPrefix": "Dr."}; !reflect.DeepEqual(got, want) {
+		t.Errorf("name after the replace = %v, want %v", got, want)
 	}
 }

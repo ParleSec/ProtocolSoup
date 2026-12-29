@@ -167,7 +167,34 @@ func queryFromURL(values url.Values) (query, *SCIMError) {
 	if scimErr != nil {
 		return query{}, scimErr
 	}
-	return newQuery(values.Get("filter"), values.Has("filter"), values.Get("sortBy"), values.Get("sortOrder"), startIndex, count, p)
+	q, scimErr := newQuery(values.Get("filter"), values.Has("filter"), values.Get("sortBy"), values.Get("sortOrder"), startIndex, count, p)
+	if scimErr == nil && namesPassword(q.filter) {
+		return q, ErrSensitive("a filter that names the password attribute is not taken in a request URI: send the query with POST to the /.search path (RFC 7644 Section 3.4.3)")
+	}
+	return q, scimErr
+}
+
+// namesPassword reports whether a filter names the password attribute of a
+// User. RFC 7644 Section 7.5.2: "Servers that receive HTTP GET requests using
+// filters that contain sensitive or confidential personal information SHOULD
+// respond with HTTP status code 403 to indicate that the operation is
+// forbidden." A filter on password carries a password, in a request URI that
+// servers and intermediaries log.
+func namesPassword(node filterNode) bool {
+	password := func(path attrPath) bool {
+		return strings.EqualFold(path.Name, "password") && (path.Schema == "" || strings.EqualFold(path.Schema, SchemaURNUser))
+	}
+	switch expr := node.(type) {
+	case *attrExpr:
+		return password(expr.Path)
+	case *logExpr:
+		return namesPassword(expr.Left) || namesPassword(expr.Right)
+	case *notExpr:
+		return namesPassword(expr.Expr)
+	case *valuePathExpr:
+		return password(expr.Path) || namesPassword(expr.Filter)
+	}
+	return false
 }
 
 // queryFromSearchRequest reads a query from the body of a POST to a
@@ -200,6 +227,22 @@ func queryFromSearchRequest(body []byte) (query, *SCIMError) {
 		filter = *request.Filter
 	}
 	return newQuery(filter, request.Filter != nil, request.SortBy, request.SortOrder, request.StartIndex, request.Count, p)
+}
+
+// check refuses a filter the schemas of the resource types in the query do
+// not support, before any resource is read. Table 3, for gt, ge, lt and le:
+// "Boolean and Binary attributes SHALL cause a failed response (HTTP status
+// code 400) with "scimType" of "invalidFilter"."
+func (q query) check(schemas ...*resourceSchema) *SCIMError {
+	if q.filter == nil {
+		return nil
+	}
+	for _, schema := range schemas {
+		if err := schema.checkFilter(q.filter); err != nil {
+			return ErrInvalidFilter(err.Error())
+		}
+	}
+	return nil
 }
 
 // run applies the query to items and builds the list response.
@@ -370,11 +413,8 @@ func compareSortValues(def *Attribute, a, b interface{}) int {
 			return x.Compare(y)
 		}
 	}
-	x, y := fmt.Sprint(a), fmt.Sprint(b)
-	if def.Type == "string" && !def.CaseExact {
-		x, y = strings.ToLower(x), strings.ToLower(y)
-	}
-	return strings.Compare(x, y)
+	caseExact := def.CaseExact || def.Type != "string"
+	return strings.Compare(prepared(fmt.Sprint(a), caseExact), prepared(fmt.Sprint(b), caseExact))
 }
 
 // ================== Attributes to return (RFC 7644 Section 3.9) ==================

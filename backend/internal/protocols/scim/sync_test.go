@@ -320,3 +320,24 @@ func performSyncRequest(t *testing.T, p *Plugin, targetURL string) *httptest.Res
 	p.handleClientSync(recorder, req)
 	return recorder
 }
+
+// RFC 7644 Section 7.1: 'a SCIM client MUST NOT generate the "userinfo"
+// (i.e., username and password) component (and its "@" delimiter) when an
+// "http" URI reference is generated with a message'. The outbound client
+// takes no target that carries one, so no request it sends has it.
+func TestOutboundTargetCarriesNoUserinfo(t *testing.T) {
+	for _, target := range []string{
+		"https://provisioner:made-up@scim.example.com/scim/v2",
+		"https://provisioner@scim.example.com/scim/v2",
+		"http://provisioner:made-up@localhost:9000/scim/v2",
+	} {
+		for _, environment := range []string{"development", "production"} {
+			if got, err := normalizeSCIMTargetURL(target, environment); err == nil {
+				t.Errorf("normalizeSCIMTargetURL(%q, %q) = %q, want it refused", target, environment, got)
+			}
+		}
+	}
+	if got, err := normalizeSCIMTargetURL("http://localhost:9000/scim/v2/", "development"); err != nil || got != "http://localhost:9000/scim/v2" {
+		t.Errorf("a target without userinfo = %q, %v", got, err)
+	}
+}

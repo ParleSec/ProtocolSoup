@@ -12,6 +12,16 @@ description: "Identity provisioning with user/group lifecycle, bulk operations, 
 - RFC 7644 -- SCIM Protocol
 - RFC 6750, RFC 9068 -- the bearer access tokens SCIM clients authenticate with
 
+### Normative requirements
+
+Every RFC 7643 and RFC 7644 requirement ProtocolSoup tracks has its own page at
+[protocolsoup.com/spec/rfc7643](https://protocolsoup.com/spec/rfc7643) and
+[protocolsoup.com/spec/rfc7644](https://protocolsoup.com/spec/rfc7644). Each page quotes the
+requirement, links the specification section, and shows ProtocolSoup's
+self-test verdict for the build serving the page with links to the tests
+behind it. The rows cover the service provider. The outbound provisioning
+client has rows only where a requirement binds the client's own requests.
+
 ## Available Flows
 
 | Flow ID | Name | Description |
@@ -48,6 +58,8 @@ Outbound provisioning exists as a documented SCIM client pattern (`outbound-prov
 | `/scim/v2` | GET | Query Users and Groups together |
 | `/scim/v2/Me` | any | Not offered: answers `501` (RFC 7644 Section 3.11) |
 
+`v2` is the protocol version (RFC 7644 Section 3.13). A path with no version segment, such as `/scim/Users`, is served as version 2. Another version, such as `/scim/v1/Users`, gets `400` with `scimType` `invalidVers`.
+
 ## Authentication
 
 RFC 7644 Section 2 defines no SCIM-specific scheme: "SCIM depends on the use of Transport Layer Security (TLS) and/or standard HTTP authentication and authorization schemes". This service provider is an OAuth 2.0 protected resource. Every flow starts by requesting an access token, which Looking Glass shows as its first step.
@@ -71,21 +83,27 @@ The body is the RFC 7644 Section 3.12 error, with `status` as a JSON string. Dep
 
 These are the rules a provisioning client can rely on here, with the text they come from. The [SCIM User example page](https://protocolsoup.com/example/scim-user) shows a captured User with every attribute annotated.
 
-- **`id` is the service provider's.** RFC 7643 Section 3.1: "The value of the "id" attribute is always issued by the service provider and MUST NOT be specified by the client." An `id`, `meta` or `groups` in a `POST` or `PUT` body is ignored (RFC 7644 Sections 3.3 and 3.5.1).
-- **`meta.location` matches the headers.** A `201` carries the User's URI in `Location` (RFC 7644 Section 3.3). Every response that returns one resource carries it in `Content-Location`, and `meta.version` in `ETag` (RFC 7643 Section 3.1).
+- **`id` is the service provider's.** RFC 7643 Section 3.1: "The value of the "id" attribute is always issued by the service provider and MUST NOT be specified by the client." An `id`, `meta` or `groups` in a `POST` or `PUT` body is ignored (RFC 7644 Sections 3.3 and 3.5.1). So are the read-only sub-attributes `manager.displayName` and a Group member's `display`: both are returned as the `displayName` of the User they name.
+- **`meta.location` matches the headers.** A `201` carries the User's URI in `Location` (RFC 7644 Section 3.3). Every response that returns one resource carries it in `Content-Location`, the discovery resources included, and a User or Group carries `meta.version` in `ETag` (RFC 7643 Section 3.1).
 - **`userName` is unique without regard to case.** `Alice@example.com` and `alice@EXAMPLE.com` are the same userName, compared with the PRECIS UsernameCaseMapped profile (RFC 7644 Section 5). A second one gets `409` with `scimType` `uniqueness`. A userName the profile does not allow, such as one with a space, gets `400` with `invalidValue`.
 - **`schemas` is checked.** It must be present, name the core schema of the resource type, name only schemas that type defines, and repeat nothing (RFC 7643 Section 3). Otherwise the response is `400`.
 - **Conditional retrieval works.** `GET` with `If-None-Match` set to the current entity-tag returns `304` and no body (RFC 7644 Section 3.14).
 - **`Accept: application/json` is honoured.** The same JSON is labelled `application/json` for a client that asks for that and not for `application/scim+json` (RFC 7644 Section 3.8).
-- **Email domains are lower-cased** on input (RFC 7643 Section 4.1.2).
+- **Values are returned in canonical form** (RFC 7643 Section 4.1.2). An email's domain is lower-cased. A phone number in international form becomes a `tel` URI: `+1 201 555 0123` is returned as `tel:+1-201-555-0123`. An `ims` value of a named service (`aim`, `gtalk`, `icq`, `xmpp`, `msn`, `skype`, `qq`, `yahoo`) loses its white space and is lower-cased.
+- **`addresses.country` is an ISO 3166-1 alpha-2 code.** `se` is returned as `SE`. `Sweden` or `SWE` gets `400` with `invalidValue`.
+- **An `x509Certificates` value is one certificate**: a DER-encoded X.509 certificate in base64. Anything else, two certificates in one value, or base64 broken into lines gets `400` with `invalidValue`.
+- **A reference is a URI.** `profileUrl`, a photo's `value` and a `$ref` hold an absolute or relative URI (RFC 7643 Section 2.3.7). A value with a space gets `400` with `invalidValue`.
+- **One `primary` value in a request.** Two values with `primary` set to `true` in one multi-valued attribute get `400` with `invalidValue` (RFC 7643 Section 2.4). The same `type` and `value` sent twice is returned once.
+- **`externalId` is the client's.** The service provider never sets it and does not require it to be unique (RFC 7643 Section 3.1).
 - **Passwords are not kept.** The `password` attribute is dropped on input and never returned, so `ServiceProviderConfig` reports `changePassword.supported` as `false`.
 
 ## Querying
 
 A query runs against one resource type, or against the Base URI for Users and Groups together (RFC 7644 Section 3.4.2).
 
-- **Filters** follow the grammar of Section 3.4.2.2: `eq`, `ne`, `co`, `sw`, `ew`, `pr`, `gt`, `ge`, `lt`, `le`, joined with `and`, `or` and `not`, grouped with round brackets. A value filter in square brackets applies to one value of a multi-valued attribute: `emails[type eq "work" and value co "@example.com"]`.
-- **Comparison follows the attribute.** `userName eq "ALICE@example.com"` matches because `userName` is not case exact; `id` is. Dates compare chronologically. `gt` on a boolean gets `400` with `scimType` `invalidFilter`, and so does an operator the grammar does not have.
+- **Filters** follow the grammar of Section 3.4.2.2: `eq`, `ne`, `co`, `sw`, `ew`, `pr`, `gt`, `ge`, `lt`, `le`, joined with `and`, `or` and `not`, grouped with round brackets. A value filter in square brackets applies to one value of a multi-valued attribute and names its sub-attributes: `emails[type eq "work" and value co "@example.com"]`. One space separates an attribute, an operator and a value and stands on each side of `and` and `or`. A filter with a tab, a line break, two spaces in a row or a space just inside a bracket gets `400` with `invalidFilter`.
+- **Comparison follows the attribute.** `userName eq "ALICE@example.com"` matches because `userName` is not case exact; `id` is. Dates compare chronologically. Strings are compared in Unicode Normalization Form C, case folded when the attribute is not case exact (RFC 7644 Section 7.8). `gt` on a boolean or a binary attribute gets `400` with `scimType` `invalidFilter`, and so does an operator the grammar does not have. The answer is the same whatever resources are held. A value sent without `primary` compares as `primary eq false`.
+- **A filter on `password` goes in a body.** `GET` with a filter that names `password` gets `403` with `scimType` `sensitive`. Send the query with `POST` to `/.search` (RFC 7644 Section 7.5.2).
 - **Attribute names** may carry their schema URI, which extension attributes should: `urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department eq "Security"`.
 - **Sorting** takes `sortBy` and `sortOrder`. Resources with no value for the attribute come last when ascending and first when descending. A multi-valued attribute sorts by its primary value.
 - **Paging** takes `startIndex` and `count`. `count=0` returns `totalResults` and no resources. A page holds at most 200.
@@ -94,11 +112,12 @@ A query runs against one resource type, or against the Base URI for Users and Gr
 ## Changing Resources
 
 - **PATCH is atomic.** If one operation fails, none is applied (RFC 7644 Section 3.5.2). A PATCH that changes nothing leaves `meta.version` and `meta.lastModified` as they were.
-- **PATCH respects the schema.** Changing a read-only attribute such as `id`, `meta` or a User's `groups`, or removing a required one such as `userName`, gets `400` with `scimType` `mutability`. A value filter that matches nothing gets `noTarget`.
+- **PATCH respects the schema.** Changing a read-only attribute such as `id`, `meta` or a User's `groups`, or removing a required one such as `userName`, gets `400` with `scimType` `mutability`. An operation has exactly one `op`. A `replace` whose value filter matches nothing gets `noTarget`; a `remove` whose value filter matches nothing changes nothing and gets `200` (RFC 7644 Sections 3.5.2.2 and 3.5.2.3).
+- **PATCH works on the resource's `schemas`.** An extension attribute named without its schema URI is resolved against the schemas the resource names, so give it the URI. An operation may change `schemas`; it has to name every extension whose attributes the resource carries.
 - **One primary value.** Setting `primary` to `true` on one value of a multi-valued attribute sets it to `false` on the others.
 - **`If-Match` is honoured** on `PUT`, `PATCH` and `DELETE`: an entity-tag that is not the current `meta.version` gets `412` and nothing changes (RFC 7644 Section 3.14).
 - **Group members are Users of this service provider.** A member that is not one gets `400`. A User's `groups` attribute is read-only and follows the Groups.
-- **Bulk** performs each operation as the single request it stands for and reports each result. `bulkId:` references are resolved whatever the order of the operations. More than 1000 operations or 1 MiB gets `413`.
+- **Bulk** performs each operation as the single request it stands for and reports each result. Operations are performed in the order sent. A `bulkId:` reference to a later `POST` has that `POST` performed first. A `bulkId` is unique within the request: a second `POST` with the same one gets `400` with `invalidValue`. A circle of references is resolved when the attribute can be set after its resource is created, as a User's `manager` can; one that cannot, such as two new Groups that are each other's member, is reported with the status `409` (RFC 7644 Section 3.7.1). More than 1000 operations or 1 MiB gets `413`.
 
 ## What To Validate
 
