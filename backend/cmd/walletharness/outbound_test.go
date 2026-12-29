@@ -13,34 +13,36 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ParleSec/ProtocolSoup/internal/outbound"
 )
 
-func lookupPublicUnicastIPs(_ context.Context, _ string) ([]net.IP, error) {
-	return []net.IP{net.IPv4(8, 8, 8, 8)}, nil
+func lookupPublicUnicastIPs(_ context.Context, _ string) ([]net.IPAddr, error) {
+	return []net.IPAddr{{IP: net.IPv4(8, 8, 8, 8)}}, nil
 }
 
 func TestValidateExternalURLRejectsNonPublicDestinations(t *testing.T) {
 	t.Parallel()
 	server := &walletHarnessServer{
 		allowExternal: true,
-		lookupIPs: func(_ context.Context, host string) ([]net.IP, error) {
+		guard: outbound.Guard{Lookup: func(_ context.Context, host string) ([]net.IPAddr, error) {
 			switch host {
 			case "loopback.example":
-				return []net.IP{net.IPv4(127, 0, 0, 1)}, nil
+				return []net.IPAddr{{IP: net.IPv4(127, 0, 0, 1)}}, nil
 			case "private.example":
-				return []net.IP{net.IPv4(10, 0, 0, 8)}, nil
+				return []net.IPAddr{{IP: net.IPv4(10, 0, 0, 8)}}, nil
 			case "cgnat.example":
-				return []net.IP{net.IPv4(100, 64, 0, 1)}, nil
+				return []net.IPAddr{{IP: net.IPv4(100, 64, 0, 1)}}, nil
 			case "mixed.example":
-				return []net.IP{net.IPv4(8, 8, 8, 8), net.IPv4(127, 0, 0, 1)}, nil
+				return []net.IPAddr{{IP: net.IPv4(8, 8, 8, 8)}, {IP: net.IPv4(127, 0, 0, 1)}}, nil
 			case "mapped.example":
-				return []net.IP{net.ParseIP("::ffff:127.0.0.1")}, nil
+				return []net.IPAddr{{IP: net.ParseIP("::ffff:127.0.0.1")}}, nil
 			case "public.example":
-				return []net.IP{net.IPv4(8, 8, 8, 8)}, nil
+				return []net.IPAddr{{IP: net.IPv4(8, 8, 8, 8)}}, nil
 			default:
 				return nil, fmt.Errorf("unexpected host %q", host)
 			}
-		},
+		}},
 	}
 
 	cases := []struct {
@@ -132,10 +134,10 @@ func TestFetchRequestObjectRejectsRedirectToBlockedAddress(t *testing.T) {
 	server := &walletHarnessServer{
 		allowExternal: true,
 		targetHost:    parsed.Host,
-		dialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+		guard: outbound.Guard{Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
 			dialed = append(dialed, address)
 			return (&net.Dialer{}).DialContext(ctx, network, address)
-		},
+		}},
 	}
 	server.httpClient = server.newOutboundHTTPClient(5 * time.Second)
 
@@ -161,12 +163,14 @@ func TestSecureDialContextRefusesBlockedResolvedAddress(t *testing.T) {
 	var dialed []string
 	server := &walletHarnessServer{
 		allowExternal: true,
-		lookupIPs: func(context.Context, string) ([]net.IP, error) {
-			return []net.IP{net.IPv4(127, 0, 0, 1)}, nil
-		},
-		dialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			dialed = append(dialed, address)
-			return nil, fmt.Errorf("dial should not run")
+		guard: outbound.Guard{
+			Lookup: func(context.Context, string) ([]net.IPAddr, error) {
+				return []net.IPAddr{{IP: net.IPv4(127, 0, 0, 1)}}, nil
+			},
+			Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+				dialed = append(dialed, address)
+				return nil, fmt.Errorf("dial should not run")
+			},
 		},
 	}
 	_, err := server.secureDialContext(context.Background(), "tcp", net.JoinHostPort("verifier.example", "443"))
@@ -247,12 +251,12 @@ func TestAPIResolveRejectsAdvisorySSRFCases(t *testing.T) {
 		server := &walletHarnessServer{
 			allowExternal: true,
 			targetHost:    "protocolsoup.com",
-			lookupIPs: func(_ context.Context, host string) ([]net.IP, error) {
+			guard: outbound.Guard{Lookup: func(_ context.Context, host string) ([]net.IPAddr, error) {
 				if host != "resolver-loopback.test" {
 					t.Fatalf("unexpected lookup host %q", host)
 				}
-				return []net.IP{net.ParseIP(internalURL.Hostname())}, nil
-			},
+				return []net.IPAddr{{IP: net.ParseIP(internalURL.Hostname())}}, nil
+			}},
 		}
 		server.httpClient = server.newOutboundHTTPClient(5 * time.Second)
 		status, body := postResolve(t, server, "https://resolver-loopback.test:"+internalURL.Port()+"/internal-secret")

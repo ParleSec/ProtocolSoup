@@ -31,16 +31,18 @@ import (
 	intcrypto "github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/ParleSec/ProtocolSoup/internal/dpop"
 	"github.com/ParleSec/ProtocolSoup/internal/mdoc"
+	"github.com/ParleSec/ProtocolSoup/internal/outbound"
 	"github.com/ParleSec/ProtocolSoup/internal/ratelimit"
 	"github.com/ParleSec/ProtocolSoup/internal/vc"
 	"github.com/golang-jwt/jwt/v5"
 )
 
 type walletHarnessServer struct {
-	requests    *ratelimit.Limiter // per client network, on the routes the wallet acts on
-	httpClient  *http.Client
-	lookupIPs   func(context.Context, string) ([]net.IP, error)
-	dialContext func(context.Context, string, string) (net.Conn, error)
+	requests   *ratelimit.Limiter // per client network, on the routes the wallet acts on
+	httpClient *http.Client
+	// guard is the destination rule for a URL the wallet was given
+	// (outbound.go). Tests replace its resolver and dialer.
+	guard       outbound.Guard
 	jwksFetcher *intcrypto.JWKSFetcher
 
 	targetBaseURL     string
@@ -3292,6 +3294,13 @@ func extractVerifierRedirectURI(upstreamBody interface{}) string {
 	return strings.TrimSpace(asString(payload["redirect_uri"]))
 }
 
+// validateBrowserRedirectURI decides whether the wallet hands a verifier's
+// redirect_uri to the browser. The URI must be https with no userinfo, its
+// host must not be a local or internal name, and a host that is an address
+// must be a public one by the rule of package outbound, in the one form
+// isBlockedBrowserRedirectHost reads as an address. The wallet makes no
+// connection to this URI, so a host name is not resolved here: the browser
+// resolves it.
 func validateBrowserRedirectURI(raw string) (string, error) {
 	normalized := strings.TrimSpace(raw)
 	if normalized == "" {
@@ -3319,15 +3328,42 @@ func validateBrowserRedirectURI(raw string) (string, error) {
 	if hostName == "" {
 		return "", fmt.Errorf("redirect_uri host is required")
 	}
-	if hostName == "localhost" || strings.HasSuffix(hostName, ".local") || strings.HasSuffix(hostName, ".internal") {
+	if isBlockedBrowserRedirectHost(hostName) {
 		return "", fmt.Errorf("redirect_uri host %q is not allowed", hostName)
 	}
-	if parsedIP := net.ParseIP(hostName); parsedIP != nil {
-		if parsedIP.IsLoopback() || parsedIP.IsPrivate() || parsedIP.IsLinkLocalUnicast() || parsedIP.IsLinkLocalMulticast() || parsedIP.IsMulticast() || parsedIP.IsUnspecified() {
-			return "", fmt.Errorf("redirect_uri host %q is not allowed", hostName)
+	return parsed.String(), nil
+}
+
+// isBlockedBrowserRedirectHost reads a lower-case host as a browser does and
+// reports whether the wallet refuses to send the browser there. A trailing
+// dot names the same host. The URL Standard (host parsing) takes a host whose
+// last label is a number, in digits or in hexadecimal after 0x, for an IPv4
+// address in any of its forms, so 2130706433, 0x7f.1 and 0177.0.0.1 are all
+// 127.0.0.1, and it converts a host outside ASCII to ASCII before it reads
+// it. Only the form net.ParseIP accepts is read as an address here; every
+// other form of an address is refused, and so is a host outside ASCII, which
+// an RFC 3986 URI does not have.
+func isBlockedBrowserRedirectHost(hostName string) bool {
+	hostName = strings.TrimSuffix(hostName, ".")
+	if hostName == "" || isBlockedExternalHostname(hostName) {
+		return true
+	}
+	if ip := net.ParseIP(hostName); ip != nil {
+		return outbound.IsBlockedAddress(ip)
+	}
+	if strings.Contains(hostName, ":") {
+		return true
+	}
+	for i := 0; i < len(hostName); i++ {
+		if hostName[i] >= 0x80 {
+			return true
 		}
 	}
-	return parsed.String(), nil
+	last := hostName[strings.LastIndexByte(hostName, '.')+1:]
+	if hexDigits, isHex := strings.CutPrefix(last, "0x"); isHex {
+		return strings.Trim(hexDigits, "0123456789abcdef") == ""
+	}
+	return last != "" && strings.Trim(last, "0123456789") == ""
 }
 
 // preparePresentationCredentialOptions decides which Credential a request is

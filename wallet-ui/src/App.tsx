@@ -282,27 +282,13 @@ function toErrorMessage(error: unknown): string {
 
 function isLoopbackHostname(host: string): boolean {
   const hostname = host.toLowerCase()
-  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1'
+  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]'
 }
 
-function isBlockedNavigationHostname(host: string): boolean {
-  const hostname = host.toLowerCase()
-  if (!hostname) return true
-  if (isLoopbackHostname(hostname) || hostname === '0.0.0.0' || hostname.endsWith('.local') || hostname.endsWith('.internal')) {
-    return true
-  }
-  if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(hostname)) return false
-  const octets = hostname.split('.').map(Number)
-  if (octets.some((octet) => octet > 255)) return false
-  const [first, second] = octets
-  return first === 10
-    || first === 127
-    || (first === 169 && second === 254)
-    || (first === 172 && second >= 16 && second <= 31)
-    || (first === 192 && second === 168)
-    || first >= 224
-}
-
+// The wallet backend decides which hosts the browser may be sent to
+// (validateBrowserRedirectURI) and returns a verifier redirect_uri only when
+// it passes. This check covers what the browser itself must hold to: https,
+// or http to this machine where the caller allows it, and no userinfo.
 function requireSafeBrowserNavigationURL(rawURL: string, mode: 'https' | 'https-or-local-http' = 'https'): string {
   let parsed: URL
   try {
@@ -318,9 +304,6 @@ function requireSafeBrowserNavigationURL(rawURL: string, mode: 'https' | 'https-
     throw new Error('Redirect URL host is required')
   }
   if (parsed.protocol === 'https:') {
-    if (mode === 'https' && isBlockedNavigationHostname(hostname)) {
-      throw new Error(`Redirect URL host ${hostname} is not allowed`)
-    }
     return parsed.toString()
   }
   if (mode === 'https-or-local-http' && parsed.protocol === 'http:' && isLoopbackHostname(hostname)) {

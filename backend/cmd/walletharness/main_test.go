@@ -21,6 +21,7 @@ import (
 	"time"
 
 	intcrypto "github.com/ParleSec/ProtocolSoup/internal/crypto"
+	"github.com/ParleSec/ProtocolSoup/internal/outbound"
 	"github.com/ParleSec/ProtocolSoup/internal/vc"
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -1150,7 +1151,7 @@ func TestResolveRequestContextAllowsExternalWhenEnabled(t *testing.T) {
 		targetHost:        "protocolsoup.com",
 		targetResponseURI: "https://protocolsoup.com/oid4vp/response",
 		allowExternal:     true,
-		lookupIPs:         lookupPublicUnicastIPs,
+		guard:             outbound.Guard{Lookup: lookupPublicUnicastIPs},
 	}
 	requestJWT := buildTestRequestJWT(t, "https://wallet.example.org/oid4vp/response")
 	context, err := resolveRequestObjectContext(server, "req-123", requestJWT, true)
@@ -2505,7 +2506,7 @@ func TestHandleAuthorizeRedirectsToConsentFlow(t *testing.T) {
 	server := &walletHarnessServer{
 		targetHost:    "protocolsoup.com",
 		allowExternal: true,
-		lookupIPs:     lookupPublicUnicastIPs,
+		guard:         outbound.Guard{Lookup: lookupPublicUnicastIPs},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/authorize", server.handleAuthorize)
@@ -3195,6 +3196,24 @@ func TestValidateBrowserRedirectURI(t *testing.T) {
 	}
 	if _, err := validateBrowserRedirectURI("https://127.0.0.1/continue"); err == nil {
 		t.Fatal("expected loopback rejection")
+	}
+	for _, host := range []string{
+		"localhost", "wallet.localhost", "printer.local", "service.internal",
+		"0.0.0.0", "10.0.0.1", "100.64.0.1", "169.254.169.254", "172.16.0.1", "192.0.2.1", "192.168.0.1", "198.18.0.1", "224.0.0.1",
+		"[::]", "[::1]", "[::ffff:127.0.0.1]", "[64:ff9b::7f00:1]", "[fc00::1]", "[fe80::1]", "[ff02::1]",
+		// Forms a browser reads as one of the hosts above.
+		"localhost.", "LOCALHOST", "127.0.0.1.", "2130706433", "127.1", "0177.0.0.1", "0x7f.1", "0x7f000001", "suite.example.0x", "8.8.8.8.8",
+		"ｌocalhost", "１２７.0.0.1", "[::1%25eth0]",
+	} {
+		if got, err := validateBrowserRedirectURI("https://" + host + "/continue"); err == nil {
+			t.Errorf("host %s: got %q, want the redirect_uri refused", host, got)
+		}
+	}
+	for _, host := range []string{"8.8.8.8", "[2606:4700:4700::1111]", "suite.example.", "0x7f.example", "127.example", "4.suite.example:8443"} {
+		want := "https://" + host + "/continue"
+		if got, err := validateBrowserRedirectURI(want); err != nil || got != want {
+			t.Errorf("host %s: got %q %v, want %q", host, got, err, want)
+		}
 	}
 	got, err = validateBrowserRedirectURI("https://suite.example/callback#code_verifier")
 	if err != nil || got != "https://suite.example/callback#code_verifier" {

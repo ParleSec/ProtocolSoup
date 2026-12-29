@@ -2,13 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/ParleSec/ProtocolSoup/internal/outbound"
 )
 
 const (
@@ -17,32 +19,12 @@ const (
 	outboundResolveTimeout = 5 * time.Second
 )
 
-// Extra prefixes beyond Go's IsPrivate/IsLoopback/IsLinkLocal set. Shared
-// address space, IETF protocol assignments, documentation, and benchmarking
-// ranges must not be treated as public request_uri / metadata destinations.
-var extraBlockedExternalPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("192.88.99.0/24"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("198.51.100.0/24"),
-	netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("64:ff9b::/96"),
-	netip.MustParsePrefix("64:ff9b:1::/48"),
-	netip.MustParsePrefix("100::/64"),
-	netip.MustParsePrefix("2001:db8::/32"),
-	netip.MustParsePrefix("2002::/16"),
-}
-
 func (s *walletHarnessServer) newOutboundHTTPClient(timeout time.Duration) *http.Client {
 	if s == nil {
 		return &http.Client{Timeout: timeout}
 	}
-	if s.dialContext == nil {
-		s.dialContext = (&net.Dialer{Timeout: timeout}).DialContext
+	if s.guard.Dial == nil {
+		s.guard.Dial = (&net.Dialer{Timeout: timeout}).DialContext
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
@@ -80,7 +62,9 @@ func (s *walletHarnessServer) validateExternalURL(raw string) (string, error) {
 // redirects). RFC 9101 §5: "The request_uri value MUST be an https URI ...
 // unless the contents are pre-registered." Pre-registered here is the
 // configured target/issuer origin. Untrusted destinations are resolved and
-// rejected when any address is non-public.
+// rejected when any address is non-public, by the rule of package outbound.
+// That rule is enforced on each connection by secureDialContext; the check
+// here tells the caller early that a URL is refused.
 func (s *walletHarnessServer) validateOutboundURL(ctx context.Context, raw string) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -117,85 +101,37 @@ func (s *walletHarnessServer) validateOutboundURL(ctx context.Context, raw strin
 	if isBlockedExternalHostname(hostName) {
 		return "", fmt.Errorf("external URL host %q is not allowed", hostName)
 	}
-	ips, err := s.resolveExternalIPs(ctx, hostName)
-	if err != nil {
-		return "", err
-	}
-	if len(ips) == 0 {
-		return "", fmt.Errorf("external URL host %q could not be resolved", hostName)
-	}
-	for _, ip := range ips {
-		if isBlockedExternalAddress(ip) {
+	if err := s.guard.RejectBlockedHost(ctx, hostName); err != nil {
+		if errors.Is(err, outbound.ErrBlockedAddress) {
 			return "", fmt.Errorf("external URL host %q is not allowed", hostName)
 		}
+		return "", fmt.Errorf("external URL host %q could not be resolved", hostName)
 	}
 	return parsed.String(), nil
 }
 
+// secureDialContext opens every connection of the wallet's outbound client.
+// The configured target and issuer are connected to as they are named: the
+// operator chose them, and on a local or Compose run they are on a loopback
+// or private address. Every other host is connected to only at a public
+// address, checked on the connection that is made, so the rule also covers a
+// location a response redirects to.
 func (s *walletHarnessServer) secureDialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
 		return nil, err
 	}
 	if s.isTrustedDialTarget(host, port) {
-		return s.outboundDial(ctx, network, address)
-	}
-	ips, err := s.resolveExternalIPs(ctx, host)
-	if err != nil {
-		return nil, err
-	}
-	var lastErr error
-	for _, ip := range ips {
-		if isBlockedExternalAddress(ip) {
-			lastErr = fmt.Errorf("external URL host %q is not allowed", host)
-			continue
+		if s.guard.Dial != nil {
+			return s.guard.Dial(ctx, network, address)
 		}
-		conn, dialErr := s.outboundDial(ctx, network, net.JoinHostPort(ip.String(), port))
-		if dialErr == nil {
-			return conn, nil
-		}
-		lastErr = dialErr
+		return (&net.Dialer{}).DialContext(ctx, network, address)
 	}
-	if lastErr == nil {
-		lastErr = fmt.Errorf("external URL host %q is not allowed", host)
+	conn, err := s.guard.DialContext(ctx, network, address)
+	if errors.Is(err, outbound.ErrBlockedAddress) {
+		return nil, fmt.Errorf("external URL host %q is not allowed", host)
 	}
-	return nil, lastErr
-}
-
-func (s *walletHarnessServer) outboundDial(ctx context.Context, network, address string) (net.Conn, error) {
-	if s != nil && s.dialContext != nil {
-		return s.dialContext(ctx, network, address)
-	}
-	return (&net.Dialer{}).DialContext(ctx, network, address)
-}
-
-func (s *walletHarnessServer) resolveExternalIPs(ctx context.Context, host string) ([]net.IP, error) {
-	if ip := net.ParseIP(host); ip != nil {
-		return []net.IP{ip}, nil
-	}
-	lookup := defaultLookupIPs
-	if s != nil && s.lookupIPs != nil {
-		lookup = s.lookupIPs
-	}
-	ips, err := lookup(ctx, host)
-	if err != nil {
-		return nil, fmt.Errorf("external URL host %q could not be resolved", host)
-	}
-	return ips, nil
-}
-
-func defaultLookupIPs(ctx context.Context, host string) ([]net.IP, error) {
-	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-	if err != nil {
-		return nil, err
-	}
-	ips := make([]net.IP, 0, len(addrs))
-	for _, addr := range addrs {
-		if len(addr.IP) > 0 {
-			ips = append(ips, addr.IP)
-		}
-	}
-	return ips, nil
+	return conn, err
 }
 
 func (s *walletHarnessServer) trustedHostList() []string {
@@ -261,29 +197,6 @@ func isBlockedExternalHostname(hostName string) bool {
 	}
 	if strings.HasSuffix(hostName, ".local") || strings.HasSuffix(hostName, ".internal") {
 		return true
-	}
-	return false
-}
-
-func isBlockedExternalAddress(ip net.IP) bool {
-	addr, ok := netip.AddrFromSlice(ip)
-	if !ok {
-		return true
-	}
-	addr = addr.Unmap()
-	if !addr.IsValid() {
-		return true
-	}
-	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
-		return true
-	}
-	if !addr.IsGlobalUnicast() {
-		return true
-	}
-	for _, prefix := range extraBlockedExternalPrefixes {
-		if prefix.Contains(addr) {
-			return true
-		}
 	}
 	return false
 }
