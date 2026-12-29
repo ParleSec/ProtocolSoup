@@ -22,7 +22,6 @@ type Plugin struct {
 	storage      *Storage
 	lookingGlass *lookingglass.Engine
 	baseURL      string
-	client       *Client
 	// resources serves the SCIM endpoints under /scim/v2.
 	resources http.Handler
 
@@ -81,9 +80,6 @@ func (p *Plugin) Initialize(ctx context.Context, config plugin.PluginConfig) err
 	}
 
 	p.startRetentionReaper()
-
-	// Initialize SCIM client for outbound provisioning
-	p.client = NewClient("", "") // Empty URL, configured per-request
 
 	log.Printf("SCIM 2.0 plugin initialized with storage at %s", dataDir)
 	return nil

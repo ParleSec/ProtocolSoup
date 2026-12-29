@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -988,7 +987,8 @@ func (p *Plugin) handleClientProvision(w http.ResponseWriter, r *http.Request) {
 		"userName": req.User.UserName,
 	}, "RFC 7644 Section 3")
 
-	client := NewClient(targetURL, req.AuthToken)
+	client := NewClient(targetURL, req.AuthToken, p.Config().Environment == "production")
+	defer client.Close()
 	created, err := client.CreateUser(r.Context(), outboundUserCopy(req.User))
 	if err != nil {
 		p.emitEvent(r, lookingglass.EventTypeSecurityWarning, "Provision Failed", map[string]interface{}{
@@ -1040,7 +1040,8 @@ func (p *Plugin) handleClientSync(w http.ResponseWriter, r *http.Request) {
 	}
 
 	startedAt := timeNow().UTC()
-	client := NewClient(targetURL, req.AuthToken)
+	client := NewClient(targetURL, req.AuthToken, p.Config().Environment == "production")
+	defer client.Close()
 	capabilities, err := client.GetServiceProviderConfig(r.Context())
 	if err != nil {
 		p.emitEvent(r, lookingglass.EventTypeSecurityWarning, "Target Discovery Failed", map[string]interface{}{
@@ -1162,6 +1163,13 @@ type ClientSyncResponse struct {
 	Result             *SyncResult `json:"result"`
 }
 
+// normalizeSCIMTargetURL checks the target a caller supplied and returns it
+// without a trailing slash. In production the target must be https and its
+// host must resolve only to public addresses. That lookup answers a refused
+// target with 400 before any request is made; the rule itself is enforced
+// when the outbound client connects (NewClient). Outside production, http
+// and private targets are accepted: a local or Compose run provisions to
+// services on loopback and container-network addresses.
 func normalizeSCIMTargetURL(raw, environment string) (string, error) {
 	target := strings.TrimRight(strings.TrimSpace(raw), "/")
 	parsed, err := url.Parse(target)
@@ -1175,41 +1183,13 @@ func normalizeSCIMTargetURL(raw, environment string) (string, error) {
 		return "", fmt.Errorf("targetUrl must use HTTPS (HTTP is allowed only outside production)")
 	}
 	if environment == "production" {
-		if err := rejectPrivateSCIMTarget(parsed.Hostname()); err != nil {
-			return "", err
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := outboundGuard.RejectBlockedHost(ctx, parsed.Hostname()); err != nil {
+			return "", fmt.Errorf("targetUrl %w", err)
 		}
 	}
 	return target, nil
-}
-
-// rejectPrivateSCIMTarget resolves the target host and rejects loopback,
-// private, link-local, unspecified, and multicast addresses. Without this,
-// an authenticated caller could point the outbound sync/provision endpoints
-// at internal infrastructure (SSRF) instead of a real external SCIM service.
-// Only enforced in production: local/demo environments intentionally target
-// docker-compose networks and local IdP emulators on private addresses.
-func rejectPrivateSCIMTarget(host string) error {
-	if ip := net.ParseIP(host); ip != nil {
-		if isDisallowedSCIMTargetIP(ip) {
-			return fmt.Errorf("targetUrl must not be a private, loopback, or link-local address")
-		}
-		return nil
-	}
-	ips, err := net.LookupIP(host)
-	if err != nil {
-		return fmt.Errorf("targetUrl host could not be resolved: %w", err)
-	}
-	for _, ip := range ips {
-		if isDisallowedSCIMTargetIP(ip) {
-			return fmt.Errorf("targetUrl must not resolve to a private, loopback, or link-local address")
-		}
-	}
-	return nil
-}
-
-func isDisallowedSCIMTargetIP(ip net.IP) bool {
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
 }
 
 // ================== Status & Events Handlers ==================

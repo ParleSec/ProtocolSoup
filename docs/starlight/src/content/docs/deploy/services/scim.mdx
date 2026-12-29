@@ -69,7 +69,7 @@ curl -X POST http://localhost:8080/scim/client/sync \
 
 A fully successful `sync` run returns `200`; a run with per-user failures returns `207` and operation details. Neither endpoint infers deletions—remote deprovisioning requires an explicit policy.
 
-Production targets must use HTTPS and must not resolve to a loopback, private, or link-local address; non-production environments accept HTTP and private targets so both endpoints can be exercised against docker-compose networks and local IdP emulators.
+Production targets must use HTTPS and resolve only to public addresses. The address is checked when each connection is made, for the target and for every location it redirects to, and a redirect is followed only to an HTTPS location. Non-production environments accept HTTP and private targets so both endpoints can be exercised against docker-compose networks and local IdP emulators.
 
 ## Configuration
 
