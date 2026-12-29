@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -299,35 +300,6 @@ func (s *Storage) GetUser(ctx context.Context, id string) (*User, error) {
 	}
 
 	// Update ETag with current version
-	if user.Meta != nil {
-		user.Meta.Version = GenerateETag(version)
-	}
-
-	return &user, nil
-}
-
-// GetUserByUserName retrieves a user by userName
-func (s *Storage) GetUserByUserName(ctx context.Context, userName string) (*User, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	var data string
-	var version int
-	err := s.db.QueryRowContext(ctx,
-		`SELECT data, version FROM scim_users WHERE user_name = ?`, userName).Scan(&data, &version)
-
-	if err == sql.ErrNoRows {
-		return nil, ErrNotFound
-	}
-	if err != nil {
-		return nil, fmt.Errorf("failed to get user: %w", err)
-	}
-
-	var user User
-	if err := json.Unmarshal([]byte(data), &user); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal user: %w", err)
-	}
-
 	if user.Meta != nil {
 		user.Meta.Version = GenerateETag(version)
 	}
@@ -726,41 +698,6 @@ func (s *Storage) DeleteGroup(ctx context.Context, id string) error {
 	return nil
 }
 
-// AddGroupMember adds a user to a group
-func (s *Storage) AddGroupMember(ctx context.Context, groupID, userID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	// Verify group exists
-	var exists int
-	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM scim_groups WHERE id = ?`, groupID).Scan(&exists)
-	if err == sql.ErrNoRows {
-		return ErrNotFound
-	}
-
-	// Verify user exists
-	err = s.db.QueryRowContext(ctx, `SELECT 1 FROM scim_users WHERE id = ?`, userID).Scan(&exists)
-	if err == sql.ErrNoRows {
-		return fmt.Errorf("user not found: %s", userID)
-	}
-
-	_, err = s.db.ExecContext(ctx,
-		`INSERT OR IGNORE INTO scim_group_members (group_id, user_id) VALUES (?, ?)`,
-		groupID, userID)
-	return err
-}
-
-// RemoveGroupMember removes a user from a group
-func (s *Storage) RemoveGroupMember(ctx context.Context, groupID, userID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	_, err := s.db.ExecContext(ctx,
-		`DELETE FROM scim_group_members WHERE group_id = ? AND user_id = ?`,
-		groupID, userID)
-	return err
-}
-
 // GetUserGroups returns all groups a user belongs to
 func (s *Storage) GetUserGroups(ctx context.Context, userID string) ([]GroupRef, error) {
 	s.mu.RLock()
@@ -896,20 +833,7 @@ func isUniqueConstraintError(err error) bool {
 		return false
 	}
 	errStr := err.Error()
-	return contains(errStr, "UNIQUE constraint failed") || contains(errStr, "duplicate key")
-}
-
-func contains(s, substr string) bool {
-	return len(s) >= len(substr) && (s == substr || len(s) > 0 && containsAt(s, substr))
-}
-
-func containsAt(s, substr string) bool {
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if s[i:i+len(substr)] == substr {
-			return true
-		}
-	}
-	return false
+	return strings.Contains(errStr, "UNIQUE constraint failed") || strings.Contains(errStr, "duplicate key")
 }
 
 // SeedDemoData creates initial demo data

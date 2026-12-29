@@ -1,10 +1,5 @@
 package scim
 
-import (
-	"encoding/json"
-	"net/http"
-)
-
 // documentationURL is this service provider's help documentation (RFC 7643
 // Section 5, documentationUri), which also covers how a client obtains an
 // access token.
@@ -20,12 +15,12 @@ func GetServiceProviderConfig(baseURL string) *ServiceProviderConfig {
 		},
 		Bulk: BulkConfig{
 			Supported:      true,
-			MaxOperations:  1000,
-			MaxPayloadSize: 1048576, // 1MB
+			MaxOperations:  bulkMaxOperations,
+			MaxPayloadSize: bulkMaxPayloadSize,
 		},
 		Filter: FilterConfig{
 			Supported:  true,
-			MaxResults: 200,
+			MaxResults: maxResults,
 		},
 		// The "password" attribute is dropped on input and never stored, so
 		// a client cannot change a password here.
@@ -525,133 +520,4 @@ func getEnterpriseUserSchema(baseURL string) *Schema {
 			Location:     baseURL + "/scim/v2/Schemas/" + SchemaURNEnterpriseUser,
 		},
 	}
-}
-
-// HandleServiceProviderConfig handles GET /ServiceProviderConfig
-func HandleServiceProviderConfig(baseURL string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", ContentTypeSCIM)
-		json.NewEncoder(w).Encode(GetServiceProviderConfig(baseURL))
-	}
-}
-
-// HandleResourceTypes handles GET /ResourceTypes
-func HandleResourceTypes(baseURL string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", ContentTypeSCIM)
-
-		resourceTypes := GetResourceTypes(baseURL)
-
-		// Return as list response
-		response := &ListResponse{
-			Schemas:      []string{SchemaURNListResponse},
-			TotalResults: len(resourceTypes),
-			StartIndex:   1,
-			ItemsPerPage: len(resourceTypes),
-		}
-
-		for _, rt := range resourceTypes {
-			data, _ := json.Marshal(rt)
-			response.Resources = append(response.Resources, data)
-		}
-
-		json.NewEncoder(w).Encode(response)
-	}
-}
-
-// HandleResourceType handles GET /ResourceTypes/{id}
-func HandleResourceType(baseURL string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		// Extract ID from path
-		// Path is /scim/v2/ResourceTypes/{id}
-		parts := splitPath(r.URL.Path)
-		if len(parts) < 4 {
-			WriteError(w, ErrResourceNotFound("ResourceType", ""))
-			return
-		}
-		id := parts[3]
-
-		resourceTypes := GetResourceTypes(baseURL)
-		for _, rt := range resourceTypes {
-			if rt.ID == id {
-				w.Header().Set("Content-Type", ContentTypeSCIM)
-				json.NewEncoder(w).Encode(rt)
-				return
-			}
-		}
-
-		WriteError(w, ErrResourceNotFound("ResourceType", id))
-	}
-}
-
-// HandleSchemas handles GET /Schemas
-func HandleSchemas(baseURL string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", ContentTypeSCIM)
-
-		schemas := GetSchemas(baseURL)
-
-		response := &ListResponse{
-			Schemas:      []string{SchemaURNListResponse},
-			TotalResults: len(schemas),
-			StartIndex:   1,
-			ItemsPerPage: len(schemas),
-		}
-
-		for _, s := range schemas {
-			data, _ := json.Marshal(s)
-			response.Resources = append(response.Resources, data)
-		}
-
-		json.NewEncoder(w).Encode(response)
-	}
-}
-
-// HandleSchema handles GET /Schemas/{id}
-func HandleSchema(baseURL string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		// Extract ID from path (URL-encoded schema URN)
-		parts := splitPath(r.URL.Path)
-		if len(parts) < 4 {
-			WriteError(w, ErrResourceNotFound("Schema", ""))
-			return
-		}
-		id := parts[3]
-
-		schema := GetSchema(baseURL, id)
-		if schema == nil {
-			WriteError(w, ErrResourceNotFound("Schema", id))
-			return
-		}
-
-		w.Header().Set("Content-Type", ContentTypeSCIM)
-		json.NewEncoder(w).Encode(schema)
-	}
-}
-
-func splitPath(path string) []string {
-	var parts []string
-	for _, p := range splitString(path, '/') {
-		if p != "" {
-			parts = append(parts, p)
-		}
-	}
-	return parts
-}
-
-func splitString(s string, sep rune) []string {
-	var parts []string
-	var current string
-	for _, c := range s {
-		if c == sep {
-			parts = append(parts, current)
-			current = ""
-		} else {
-			current += string(c)
-		}
-	}
-	if current != "" {
-		parts = append(parts, current)
-	}
-	return parts
 }

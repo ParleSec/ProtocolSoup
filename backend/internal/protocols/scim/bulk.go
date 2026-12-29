@@ -60,31 +60,31 @@ func (p *Plugin) handleBulk(w http.ResponseWriter, r *http.Request) {
 	// specify the limit exceeded in the body of the error response."
 	body, err := io.ReadAll(io.LimitReader(r.Body, bulkMaxPayloadSize+1))
 	if err != nil {
-		WriteError(w, ErrBadRequest("Failed to read request body"))
+		p.writeError(w, r, "RFC 7644 Section 3.7", ErrBadRequest("Failed to read request body"))
 		return
 	}
 	if len(body) > bulkMaxPayloadSize {
-		WriteError(w, &SCIMError{Status: http.StatusRequestEntityTooLarge,
+		p.writeError(w, r, "RFC 7644 Section 3.7", &SCIMError{Status: http.StatusRequestEntityTooLarge,
 			Detail: fmt.Sprintf("The size of the bulk operation exceeds the maxPayloadSize (%d).", bulkMaxPayloadSize)})
 		return
 	}
 	var request BulkRequest
 	if err := json.Unmarshal(body, &request); err != nil {
-		WriteError(w, ErrInvalidSyntax("Invalid JSON: "+err.Error()))
+		p.writeError(w, r, "RFC 7644 Section 3.7", ErrInvalidSyntax(decodeDetail(err)))
 		return
 	}
 	// 'Bulk requests are identified using the following schema URI:
 	// "urn:ietf:params:scim:api:messages:2.0:BulkRequest".'
 	if scimErr := checkSchemas(request.Schemas, SchemaURNBulkRequest); scimErr != nil {
-		WriteError(w, scimErr)
+		p.writeError(w, r, "RFC 7644 Section 3.7", scimErr)
 		return
 	}
 	if len(request.Operations) == 0 {
-		WriteError(w, ErrInvalidSyntax("Operations is required"))
+		p.writeError(w, r, "RFC 7644 Section 3.7", ErrInvalidSyntax("Operations is required"))
 		return
 	}
 	if len(request.Operations) > bulkMaxOperations {
-		WriteError(w, &SCIMError{Status: http.StatusRequestEntityTooLarge,
+		p.writeError(w, r, "RFC 7644 Section 3.7", &SCIMError{Status: http.StatusRequestEntityTooLarge,
 			Detail: fmt.Sprintf("The number of operations in the bulk request exceeds maxOperations (%d).", bulkMaxOperations)})
 		return
 	}

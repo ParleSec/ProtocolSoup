@@ -113,9 +113,27 @@ func TestPurgeExpiredThenSeedDemoDataRestoresDemoSet(t *testing.T) {
 	if err := storage.SeedDemoData(ctx, "http://localhost:8080"); err != nil {
 		t.Fatalf("re-seed: %v", err)
 	}
-	if _, err := storage.GetUserByUserName(ctx, "alice@example.com"); err != nil {
-		t.Fatalf("demo user missing after re-seed: %v", err)
+	users, err := storage.ListAllUsers(ctx)
+	if err != nil {
+		t.Fatalf("list users after re-seed: %v", err)
 	}
+	seeded := false
+	for _, user := range users {
+		seeded = seeded || user.UserName == "alice@example.com"
+	}
+	if !seeded {
+		t.Fatalf("demo user missing after re-seed: %d users", len(users))
+	}
+}
+
+// NewUser returns a User that names its schema.
+func NewUser() *User {
+	return &User{BaseResource: BaseResource{Schemas: []string{SchemaURNUser}}}
+}
+
+// NewGroup returns a Group that names its schema.
+func NewGroup() *Group {
+	return &Group{BaseResource: BaseResource{Schemas: []string{SchemaURNGroup}}}
 }
 
 func TestSCIMRetentionZeroLeavesReaperStopped(t *testing.T) {

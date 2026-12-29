@@ -33,7 +33,7 @@ func parsePatchRequest(body []byte) ([]patchOperation, *SCIMError) {
 		Operations []json.RawMessage `json:"Operations"`
 	}
 	if err := json.Unmarshal(body, &request); err != nil {
-		return nil, ErrInvalidSyntax("Invalid JSON: " + err.Error())
+		return nil, ErrInvalidSyntax(decodeDetail(err))
 	}
 	// 'The body of each request MUST contain the "schemas" attribute with the
 	// URI value of "urn:ietf:params:scim:api:messages:2.0:PatchOp".'

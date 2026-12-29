@@ -44,7 +44,7 @@ A schema URI is precise and hard to read. `urn:ietf:params:scim:schemas:extensio
 
 ## How ProtocolSoup tests it
 
-The three builder functions in `discovery.go` set the name: `getUserSchema` sets `User`, `getGroupSchema` sets `Group` and `getEnterpriseUserSchema` sets `EnterpriseUser`. `HandleSchemas` returns all three in a ListResponse, and `HandleSchema` returns one by its URI.
+The three builder functions in `discovery.go` set the name: `getUserSchema` sets `User`, `getGroupSchema` sets `Group` and `getEnterpriseUserSchema` sets `EnterpriseUser`. `handleSchemas` in `handlers.go` returns all three in a ListResponse, and `handleSchema` returns one by its URI.
 
 `TestSchemasAreListedAndDescribeTheirAttributes` sends `GET /scim/v2/Schemas` and asserts, for every Schema in the list, that `name` is a non-empty string, along with the `id` and the `description`. It asserts that the list includes the User, Group and enterprise User schemas, so the check covers all three. It does not compare the names with fixed values.
 

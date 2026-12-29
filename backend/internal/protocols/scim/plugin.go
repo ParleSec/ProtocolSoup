@@ -22,7 +22,6 @@ type Plugin struct {
 	storage      *Storage
 	lookingGlass *lookingglass.Engine
 	baseURL      string
-	client       *Client
 	// resources serves the SCIM endpoints under /scim/v2.
 	resources http.Handler
 
@@ -81,9 +80,6 @@ func (p *Plugin) Initialize(ctx context.Context, config plugin.PluginConfig) err
 	}
 
 	p.startRetentionReaper()
-
-	// Initialize SCIM client for outbound provisioning
-	p.client = NewClient("", "") // Empty URL, configured per-request
 
 	log.Printf("SCIM 2.0 plugin initialized with storage at %s", dataDir)
 	return nil
@@ -167,8 +163,8 @@ func (p *Plugin) RegisterRoutes(router chi.Router) {
 	resources := chi.NewRouter()
 	p.resources = resources
 	resources.Use(acceptJSON)
-	resources.NotFound(handleNotFound)
-	resources.MethodNotAllowed(handleMethodNotAllowed)
+	resources.NotFound(p.handleNotFound)
+	resources.MethodNotAllowed(p.handleMethodNotAllowed)
 
 	// RFC 7643 Section 5, authenticationSchemes: "To enable seamless
 	// discovery of configurations, the service provider SHOULD, with the
@@ -209,7 +205,7 @@ func (p *Plugin) RegisterRoutes(router chi.Router) {
 		r.Post("/.search", p.handleSearch(true, true))
 
 		r.Post("/Bulk", p.handleBulk)
-		r.HandleFunc("/Me", handleMe)
+		r.HandleFunc("/Me", p.handleMe)
 	})
 	router.Mount("/v2", resources)
 	// RFC 7644 Section 3.13: "When specified, service providers MUST perform

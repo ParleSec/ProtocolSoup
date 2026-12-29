@@ -14,9 +14,9 @@ info:
     scim.write to create, modify or delete. A refused request carries a
     WWW-Authenticate Bearer challenge.
 
-    Responses are application/scim+json. A client that sends "Accept:
-    application/json" and not application/scim+json gets the same JSON
-    labelled application/json (RFC 7644 Section 3.8).
+    Responses are application/scim+json. A client whose Accept header
+    weights application/json above application/scim+json, by q value, gets
+    the same JSON labelled application/json (RFC 7644 Section 3.8).
 
     v2 in the path is the protocol version (RFC 7644 Section 3.13). A path
     with no version segment, such as /scim/Users, is served as version 2.

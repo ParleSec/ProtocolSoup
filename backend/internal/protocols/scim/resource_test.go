@@ -2,6 +2,7 @@ package scim
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
+	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 )
 
 // request sends one SCIM request with a token that grants both scopes.
@@ -103,7 +105,7 @@ func TestCreatedUserIsDescribedByItsHeaders(t *testing.T) {
 func TestClientCannotSetReadOnlyAttributes(t *testing.T) {
 	server := newAuthTestServer(t)
 	recorder, user := server.createUser(t, `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"readonly.test@example.com",
-		"id":"client-chosen-id","password":"t1meMa$heen",
+		"id":"client-chosen-id","password":"`+rand.Text()+`",
 		"meta":{"resourceType":"Group","created":"1999-01-01T00:00:00Z","location":"https://elsewhere.example/x","version":"W/\"client\""},
 		"groups":[{"value":"g1","display":"Admins"}]}`)
 	if recorder.Code != http.StatusCreated {
@@ -227,7 +229,15 @@ func TestResponseMediaTypeFollowsAccept(t *testing.T) {
 		"*/*":                             ContentTypeSCIM,
 		"application/json":                "application/json",
 		"application/json; charset=utf-8": "application/json",
-		"application/json, application/scim+json;q=0.9": ContentTypeSCIM,
+		"application/json, application/scim+json":             ContentTypeSCIM,
+		"application/json, */*":                               ContentTypeSCIM,
+		"application/json, application/scim+json;q=0.9":       "application/json",
+		"application/scim+json;q=0.2, application/json;q=0.8": "application/json",
+		"application/json;q=0.2, application/scim+json;q=0.8": ContentTypeSCIM,
+		"application/scim+json;q=0, application/json":         "application/json",
+		"application/json;q=0":                                ContentTypeSCIM,
+		"*/*;q=0.1, application/json":                         "application/json",
+		"application/json;q=0.5, application/*":               ContentTypeSCIM,
 	} {
 		headers := map[string]string{}
 		if accept != "" {
@@ -628,8 +638,8 @@ func TestUserNameIsNotEmpty(t *testing.T) {
 // provider drops the value: it is in no response and in no file of the store.
 func TestPasswordIsNeverReturnedOrStored(t *testing.T) {
 	server := newAuthTestServer(t)
-	// A value made up for the test; it is no credential of any system.
-	const password = "t1meMa$heen-never-kept"
+	// A value drawn for the test; it is no credential of any system.
+	password := rand.Text()
 	created, user := server.createUser(t, userBody("secret.holder@example.com", `,"password":"`+password+`"`))
 	if created.Code != http.StatusCreated {
 		t.Fatalf("POST = %d %s", created.Code, created.Body.String())
@@ -745,5 +755,112 @@ func TestReplaceTakesTheNewValuesAndIgnoresMeta(t *testing.T) {
 	before, after := created["meta"].(map[string]interface{}), replaced["meta"].(map[string]interface{})
 	if after["created"] != before["created"] || after["resourceType"] != "User" || after["version"] != `W/"2"` || strings.HasPrefix(after["lastModified"].(string), "1999") {
 		t.Errorf("meta = %v after a PUT that sent its own, was %v", after, before)
+	}
+}
+
+// Every answer of a SCIM endpoint is recorded once in the Looking Glass
+// session the request names, under the section that governs the request.
+func TestEveryAnswerIsRecordedInLookingGlass(t *testing.T) {
+	server := newAuthTestServer(t)
+	engine := lookingglass.NewEngine()
+	t.Cleanup(engine.Stop)
+	server.plugin.lookingGlass = engine
+	session, _, err := engine.CreateSession("scim", "test")
+	if err != nil {
+		t.Fatalf("session: %v", err)
+	}
+	_, user := server.createUser(t, testUser)
+	id, _ := user["id"].(string)
+	version, _ := user["meta"].(map[string]interface{})["version"].(string)
+	userPath := "/scim/v2/Users/" + id
+
+	for _, test := range []struct {
+		method, path, body string
+		headers            map[string]string
+		status             int
+		title, reference   string
+	}{
+		{method: http.MethodGet, path: "/scim/v2/ServiceProviderConfig", status: 200, title: "SCIM Service Provider Configuration Returned", reference: "RFC 7644 Section 4"},
+		{method: http.MethodGet, path: "/scim/v2/ResourceTypes", status: 200, title: "SCIM Resource Types Returned", reference: "RFC 7644 Section 4"},
+		{method: http.MethodGet, path: "/scim/v2/ResourceTypes/User", status: 200, title: "SCIM Resource Type Returned", reference: "RFC 7644 Section 4"},
+		{method: http.MethodGet, path: "/scim/v2/ResourceTypes/Device", status: 404, title: "SCIM Request Refused", reference: "RFC 7644 Section 4"},
+		{method: http.MethodGet, path: "/scim/v2/Schemas", status: 200, title: "SCIM Schemas Returned", reference: "RFC 7644 Section 4"},
+		{method: http.MethodGet, path: "/scim/v2/Schemas?filter=" + url.QueryEscape(`name eq "User"`), status: 403, title: "SCIM Request Refused", reference: "RFC 7644 Section 4"},
+		{method: http.MethodGet, path: "/scim/v2/Schemas/" + SchemaURNUser, status: 200, title: "SCIM Schema Returned", reference: "RFC 7644 Section 4"},
+		{method: http.MethodGet, path: "/scim/v2/Schemas/urn:example:unknown", status: 404, title: "SCIM Request Refused", reference: "RFC 7644 Section 4"},
+		{method: http.MethodGet, path: "/scim/v2/Me", status: 501, title: "SCIM Request Refused", reference: "RFC 7644 Section 3.11"},
+		{method: http.MethodGet, path: "/scim/v2/Devices", status: 404, title: "SCIM Request Refused", reference: "RFC 7644 Section 3.12"},
+		{method: http.MethodDelete, path: "/scim/v2/Schemas", status: 405, title: "SCIM Request Refused", reference: "RFC 7644 Section 3.12"},
+		{method: http.MethodGet, path: userPath, status: 200, title: "SCIM User Retrieved", reference: "RFC 7644 Section 3.4.1"},
+		{method: http.MethodGet, path: userPath, headers: map[string]string{"If-None-Match": version}, status: 304, title: "SCIM Resource Not Modified", reference: "RFC 7644 Section 3.14"},
+		{method: http.MethodGet, path: "/scim/v2/Users/unknown", status: 404, title: "SCIM Request Refused", reference: "RFC 7644 Section 3.4.1"},
+		{method: http.MethodGet, path: userPath + "?attributes=userName&excludedAttributes=name", status: 400, title: "SCIM Request Refused", reference: "RFC 7644 Section 3.9"},
+		{method: http.MethodDelete, path: userPath, headers: map[string]string{"If-Match": `W/"99"`}, status: 412, title: "SCIM Request Refused", reference: "RFC 7644 Section 3.14"},
+		{method: http.MethodPost, path: "/scim/v2/Users", body: `{"schemas":["` + SchemaURNUser + `"]}`, status: 400, title: "SCIM Request Refused", reference: "RFC 7644 Section 3.3"},
+		{method: http.MethodPut, path: "/scim/v2/Groups/unknown", body: `{"schemas":["` + SchemaURNGroup + `"],"displayName":"Readers"}`, status: 404, title: "SCIM Request Refused", reference: "RFC 7644 Section 3.5.1"},
+		{method: http.MethodDelete, path: "/scim/v2/Groups/unknown", status: 404, title: "SCIM Request Refused", reference: "RFC 7644 Section 3.6"},
+		{method: http.MethodPost, path: "/scim/v2/Bulk", body: `{"schemas":["` + SchemaURNBulkRequest + `"],"Operations":[]}`, status: 400, title: "SCIM Request Refused", reference: "RFC 7644 Section 3.7"},
+	} {
+		before := len(session.Events)
+		headers := map[string]string{"X-Looking-Glass-Session": session.ID}
+		for name, value := range test.headers {
+			headers[name] = value
+		}
+		recorder := server.request(t, test.method, test.path, headers, test.body)
+		if recorder.Code != test.status {
+			t.Errorf("%s %s = %d, want %d: %s", test.method, test.path, recorder.Code, test.status, recorder.Body.String())
+			continue
+		}
+		var recorded []lookingglass.Event
+		for _, event := range session.Events[before:] {
+			if event.Type != lookingglass.EventTypeTokenValidated {
+				recorded = append(recorded, event)
+			}
+		}
+		if len(recorded) != 1 {
+			t.Errorf("%s %s recorded %d events, want 1: %+v", test.method, test.path, len(recorded), recorded)
+			continue
+		}
+		event := recorded[0]
+		if event.Title != test.title || len(event.Annotations) != 1 || event.Annotations[0].Reference != test.reference {
+			t.Errorf("%s %s recorded %q with %+v, want %q under %s", test.method, test.path, event.Title, event.Annotations, test.title, test.reference)
+		}
+		// A refusal carries what the client was sent.
+		if test.status >= 400 {
+			var sent map[string]interface{}
+			if err := json.Unmarshal(recorder.Body.Bytes(), &sent); err != nil {
+				t.Fatalf("%s %s: error body is not JSON: %v", test.method, test.path, err)
+			}
+			if event.Type != lookingglass.EventTypeSecurityWarning || event.Data["status"] != test.status || event.Data["detail"] != sent["detail"] {
+				t.Errorf("%s %s recorded %s %+v, the client was sent %+v", test.method, test.path, event.Type, event.Data, sent)
+			}
+		}
+	}
+}
+
+// RFC 7644 Table 9, invalidSyntax: "The request body message structure was
+// invalid or did not conform to the request schema." The detail names the
+// attribute and the JSON type it was given.
+func TestAMistypedValueIsNamedInTheError(t *testing.T) {
+	server := newAuthTestServer(t)
+	_, user := server.createUser(t, testUser)
+	id, _ := user["id"].(string)
+	for _, test := range []struct{ method, path, body, scimType, detail string }{
+		{http.MethodPost, "/scim/v2/Users", userBody("mistyped.one@example.com", `,"displayName":5`), ErrorTypeInvalidSyntax, `Invalid JSON: "displayName" does not take a JSON number`},
+		{http.MethodPost, "/scim/v2/Users", userBody("mistyped.two@example.com", `,"name":{"givenName":["A"]}`), ErrorTypeInvalidSyntax, `Invalid JSON: "name.givenName" does not take a JSON array`},
+		{http.MethodPut, "/scim/v2/Users/" + id, userBody("mistyped.three@example.com", `,"emails":"a@example.com"`), ErrorTypeInvalidSyntax, `Invalid JSON: "emails" does not take a JSON string`},
+		{http.MethodPost, "/scim/v2/Users", `["` + SchemaURNUser + `"]`, ErrorTypeInvalidSyntax, `Invalid JSON: the message is a JSON array`},
+		{http.MethodPost, "/scim/v2/Groups", `{"schemas":["` + SchemaURNGroup + `"],"displayName":"Readers","members":{"value":"1"}}`, ErrorTypeInvalidSyntax, `Invalid JSON: "members" does not take a JSON object`},
+		{http.MethodPost, "/scim/v2/.search", `{"schemas":["` + SchemaURNSearchRequest + `"],"count":"ten"}`, ErrorTypeInvalidSyntax, `Invalid JSON: "count" does not take a JSON string`},
+		{http.MethodPost, "/scim/v2/Bulk", `{"schemas":["` + SchemaURNBulkRequest + `"],"Operations":{}}`, ErrorTypeInvalidSyntax, `Invalid JSON: "Operations" does not take a JSON object`},
+	} {
+		recorder := server.request(t, test.method, test.path, nil, test.body)
+		var sent map[string]interface{}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &sent); err != nil {
+			t.Fatalf("%s %s: error body is not JSON: %v", test.method, test.path, err)
+		}
+		if recorder.Code != http.StatusBadRequest || sent["scimType"] != test.scimType || sent["detail"] != test.detail {
+			t.Errorf("%s %s %s = %d %v %q, want 400 %s %q", test.method, test.path, test.body, recorder.Code, sent["scimType"], sent["detail"], test.scimType, test.detail)
+		}
 	}
 }

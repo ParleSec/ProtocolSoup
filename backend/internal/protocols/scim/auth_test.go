@@ -26,6 +26,7 @@ const (
 type authTestServer struct {
 	idp    *mockidp.MockIdP
 	keySet *crypto.KeySet
+	plugin *Plugin
 	router http.Handler
 }
 
@@ -54,7 +55,7 @@ func newAuthTestServer(t *testing.T) *authTestServer {
 
 	router := chi.NewRouter()
 	router.Route("/scim", p.RegisterRoutes)
-	return &authTestServer{idp: idp, keySet: keySet, router: router}
+	return &authTestServer{idp: idp, keySet: keySet, plugin: p, router: router}
 }
 
 // accessToken signs an RFC 9068 access token as the authorization server

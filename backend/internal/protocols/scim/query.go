@@ -211,7 +211,7 @@ func queryFromSearchRequest(body []byte) (query, *SCIMError) {
 		Count              *int     `json:"count"`
 	}
 	if err := json.Unmarshal(body, &request); err != nil {
-		return query{}, ErrInvalidSyntax("Invalid JSON: " + err.Error())
+		return query{}, ErrInvalidSyntax(decodeDetail(err))
 	}
 	// "Query requests MUST be identified using the following URI:
 	// "urn:ietf:params:scim:api:messages:2.0:SearchRequest"."

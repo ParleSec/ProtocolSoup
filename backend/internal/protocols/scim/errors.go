@@ -81,14 +81,6 @@ func ErrInvalidValue(detail string) *SCIMError {
 	}
 }
 
-// ErrUnauthorized returns a 401 Unauthorized error
-func ErrUnauthorized(detail string) *SCIMError {
-	return &SCIMError{
-		Status: http.StatusUnauthorized,
-		Detail: detail,
-	}
-}
-
 // ErrForbidden returns a 403 Forbidden error
 func ErrForbidden(detail string) *SCIMError {
 	return &SCIMError{
@@ -151,15 +143,6 @@ func ErrSensitive(detail string) *SCIMError {
 	}
 }
 
-// ErrTooMany returns a 400 error when too many results would be returned
-func ErrTooMany(detail string) *SCIMError {
-	return &SCIMError{
-		Status:   http.StatusBadRequest,
-		ScimType: ErrorTypeTooMany,
-		Detail:   detail,
-	}
-}
-
 // ErrInternalServer returns a 500 Internal Server Error
 func ErrInternalServer(detail string) *SCIMError {
 	return &SCIMError{
@@ -173,13 +156,5 @@ func ErrNotImplemented(feature string) *SCIMError {
 	return &SCIMError{
 		Status: http.StatusNotImplemented,
 		Detail: fmt.Sprintf("%s is not implemented", feature),
-	}
-}
-
-// ErrPayloadTooLarge returns a 413 error for bulk operations
-func ErrPayloadTooLarge(maxSize int) *SCIMError {
-	return &SCIMError{
-		Status: http.StatusRequestEntityTooLarge,
-		Detail: fmt.Sprintf("Request payload exceeds maximum size of %d bytes", maxSize),
 	}
 }

@@ -47,7 +47,7 @@ The statement gives its own reason: the `id` is a URI "so that it can be registe
 
 ## How ProtocolSoup tests it
 
-`getUserSchema`, `getGroupSchema` and `getEnterpriseUserSchema` in `discovery.go` set `ID` to the schema URI. `HandleSchemas` returns all three in a ListResponse. `HandleSchema` takes the last part of the request path as a schema URI and passes it to `GetSchema`; a URI it does not know is answered 404.
+`getUserSchema`, `getGroupSchema` and `getEnterpriseUserSchema` in `discovery.go` set `ID` to the schema URI. `handleSchemas` in `handlers.go` returns all three in a ListResponse. `handleSchema` takes the last part of the request path as a schema URI and passes it to `GetSchema`; a URI it does not know is answered 404.
 
 `TestSchemasAreListedAndDescribeTheirAttributes` sends `GET /scim/v2/Schemas` and asserts that the `id` of every Schema begins with `urn:ietf:params:scim:schemas:`. It then sends a GET for each `id` appended to `/Schemas/` and asserts that the single object returned has that same `id`. Last, it asserts that the User, Group and enterprise User URIs are all in the list.
 
