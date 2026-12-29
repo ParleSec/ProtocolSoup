@@ -655,6 +655,11 @@ func users(filter, extra string) func(c *client) string {
 	}
 }
 
+// madeUpPassword is the value the capture sends where a request carries a
+// password. It is drawn when the capture starts, so it is no credential of
+// any system, and the service provider does not keep it.
+var madeUpPassword = rand.Text()
+
 // certificate returns a certificate made for the capture, DER encoded and
 // then base64 encoded as RFC 7643 Section 4.1.2 asks of an x509Certificates
 // value. It is self-signed, names no party and is valid for an hour.

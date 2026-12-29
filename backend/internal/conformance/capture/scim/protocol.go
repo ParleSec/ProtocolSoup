@@ -1496,9 +1496,6 @@ func registerProtocolDetails() {
 			}, total(1)),
 		noRefusal))
 
-	// The value stands for a password in the capture. It is no credential of
-	// any system.
-	const madeUpPassword = "made-up-for-the-conformance-capture"
 	capture.Register("SCIMP-117", entry(
 		shows("sensitive-filter-in-a-post-query", `It sends a POST to /Users/.search whose filter names the password attribute, with a value made up for the capture. The filter is in the body, not in a URI, and the service provider answers 200.`, tokenNote,
 			func(c *client) error {

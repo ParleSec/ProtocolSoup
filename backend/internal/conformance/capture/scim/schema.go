@@ -479,9 +479,6 @@ func registerUserAndGroup() {
 			"/Users", `{"schemas":["`+userSchema+`"],"displayName":"Conformance Capture"}`, http.StatusBadRequest, "invalidValue"),
 		duplicate("user-name-in-another-case", `It sends a POST to /Users with the userName of a User it created beforehand, written in upper case. The service provider answers 409 with the scimType uniqueness.`, strings.ToUpper)))
 
-	// The value stands for a password in the capture. It is no credential of
-	// any system, and the service provider does not keep it.
-	const madeUpPassword = "made-up-for-the-conformance-capture"
 	withoutPassword := func(body []byte) error {
 		return want(!strings.Contains(string(body), `"password"`) && !strings.Contains(string(body), madeUpPassword), "the response names the password: %s", capture.Truncate(body))
 	}
@@ -994,12 +991,11 @@ func registerCharacteristics() {
 	capture.Register("SCIMS-070", passingOnly(
 		onUser("write-only-value-not-returned", `It replaces a User it created with a PUT whose body carries a password, a value made up for the capture. password is writeOnly: the service provider answers 200 with a User that has no password attribute.`, nil,
 			func(c *client, user *resource) error {
-				const madeUp = "made-up-for-the-conformance-capture"
-				resp, err := c.do(http.MethodPut, user.location, c.user(map[string]any{"password": madeUp}))
+				resp, err := c.do(http.MethodPut, user.location, c.user(map[string]any{"password": madeUpPassword}))
 				if err != nil {
 					return err
 				}
-				return want(resp.Status == http.StatusOK && !strings.Contains(string(resp.Body), `"password"`) && !strings.Contains(string(resp.Body), madeUp), "the PUT was answered %d %s", resp.Status, capture.Truncate(resp.Body))
+				return want(resp.Status == http.StatusOK && !strings.Contains(string(resp.Body), `"password"`) && !strings.Contains(string(resp.Body), madeUpPassword), "the PUT was answered %d %s", resp.Status, capture.Truncate(resp.Body))
 			}),
 		providerReturns))
 

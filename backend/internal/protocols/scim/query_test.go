@@ -1,6 +1,7 @@
 package scim
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -482,9 +483,9 @@ func TestUnknownEndpointsAnswerWithSCIMErrors(t *testing.T) {
 // indicate that the request must be submitted using POST."
 func TestFilterThatNamesThePasswordIsNotTakenInAURI(t *testing.T) {
 	f := newQueryFixture(t)
-	// The values compared are made up for the test and are no credential.
+	// The value compared is drawn for the test and is no credential.
 	filters := []string{
-		`password eq "t1meMa$heen"`,
+		`password eq "` + rand.Text() + `"`,
 		`PASSWORD pr`,
 		`userName eq "q.alpha@example.com" and not (password co "x")`,
 		`urn:ietf:params:scim:schemas:core:2.0:User:password sw "t1"`,
