@@ -3186,42 +3186,118 @@ func TestWrapDCQLKeyedVPTokenOmitsUnmatchedOptionalCredential(t *testing.T) {
 	}
 }
 
+// OpenID4VP 1.0 Section 8.2 has the Wallet redirect the user agent to the
+// redirect_uri the Verifier chose. The wallet follows an https URI whatever
+// its host, an http URI only at its own configured http origin, and nothing
+// else.
 func TestValidateBrowserRedirectURI(t *testing.T) {
-	got, err := validateBrowserRedirectURI("https://suite.example/continue")
-	if err != nil || got != "https://suite.example/continue" {
-		t.Fatalf("validateBrowserRedirectURI https: %v %q", err, got)
-	}
-	if _, err := validateBrowserRedirectURI("http://suite.example/continue"); err == nil {
-		t.Fatal("expected http rejection")
-	}
-	if _, err := validateBrowserRedirectURI("https://127.0.0.1/continue"); err == nil {
-		t.Fatal("expected loopback rejection")
-	}
-	for _, host := range []string{
-		"localhost", "wallet.localhost", "printer.local", "service.internal",
-		"0.0.0.0", "10.0.0.1", "100.64.0.1", "169.254.169.254", "172.16.0.1", "192.0.2.1", "192.168.0.1", "198.18.0.1", "224.0.0.1",
-		"[::]", "[::1]", "[::ffff:127.0.0.1]", "[64:ff9b::7f00:1]", "[fc00::1]", "[fe80::1]", "[ff02::1]",
-		// Forms a browser reads as one of the hosts above.
-		"localhost.", "LOCALHOST", "127.0.0.1.", "2130706433", "127.1", "0177.0.0.1", "0x7f.1", "0x7f000001", "suite.example.0x", "8.8.8.8.8",
-		"ｌocalhost", "１２７.0.0.1", "[::1%25eth0]",
+	hosted := &walletHarnessServer{targetBaseURL: "https://verifier.example", issuerBaseURL: "https://issuer.example"}
+	local := &walletHarnessServer{targetBaseURL: "http://localhost:8080", issuerBaseURL: "http://localhost:8080"}
+
+	for _, uri := range []string{
+		"https://suite.example/continue",
+		"https://suite.example:8443/callback?response_code=091535f699ea575c7937fa5f0f454aee",
+		"https://localhost:8443/test/a/wallet/callback",
+		"https://127.0.0.1/continue",
+		"https://10.0.0.1/continue",
+		"https://[::1]/continue",
+		"https://verifier.internal/continue",
 	} {
-		if got, err := validateBrowserRedirectURI("https://" + host + "/continue"); err == nil {
-			t.Errorf("host %s: got %q, want the redirect_uri refused", host, got)
+		if got, err := hosted.validateBrowserRedirectURI(uri); err != nil || got != uri {
+			t.Errorf("%s: got %q %v, want it followed as sent", uri, got, err)
 		}
 	}
-	for _, host := range []string{"8.8.8.8", "[2606:4700:4700::1111]", "suite.example.", "0x7f.example", "127.example", "4.suite.example:8443"} {
-		want := "https://" + host + "/continue"
-		if got, err := validateBrowserRedirectURI(want); err != nil || got != want {
-			t.Errorf("host %s: got %q %v, want %q", host, got, err, want)
+
+	got, err := hosted.validateBrowserRedirectURI("https://suite.example/callback#code_verifier")
+	if err != nil || got != "https://suite.example/callback#code_verifier" {
+		t.Fatalf("fragment: %v %q", err, got)
+	}
+	got, err = hosted.validateBrowserRedirectURI("https://suite.example/callback%23code_verifier")
+	if err != nil || got != "https://suite.example/callback#code_verifier" {
+		t.Fatalf("encoded fragment: %v %q", err, got)
+	}
+
+	for _, uri := range []string{
+		"",
+		"http://suite.example/continue",
+		"http://verifier.example/continue",
+		"http://localhost:8080/oid4vp/result/abc",
+		"javascript:alert(1)",
+		"data:text/html,<script>alert(1)</script>",
+		"file:///etc/passwd",
+		"verifier-app://callback?response_code=abc",
+		"//suite.example/continue",
+		"/continue",
+		"https://user@suite.example/continue",
+		"https://user:secret@suite.example/continue",
+		"https:///continue",
+	} {
+		if got, err := hosted.validateBrowserRedirectURI(uri); err == nil {
+			t.Errorf("%q: got %q, want it not followed", uri, got)
 		}
 	}
-	got, err = validateBrowserRedirectURI("https://suite.example/callback#code_verifier")
-	if err != nil || got != "https://suite.example/callback#code_verifier" {
-		t.Fatalf("validateBrowserRedirectURI fragment: %v %q", err, got)
+
+	// Section 8.2 defines the value as an absolute URI.
+	for _, uri := range []string{"/continue", "//suite.example/continue", "continue#response_code=abc"} {
+		if _, err := hosted.validateBrowserRedirectURI(uri); err == nil || err.Error() != "redirect_uri is not an absolute URI (RFC 3986 Section 4.3)" {
+			t.Errorf("%q: error %v, want the URI refused as not absolute", uri, err)
+		}
 	}
-	got, err = validateBrowserRedirectURI("https://suite.example/callback%23code_verifier")
-	if err != nil || got != "https://suite.example/callback#code_verifier" {
-		t.Fatalf("validateBrowserRedirectURI encoded fragment: %v %q", err, got)
+
+	localResult := "http://localhost:8080/oid4vp/result/abc"
+	if got, err := local.validateBrowserRedirectURI(localResult); err != nil || got != localResult {
+		t.Errorf("configured http origin: got %q %v, want it followed", got, err)
+	}
+	for _, uri := range []string{"http://localhost:9090/continue", "http://127.0.0.1:8080/continue", "http://suite.example/continue"} {
+		if got, err := local.validateBrowserRedirectURI(uri); err == nil {
+			t.Errorf("%s: got %q, want http followed only at the configured origin", uri, got)
+		}
+	}
+}
+
+// A redirect_uri the wallet follows is returned as redirect_uri; one it does
+// not follow is named with the reason. Both are a Looking Glass event that
+// cites Section 8.2, and neither changes the events already recorded.
+func TestAddVerifierRedirectReportsWhatTheWalletDid(t *testing.T) {
+	server := &walletHarnessServer{targetBaseURL: "https://verifier.example", issuerBaseURL: "https://verifier.example"}
+	earlier := []walletLifecycleEvent{newWalletEvent("submission_result", "Submitted to Verifier", nil)}
+
+	followed := map[string]interface{}{"_looking_glass_events": earlier}
+	server.addVerifierRedirect(followed, map[string]interface{}{"redirect_uri": "https://verifier.example/cb#response_code=abc"}, earlier)
+	if followed["redirect_uri"] != "https://verifier.example/cb#response_code=abc" {
+		t.Fatalf("redirect_uri = %v, want the verifier's URI", followed["redirect_uri"])
+	}
+	if _, refused := followed["redirect_uri_not_followed"]; refused {
+		t.Fatalf("redirect_uri_not_followed is set for a followed redirect: %v", followed)
+	}
+	events := followed["_looking_glass_events"].([]walletLifecycleEvent)
+	if len(events) != 2 || events[1].Type != "verifier_redirect" || events[1].Title != "Verifier Redirect" {
+		t.Fatalf("events = %+v, want the earlier event and a verifier_redirect event", events)
+	}
+	if events[1].Data["redirect_uri"] != "https://verifier.example/cb#response_code=abc" || events[1].Data["rfc_reference"] != "OpenID4VP 1.0 Section 8.2" {
+		t.Fatalf("event data = %v", events[1].Data)
+	}
+
+	refused := map[string]interface{}{"_looking_glass_events": earlier}
+	server.addVerifierRedirect(refused, map[string]interface{}{"redirect_uri": "javascript:alert(1)"}, earlier)
+	if _, set := refused["redirect_uri"]; set {
+		t.Fatalf("redirect_uri is set for a URI the wallet does not follow: %v", refused)
+	}
+	if refused["redirect_uri_not_followed"] != `redirect_uri scheme "javascript" is not allowed` {
+		t.Fatalf("redirect_uri_not_followed = %v", refused["redirect_uri_not_followed"])
+	}
+	events = refused["_looking_glass_events"].([]walletLifecycleEvent)
+	if len(events) != 2 || events[1].Title != "Verifier Redirect Not Followed" {
+		t.Fatalf("events = %+v, want a Verifier Redirect Not Followed event", events)
+	}
+	if events[1].Data["redirect_uri"] != "javascript:alert(1)" || events[1].Data["not_followed"] != `redirect_uri scheme "javascript" is not allowed` {
+		t.Fatalf("event data = %v, want the URI as received and the reason", events[1].Data)
+	}
+
+	none := map[string]interface{}{"_looking_glass_events": earlier}
+	server.addVerifierRedirect(none, map[string]interface{}{}, earlier)
+	if len(none) != 1 || len(none["_looking_glass_events"].([]walletLifecycleEvent)) != 1 {
+		t.Fatalf("a reply without redirect_uri changed the response: %v", none)
 	}
 }
 

@@ -136,6 +136,7 @@ type PresentResponse = {
   response_mode?: string
   response_uri?: string
   redirect_uri?: string
+  redirect_uri_not_followed?: string
   wallet_subject?: string
   wallet_scope?: string
   credential_source?: string
@@ -285,10 +286,10 @@ function isLoopbackHostname(host: string): boolean {
   return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]'
 }
 
-// The wallet backend decides which hosts the browser may be sent to
-// (validateBrowserRedirectURI) and returns a verifier redirect_uri only when
-// it passes. This check covers what the browser itself must hold to: https,
-// or http to this machine where the caller allows it, and no userinfo.
+// The wallet backend decides whether a verifier redirect_uri is followed
+// (validateBrowserRedirectURI) and returns it only when it is. This check
+// covers what the browser itself must hold to: https, or http to this machine
+// where the caller allows it, and no userinfo.
 function requireSafeBrowserNavigationURL(rawURL: string, mode: 'https' | 'https-or-local-http' = 'https'): string {
   let parsed: URL
   try {
@@ -1587,7 +1588,7 @@ export default function WalletApp() {
       const redirectURI = String(response.redirect_uri || '').trim()
       if (redirectURI) {
         try {
-          const safeRedirectURI = requireSafeBrowserNavigationURL(redirectURI, 'https')
+          const safeRedirectURI = requireSafeBrowserNavigationURL(redirectURI, 'https-or-local-http')
           setBanner('Presentation accepted; continuing to verifier redirect', 'success')
           window.location.assign(safeRedirectURI)
           return
@@ -1595,6 +1596,11 @@ export default function WalletApp() {
           setBanner(toErrorMessage(error), 'error')
           return
         }
+      }
+      const notFollowed = String(response.redirect_uri_not_followed || '').trim()
+      if (notFollowed) {
+        setBanner(`Verifier redirect not followed: ${notFollowed}`, 'error')
+        return
       }
       setBanner('Verifier response received', 'success')
     } finally { setActionPending('') }
@@ -1766,7 +1772,8 @@ export default function WalletApp() {
   const resultTitle = useMemo(() => {
     if (!result) return 'Presentation denied'
     if (resultAllowed) {
-      return String(result.redirect_uri || result.upstream_body?.redirect_uri || '').trim()
+      if (String(result.redirect_uri_not_followed || '').trim()) return 'Presentation accepted (verifier redirect not followed)'
+      return String(result.redirect_uri || '').trim()
         ? 'Presentation accepted (verifier redirect)'
         : 'Presentation accepted'
     }

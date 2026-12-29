@@ -119,8 +119,19 @@ wallet-driven authorization-code / HAIP issuance path is exercised.
     an mdoc plan to an SD-JWT plan)
   - Result UI treats `response_uri` 2xx replies (`redirect_uri` or empty
     body) as accepted; Looking Glass `result.policy.allowed` remains the denial
-    signal for ProtocolSoup verifiers. The SPA follows a verifier `redirect_uri`
-    only when it is `https` without userinfo or a loopback, private, or internal host.
+    signal for ProtocolSoup verifiers. The wallet follows a verifier `redirect_uri`
+    (OID4VP 1.0 Section 8.2) when it is `https` with a host and no userinfo, whatever
+    the host, and when it is `http` at the origin of `WALLET_TARGET_BASE_URL` or
+    `WALLET_ISSUER_BASE_URL` where that origin is `http`. `/api/present` and `/submit`
+    return a followed URI as `redirect_uri`, and the reason for one that is not
+    followed as `redirect_uri_not_followed`. Both are a `verifier_redirect` Looking
+    Glass event.
+  - Deviation (requirement VP-031): OID4VP 1.0 Section 8.2 requires the redirect
+    whenever `redirect_uri` is present (MUST), and HAIP 1.0 Section 5.1 repeats it.
+    The wallet does not follow a URI with a scheme other than those above, such as
+    an app link with a verifier's own scheme, or one that carries userinfo. This is
+    open work: decide which other schemes a wallet that runs in a browser tab can
+    hand to the user agent, and follow those.
 - `POST /submit`
   - Supports `mode=one_click` (default)
   - Supports `mode=stepwise` with steps: `bootstrap`, `issue_credential`, `build_presentation`, `submit_response`

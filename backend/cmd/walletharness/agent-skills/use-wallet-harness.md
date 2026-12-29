@@ -100,6 +100,8 @@ Resolve then present (wallet UI path):
 
 `/api/resolve`, `/api/preview`, `/api/present`, and `/submit` return `_protocol_exchanges`: the wallet's own record of each HTTP hop it made for the call, such as the request object retrieval and the Authorization Response POST to `response_uri`. Error responses carry them too, so a refusal includes the exchange that caused it.
 
+When the verifier's Response Endpoint returns a `redirect_uri` (OpenID4VP 1.0 Section 8.2), `/api/present` and `/submit` return it as `redirect_uri` for the user agent to open, when it is `https` with a host and no userinfo. One the wallet does not follow is left out, and `redirect_uri_not_followed` gives the reason. The verifier's reply is in `upstream_body` as it was received.
+
 ## Errors
 
 API errors are JSON objects with a stable `error` token and a prose `error_description`. They are not RFC 9457 Problem Details. Common tokens: `invalid_request`, `invalid_request_object` (a request object the wallet cannot verify, RFC 9101 Section 6.2), `method_not_allowed`, `server_error`, `wallet_submission_failed`. This origin does not currently send `Retry-After` or advertise a published rate-limit.

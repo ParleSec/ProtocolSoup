@@ -1222,13 +1222,7 @@ func (s *walletHarnessServer) handleAPIPresent(w http.ResponseWriter, r *http.Re
 		"_looking_glass_events":       lgEvents,
 	}
 	instance.addTo(presentResponse)
-	if redirectURI := extractVerifierRedirectURI(upstreamBody); redirectURI != "" {
-		if safeRedirectURI, err := validateBrowserRedirectURI(redirectURI); err == nil {
-			presentResponse["redirect_uri"] = safeRedirectURI
-		} else {
-			log.Printf("ignoring unsafe verifier redirect_uri: %v", err)
-		}
-	}
+	s.addVerifierRedirect(presentResponse, upstreamBody, lgEvents)
 	respond(upstreamStatus, presentResponse)
 }
 
@@ -1418,13 +1412,7 @@ func (s *walletHarnessServer) handleSubmit(w http.ResponseWriter, r *http.Reques
 		"_looking_glass_events":       lgEvents,
 	}
 	instance.addTo(presentResponse)
-	if redirectURI := extractVerifierRedirectURI(upstreamBody); redirectURI != "" {
-		if safeRedirectURI, err := validateBrowserRedirectURI(redirectURI); err == nil {
-			presentResponse["redirect_uri"] = safeRedirectURI
-		} else {
-			log.Printf("ignoring unsafe verifier redirect_uri: %v", err)
-		}
-	}
+	s.addVerifierRedirect(presentResponse, upstreamBody, lgEvents)
 	respond(upstreamStatus, presentResponse)
 }
 
@@ -2988,13 +2976,7 @@ func (s *walletHarnessServer) handleStepwiseSubmit(respond func(int, interface{}
 			"_looking_glass_events":       submitLGEvents,
 		}
 		instance.addTo(presentResponse)
-		if redirectURI := extractVerifierRedirectURI(upstreamBody); redirectURI != "" {
-			if safeRedirectURI, err := validateBrowserRedirectURI(redirectURI); err == nil {
-				presentResponse["redirect_uri"] = safeRedirectURI
-			} else {
-				log.Printf("ignoring unsafe verifier redirect_uri: %v", err)
-			}
-		}
+		s.addVerifierRedirect(presentResponse, upstreamBody, submitLGEvents)
 		respond(upstreamStatus, presentResponse)
 		return
 
@@ -3294,14 +3276,45 @@ func extractVerifierRedirectURI(upstreamBody interface{}) string {
 	return strings.TrimSpace(asString(payload["redirect_uri"]))
 }
 
+// addVerifierRedirect acts on the redirect_uri a Response Endpoint returned.
+// OpenID4VP 1.0 Section 8.2: "When this parameter is present the Wallet MUST
+// redirect the user agent to this URI." The wallet's page is the user agent's
+// current document, so the wallet returns the URI as redirect_uri and the
+// page navigates to it. A URI validateBrowserRedirectURI refuses is not
+// followed: the response names the reason in redirect_uri_not_followed, and
+// the verifier's reply stays in upstream_body as it was received. Either
+// outcome is a Looking Glass event.
+func (s *walletHarnessServer) addVerifierRedirect(response map[string]interface{}, upstreamBody interface{}, events []walletLifecycleEvent) {
+	redirectURI := extractVerifierRedirectURI(upstreamBody)
+	if redirectURI == "" {
+		return
+	}
+	title := "Verifier Redirect"
+	data := map[string]interface{}{
+		"redirect_uri":  redirectURI,
+		"rfc_reference": "OpenID4VP 1.0 Section 8.2",
+	}
+	if followed, err := s.validateBrowserRedirectURI(redirectURI); err == nil {
+		response["redirect_uri"] = followed
+		data["redirect_uri"] = followed
+	} else {
+		title = "Verifier Redirect Not Followed"
+		response["redirect_uri_not_followed"] = err.Error()
+		data["not_followed"] = err.Error()
+	}
+	response["_looking_glass_events"] = append(events, newWalletEvent("verifier_redirect", title, data))
+}
+
 // validateBrowserRedirectURI decides whether the wallet hands a verifier's
-// redirect_uri to the browser. The URI must be https with no userinfo, its
-// host must not be a local or internal name, and a host that is an address
-// must be a public one by the rule of package outbound, in the one form
-// isBlockedBrowserRedirectHost reads as an address. The wallet makes no
-// connection to this URI, so a host name is not resolved here: the browser
-// resolves it.
-func validateBrowserRedirectURI(raw string) (string, error) {
+// redirect_uri to the user agent. The Verifier chooses the URI (OpenID4VP 1.0
+// Section 8.2) and the user agent opens it from the End-User's own network,
+// so its host is not checked: the wallet makes no connection to it. Section
+// 8.2 defines the value as an absolute URI (RFC 3986 Section 4.3), so a
+// relative reference is not one the wallet can follow. The wallet follows an
+// https URI that has a host and no userinfo. It follows an http URI only at
+// the origin of its own configured target or issuer, which is http on a
+// local run. A URI with any other scheme is not followed.
+func (s *walletHarnessServer) validateBrowserRedirectURI(raw string) (string, error) {
 	normalized := strings.TrimSpace(raw)
 	if normalized == "" {
 		return "", fmt.Errorf("redirect_uri is empty")
@@ -3318,52 +3331,19 @@ func validateBrowserRedirectURI(raw string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("invalid redirect_uri: %w", err)
 	}
-	if parsed.Scheme != "https" {
+	if parsed.Scheme == "" {
+		return "", fmt.Errorf("redirect_uri is not an absolute URI (RFC 3986 Section 4.3)")
+	}
+	if parsed.Scheme != "https" && (parsed.Scheme != "http" || !s.isConfiguredHTTPOrigin(parsed.Host)) {
 		return "", fmt.Errorf("redirect_uri scheme %q is not allowed", parsed.Scheme)
 	}
 	if parsed.User != nil {
 		return "", fmt.Errorf("redirect_uri must not include userinfo")
 	}
-	hostName := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
-	if hostName == "" {
+	if parsed.Hostname() == "" {
 		return "", fmt.Errorf("redirect_uri host is required")
 	}
-	if isBlockedBrowserRedirectHost(hostName) {
-		return "", fmt.Errorf("redirect_uri host %q is not allowed", hostName)
-	}
 	return parsed.String(), nil
-}
-
-// isBlockedBrowserRedirectHost reads a lower-case host as a browser does and
-// reports whether the wallet refuses to send the browser there. A trailing
-// dot names the same host. The URL Standard (host parsing) takes a host whose
-// last label is a number, in digits or in hexadecimal after 0x, for an IPv4
-// address in any of its forms, so 2130706433, 0x7f.1 and 0177.0.0.1 are all
-// 127.0.0.1, and it converts a host outside ASCII to ASCII before it reads
-// it. Only the form net.ParseIP accepts is read as an address here; every
-// other form of an address is refused, and so is a host outside ASCII, which
-// an RFC 3986 URI does not have.
-func isBlockedBrowserRedirectHost(hostName string) bool {
-	hostName = strings.TrimSuffix(hostName, ".")
-	if hostName == "" || isBlockedExternalHostname(hostName) {
-		return true
-	}
-	if ip := net.ParseIP(hostName); ip != nil {
-		return outbound.IsBlockedAddress(ip)
-	}
-	if strings.Contains(hostName, ":") {
-		return true
-	}
-	for i := 0; i < len(hostName); i++ {
-		if hostName[i] >= 0x80 {
-			return true
-		}
-	}
-	last := hostName[strings.LastIndexByte(hostName, '.')+1:]
-	if hexDigits, isHex := strings.CutPrefix(last, "0x"); isHex {
-		return strings.Trim(hexDigits, "0123456789abcdef") == ""
-	}
-	return last != "" && strings.Trim(last, "0123456789") == ""
 }
 
 // preparePresentationCredentialOptions decides which Credential a request is
