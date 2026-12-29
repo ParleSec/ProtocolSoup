@@ -29,6 +29,7 @@ import (
 	"github.com/ParleSec/ProtocolSoup/internal/dpop"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
+	"github.com/ParleSec/ProtocolSoup/internal/outbound"
 	"github.com/ParleSec/ProtocolSoup/pkg/models"
 	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
@@ -1224,8 +1225,8 @@ func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) 
 func resolverWithResponse(t *testing.T, responseBody []byte) (*clientJWKSResolver, *atomic.Int32) {
 	t.Helper()
 	resolver := newClientJWKSResolver()
-	resolver.lookupIPs = func(context.Context, string) ([]net.IP, error) {
-		return []net.IP{net.ParseIP("8.8.8.8")}, nil
+	resolver.guard.Lookup = func(context.Context, string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP("8.8.8.8")}}, nil
 	}
 	calls := &atomic.Int32{}
 	resolver.httpClient = &http.Client{
@@ -1347,14 +1348,14 @@ func TestClientJWKSURIRealHTTPSRoundTrip(t *testing.T) {
 	}
 
 	resolver := newClientJWKSResolver()
-	resolver.lookupIPs = func(context.Context, string) ([]net.IP, error) {
-		return []net.IP{net.ParseIP("8.8.8.8")}, nil
+	resolver.guard.Lookup = func(context.Context, string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP("8.8.8.8")}}, nil
 	}
-	resolver.dialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+	resolver.guard.Dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, network, jwksServer.Listener.Addr().String())
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.DialContext = resolver.secureDialContext
+	transport.DialContext = resolver.guard.DialContext
 	transport.TLSClientConfig = &tls.Config{
 		MinVersion: tls.VersionTLS12,
 		RootCAs:    roots,
@@ -1405,7 +1406,7 @@ func TestClientJWKSURIControls(t *testing.T) {
 	t.Run("DNS resolution is covered by the fetch timeout", func(t *testing.T) {
 		resolver := newClientJWKSResolver()
 		resolver.fetchTimeout = 10 * time.Millisecond
-		resolver.lookupIPs = func(ctx context.Context, _ string) ([]net.IP, error) {
+		resolver.guard.Lookup = func(ctx context.Context, _ string) ([]net.IPAddr, error) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}
@@ -1420,8 +1421,8 @@ func TestClientJWKSURIControls(t *testing.T) {
 
 	t.Run("SSRF address rejected before fetch", func(t *testing.T) {
 		resolver := newClientJWKSResolver()
-		resolver.lookupIPs = func(context.Context, string) ([]net.IP, error) {
-			return []net.IP{net.ParseIP("127.0.0.1")}, nil
+		resolver.guard.Lookup = func(context.Context, string) ([]net.IPAddr, error) {
+			return []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}, nil
 		}
 		var called atomic.Bool
 		resolver.httpClient.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
@@ -1445,8 +1446,8 @@ func TestClientJWKSURIControls(t *testing.T) {
 
 	t.Run("redirect rejected", func(t *testing.T) {
 		resolver := newClientJWKSResolver()
-		resolver.lookupIPs = func(context.Context, string) ([]net.IP, error) {
-			return []net.IP{net.ParseIP("8.8.8.8")}, nil
+		resolver.guard.Lookup = func(context.Context, string) ([]net.IPAddr, error) {
+			return []net.IPAddr{{IP: net.ParseIP("8.8.8.8")}}, nil
 		}
 		resolver.httpClient.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
 			return &http.Response{
@@ -1471,8 +1472,8 @@ func TestClientJWKSURIControls(t *testing.T) {
 
 	t.Run("unreachable endpoint rejected", func(t *testing.T) {
 		resolver := newClientJWKSResolver()
-		resolver.lookupIPs = func(context.Context, string) ([]net.IP, error) {
-			return []net.IP{net.ParseIP("8.8.8.8")}, nil
+		resolver.guard.Lookup = func(context.Context, string) ([]net.IPAddr, error) {
+			return []net.IPAddr{{IP: net.ParseIP("8.8.8.8")}}, nil
 		}
 		resolver.httpClient.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
 			return nil, errors.New("network unreachable")
@@ -1484,8 +1485,8 @@ func TestClientJWKSURIControls(t *testing.T) {
 
 	t.Run("timeout rejected", func(t *testing.T) {
 		resolver := newClientJWKSResolver()
-		resolver.lookupIPs = func(context.Context, string) ([]net.IP, error) {
-			return []net.IP{net.ParseIP("8.8.8.8")}, nil
+		resolver.guard.Lookup = func(context.Context, string) ([]net.IPAddr, error) {
+			return []net.IPAddr{{IP: net.ParseIP("8.8.8.8")}}, nil
 		}
 		resolver.httpClient = &http.Client{
 			Timeout: 10 * time.Millisecond,
@@ -1513,51 +1514,25 @@ func TestClientJWKSURIControls(t *testing.T) {
 	t.Run("DNS rebinding is rejected at dial time", func(t *testing.T) {
 		resolver := newClientJWKSResolver()
 		var lookups atomic.Int32
-		resolver.lookupIPs = func(context.Context, string) ([]net.IP, error) {
+		resolver.guard.Lookup = func(context.Context, string) ([]net.IPAddr, error) {
 			if lookups.Add(1) == 1 {
-				return []net.IP{net.ParseIP("8.8.8.8")}, nil
+				return []net.IPAddr{{IP: net.ParseIP("8.8.8.8")}}, nil
 			}
-			return []net.IP{net.ParseIP("127.0.0.1")}, nil
+			return []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}, nil
 		}
 		var dialed atomic.Bool
-		resolver.dialContext = func(context.Context, string, string) (net.Conn, error) {
+		resolver.guard.Dial = func(context.Context, string, string) (net.Conn, error) {
 			dialed.Store(true)
 			return nil, errors.New("must not dial")
 		}
 		if _, err := resolver.fetch("client", "https://keys.example/jwks", false); err == nil ||
-			!strings.Contains(err.Error(), "blocked JWKS address") {
+			!errors.Is(err, outbound.ErrBlockedAddress) {
 			t.Fatalf("DNS rebinding error = %v", err)
 		}
 		if dialed.Load() {
 			t.Fatal("dialer received a rebound private address")
 		}
 	})
-}
-
-func TestBlockedJWKSAddressRanges(t *testing.T) {
-	for _, value := range []string{
-		"0.0.0.1",
-		"100.64.0.1",
-		"192.0.2.1",
-		"198.18.0.1",
-		"203.0.113.1",
-		"240.0.0.1",
-		"64:ff9b::1",
-		"100::1",
-		"2001:db8::1",
-		"3fff::1",
-		"fc00::1",
-		"fe80::1",
-	} {
-		if !isBlockedJWKSAddress(net.ParseIP(value)) {
-			t.Errorf("special-use address %s was allowed", value)
-		}
-	}
-	for _, value := range []string{"8.8.8.8", "2606:4700:4700::1111"} {
-		if isBlockedJWKSAddress(net.ParseIP(value)) {
-			t.Errorf("global address %s was blocked", value)
-		}
-	}
 }
 
 func TestRemoteClientJWKSMixedSetIgnoresUnusableUnrelatedKeys(t *testing.T) {
@@ -1605,8 +1580,8 @@ func TestClientJWKSFetchesAreCoalescedAcrossConcurrentResolvers(t *testing.T) {
 	oldBody, _ := json.Marshal(internalcrypto.JWKS{Keys: []internalcrypto.JWK{oldSigner.jwk}})
 	rotatedBody, _ := json.Marshal(internalcrypto.JWKS{Keys: []internalcrypto.JWK{rotatedSigner.jwk}})
 	resolver := newClientJWKSResolver()
-	resolver.lookupIPs = func(context.Context, string) ([]net.IP, error) {
-		return []net.IP{net.ParseIP("8.8.8.8")}, nil
+	resolver.guard.Lookup = func(context.Context, string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP("8.8.8.8")}}, nil
 	}
 	var calls atomic.Int32
 	forcedStarted := make(chan struct{})
@@ -1665,8 +1640,8 @@ func TestClientJWKSRefetchOnKidMissIsRateLimited(t *testing.T) {
 	firstBody, _ := json.Marshal(internalcrypto.JWKS{Keys: []internalcrypto.JWK{firstSigner.jwk}})
 	secondBody, _ := json.Marshal(internalcrypto.JWKS{Keys: []internalcrypto.JWK{secondSigner.jwk}})
 	resolver := newClientJWKSResolver()
-	resolver.lookupIPs = func(context.Context, string) ([]net.IP, error) {
-		return []net.IP{net.ParseIP("8.8.8.8")}, nil
+	resolver.guard.Lookup = func(context.Context, string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP("8.8.8.8")}}, nil
 	}
 	var calls atomic.Int32
 	resolver.httpClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
