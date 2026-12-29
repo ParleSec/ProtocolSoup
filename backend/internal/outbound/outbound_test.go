@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"testing"
 )
 
@@ -14,6 +15,7 @@ func TestOnlyPublicAddressesPass(t *testing.T) {
 		"169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1", "255.255.255.255",
 		"::1", "::", "fe80::1", "fd00::1", "fdaa::3", "ff02::1", "::ffff:10.0.0.1", "::ffff:127.0.0.1",
 		"64:ff9b::a00:1", "2001:db8::1",
+		"0.0.0.1", "192.0.2.1", "198.18.0.1", "203.0.113.1", "240.0.0.1", "100::1", "3fff::1", "fc00::1",
 	}
 	for _, address := range blocked {
 		if !IsBlockedAddress(net.ParseIP(address)) {
@@ -124,5 +126,51 @@ func TestAHostThatDoesNotResolveIsRefused(t *testing.T) {
 	}
 	if _, err := empty.DialContext(t.Context(), "tcp", "empty.example.com:443"); err == nil {
 		t.Error("DialContext connected to a host with no addresses")
+	}
+}
+
+// AllowLoopback adds loopback addresses to the public ones and nothing else.
+func TestAllowLoopbackPassesOnlyLoopbackAddresses(t *testing.T) {
+	var dialled []string
+	guard := Guard{
+		Lookup:        answers([]string{"127.0.0.1"}),
+		Dial:          recordingDial(&dialled),
+		AllowLoopback: true,
+	}
+	if err := guard.RejectBlockedHost(t.Context(), "localhost"); err != nil {
+		t.Fatalf("RejectBlockedHost: %v", err)
+	}
+	for _, address := range []string{"localhost:8090", "127.0.0.1:8090", "[::1]:8090", "8.8.8.8:443"} {
+		conn, err := guard.DialContext(t.Context(), "tcp", address)
+		if err != nil {
+			t.Fatalf("DialContext(%s): %v", address, err)
+		}
+		_ = conn.Close()
+	}
+	if want := []string{"127.0.0.1:8090", "127.0.0.1:8090", "[::1]:8090", "8.8.8.8:443"}; !slices.Equal(dialled, want) {
+		t.Errorf("connected to %v, want %v", dialled, want)
+	}
+	for _, address := range []string{"10.0.0.5:443", "169.254.169.254:80", "192.168.1.1:443", "[fd00::1]:443", "100.64.0.1:443"} {
+		if _, err := guard.DialContext(t.Context(), "tcp", address); !errors.Is(err, ErrBlockedAddress) {
+			t.Errorf("DialContext(%s): err = %v, want the blocked address error", address, err)
+		}
+	}
+	if len(dialled) != 4 {
+		t.Errorf("connected to %v, want no further connection", dialled)
+	}
+}
+
+// An address written in place of a name is checked as written. The resolver
+// is not asked about it.
+func TestAnAddressIsNotLookedUp(t *testing.T) {
+	guard := Guard{Lookup: func(_ context.Context, host string) ([]net.IPAddr, error) {
+		t.Errorf("looked up %s", host)
+		return nil, errors.New("not a name")
+	}}
+	if err := guard.RejectBlockedHost(t.Context(), "169.254.169.254"); !errors.Is(err, ErrBlockedAddress) {
+		t.Errorf("RejectBlockedHost: err = %v, want the blocked address error", err)
+	}
+	if err := guard.RejectBlockedHost(t.Context(), "8.8.8.8"); err != nil {
+		t.Errorf("RejectBlockedHost(8.8.8.8): %v", err)
 	}
 }

@@ -8,19 +8,23 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
+	"github.com/ParleSec/ProtocolSoup/internal/outbound"
 	"github.com/ParleSec/ProtocolSoup/internal/plugin"
 	"github.com/ParleSec/ProtocolSoup/internal/vc"
 	"github.com/ParleSec/ProtocolSoup/pkg/models"
@@ -405,6 +409,134 @@ func TestIssuerInitiatedOfferRejectsPrivateCredentialOfferEndpoint(t *testing.T)
 	payload := decodeJSONMap(t, offerResp)
 	if asString(t, payload["error"]) != "invalid_request" {
 		t.Fatalf("error = %q, want invalid_request", asString(t, payload["error"]))
+	}
+}
+
+// The wallet's Credential Offer Endpoint is connected to only at a public
+// address, and the address that is checked is the address that is connected
+// to: a name that resolves to a public address when the endpoint is first
+// looked up and to a loopback address when the connection is made is not
+// connected to.
+func TestIssuerInitiatedOfferDeliveryChecksTheAddressItConnectsTo(t *testing.T) {
+	env := newTestEnvironment(t)
+	defer env.Server.Close()
+
+	var lookups atomic.Int32
+	var dialled atomic.Int32
+	env.Plugin.offerEndpointGuard = outbound.Guard{
+		Lookup: func(context.Context, string) ([]net.IPAddr, error) {
+			if lookups.Add(1) == 1 {
+				return []net.IPAddr{{IP: net.ParseIP("8.8.8.8")}}, nil
+			}
+			return []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}, nil
+		},
+		Dial: func(context.Context, string, string) (net.Conn, error) {
+			dialled.Add(1)
+			return nil, errors.New("no connection is made in this test")
+		},
+	}
+
+	offerResp := postJSON(t, env.Server.URL+"/oid4vci/offers/authorization-code", map[string]interface{}{
+		"credential_configuration_ids": []string{"MobileDrivingLicenceMsoMdocHAIP"},
+		"credential_offer_endpoint":    "https://wallet.example/credential_offer",
+	})
+	assertStatus(t, offerResp, http.StatusBadRequest)
+	payload := decodeJSONMap(t, offerResp)
+	if asString(t, payload["error"]) != "invalid_request" {
+		t.Fatalf("error = %q, want invalid_request", asString(t, payload["error"]))
+	}
+	if description := asString(t, payload["error_description"]); description != "credential_offer_endpoint "+outbound.ErrBlockedAddress.Error() {
+		t.Fatalf("error_description = %q, want the refusal of the address", description)
+	}
+	if lookups.Load() != 2 {
+		t.Fatalf("host was looked up %d times, want once before the request and once for the connection", lookups.Load())
+	}
+	if dialled.Load() != 0 {
+		t.Fatalf("made %d connections, want none", dialled.Load())
+	}
+}
+
+// Delivery to a wallet on the machine the issuer runs on is for a local run.
+// A production issuer holds localhost to the same rule as any other host,
+// whichever way it is written, and http is not accepted for it.
+func TestIssuerInitiatedOfferDeliveryInProductionRefusesLocalEndpoints(t *testing.T) {
+	env := newTestEnvironment(t)
+	defer env.Server.Close()
+	config := env.Plugin.Config()
+	config.Environment = "production"
+	env.Plugin.SetConfig(config)
+
+	var hits atomic.Int32
+	wallet := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		hits.Add(1)
+	}))
+	defer wallet.Close()
+	walletURL, err := url.Parse(wallet.URL)
+	if err != nil {
+		t.Fatalf("parse wallet URL: %v", err)
+	}
+
+	env.Plugin.offerEndpointGuard = outbound.Guard{
+		Lookup: func(context.Context, string) ([]net.IPAddr, error) {
+			return []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}, nil
+		},
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, walletURL.Host)
+		},
+	}
+
+	for _, endpoint := range []string{
+		wallet.URL + "/credential_offer",
+		"https://" + walletURL.Host + "/credential_offer",
+		"https://localhost:" + walletURL.Port() + "/credential_offer",
+		"https://wallet.localhost:" + walletURL.Port() + "/credential_offer",
+		"https://[::1]:" + walletURL.Port() + "/credential_offer",
+	} {
+		offerResp := postJSON(t, env.Server.URL+"/oid4vci/offers/authorization-code", map[string]interface{}{
+			"credential_configuration_ids": []string{"MobileDrivingLicenceMsoMdocHAIP"},
+			"credential_offer_endpoint":    endpoint,
+		})
+		assertStatus(t, offerResp, http.StatusBadRequest)
+		payload := decodeJSONMap(t, offerResp)
+		if asString(t, payload["error"]) != "invalid_request" {
+			t.Fatalf("%s: error = %q, want invalid_request", endpoint, asString(t, payload["error"]))
+		}
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("the wallet on this machine received %d requests, want none", hits.Load())
+	}
+}
+
+// Outside production, http is accepted only for a host that names this
+// machine. A name that merely begins like a loopback address is not one.
+func TestIssuerInitiatedOfferDeliveryRequiresHTTPSForOtherHosts(t *testing.T) {
+	env := newTestEnvironment(t)
+	defer env.Server.Close()
+	var lookups atomic.Int32
+	env.Plugin.offerEndpointGuard = outbound.Guard{
+		Lookup: func(context.Context, string) ([]net.IPAddr, error) {
+			lookups.Add(1)
+			return []net.IPAddr{{IP: net.ParseIP("8.8.8.8")}}, nil
+		},
+	}
+
+	for _, endpoint := range []string{
+		"http://wallet.example/credential_offer",
+		"http://127.wallet.example/credential_offer",
+		"ftp://localhost/credential_offer",
+	} {
+		offerResp := postJSON(t, env.Server.URL+"/oid4vci/offers/authorization-code", map[string]interface{}{
+			"credential_configuration_ids": []string{"MobileDrivingLicenceMsoMdocHAIP"},
+			"credential_offer_endpoint":    endpoint,
+		})
+		assertStatus(t, offerResp, http.StatusBadRequest)
+		payload := decodeJSONMap(t, offerResp)
+		if description := asString(t, payload["error_description"]); !strings.Contains(description, "must use https://") {
+			t.Fatalf("%s: error_description = %q, want the https requirement", endpoint, description)
+		}
+	}
+	if lookups.Load() != 0 {
+		t.Fatalf("looked up %d hosts, want none", lookups.Load())
 	}
 }
 

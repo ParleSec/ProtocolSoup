@@ -24,6 +24,7 @@ import (
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
 	"github.com/ParleSec/ProtocolSoup/internal/mdoc"
 	"github.com/ParleSec/ProtocolSoup/internal/mockidp"
+	"github.com/ParleSec/ProtocolSoup/internal/outbound"
 	"github.com/ParleSec/ProtocolSoup/internal/plugin"
 	"github.com/ParleSec/ProtocolSoup/pkg/models"
 	"github.com/go-chi/chi/v5"
@@ -184,6 +185,10 @@ type Plugin struct {
 	// D.1 Key Attestation JWTs carried in the jwt proof's key_attestation JOSE
 	// header (key_attestation.go). Nil means none are accepted.
 	keyAttestationTrustAnchors *x509.CertPool
+	// offerEndpointGuard is the destination rule for a wallet's Credential
+	// Offer Endpoint (deliverCredentialOffer). Tests replace its resolver
+	// and dialer.
+	offerEndpointGuard outbound.Guard
 
 	mu                     sync.RWMutex
 	offers                 map[string]*offerRecord

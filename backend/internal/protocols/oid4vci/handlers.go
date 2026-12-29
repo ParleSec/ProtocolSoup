@@ -13,7 +13,6 @@ import (
 	"mime"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"slices"
 	"sort"
@@ -24,6 +23,7 @@ import (
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/ParleSec/ProtocolSoup/internal/dpop"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
+	"github.com/ParleSec/ProtocolSoup/internal/outbound"
 	"github.com/ParleSec/ProtocolSoup/internal/vc"
 	"github.com/ParleSec/ProtocolSoup/pkg/models"
 	"github.com/go-chi/chi/v5"
@@ -35,7 +35,7 @@ type createOfferRequest struct {
 	TxCodeRequired             bool     `json:"tx_code_required"`
 	Deferred                   bool     `json:"deferred"`
 	WalletUserID               string   `json:"wallet_user_id,omitempty"`
-	// CredentialOfferEndpoint is the wallet's OID4VCI ?4.1.2 Credential Offer
+	// CredentialOfferEndpoint is the wallet's OID4VCI 1.0 Section 4.1.2 Credential Offer
 	// Endpoint. When set on an issuer-initiated create, the issuer performs a
 	// real HTTPS GET that delivers credential_offer as a query parameter.
 	CredentialOfferEndpoint string `json:"credential_offer_endpoint,omitempty"`
@@ -421,28 +421,56 @@ func (p *Plugin) handleCreateAuthorizationCodeOffer(w http.ResponseWriter, r *ht
 	writeJSON(w, http.StatusCreated, data)
 }
 
-// deliverCredentialOffer performs the OID4VCI 1.0 ?4.1.2 issuer-to-wallet
-// handoff: an HTTPS GET to the wallet's Credential Offer Endpoint with the
-// Credential Offer object as the credential_offer query parameter.
+// deliverCredentialOffer performs the OID4VCI 1.0 Section 4.1.2
+// issuer-to-wallet handoff: an HTTPS GET to the wallet's Credential Offer
+// Endpoint with the Credential Offer object as the credential_offer query
+// parameter.
+//
+// The endpoint is named by whoever asks for the offer, so the request
+// connects only to a public address, by the rule of package outbound, and
+// the address is checked on the connection that is made. A deployment that
+// is not production also delivers to a wallet on the machine the issuer runs
+// on (isLocalWalletHost), over http or https.
 func (p *Plugin) deliverCredentialOffer(ctx context.Context, endpoint string, offer models.VCCredentialOffer) (string, int, error) {
-	deliveryURL, err := buildCredentialOfferDeliveryURL(endpoint, offer)
+	target, err := url.Parse(strings.TrimSpace(endpoint))
+	if err != nil || target.Scheme == "" || target.Hostname() == "" {
+		return "", 0, fmt.Errorf("credential_offer_endpoint must be an absolute URL")
+	}
+	if target.User != nil {
+		return "", 0, fmt.Errorf("credential_offer_endpoint must not include userinfo")
+	}
+	guard := p.offerEndpointGuard
+	guard.AllowLoopback = p.Config().Environment != "production" && isLocalWalletHost(target.Hostname())
+	if !strings.EqualFold(target.Scheme, "https") && (!guard.AllowLoopback || !strings.EqualFold(target.Scheme, "http")) {
+		return "", 0, fmt.Errorf("credential_offer_endpoint must use https:// (OID4VCI 1.0 Section 4.1.2)")
+	}
+	rawOffer, err := marshalCredentialOfferForWire(offer)
 	if err != nil {
-		return "", 0, err
+		return "", 0, fmt.Errorf("marshal credential_offer: %w", err)
 	}
-	if err := rejectCredentialOfferEndpointSSRF(deliveryURL); err != nil {
-		return "", 0, err
-	}
+	query := target.Query()
+	query.Set("credential_offer", string(rawOffer))
+	target.RawQuery = query.Encode()
+	deliveryURL := target.String()
 
 	reqCtx, cancel := context.WithTimeout(ctx, credentialOfferDeliveryTimeout)
 	defer cancel()
+	if err := guard.RejectBlockedHost(reqCtx, target.Hostname()); err != nil {
+		return "", 0, fmt.Errorf("credential_offer_endpoint %w", err)
+	}
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, deliveryURL, nil)
 	if err != nil {
 		return "", 0, fmt.Errorf("build credential offer delivery request: %w", err)
 	}
 	req.Header.Set("Accept", "application/json, text/html, */*")
 
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.DisableKeepAlives = true
+	transport.DialContext = guard.DialContext
 	client := &http.Client{
-		Timeout: credentialOfferDeliveryTimeout,
+		Timeout:   credentialOfferDeliveryTimeout,
+		Transport: transport,
 		// Wallets often 302 after accepting the offer. The
 		// Credential Offer Endpoint has already received credential_offer on
 		// the first response; do not follow redirects into HTML/error pages.
@@ -451,6 +479,9 @@ func (p *Plugin) deliverCredentialOffer(ctx context.Context, endpoint string, of
 		},
 	}
 	resp, err := client.Do(req)
+	if errors.Is(err, outbound.ErrBlockedAddress) {
+		return "", 0, fmt.Errorf("credential_offer_endpoint %w", outbound.ErrBlockedAddress)
+	}
 	if err != nil {
 		return "", 0, fmt.Errorf("deliver credential offer: %w", err)
 	}
@@ -462,35 +493,22 @@ func (p *Plugin) deliverCredentialOffer(ctx context.Context, endpoint string, of
 			return "", resp.StatusCode, fmt.Errorf("wallet credential_offer_endpoint returned HTTP %d", resp.StatusCode)
 		}
 		if len(detail) > 240 {
-			detail = detail[:240] + "?"
+			detail = detail[:240] + "..."
 		}
 		return "", resp.StatusCode, fmt.Errorf("wallet credential_offer_endpoint returned HTTP %d: %s", resp.StatusCode, detail)
 	}
 	return deliveryURL, resp.StatusCode, nil
 }
 
-func buildCredentialOfferDeliveryURL(endpoint string, offer models.VCCredentialOffer) (string, error) {
-	parsed, err := url.Parse(strings.TrimSpace(endpoint))
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return "", fmt.Errorf("credential_offer_endpoint must be an absolute URL")
+// isLocalWalletHost reports whether host names the machine the issuer runs
+// on: localhost, a name under .localhost, or a loopback address.
+func isLocalWalletHost(host string) bool {
+	host = strings.ToLower(host)
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
 	}
-	if !strings.EqualFold(parsed.Scheme, "https") {
-		host := strings.ToLower(parsed.Hostname())
-		if host != "localhost" && !strings.HasPrefix(host, "127.") {
-			return "", fmt.Errorf("credential_offer_endpoint must use https:// (OID4VCI 1.0 Section 4.1.2)")
-		}
-	}
-	if parsed.User != nil {
-		return "", fmt.Errorf("credential_offer_endpoint must not include userinfo")
-	}
-	rawOffer, err := marshalCredentialOfferForWire(offer)
-	if err != nil {
-		return "", fmt.Errorf("marshal credential_offer: %w", err)
-	}
-	query := parsed.Query()
-	query.Set("credential_offer", string(rawOffer))
-	parsed.RawQuery = query.Encode()
-	return parsed.String(), nil
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // marshalCredentialOfferForWire encodes the OID4VCI Credential Offer object
@@ -507,51 +525,6 @@ func marshalCredentialOfferForWire(offer models.VCCredentialOffer) ([]byte, erro
 		Grants:                     offer.Grants,
 	}
 	return json.Marshal(wire)
-}
-
-func rejectCredentialOfferEndpointSSRF(rawURL string) error {
-	parsed, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || parsed.Hostname() == "" {
-		return fmt.Errorf("credential_offer_endpoint host is required")
-	}
-	host := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
-		// Local Looking Glass / test harnesses may expose the endpoint on loopback.
-		return nil
-	}
-	if strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
-		return fmt.Errorf("credential_offer_endpoint must not target internal hosts")
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		addr, ok := netip.AddrFromSlice(ip)
-		if !ok {
-			return fmt.Errorf("credential_offer_endpoint host is invalid")
-		}
-		addr = addr.Unmap()
-		// Literal loopback is allowed for local harness delivery only.
-		if addr.IsLoopback() {
-			return nil
-		}
-		if addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
-			return fmt.Errorf("credential_offer_endpoint must not target private or link-local addresses")
-		}
-		return nil
-	}
-	ips, err := net.LookupIP(host)
-	if err != nil {
-		return fmt.Errorf("credential_offer_endpoint host could not be resolved")
-	}
-	for _, ip := range ips {
-		addr, ok := netip.AddrFromSlice(ip)
-		if !ok {
-			continue
-		}
-		addr = addr.Unmap()
-		if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
-			return fmt.Errorf("credential_offer_endpoint must not target private or link-local addresses")
-		}
-	}
-	return nil
 }
 
 func (p *Plugin) handleAuthorizationCodeOfferStatus(w http.ResponseWriter, r *http.Request) {

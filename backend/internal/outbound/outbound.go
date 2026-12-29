@@ -28,6 +28,10 @@ type Guard struct {
 	// Dial opens the connection to an address that passed the rule. Nil
 	// means a net.Dialer.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
+	// AllowLoopback lets a loopback address pass as well. It is for a
+	// deployment that is not production and a host that names the machine
+	// the service runs on, such as a wallet under test on localhost.
+	AllowLoopback bool
 }
 
 // RejectBlockedHost refuses a host any of whose addresses is one the service
@@ -39,7 +43,7 @@ func (g Guard) RejectBlockedHost(ctx context.Context, host string) error {
 		return errors.New("host could not be resolved")
 	}
 	for _, address := range addresses {
-		if IsBlockedAddress(address.IP) {
+		if g.blocked(address.IP) {
 			return ErrBlockedAddress
 		}
 	}
@@ -47,7 +51,7 @@ func (g Guard) RejectBlockedHost(ctx context.Context, host string) error {
 }
 
 // DialContext resolves the host of address and connects to the first of its
-// addresses that passes IsBlockedAddress and accepts the connection.
+// addresses that passes the rule and accepts the connection.
 func (g Guard) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
@@ -63,7 +67,7 @@ func (g Guard) DialContext(ctx context.Context, network, address string) (net.Co
 	}
 	var lastErr error
 	for _, candidate := range addresses {
-		if IsBlockedAddress(candidate.IP) {
+		if g.blocked(candidate.IP) {
 			lastErr = ErrBlockedAddress
 			continue
 		}
@@ -79,11 +83,23 @@ func (g Guard) DialContext(ctx context.Context, network, address string) (net.Co
 	return nil, lastErr
 }
 
+// lookup returns the addresses of host. An address written in place of a
+// name is that address and is not looked up.
 func (g Guard) lookup(ctx context.Context, host string) ([]net.IPAddr, error) {
+	if ip := net.ParseIP(host); ip != nil {
+		return []net.IPAddr{{IP: ip}}, nil
+	}
 	if g.Lookup != nil {
 		return g.Lookup(ctx, host)
 	}
 	return net.DefaultResolver.LookupIPAddr(ctx, host)
+}
+
+func (g Guard) blocked(ip net.IP) bool {
+	if g.AllowLoopback && ip.IsLoopback() {
+		return false
+	}
+	return IsBlockedAddress(ip)
 }
 
 // IsBlockedAddress reports whether ip is anything but a public unicast
