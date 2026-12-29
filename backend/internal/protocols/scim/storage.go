@@ -42,19 +42,6 @@ func userNameKey(userName string) (string, error) {
 	return key, nil
 }
 
-// canonicalizeEmails lower-cases the domain of each address. RFC 7643
-// Section 4.1.2 on emails: "Service providers SHOULD canonicalize the value
-// according to [RFC5321], e.g., "bjensen@example.com" instead of
-// "bjensen@EXAMPLE.COM"." RFC 5321 Section 2.4 has the local part case
-// sensitive and the domain not.
-func canonicalizeEmails(emails []MultiValue) {
-	for i := range emails {
-		if at := strings.LastIndex(emails[i].Value, "@"); at >= 0 {
-			emails[i].Value = emails[i].Value[:at] + strings.ToLower(emails[i].Value[at:])
-		}
-	}
-}
-
 // userNameInUse reports whether another user already has userName. RFC 7643
 // Section 4.1.1: "This identifier MUST be unique across the service
 // provider's entire set of Users." The caller holds the write lock, so the
@@ -250,7 +237,6 @@ func (s *Storage) CreateUser(ctx context.Context, user *User) (*User, error) {
 	// readOnly (Section 4.1.2), so whatever the caller put there is dropped.
 	user.ID = uuid.New().String()
 	user.Groups = nil
-	canonicalizeEmails(user.Emails)
 
 	if inUse, err := s.userNameInUse(ctx, user.UserName, ""); err != nil {
 		return nil, err
@@ -321,35 +307,6 @@ func (s *Storage) GetUser(ctx context.Context, id string) (*User, error) {
 	return &user, nil
 }
 
-// GetUserByUserName retrieves a user by userName
-func (s *Storage) GetUserByUserName(ctx context.Context, userName string) (*User, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	var data string
-	var version int
-	err := s.db.QueryRowContext(ctx,
-		`SELECT data, version FROM scim_users WHERE user_name = ?`, userName).Scan(&data, &version)
-
-	if err == sql.ErrNoRows {
-		return nil, ErrNotFound
-	}
-	if err != nil {
-		return nil, fmt.Errorf("failed to get user: %w", err)
-	}
-
-	var user User
-	if err := json.Unmarshal([]byte(data), &user); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal user: %w", err)
-	}
-
-	if user.Meta != nil {
-		user.Meta.Version = GenerateETag(version)
-	}
-
-	return &user, nil
-}
-
 // UpdateUser replaces a user (PUT)
 func (s *Storage) UpdateUser(ctx context.Context, id string, user *User, expectedVersion int) (*User, error) {
 	s.mu.Lock()
@@ -383,7 +340,6 @@ func (s *Storage) UpdateUser(ctx context.Context, id string, user *User, expecte
 	// derived from group membership and never stored with the user.
 	user.ID = id
 	user.Groups = nil
-	canonicalizeEmails(user.Emails)
 	now := time.Now().UTC()
 	// meta.created keeps the instant the resource was created, to the
 	// precision it was first returned with.
@@ -742,41 +698,6 @@ func (s *Storage) DeleteGroup(ctx context.Context, id string) error {
 	return nil
 }
 
-// AddGroupMember adds a user to a group
-func (s *Storage) AddGroupMember(ctx context.Context, groupID, userID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	// Verify group exists
-	var exists int
-	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM scim_groups WHERE id = ?`, groupID).Scan(&exists)
-	if err == sql.ErrNoRows {
-		return ErrNotFound
-	}
-
-	// Verify user exists
-	err = s.db.QueryRowContext(ctx, `SELECT 1 FROM scim_users WHERE id = ?`, userID).Scan(&exists)
-	if err == sql.ErrNoRows {
-		return fmt.Errorf("user not found: %s", userID)
-	}
-
-	_, err = s.db.ExecContext(ctx,
-		`INSERT OR IGNORE INTO scim_group_members (group_id, user_id) VALUES (?, ?)`,
-		groupID, userID)
-	return err
-}
-
-// RemoveGroupMember removes a user from a group
-func (s *Storage) RemoveGroupMember(ctx context.Context, groupID, userID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	_, err := s.db.ExecContext(ctx,
-		`DELETE FROM scim_group_members WHERE group_id = ? AND user_id = ?`,
-		groupID, userID)
-	return err
-}
-
 // GetUserGroups returns all groups a user belongs to
 func (s *Storage) GetUserGroups(ctx context.Context, userID string) ([]GroupRef, error) {
 	s.mu.RLock()
@@ -912,20 +833,7 @@ func isUniqueConstraintError(err error) bool {
 		return false
 	}
 	errStr := err.Error()
-	return contains(errStr, "UNIQUE constraint failed") || contains(errStr, "duplicate key")
-}
-
-func contains(s, substr string) bool {
-	return len(s) >= len(substr) && (s == substr || len(s) > 0 && containsAt(s, substr))
-}
-
-func containsAt(s, substr string) bool {
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if s[i:i+len(substr)] == substr {
-			return true
-		}
-	}
-	return false
+	return strings.Contains(errStr, "UNIQUE constraint failed") || strings.Contains(errStr, "duplicate key")
 }
 
 // SeedDemoData creates initial demo data
@@ -939,10 +847,12 @@ func (s *Storage) SeedDemoData(ctx context.Context, baseURL string) error {
 		return nil // Already seeded
 	}
 
-	// Create demo users
+	// The demo users carry no externalId. RFC 7643 Section 3.1: 'The value of
+	// the "externalId" attribute is always issued by the provisioning client
+	// and MUST NOT be specified by the service provider.'
 	demoUsers := []*User{
 		{
-			BaseResource: BaseResource{Schemas: []string{SchemaURNUser, SchemaURNEnterpriseUser}, ExternalID: "ext-alice"},
+			BaseResource: BaseResource{Schemas: []string{SchemaURNUser, SchemaURNEnterpriseUser}},
 			UserName:     "alice@example.com",
 			DisplayName:  "Alice Johnson",
 			Name:         &Name{GivenName: "Alice", FamilyName: "Johnson", Formatted: "Alice Johnson"},
@@ -955,7 +865,7 @@ func (s *Storage) SeedDemoData(ctx context.Context, baseURL string) error {
 			},
 		},
 		{
-			BaseResource: BaseResource{Schemas: []string{SchemaURNUser, SchemaURNEnterpriseUser}, ExternalID: "ext-bob"},
+			BaseResource: BaseResource{Schemas: []string{SchemaURNUser, SchemaURNEnterpriseUser}},
 			UserName:     "bob@example.com",
 			DisplayName:  "Bob Smith",
 			Name:         &Name{GivenName: "Bob", FamilyName: "Smith", Formatted: "Bob Smith"},
@@ -968,7 +878,7 @@ func (s *Storage) SeedDemoData(ctx context.Context, baseURL string) error {
 			},
 		},
 		{
-			BaseResource: BaseResource{Schemas: []string{SchemaURNUser, SchemaURNEnterpriseUser}, ExternalID: "ext-carol"},
+			BaseResource: BaseResource{Schemas: []string{SchemaURNUser, SchemaURNEnterpriseUser}},
 			UserName:     "carol@example.com",
 			DisplayName:  "Carol Williams",
 			Name:         &Name{GivenName: "Carol", FamilyName: "Williams", Formatted: "Carol Williams"},

@@ -60,31 +60,31 @@ func (p *Plugin) handleBulk(w http.ResponseWriter, r *http.Request) {
 	// specify the limit exceeded in the body of the error response."
 	body, err := io.ReadAll(io.LimitReader(r.Body, bulkMaxPayloadSize+1))
 	if err != nil {
-		WriteError(w, ErrBadRequest("Failed to read request body"))
+		p.writeError(w, r, "RFC 7644 Section 3.7", ErrBadRequest("Failed to read request body"))
 		return
 	}
 	if len(body) > bulkMaxPayloadSize {
-		WriteError(w, &SCIMError{Status: http.StatusRequestEntityTooLarge,
+		p.writeError(w, r, "RFC 7644 Section 3.7", &SCIMError{Status: http.StatusRequestEntityTooLarge,
 			Detail: fmt.Sprintf("The size of the bulk operation exceeds the maxPayloadSize (%d).", bulkMaxPayloadSize)})
 		return
 	}
 	var request BulkRequest
 	if err := json.Unmarshal(body, &request); err != nil {
-		WriteError(w, ErrInvalidSyntax("Invalid JSON: "+err.Error()))
+		p.writeError(w, r, "RFC 7644 Section 3.7", ErrInvalidSyntax(decodeDetail(err)))
 		return
 	}
 	// 'Bulk requests are identified using the following schema URI:
 	// "urn:ietf:params:scim:api:messages:2.0:BulkRequest".'
 	if scimErr := checkSchemas(request.Schemas, SchemaURNBulkRequest); scimErr != nil {
-		WriteError(w, scimErr)
+		p.writeError(w, r, "RFC 7644 Section 3.7", scimErr)
 		return
 	}
 	if len(request.Operations) == 0 {
-		WriteError(w, ErrInvalidSyntax("Operations is required"))
+		p.writeError(w, r, "RFC 7644 Section 3.7", ErrInvalidSyntax("Operations is required"))
 		return
 	}
 	if len(request.Operations) > bulkMaxOperations {
-		WriteError(w, &SCIMError{Status: http.StatusRequestEntityTooLarge,
+		p.writeError(w, r, "RFC 7644 Section 3.7", &SCIMError{Status: http.StatusRequestEntityTooLarge,
 			Detail: fmt.Sprintf("The number of operations in the bulk request exceeds maxOperations (%d).", bulkMaxOperations)})
 		return
 	}
@@ -113,12 +113,25 @@ func (p *Plugin) runBulk(r *http.Request, request BulkRequest) []BulkOperationRe
 	operations := request.Operations
 	results := make([]*BulkOperationResult, len(operations))
 	created := map[string]string{} // bulkId -> the id of the resource it created
-	defined := map[string]bool{}
-	for _, operation := range operations {
+	defining := map[string]int{}   // bulkId -> the POST operation that defines it
+	// repeated holds each POST operation whose bulkId an earlier operation of
+	// the request has, with that operation. bulkId is "The transient
+	// identifier of a newly created resource, unique within a bulk request
+	// and created by the client."
+	repeated := map[int]int{}
+	for i, operation := range operations {
 		if strings.EqualFold(operation.Method, http.MethodPost) && operation.BulkID != "" {
-			defined[operation.BulkID] = true
+			if first, defined := defining[operation.BulkID]; defined {
+				repeated[i] = first
+				continue
+			}
+			defining[operation.BulkID] = i
 		}
 	}
+	// partial holds the id of a resource created without the references of a
+	// circle, by the operation that created it. The operation is finished
+	// once the resources it refers to exist.
+	partial := map[int]string{}
 	errors := 0
 	// "failOnErrors": "An integer specifying the number of errors that the
 	// service provider will accept before the operation is terminated and an
@@ -130,62 +143,141 @@ func (p *Plugin) runBulk(r *http.Request, request BulkRequest) []BulkOperationRe
 			errors++
 		}
 	}
+	// resolve puts the id of each resource the request has created in place
+	// of its reference, and returns the bulkIds that have no resource yet.
+	resolve := func(text string) (resolved string, waiting []string) {
+		resolved = bulkReference.ReplaceAllStringFunc(text, func(reference string) string {
+			bulkID := strings.TrimPrefix(reference, "bulkId:")
+			if id, ok := created[bulkID]; ok {
+				// "The service provider MUST replace the string
+				// "bulkId:qwerty" with the permanent resource id once
+				// created."
+				return id
+			}
+			waiting = append(waiting, bulkID)
+			return reference
+		})
+		return resolved, waiting
+	}
 
-	// An operation waits while it refers to a resource another operation of
-	// the request has yet to create. Each pass performs the operations whose
-	// references are resolved; "The service provider MUST try to resolve
-	// circular cross-references between resources in a single bulk job but
-	// MAY stop after a failed attempt and instead return HTTP status code 409
-	// (Conflict)."
-	for progress := true; progress && !stop(); {
-		progress = false
-		for i, operation := range operations {
-			if results[i] != nil || stop() {
-				continue
+	// attempt performs operation i if its references are resolved, and
+	// reports whether the operation is finished. An operation that refers to
+	// a resource a later POST of the request creates has that POST performed
+	// first, in its place, so the operations between the two do not overtake
+	// it. "A SCIM service provider MAY elect to optimize the sequence of
+	// operations received (e.g., to improve processing performance). When
+	// doing so, the service provider MUST ensure that the client's intent is
+	// preserved and the same stateful result is achieved as for non-optimized
+	// processing."
+	attempting := map[int]bool{}
+	var attempt func(i int) bool
+	attempt = func(i int) bool {
+		if results[i] != nil {
+			return true
+		}
+		if stop() || attempting[i] {
+			return false
+		}
+		attempting[i] = true
+		defer delete(attempting, i)
+		operation := operations[i]
+		if first, isRepeat := repeated[i]; isRepeat {
+			finish(i, bulkFailure(operation, p.baseURL, operation.Path, ErrInvalidValue(fmt.Sprintf("bulkId %q is the bulkId of operation %d of this request: a bulkId is unique within a bulk request", operation.BulkID, first+1))))
+			return true
+		}
+		path, waitingPath := resolve(operation.Path)
+		data, waitingData := resolve(string(operation.Data))
+		waiting := append(waitingPath, waitingData...)
+		if unknown := undefinedBulkID(waiting, defining); unknown != "" {
+			finish(i, bulkFailure(operation, p.baseURL, path, ErrInvalidValue(fmt.Sprintf("bulkId:%s refers to no POST operation of this request", unknown))))
+			return true
+		}
+		if len(waiting) > 0 {
+			for _, bulkID := range waiting {
+				attempt(defining[bulkID])
 			}
-			waiting, unknown := "", ""
-			resolve := func(text string) string {
-				return bulkReference.ReplaceAllStringFunc(text, func(reference string) string {
-					bulkID := strings.TrimPrefix(reference, "bulkId:")
-					if id, ok := created[bulkID]; ok {
-						// "The service provider MUST replace the string
-						// "bulkId:qwerty" with the permanent resource id once
-						// created."
-						return id
-					}
-					if defined[bulkID] {
-						waiting = bulkID
+			path, waitingPath = resolve(operation.Path)
+			data, waitingData = resolve(string(operation.Data))
+			if len(waitingPath)+len(waitingData) > 0 || stop() {
+				return false
+			}
+		}
+		if id, isPartial := partial[i]; isPartial {
+			finish(i, p.completeBulkCreate(r, operation, path+"/"+id, []byte(data)))
+			delete(partial, i)
+			return true
+		}
+		result, id := p.runBulkOperation(r, operation, path, []byte(data))
+		if id != "" && operation.BulkID != "" {
+			created[operation.BulkID] = id
+		}
+		finish(i, result)
+		return true
+	}
+
+	// breakCircle makes the attempt at a circle of references that operation
+	// i waits on. "The service provider MUST try to resolve circular
+	// cross-references between resources in a single bulk job but MAY stop
+	// after a failed attempt and instead return HTTP status code 409
+	// (Conflict)." The attempt: one resource of the circle is created without
+	// its references to the others, which gives them an id to refer to, and
+	// receives those references once the others exist. It reports whether it
+	// performed an operation.
+	breakCircle := func(i int) bool {
+		seen := map[int]bool{}
+		var visit func(k int) bool
+		visit = func(k int) bool {
+			if seen[k] || results[k] != nil {
+				return false
+			}
+			seen[k] = true
+			operation := operations[k]
+			data, waiting := resolve(string(operation.Data))
+			if p.inBulkCircle(k, operations, results, partial, defining, resolve) {
+				if withheld, ok := withoutBulkReferences([]byte(data)); ok {
+					result, id := p.runBulkOperation(r, operation, operation.Path, withheld)
+					if id == "" {
+						finish(k, result)
 					} else {
-						unknown = bulkID
+						created[operation.BulkID], partial[k] = id, id
 					}
-					return reference
-				})
+					return true
+				}
 			}
-			path, data := resolve(operation.Path), []byte(resolve(string(operation.Data)))
-			if unknown != "" {
-				finish(i, bulkFailure(operation, p.baseURL, path, ErrInvalidValue(fmt.Sprintf("bulkId:%s refers to no POST operation of this request", unknown))))
-				progress = true
-				continue
+			_, waitingPath := resolve(operation.Path)
+			for _, bulkID := range append(waitingPath, waiting...) {
+				if next, defined := defining[bulkID]; defined && visit(next) {
+					return true
+				}
 			}
-			if waiting != "" {
-				continue
-			}
-			result, id := p.runBulkOperation(r, operation, path, data)
-			if id != "" && operation.BulkID != "" {
-				created[operation.BulkID] = id
-			}
-			finish(i, result)
-			progress = true
+			return false
+		}
+		return visit(i)
+	}
+
+	// The operations are performed in the order the client sent them. A
+	// circle an operation waits on is resolved at that operation's turn, so
+	// the operations after it do not overtake it. One that still waits after
+	// its turn refers to a circle that could not be resolved or to an
+	// operation that failed.
+	for i := range operations {
+		for !attempt(i) && !stop() && breakCircle(i) {
 		}
 	}
+
 	var processed []BulkOperationResult
 	for i, result := range results {
 		if result == nil {
+			// A resource created for a circle that could not be closed is
+			// removed again: the request asked for it with its references.
+			if id, isPartial := partial[i]; isPartial {
+				p.runBulkOperation(r, BulkOperation{Method: http.MethodDelete}, operations[i].Path+"/"+id, nil)
+			}
 			if stop() {
 				continue
 			}
 			failure := bulkFailure(operations[i], p.baseURL, operations[i].Path,
-				&SCIMError{Status: http.StatusConflict, Detail: "the operation refers to a bulkId whose resource was not created: a circular reference, or a reference to a failed operation"})
+				&SCIMError{Status: http.StatusConflict, Detail: "the operation refers to a bulkId whose resource was not created: a circular reference that could not be resolved, or a reference to a failed operation"})
 			result = &failure
 		}
 		processed = append(processed, *result)
@@ -193,10 +285,117 @@ func (p *Plugin) runBulk(r *http.Request, request BulkRequest) []BulkOperationRe
 	return processed
 }
 
+// undefinedBulkID returns the first of the bulkIds that no POST operation of
+// the request defines.
+func undefinedBulkID(bulkIDs []string, defining map[string]int) string {
+	for _, bulkID := range bulkIDs {
+		if _, defined := defining[bulkID]; !defined {
+			return bulkID
+		}
+	}
+	return ""
+}
+
+// inBulkCircle reports whether the POST operation at index start waits, by
+// way of the operations it refers to, on itself.
+func (p *Plugin) inBulkCircle(start int, operations []BulkOperation, results []*BulkOperationResult, partial map[int]string,
+	defining map[string]int, resolve func(string) (string, []string)) bool {
+	if _, isPartial := partial[start]; isPartial || !strings.EqualFold(operations[start].Method, http.MethodPost) || operations[start].BulkID == "" {
+		return false
+	}
+	seen := map[int]bool{}
+	var reaches func(i int) bool
+	reaches = func(i int) bool {
+		_, waiting := resolve(string(operations[i].Data))
+		for _, bulkID := range waiting {
+			next, defined := defining[bulkID]
+			if !defined || results[next] != nil {
+				continue
+			}
+			if next == start {
+				return true
+			}
+			if !seen[next] {
+				seen[next] = true
+				if reaches(next) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return reaches(start)
+}
+
+// withoutBulkReferences returns the data of a POST operation without the
+// values that hold a "bulkId:" reference: the value of a multi-valued
+// attribute, or the complex attribute, whose sub-attribute is the reference.
+// It reports false when the reference is an attribute of the resource itself,
+// which leaves nothing to create the resource without.
+func withoutBulkReferences(data []byte) ([]byte, bool) {
+	var resource map[string]interface{}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&resource); err != nil {
+		return nil, false
+	}
+	// prune reports whether value is, or is an object that holds, a
+	// reference; it removes such values from the arrays and objects it walks.
+	var prune func(value interface{}) (interface{}, bool)
+	prune = func(value interface{}) (interface{}, bool) {
+		switch typed := value.(type) {
+		case string:
+			return typed, bulkReference.MatchString(typed)
+		case []interface{}:
+			kept := make([]interface{}, 0, len(typed))
+			for _, element := range typed {
+				if pruned, holds := prune(element); !holds {
+					kept = append(kept, pruned)
+				}
+			}
+			return kept, false
+		case map[string]interface{}:
+			for name, member := range typed {
+				pruned, holds := prune(member)
+				if _, isString := member.(string); holds && isString {
+					return nil, true
+				}
+				if holds {
+					delete(typed, name)
+				} else {
+					typed[name] = pruned
+				}
+			}
+			return typed, false
+		}
+		return value, false
+	}
+	if _, holds := prune(resource); holds {
+		return nil, false
+	}
+	withheld, err := json.Marshal(resource)
+	return withheld, err == nil
+}
+
+// completeBulkCreate gives a resource that was created for a circle the
+// references it was created without, by replacing it with the data of its
+// POST operation. The result is the one the POST operation reports.
+func (p *Plugin) completeBulkCreate(r *http.Request, operation BulkOperation, path string, data []byte) BulkOperationResult {
+	replaced, _ := p.runBulkOperation(r, BulkOperation{Method: http.MethodPut, Data: data}, path, data)
+	if !strings.HasPrefix(replaced.Status, "2") {
+		p.runBulkOperation(r, BulkOperation{Method: http.MethodDelete}, path, nil)
+		failure := bulkFailure(operation, p.baseURL, operation.Path, &SCIMError{Status: http.StatusConflict,
+			Detail: "the circular reference could not be resolved: the resource was refused once its references were filled in"})
+		return failure
+	}
+	return BulkOperationResult{Method: operation.Method, BulkID: operation.BulkID, Version: replaced.Version, Location: replaced.Location, Status: strconv.Itoa(http.StatusCreated)}
+}
+
 // bulkFailure is the result of an operation that was refused. status: "When
 // indicating an error, the "response" attribute MUST contain the detail error
 // response as per Section 3.12." location is "REQUIRED in a response, except
-// in the event of a POST failure."
+// in the event of a POST failure.", so every other operation that names a
+// path gets one, whether or not the path is that of a resource.
 func bulkFailure(operation BulkOperation, baseURL, path string, scimErr *SCIMError) BulkOperationResult {
 	response, _ := json.Marshal(ErrorResponse{
 		Schemas:  []string{SchemaURNError},
@@ -205,7 +404,7 @@ func bulkFailure(operation BulkOperation, baseURL, path string, scimErr *SCIMErr
 		Status:   strconv.Itoa(scimErr.Status),
 	})
 	result := BulkOperationResult{Method: operation.Method, BulkID: operation.BulkID, Status: strconv.Itoa(scimErr.Status), Response: response}
-	if !strings.EqualFold(operation.Method, http.MethodPost) && bulkPath.MatchString(path) {
+	if !strings.EqualFold(operation.Method, http.MethodPost) && strings.HasPrefix(path, "/") {
 		result.Location = baseURL + "/scim/v2" + path
 	}
 	return result

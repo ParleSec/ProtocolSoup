@@ -80,6 +80,10 @@ RFC alignment target: RFC 7642, RFC 7643, and RFC 7644.
 - `POST /scim/v2/.search`, `POST /scim/v2/Users/.search`, `POST /scim/v2/Groups/.search`
 - `GET /scim/v2` — query Users and Groups together
 
+`v2` is the protocol version (RFC 7644 Section 3.13). A path with no version segment is served as version 2, and another version gets `400` with `scimType` `invalidVers`.
+
+A request that carries `X-Looking-Glass-Session` is recorded in that session: each answer of a `/scim/v2` endpoint, a refusal included, is one Looking Glass event with the RFC 7644 section that governs the request.
+
 ### Outbound Client Endpoints
 
 - `POST /scim/client/provision` creates a single user on an external target.

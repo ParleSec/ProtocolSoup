@@ -81,14 +81,6 @@ func ErrInvalidValue(detail string) *SCIMError {
 	}
 }
 
-// ErrUnauthorized returns a 401 Unauthorized error
-func ErrUnauthorized(detail string) *SCIMError {
-	return &SCIMError{
-		Status: http.StatusUnauthorized,
-		Detail: detail,
-	}
-}
-
 // ErrForbidden returns a 403 Forbidden error
 func ErrForbidden(detail string) *SCIMError {
 	return &SCIMError{
@@ -140,11 +132,13 @@ func ErrPreconditionFailed(detail string) *SCIMError {
 	}
 }
 
-// ErrTooMany returns a 400 error when too many results would be returned
-func ErrTooMany(detail string) *SCIMError {
+// ErrSensitive returns the 403 of RFC 7644 Section 7.5.2: 'A "scimType" error
+// code of "sensitive" may be returned to indicate that the request must be
+// submitted using POST.'
+func ErrSensitive(detail string) *SCIMError {
 	return &SCIMError{
-		Status:   http.StatusBadRequest,
-		ScimType: ErrorTypeTooMany,
+		Status:   http.StatusForbidden,
+		ScimType: ErrorTypeSensitive,
 		Detail:   detail,
 	}
 }
@@ -162,13 +156,5 @@ func ErrNotImplemented(feature string) *SCIMError {
 	return &SCIMError{
 		Status: http.StatusNotImplemented,
 		Detail: fmt.Sprintf("%s is not implemented", feature),
-	}
-}
-
-// ErrPayloadTooLarge returns a 413 error for bulk operations
-func ErrPayloadTooLarge(maxSize int) *SCIMError {
-	return &SCIMError{
-		Status: http.StatusRequestEntityTooLarge,
-		Detail: fmt.Sprintf("Request payload exceeds maximum size of %d bytes", maxSize),
 	}
 }

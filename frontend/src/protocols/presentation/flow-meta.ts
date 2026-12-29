@@ -177,7 +177,7 @@ export const FLOW_PRESENTATION_META: Record<string, FlowPresentationMeta> = {
   scim_bulk_operations: {
     icon: Zap,
     color: 'from-orange-500 to-amber-600',
-    features: ['Batch Processing', 'Atomic', 'Efficient'],
+    features: ['Batch Processing', 'Per-Operation Results', 'Efficient'],
   },
   agent_anonymous_registration: {
     icon: Bot,

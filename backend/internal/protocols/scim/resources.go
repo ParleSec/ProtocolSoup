@@ -36,14 +36,6 @@ type Meta struct {
 	Version      string     `json:"version,omitempty"` // ETag value
 }
 
-// Resource is the base interface for all SCIM resources
-type Resource interface {
-	GetID() string
-	GetSchemas() []string
-	GetMeta() *Meta
-	SetMeta(meta *Meta)
-}
-
 // BaseResource contains common fields for all SCIM resources
 type BaseResource struct {
 	Schemas    []string `json:"schemas"`
@@ -51,11 +43,6 @@ type BaseResource struct {
 	ExternalID string   `json:"externalId,omitempty"`
 	Meta       *Meta    `json:"meta,omitempty"`
 }
-
-func (r *BaseResource) GetID() string        { return r.ID }
-func (r *BaseResource) GetSchemas() []string { return r.Schemas }
-func (r *BaseResource) GetMeta() *Meta       { return r.Meta }
-func (r *BaseResource) SetMeta(meta *Meta)   { r.Meta = meta }
 
 // ================== User Resource (RFC 7643 Section 4.1) ==================
 
@@ -84,15 +71,6 @@ type User struct {
 	Roles             []MultiValue    `json:"roles,omitempty"`
 	X509Certificates  []MultiValue    `json:"x509Certificates,omitempty"`
 	EnterpriseUser    *EnterpriseUser `json:"urn:ietf:params:scim:schemas:extension:enterprise:2.0:User,omitempty"`
-}
-
-// NewUser creates a new User with required schemas
-func NewUser() *User {
-	return &User{
-		BaseResource: BaseResource{
-			Schemas: []string{SchemaURNUser},
-		},
-	}
 }
 
 // Name represents a user's name per RFC 7643 Section 4.1.1
@@ -158,15 +136,6 @@ type Group struct {
 	BaseResource
 	DisplayName string      `json:"displayName"`
 	Members     []MemberRef `json:"members,omitempty"`
-}
-
-// NewGroup creates a new Group with required schemas
-func NewGroup() *Group {
-	return &Group{
-		BaseResource: BaseResource{
-			Schemas: []string{SchemaURNGroup},
-		},
-	}
 }
 
 // MemberRef represents a group member reference
@@ -288,21 +257,6 @@ type Attribute struct {
 	SubAttributes   []Attribute `json:"subAttributes,omitempty"`
 }
 
-// ================== PATCH Operation (RFC 7644 Section 3.5.2) ==================
-
-// PatchRequest represents a SCIM PATCH request
-type PatchRequest struct {
-	Schemas    []string         `json:"schemas"`
-	Operations []PatchOperation `json:"Operations"`
-}
-
-// PatchOperation represents a single PATCH operation
-type PatchOperation struct {
-	Op    string      `json:"op"`              // add, remove, replace
-	Path  string      `json:"path,omitempty"`  // Attribute path
-	Value interface{} `json:"value,omitempty"` // Value for add/replace
-}
-
 // ================== Bulk Operations (RFC 7644 Section 3.7) ==================
 
 // BulkRequest represents a SCIM bulk request
@@ -350,7 +304,6 @@ type ErrorResponse struct {
 // SCIM error types per RFC 7644 Section 3.12
 const (
 	ErrorTypeInvalidFilter = "invalidFilter"
-	ErrorTypeTooMany       = "tooMany"
 	ErrorTypeUniqueness    = "uniqueness"
 	ErrorTypeMutability    = "mutability"
 	ErrorTypeInvalidSyntax = "invalidSyntax"
@@ -361,39 +314,7 @@ const (
 	ErrorTypeSensitive     = "sensitive"
 )
 
-// NewErrorResponse creates a SCIM error response
-func NewErrorResponse(status int, scimType, detail string) *ErrorResponse {
-	return &ErrorResponse{
-		Schemas:  []string{SchemaURNError},
-		ScimType: scimType,
-		Detail:   detail,
-		Status:   fmt.Sprintf("%d", status),
-	}
-}
-
 // ================== Helper Functions ==================
-
-// ClearPassword removes the password from a user before returning
-func (u *User) ClearPassword() {
-	u.Password = ""
-}
-
-// HasSchema checks if a resource includes a specific schema
-func (r *BaseResource) HasSchema(schemaURN string) bool {
-	for _, s := range r.Schemas {
-		if s == schemaURN {
-			return true
-		}
-	}
-	return false
-}
-
-// AddSchema adds a schema URN if not already present
-func (r *BaseResource) AddSchema(schemaURN string) {
-	if !r.HasSchema(schemaURN) {
-		r.Schemas = append(r.Schemas, schemaURN)
-	}
-}
 
 // GenerateETag creates an ETag from a version number
 func GenerateETag(version int) string {

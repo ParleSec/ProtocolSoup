@@ -469,6 +469,7 @@ export const PROTOCOL_CATALOG_DATA: ProtocolCatalogDataItem[] = [
     description: 'System for Cross-domain Identity Management (SCIM). Standards-based protocol for automating user provisioning and lifecycle management between identity providers and service providers.',
     spec: 'System for Cross-domain Identity Management (RFC 7642, 7643, 7644)',
     specUrl: 'https://datatracker.ietf.org/doc/html/rfc7644',
+    specs: ['rfc7643', 'rfc7644'],
     flows: [
       {
         id: 'user-lifecycle',

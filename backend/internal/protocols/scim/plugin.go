@@ -163,8 +163,8 @@ func (p *Plugin) RegisterRoutes(router chi.Router) {
 	resources := chi.NewRouter()
 	p.resources = resources
 	resources.Use(acceptJSON)
-	resources.NotFound(handleNotFound)
-	resources.MethodNotAllowed(handleMethodNotAllowed)
+	resources.NotFound(p.handleNotFound)
+	resources.MethodNotAllowed(p.handleMethodNotAllowed)
 
 	// RFC 7643 Section 5, authenticationSchemes: "To enable seamless
 	// discovery of configurations, the service provider SHOULD, with the
@@ -205,9 +205,19 @@ func (p *Plugin) RegisterRoutes(router chi.Router) {
 		r.Post("/.search", p.handleSearch(true, true))
 
 		r.Post("/Bulk", p.handleBulk)
-		r.HandleFunc("/Me", handleMe)
+		r.HandleFunc("/Me", p.handleMe)
 	})
 	router.Mount("/v2", resources)
+	// RFC 7644 Section 3.13: "When specified, service providers MUST perform
+	// the operation using the desired version or reject the request." v2 is
+	// the one version served.
+	router.HandleFunc("/v{version:[0-9][0-9.]*}", p.handleUnsupportedVersion)
+	router.HandleFunc("/v{version:[0-9][0-9.]*}/*", p.handleUnsupportedVersion)
+	// "When omitted, service providers SHOULD perform the operation using the
+	// most recent SCIM protocol version supported by the service provider."
+	// A path with no version segment reaches the same endpoints; the URIs
+	// the service provider issues carry v2.
+	router.Mount("/", resources)
 
 	// API info endpoint (mounted under /scim, so this becomes /scim/info)
 	router.Get("/info", p.handleInfo)
@@ -669,7 +679,7 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 		{
 			ID:          "bulk-operations",
 			Name:        "Bulk Operations",
-			Description: "Execute multiple SCIM create, update, patch, and delete operations in a single HTTP request (RFC 7644 §3.7). Bulk operations reduce round trips and enable atomic provisioning of related resources. The server advertises its bulk capabilities (maxOperations, maxPayloadSize) via the ServiceProviderConfig endpoint.",
+			Description: "Execute multiple SCIM create, update, patch, and delete operations in a single HTTP request (RFC 7644 §3.7). Bulk operations reduce round trips and let one operation refer to a resource another creates. The job is not atomic: each operation succeeds or fails on its own and the response reports each result. The server advertises its bulk capabilities (maxOperations, maxPayloadSize) via the ServiceProviderConfig endpoint.",
 			Executable:  false, // Disabled: creates multiple users without cleanup
 			Category:    "provisioning",
 			Steps: []plugin.FlowStep{

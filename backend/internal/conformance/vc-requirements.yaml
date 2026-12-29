@@ -128,6 +128,18 @@ specifications:
     version: RFC 8936
     url: https://www.rfc-editor.org/rfc/rfc8936.html
     section_anchor: "#section-{section}"
+  - id: rfc7643
+    title: "System for Cross-domain Identity Management: Core Schema"
+    short_title: RFC 7643
+    version: RFC 7643
+    url: https://www.rfc-editor.org/rfc/rfc7643.html
+    section_anchor: "#section-{section}"
+  - id: rfc7644
+    title: "System for Cross-domain Identity Management: Protocol"
+    short_title: RFC 7644
+    version: RFC 7644
+    url: https://www.rfc-editor.org/rfc/rfc7644.html
+    section_anchor: "#section-{section}"
 
 requirements:
   - id: VP-001
@@ -12496,6 +12508,4059 @@ requirements:
       moreAvailable true when the stream holds more. A poll that states none
       is returned every SET the stream holds. A poll with maxEvents 0 is
       returned no SET, with moreAvailable true while the stream holds one.
+  - id: SCIMS-001
+    specification: rfc7643
+    section: "2.1"
+    level: MUST
+    title: A SCIM resource names its schemas in a schemas attribute
+    question: "Does a SCIM resource have to carry a schemas attribute?"
+    statement: >-
+      SCIM resources are represented in JSON [RFC7159] format and MUST specify
+      schema via the "schemas" attribute per Section 3.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-lifecycle
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/resources.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestSchemasAttributeIsChecked
+  - id: SCIMS-002
+    specification: rfc7643
+    section: "2.3.5"
+    level: MUST
+    title: A DateTime value is an xsd:dateTime with a date and a time
+    question: "What format does a SCIM DateTime attribute value take?"
+    statement: >-
+      The attribute value MUST be encoded as a valid xsd:dateTime as specified in
+      Section 3.3.7 of [XML-Schema] and MUST include both a date and a time.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/storage.go
+      - backend/internal/protocols/scim/resources.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestMetaTimestampsAreDateTimes
+  - id: SCIMS-003
+    specification: rfc7643
+    section: "2.3.6"
+    level: MUST
+    title: A binary attribute value is base64 encoded
+    question: "How is a binary attribute value encoded in a SCIM resource?"
+    statement: >-
+      The attribute value MUST be base64 encoded as specified in Section 4 of
+      [RFC4648].
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/values.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/values_test.go
+        name: TestCertificateValueIsOneBase64Certificate
+  - id: SCIMS-004
+    specification: rfc7643
+    section: "2.3.7"
+    level: MUST
+    title: A reference attribute value is an absolute or relative URI
+    question: "What may the value of a SCIM reference attribute be?"
+    statement: >-
+      The value MUST be the absolute or relative URI of the target resource.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/values.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/values_test.go
+        name: TestReferenceValuesAreURIs
+  - id: SCIMS-005
+    specification: rfc7643
+    section: "2.3.7"
+    level: MUST
+    title: A GET of a reference URI returns the target or a status code
+    question: "What does a client get when it dereferences a SCIM reference URI?"
+    statement: >-
+      A reference URI MUST be to an HTTP-addressable resource. An HTTP client
+      performing a GET operation on a reference URI MUST receive the target resource
+      or an appropriate HTTP response code.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: group-membership
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestUserGroupsNameTheGroupAndChangeThroughIt
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestGroupMembership
+    notes: >-
+      The tests cover the reference URIs this service provider issues: the $ref of a
+      Group member and of a User's groups value.
+  - id: SCIMS-006
+    specification: rfc7643
+    section: "2.3.8"
+    level: MUST NOT
+    title: The order of attributes in a JSON object carries no meaning
+    question: "Does the order of attributes in a SCIM request matter?"
+    statement: >-
+      Servers and clients MUST NOT require or expect attributes to be in any
+      specific order when an object is either generated or analyzed.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/resources.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestOrderAndCaseOfNamesDoNotMatter
+  - id: SCIMS-007
+    specification: rfc7643
+    section: "2.3.8"
+    level: MUST NOT
+    title: A complex attribute has no complex sub-attributes
+    question: "Can a sub-attribute of a complex SCIM attribute itself be complex?"
+    statement: >-
+      A complex attribute MUST NOT contain sub-attributes that have sub-attributes
+      (i.e., that are complex).
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: schema-discovery
+    implementation:
+      - backend/internal/protocols/scim/discovery.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestSchemasAreListedAndDescribeTheirAttributes
+  - id: SCIMS-008
+    specification: rfc7643
+    section: "2.4"
+    level: MUST
+    title: At most one value of a multi-valued attribute is primary
+    question: "How many values of a multi-valued attribute may be primary?"
+    statement: >-
+      primary A Boolean value indicating the 'primary' or preferred attribute value
+      for this attribute, e.g., the preferred mailing address or the primary email
+      address. The primary attribute value "true" MUST appear no more than once.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/values.go
+      - backend/internal/protocols/scim/patch.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/values_test.go
+        name: TestPrimaryAppearsAtMostOnce
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchOperations
+  - id: SCIMS-009
+    specification: rfc7643
+    section: "2.4"
+    level: SHALL
+    title: A value sent without primary is not primary
+    question: "What is the value of primary when a client leaves it out?"
+    statement: >-
+      If not specified, the value of "primary" SHALL be assumed to be "false".
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/schema.go
+      - backend/internal/protocols/scim/filter.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/values_test.go
+        name: TestUnspecifiedPrimaryIsFalse
+  - id: SCIMS-010
+    specification: rfc7643
+    section: "2.4"
+    level: SHOULD
+    title: Returned multi-valued attribute values are canonicalized
+    question: "Does a service provider canonicalize multi-valued attribute values?"
+    statement: >-
+      When returning multi-valued attributes, service providers SHOULD canonicalize
+      the value returned (e.g., by returning a value for the sub-attribute "type",
+      such as "home" or "work") when appropriate (e.g., for email addresses and
+      URLs).
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/values.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestEmailDomainIsCanonicalized
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/values_test.go
+        name: TestPhoneNumbersAndIMsAreCanonicalized
+    notes: >-
+      This service provider canonicalizes the values of emails, phoneNumbers and
+      ims, by the rules Section 4.1.2 gives for each. A type is returned as the
+      client sent it.
+  - id: SCIMS-011
+    specification: rfc7643
+    section: "2.4"
+    level: SHOULD NOT
+    title: A type and value pair is returned once per attribute
+    question: "Can a multi-valued attribute return the same type and value twice?"
+    statement: >-
+      Service providers MAY return element objects with the same "value"
+      sub-attribute more than once with a different "type" sub-attribute (e.g., the
+      same email address may be used for work and home) but SHOULD NOT return the
+      same (type, value) combination more than once per attribute, as this
+      complicates processing by the client.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/values.go
+      - backend/internal/protocols/scim/patch.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/values_test.go
+        name: TestSameTypeAndValueIsReturnedOnce
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchThatChangesNothingLeavesTheVersion
+  - id: SCIMS-012
+    specification: rfc7643
+    section: "2.5"
+    level: SHALL
+    title: Null, an empty array and an unassigned attribute are the same state
+    question: "Is a null attribute different from one that is absent in SCIM?"
+    statement: >-
+      Unassigned attributes, the null value, or an empty array (in the case of a
+      multi-valued attribute) SHALL be considered to be equivalent in "state".
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/schema.go
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestNullAndEmptyArrayAreUnassigned
+  - id: SCIMS-013
+    specification: rfc7643
+    section: "3"
+    level: REQUIRED
+    title: The schemas attribute is required in a resource
+    question: "Is the schemas attribute required in every SCIM resource?"
+    statement: >-
+      The "schemas" attribute is a REQUIRED attribute and is an array of Strings
+      containing URIs that are used to indicate the namespaces of the SCIM schemas
+      that define the attributes present in the current JSON structure.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestSchemasAttributeIsChecked
+  - id: SCIMS-014
+    specification: rfc7643
+    section: "3"
+    level: MUST
+    title: A representation carries a non-empty schemas array
+    question: "Can the schemas array of a SCIM representation be empty?"
+    statement: >-
+      All representations of SCIM schemas MUST include a non-empty array with
+      value(s) of the URIs supported by that representation.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestSchemasAttributeIsChecked
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestCreatedUserIsDescribedByItsHeaders
+  - id: SCIMS-015
+    specification: rfc7643
+    section: "3"
+    level: MUST
+    title: schemas names only the resource type's schema and extensions
+    question: "Which URIs may the schemas attribute of a resource contain?"
+    statement: >-
+      The "schemas" attribute for a resource MUST only contain values defined as
+      "schema" and "schemaExtensions" for the resource's defined "resourceType".
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestSchemasAttributeIsChecked
+  - id: SCIMS-016
+    specification: rfc7643
+    section: "3"
+    level: MUST NOT
+    title: A schema URI appears once in schemas
+    question: "Can the schemas attribute list the same URI twice?"
+    statement: >-
+      Duplicate values MUST NOT be included.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/patch.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestSchemasAttributeIsChecked
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchAssumesTheResourcesSchemas
+  - id: SCIMS-017
+    specification: rfc7643
+    section: "3"
+    level: MUST NOT
+    title: The order of the schemas values changes nothing
+    question: "Does the order of the URIs in schemas matter?"
+    statement: >-
+      Value order is not specified and MUST NOT impact behavior.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestOrderAndCaseOfNamesDoNotMatter
+  - id: SCIMS-018
+    specification: rfc7643
+    section: "3.1"
+    level: MUST
+    title: The service provider assigns id and meta
+    question: "Who assigns the id and meta of a SCIM resource?"
+    statement: >-
+      When accepted by a service provider (e.g., after a SCIM create), the
+      attributes "id" and "meta" (and its associated sub-attributes) MUST be
+      assigned values by the service provider.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-lifecycle
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/storage.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestCreatedUserIsDescribedByItsHeaders
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestClientCannotSetReadOnlyAttributes
+  - id: SCIMS-019
+    specification: rfc7643
+    section: "3.1"
+    level: MUST
+    title: Every representation of a resource includes its id
+    question: "Is id returned when a client asks for selected attributes only?"
+    statement: >-
+      id A unique identifier for a SCIM resource as defined by the service provider.
+      Each representation of the resource MUST include a non-empty "id" value.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/query.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestResourceIdentifiers
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestAttributesToReturn
+  - id: SCIMS-020
+    specification: rfc7643
+    section: "3.1"
+    level: MUST
+    title: An id is unique across all resources of the service provider
+    question: "Can a User and a Group share an id at one SCIM service provider?"
+    statement: >-
+      This identifier MUST be unique across the SCIM service provider's entire set
+      of resources.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/storage.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestResourceIdentifiers
+  - id: SCIMS-021
+    specification: rfc7643
+    section: "3.1"
+    level: MUST
+    title: An id is stable and is not reassigned
+    question: "Does the id of a SCIM resource ever change?"
+    statement: >-
+      It MUST be a stable, non-reassignable identifier that does not change when the
+      same resource is returned in subsequent requests.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/storage.go
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestResourceIdentifiers
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestReplacingAUserKeepsItsIdentityAndCreationTime
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestDeletedResourceIsGone
+  - id: SCIMS-022
+    specification: rfc7643
+    section: "3.1"
+    level: MUST NOT
+    title: A client does not specify the id
+    question: "Can a SCIM client choose the id of a resource it creates?"
+    statement: >-
+      The value of the "id" attribute is always issued by the service provider and
+      MUST NOT be specified by the client.
+    roles: [service_provider, client]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/client.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestClientCannotSetReadOnlyAttributes
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/sync_test.go
+        name: TestHandleClientProvisionStripsServerManagedFieldsAndNormalizesTarget
+    notes: >-
+      As a service provider, ProtocolSoup issues the id and ignores one a client
+      sends. As a client, its outbound provisioning removes the id before it sends a
+      User to another service provider.
+  - id: SCIMS-023
+    specification: rfc7643
+    section: "3.1"
+    level: MUST NOT
+    title: An id does not contain the reserved word bulkId
+    question: "Can a SCIM resource id contain the string bulkId?"
+    statement: >-
+      The string "bulkId" is a reserved keyword and MUST NOT be used within any
+      unique identifier value.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/storage.go
+      - backend/internal/protocols/scim/bulk.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestResourceIdentifiers
+  - id: SCIMS-024
+    specification: rfc7643
+    section: "3.1"
+    level: MUST NOT
+    title: The service provider never specifies externalId
+    question: "Who sets the externalId of a SCIM resource?"
+    statement: >-
+      The value of the "externalId" attribute is always issued by the provisioning
+      client and MUST NOT be specified by the service provider.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/storage.go
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/values_test.go
+        name: TestServiceProviderSpecifiesNoExternalId
+  - id: SCIMS-025
+    specification: rfc7643
+    section: "3.1"
+    level: MUST
+    title: externalId is scoped to the provisioning domain
+    question: "Does a service provider enforce uniqueness of externalId?"
+    statement: >-
+      The service provider MUST always interpret the externalId as scoped to the
+      provisioning domain. While the server does not enforce uniqueness, it is
+      assumed that the value's uniqueness is controlled by the client setting the
+      value.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/storage.go
+      - backend/internal/protocols/scim/filter.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/values_test.go
+        name: TestExternalIdIsScopedToTheProvisioningDomain
+  - id: SCIMS-026
+    specification: rfc7643
+    section: "3.1"
+    level: SHALL
+    title: meta sent by a client is ignored
+    question: "What happens to a meta attribute a client sends?"
+    statement: >-
+      meta A complex attribute containing resource metadata. All "meta"
+      sub-attributes are assigned by the service provider (have a "mutability" of
+      "readOnly"), and all of these sub-attributes have a "returned" characteristic
+      of "default". This attribute SHALL be ignored when provided by clients.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestClientCannotSetReadOnlyAttributes
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchRespectsMutability
+  - id: SCIMS-027
+    specification: rfc7643
+    section: "3.1"
+    level: MUST
+    title: meta.created is a DateTime
+    question: "What type is meta.created?"
+    statement: >-
+      created The "DateTime" that the resource was added to the service provider.
+      This attribute MUST be a DateTime.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/storage.go
+      - backend/internal/protocols/scim/resources.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestMetaTimestampsAreDateTimes
+  - id: SCIMS-028
+    specification: rfc7643
+    section: "3.1"
+    level: MUST
+    title: meta.lastModified equals meta.created until a change
+    question: "What is meta.lastModified on a resource that was never modified?"
+    statement: >-
+      lastModified The most recent DateTime that the details of this resource were
+      updated at the service provider. If this resource has never been modified
+      since its initial creation, the value MUST be the same as the value of
+      "created".
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/storage.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestCreatedUserIsDescribedByItsHeaders
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestMetaTimestampsAreDateTimes
+  - id: SCIMS-029
+    specification: rfc7643
+    section: "3.1"
+    level: MUST
+    title: meta.location is the Content-Location response header
+    question: "Does meta.location match the Content-Location header?"
+    statement: >-
+      location The URI of the resource being returned. This value MUST be the same
+      as the "Content-Location" HTTP response header (see Section 3.1.4.2 of
+      [RFC7231]).
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-lifecycle
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestCreatedUserIsDescribedByItsHeaders
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestReplacingAUserKeepsItsIdentityAndCreationTime
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestDiscoveryResourcesNameTheirLocation
+  - id: SCIMS-030
+    specification: rfc7643
+    section: "3.1"
+    level: MUST
+    title: A weak meta.version is prefixed with W/
+    question: "How does a SCIM service provider mark a weak entity-tag?"
+    statement: >-
+      If a service provider provides "version" (entity-tag) for a representation and
+      the generation of that entity-tag does not satisfy all of the characteristics
+      of a strong validator (see Section 2.1 of [RFC7232]), then the origin server
+      MUST mark the "version" (entity-tag) as weak by prefixing its opaque value
+      with "W/" (case sensitive).
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/resources.go
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestCreatedUserIsDescribedByItsHeaders
+  - id: SCIMS-031
+    specification: rfc7643
+    section: "3.3"
+    level: MUST
+    title: schemas includes the base schema of the resource
+    question: "Can a resource name an extension schema without its base schema?"
+    statement: >-
+      The "schemas" attribute MUST contain at least one value, which SHALL be the
+      base schema for the resource.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestSchemasAttributeIsChecked
+  - id: SCIMS-032
+    specification: rfc7643
+    section: "3.3"
+    level: SHALL
+    title: Extension attributes sit under the extension's schema URI
+    question: "Where do extension attributes go in a SCIM resource?"
+    statement: >-
+      Except for the base object schema, the schema extension URI SHALL be used as a
+      JSON container to distinguish attributes belonging to the extension namespace
+      from base schema attributes.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/resources.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestSchemasAttributeIsChecked
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestFilterOperators
+  - id: SCIMS-033
+    specification: rfc7643
+    section: "4.1.1"
+    level: MUST
+    title: A User has a non-empty userName
+    question: "Can a SCIM User be created without a userName?"
+    statement: >-
+      Each User MUST include a non-empty userName value.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-lifecycle
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/patch.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestUserNameIsNotEmpty
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestSchemasAttributeIsChecked
+  - id: SCIMS-034
+    specification: rfc7643
+    section: "4.1.1"
+    level: MUST
+    title: userName is unique among the service provider's Users
+    question: "Can two SCIM Users have the same userName?"
+    statement: >-
+      This identifier MUST be unique across the service provider's entire set of
+      Users.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/storage.go
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestUserNameIsUniqueWithoutRegardToCase
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchKeepsUserNameUnique
+  - id: SCIMS-035
+    specification: rfc7643
+    section: "4.1.1"
+    level: REQUIRED
+    title: userName is required and case insensitive
+    question: "Is userName compared with or without regard to case?"
+    statement: >-
+      This attribute is REQUIRED and is case insensitive.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/storage.go
+      - backend/internal/protocols/scim/filter.go
+      - backend/internal/protocols/scim/discovery.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestUserNameIsUniqueWithoutRegardToCase
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestFilterOperators
+  - id: SCIMS-036
+    specification: rfc7643
+    section: "4.1.1"
+    level: SHALL NOT
+    title: A password is not returnable in any form
+    question: "Can a SCIM client read back a User's password?"
+    statement: >-
+      The cleartext value or the hashed value of a password SHALL NOT be returnable
+      by a service provider.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/resources.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestPasswordIsNeverReturnedOrStored
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestClientCannotSetReadOnlyAttributes
+  - id: SCIMS-037
+    specification: rfc7643
+    section: "4.1.1"
+    level: MUST NOT
+    title: The writeOnly password is never returned
+    question: "Does asking for the password attribute by name return it?"
+    statement: >-
+      The mutability of the password attribute is "writeOnly", indicating that the
+      value MUST NOT be returned by a service provider in any form (the attribute
+      characteristic "returned" is "never").
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/resources.go
+      - backend/internal/protocols/scim/discovery.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestPasswordIsNeverReturnedOrStored
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestPublishedCharacteristicsAreTheOnesApplied
+  - id: SCIMS-038
+    specification: rfc7643
+    section: "4.1.2"
+    level: SHOULD
+    title: An email address is canonicalized
+    question: "Does a service provider change the case of an email address?"
+    statement: >-
+      Service providers SHOULD canonicalize the value according to [RFC5321], e.g.,
+      "bjensen@example.com" instead of "bjensen@EXAMPLE.COM".
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/values.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestEmailDomainIsCanonicalized
+  - id: SCIMS-039
+    specification: rfc7643
+    section: "4.1.2"
+    level: SHOULD
+    title: A phone number is canonicalized to the RFC 3966 format
+    question: "How does a service provider canonicalize a phone number?"
+    statement: >-
+      Service providers SHOULD canonicalize the value according to [RFC3966] format,
+      when appropriate.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/values.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/values_test.go
+        name: TestPhoneNumbersAndIMsAreCanonicalized
+    notes: >-
+      This service provider writes a global number, one that begins with "+", as a
+      "tel" URI. A local number has no phone-context to complete it and stays as the
+      client sent it.
+  - id: SCIMS-040
+    specification: rfc7643
+    section: "4.1.2"
+    level: SHOULD
+    title: An instant messaging address loses white space and upper case
+    question: "How does a service provider canonicalize an instant messaging address?"
+    statement: >-
+      No official canonicalization rules exist for all instant messaging addresses,
+      but service providers SHOULD, when appropriate, remove all whitespace and
+      convert the address to lowercase.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/values.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/values_test.go
+        name: TestPhoneNumbersAndIMsAreCanonicalized
+    notes: >-
+      This service provider canonicalizes an address whose type is one of the
+      services the section names. An address of type "other", or with no type, stays
+      as the client sent it.
+  - id: SCIMS-041
+    specification: rfc7643
+    section: "4.1.2"
+    level: MUST
+    title: An address country is an ISO 3166-1 alpha-2 code
+    question: "What format does the country of a SCIM address take?"
+    statement: >-
+      country The country name component. When specified, the value MUST be in ISO
+      3166-1 "alpha-2" code format [ISO3166]; e.g., the United States and Sweden are
+      "US" and "SE", respectively.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/values.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/values_test.go
+        name: TestAddressCountryIsAnAlpha2Code
+  - id: SCIMS-042
+    specification: rfc7643
+    section: "4.1.2"
+    level: MUST
+    title: A groups value names the Group by its id
+    question: "What does the value of a User's groups attribute hold?"
+    statement: >-
+      If the SCIM service provider exposes a "Group" resource, the "value"
+      sub-attribute MUST be the "id", and the "$ref" sub-attribute must be the URI
+      of the corresponding "Group" resources to which the user belongs.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: group-membership
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestUserGroupsNameTheGroupAndChangeThroughIt
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestGroupMembership
+  - id: SCIMS-043
+    specification: rfc7643
+    section: "4.1.2"
+    level: MUST
+    title: Group membership changes through the Group resource
+    question: "Can a client change a User's groups by updating the User?"
+    statement: >-
+      Since this attribute has a mutability of "readOnly", group membership changes
+      MUST be applied via the "Group" Resource (Section 4.2).
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: group-membership
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/patch.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestUserGroupsNameTheGroupAndChangeThroughIt
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchRespectsMutability
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestGroupMembership
+  - id: SCIMS-044
+    specification: rfc7643
+    section: "4.1.2"
+    level: MUST
+    title: An x509Certificates value is base64 encoded
+    question: "How is a certificate encoded in x509Certificates?"
+    statement: >-
+      Each value contains exactly one DER-encoded X.509 certificate (see Section 4
+      of [RFC5280]), which MUST be base64 encoded per Section 4 of [RFC4648].
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/values.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/values_test.go
+        name: TestCertificateValueIsOneBase64Certificate
+  - id: SCIMS-045
+    specification: rfc7643
+    section: "4.1.2"
+    level: MUST NOT
+    title: An x509Certificates value holds one certificate
+    question: "Can one x509Certificates value carry a certificate chain?"
+    statement: >-
+      A single value MUST NOT contain multiple certificates and so does not contain
+      the encoding "SEQUENCE OF Certificate" in any guise.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/values.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/values_test.go
+        name: TestCertificateValueIsOneBase64Certificate
+  - id: SCIMS-046
+    specification: rfc7643
+    section: "4.2"
+    level: REQUIRED
+    title: A Group has a displayName
+    question: "Can a SCIM Group be created without a displayName?"
+    statement: >-
+      displayName A human-readable name for the Group. REQUIRED.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: group-membership
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/patch.go
+      - backend/internal/protocols/scim/discovery.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestGroupNeedsADisplayName
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestGroupMembership
+  - id: SCIMS-047
+    specification: rfc7643
+    section: "5"
+    level: REQUIRED
+    title: ServiceProviderConfig says whether PATCH is supported
+    question: "How does a client learn whether a service provider supports PATCH?"
+    statement: >-
+      patch A complex type that specifies PATCH configuration options. REQUIRED. See
+      Section 3.5.2 of [RFC7644]. supported A Boolean value specifying whether or
+      not the operation is supported. REQUIRED.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: schema-discovery
+    implementation:
+      - backend/internal/protocols/scim/discovery.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestServiceProviderConfigAttributes
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestServiceProviderConfigNamesWhatIsSupported
+  - id: SCIMS-048
+    specification: rfc7643
+    section: "5"
+    level: REQUIRED
+    title: ServiceProviderConfig gives the bulk limits
+    question: "Where does a service provider publish its bulk limits?"
+    statement: >-
+      bulk A complex type that specifies bulk configuration options. See Section 3.7
+      of [RFC7644]. REQUIRED. supported A Boolean value specifying whether or not
+      the operation is supported. REQUIRED. maxOperations An integer value
+      specifying the maximum number of operations. REQUIRED. maxPayloadSize An
+      integer value specifying the maximum payload size in bytes. REQUIRED.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: schema-discovery
+    implementation:
+      - backend/internal/protocols/scim/discovery.go
+      - backend/internal/protocols/scim/bulk.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestServiceProviderConfigAttributes
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkLimits
+  - id: SCIMS-049
+    specification: rfc7643
+    section: "5"
+    level: REQUIRED
+    title: ServiceProviderConfig gives the filter options
+    question: "How many resources does a service provider return in one response?"
+    statement: >-
+      filter A complex type that specifies FILTER options. REQUIRED. See Section
+      3.4.2.2 of [RFC7644]. supported A Boolean value specifying whether or not the
+      operation is supported. REQUIRED. maxResults An integer value specifying the
+      maximum number of resources returned in a response. REQUIRED.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: schema-discovery
+    implementation:
+      - backend/internal/protocols/scim/discovery.go
+      - backend/internal/protocols/scim/query.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestServiceProviderConfigAttributes
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestPagination
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestPageHoldsNoMoreThanMaxResults
+  - id: SCIMS-050
+    specification: rfc7643
+    section: "5"
+    level: REQUIRED
+    title: ServiceProviderConfig says whether a password can be changed
+    question: "How does a client learn whether it can change a password?"
+    statement: >-
+      changePassword A complex type that specifies configuration options related to
+      changing a password. REQUIRED. supported A Boolean value specifying whether or
+      not the operation is supported. REQUIRED.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: schema-discovery
+    implementation:
+      - backend/internal/protocols/scim/discovery.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestServiceProviderConfigAttributes
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestServiceProviderConfigDoesNotClaimPasswordChange
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestServiceProviderConfigNamesWhatIsSupported
+  - id: SCIMS-051
+    specification: rfc7643
+    section: "5"
+    level: REQUIRED
+    title: ServiceProviderConfig says whether sorting is supported
+    question: "How does a client learn whether a service provider sorts results?"
+    statement: >-
+      sort A complex type that specifies Sort configuration options. REQUIRED.
+      supported A Boolean value specifying whether or not sorting is supported.
+      REQUIRED.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: schema-discovery
+    implementation:
+      - backend/internal/protocols/scim/discovery.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestServiceProviderConfigAttributes
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestSorting
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestServiceProviderConfigNamesWhatIsSupported
+  - id: SCIMS-052
+    specification: rfc7643
+    section: "5"
+    level: REQUIRED
+    title: ServiceProviderConfig says whether ETags are supported
+    question: "How does a client learn whether a service provider supports ETags?"
+    statement: >-
+      etag A complex type that specifies ETag configuration options. REQUIRED.
+      supported A Boolean value specifying whether or not the operation is
+      supported. REQUIRED.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: schema-discovery
+    implementation:
+      - backend/internal/protocols/scim/discovery.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestServiceProviderConfigAttributes
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestConditionalRetrieval
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestServiceProviderConfigNamesWhatIsSupported
+  - id: SCIMS-053
+    specification: rfc7643
+    section: "5"
+    level: SHOULD
+    title: authenticationSchemes is readable without authentication
+    question: "Can a client read ServiceProviderConfig before it authenticates?"
+    statement: >-
+      To enable seamless discovery of configurations, the service provider SHOULD,
+      with the appropriate security considerations, make the authenticationSchemes
+      attribute publicly accessible without prior authentication.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: schema-discovery
+    implementation:
+      - backend/internal/protocols/scim/plugin.go
+      - backend/internal/protocols/scim/discovery.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/auth_test.go
+        name: TestServiceProviderConfigIsPublicAndNamesTheOneScheme
+  - id: SCIMS-054
+    specification: rfc7643
+    section: "5"
+    level: REQUIRED
+    title: ServiceProviderConfig lists the authentication schemes
+    question: "What does each authenticationSchemes value have to carry?"
+    statement: >-
+      authenticationSchemes A multi-valued complex type that specifies supported
+      authentication scheme properties. [...] REQUIRED. The following sub-attributes
+      are defined: type The authentication scheme. This specification defines the
+      values "oauth", "oauth2", "oauthbearertoken", "httpbasic", and "httpdigest".
+      REQUIRED. name The common authentication scheme name, e.g., HTTP Basic.
+      REQUIRED. description A description of the authentication scheme. REQUIRED.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: schema-discovery
+    implementation:
+      - backend/internal/protocols/scim/discovery.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestServiceProviderConfigAttributes
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/auth_test.go
+        name: TestServiceProviderConfigIsPublicAndNamesTheOneScheme
+  - id: SCIMS-055
+    specification: rfc7643
+    section: "6"
+    level: REQUIRED
+    title: A ResourceType has the name meta.resourceType refers to
+    question: "What does the name of a SCIM ResourceType identify?"
+    statement: >-
+      name The resource type name. When applicable, service providers MUST specify
+      the name, e.g., "User" or "Group". This name is referenced by the
+      "meta.resourceType" attribute in all resources. REQUIRED.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: schema-discovery
+    implementation:
+      - backend/internal/protocols/scim/discovery.go
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestResourceTypesNameTheirSchemas
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestResourceTypeNamesAndEndpointsAreUnique
+    notes: >-
+      Verified erratum 8475 adds to this definition that the attribute has a
+      "uniqueness" of "server" and is case-exact.
+  - id: SCIMS-056
+    specification: rfc7643
+    section: "6"
+    level: MUST
+    title: A ResourceType has a description
+    question: "Does a SCIM ResourceType carry a description?"
+    statement: >-
+      description The resource type's human-readable description. When applicable,
+      service providers MUST specify the description. OPTIONAL.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: schema-discovery
+    implementation:
+      - backend/internal/protocols/scim/discovery.go
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestResourceTypesNameTheirSchemas
+  - id: SCIMS-057
+    specification: rfc7643
+    section: "6"
+    level: REQUIRED
+    title: A ResourceType names its endpoint
+    question: "How does a client find the endpoint of a SCIM resource type?"
+    statement: >-
+      endpoint The resource type's HTTP-addressable endpoint relative to the Base
+      URL of the service provider, e.g., "Users". REQUIRED.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: schema-discovery
+    implementation:
+      - backend/internal/protocols/scim/discovery.go
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestResourceTypesNameTheirSchemas
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestResourceTypeNamesAndEndpointsAreUnique
+    notes: >-
+      Verified erratum 8475 adds to this definition that the attribute has a
+      "uniqueness" of "server" and is case-exact.
+  - id: SCIMS-058
+    specification: rfc7643
+    section: "6"
+    level: MUST
+    title: A ResourceType schema equals the id of a Schema resource
+    question: "Does the schema of a ResourceType point at a published Schema?"
+    statement: >-
+      schema The resource type's primary/base schema URI, e.g.,
+      "urn:ietf:params:scim:schemas:core:2.0:User". This MUST be equal to the "id"
+      attribute of the associated "Schema" resource. REQUIRED.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: schema-discovery
+    implementation:
+      - backend/internal/protocols/scim/discovery.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestResourceTypesNameTheirSchemas
+  - id: SCIMS-059
+    specification: rfc7643
+    section: "6"
+    level: MUST
+    title: A schema extension URI equals the id of a Schema resource
+    question: "Does a schemaExtensions entry point at a published Schema?"
+    statement: >-
+      schema The URI of an extended schema, e.g., "urn:edu:2.0:Staff". This MUST be
+      equal to the "id" attribute of a "Schema" resource. REQUIRED.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: schema-discovery
+    implementation:
+      - backend/internal/protocols/scim/discovery.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestResourceTypesNameTheirSchemas
+  - id: SCIMS-060
+    specification: rfc7643
+    section: "6"
+    level: REQUIRED
+    title: A schema extension says whether it is required
+    question: "Does a User have to include the enterprise extension?"
+    statement: >-
+      required A Boolean value that specifies whether or not the schema extension is
+      required for the resource type. If true, a resource of this type MUST include
+      this schema extension and also include any attributes declared as required in
+      this schema extension. If false, a resource of this type MAY omit this schema
+      extension. REQUIRED.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: schema-discovery
+    implementation:
+      - backend/internal/protocols/scim/discovery.go
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestResourceTypesNameTheirSchemas
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestSchemasAttributeIsChecked
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestResourceTypeNamesAndEndpointsAreUnique
+  - id: SCIMS-061
+    specification: rfc7643
+    section: "7"
+    level: REQUIRED
+    title: A Schema resource has its schema URI as id
+    question: "What is the id of a SCIM Schema resource?"
+    statement: >-
+      id The unique URI of the schema. When applicable, service providers MUST
+      specify the URI, e.g., "urn:ietf:params:scim:schemas:core:2.0:User". Unlike
+      most other schemas, which use some sort of Globally Unique Identifier (GUID)
+      for the "id", the schema "id" is a URI so that it can be registered and is
+      portable between different service providers and clients. REQUIRED.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: schema-discovery
+    implementation:
+      - backend/internal/protocols/scim/discovery.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestSchemasAreListedAndDescribeTheirAttributes
+  - id: SCIMS-062
+    specification: rfc7643
+    section: "7"
+    level: MUST
+    title: A Schema resource has a name
+    question: "Does a SCIM Schema resource carry a name?"
+    statement: >-
+      name The schema's human-readable name. When applicable, service providers MUST
+      specify the name, e.g., "User" or "Group". OPTIONAL.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: schema-discovery
+    implementation:
+      - backend/internal/protocols/scim/discovery.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestSchemasAreListedAndDescribeTheirAttributes
+  - id: SCIMS-063
+    specification: rfc7643
+    section: "7"
+    level: MUST
+    title: A Schema resource has a description
+    question: "Does a SCIM Schema resource carry a description?"
+    statement: >-
+      description The schema's human-readable description. When applicable, service
+      providers MUST specify the description. OPTIONAL.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: schema-discovery
+    implementation:
+      - backend/internal/protocols/scim/discovery.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestSchemasAreListedAndDescribeTheirAttributes
+  - id: SCIMS-064
+    specification: rfc7643
+    section: "7"
+    level: SHOULD
+    title: A complex attribute definition lists its subAttributes
+    question: "Does a Schema list the sub-attributes of a complex attribute?"
+    statement: >-
+      When an attribute is of type "complex", there SHOULD be a corresponding schema
+      attribute "subAttributes" defined, listing the sub-attributes of the
+      attribute.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: schema-discovery
+    implementation:
+      - backend/internal/protocols/scim/discovery.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestSchemasAreListedAndDescribeTheirAttributes
+  - id: SCIMS-065
+    specification: rfc7643
+    section: "7"
+    level: MUST
+    title: An attribute definition has a description
+    question: "Does each attribute in a SCIM Schema carry a description?"
+    statement: >-
+      description The attribute's human-readable description. When applicable,
+      service providers MUST specify the description.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: schema-discovery
+    implementation:
+      - backend/internal/protocols/scim/discovery.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestSchemasAreListedAndDescribeTheirAttributes
+  - id: SCIMS-066
+    specification: rfc7643
+    section: "7"
+    level: SHALL
+    title: caseExact decides how a filter compares a string
+    question: "Is a SCIM filter comparison case sensitive?"
+    statement: >-
+      caseExact A Boolean value that specifies whether or not a string attribute is
+      case sensitive. The server SHALL use case sensitivity when evaluating filters.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-discovery
+    implementation:
+      - backend/internal/protocols/scim/filter.go
+      - backend/internal/protocols/scim/discovery.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestFilterOperators
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/values_test.go
+        name: TestExternalIdIsScopedToTheProvisioningDomain
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestStringsArePreparedBeforeComparison
+  - id: SCIMS-067
+    specification: rfc7643
+    section: "7"
+    level: SHALL
+    title: The case of a case-exact value is preserved
+    question: "Does a service provider change the case of a value it stores?"
+    statement: >-
+      For attributes that are case exact, the server SHALL preserve case for any
+      value submitted.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/storage.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/values_test.go
+        name: TestExternalIdIsScopedToTheProvisioningDomain
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/values_test.go
+        name: TestServiceProviderSpecifiesNoExternalId
+  - id: SCIMS-068
+    specification: rfc7643
+    section: "7"
+    level: SHALL NOT
+    title: A readOnly attribute is not modified
+    question: "Can a client change a readOnly attribute?"
+    statement: >-
+      readOnly The attribute SHALL NOT be modified.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/patch.go
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchRespectsMutability
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestClientCannotSetReadOnlyAttributes
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestReplacingAUserKeepsItsIdentityAndCreationTime
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestReplaceTakesTheNewValuesAndIgnoresMeta
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestReadOnlySubAttributesAreIgnored
+  - id: SCIMS-069
+    specification: rfc7643
+    section: "7"
+    level: SHALL NOT
+    title: An immutable attribute is not updated
+    question: "Can a client change an immutable attribute once it is set?"
+    statement: >-
+      immutable The attribute MAY be defined at resource creation (e.g., POST) or at
+      record replacement via a request (e.g., a PUT). The attribute SHALL NOT be
+      updated.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/patch.go
+      - backend/internal/protocols/scim/discovery.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchRespectsMutability
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestPublishedCharacteristicsAreTheOnesApplied
+  - id: SCIMS-070
+    specification: rfc7643
+    section: "7"
+    level: SHALL NOT
+    title: A writeOnly attribute value is not returned
+    question: "Is the value of a writeOnly attribute ever returned?"
+    statement: >-
+      writeOnly The attribute MAY be updated at any time. Attribute values SHALL NOT
+      be returned (e.g., because the value is a stored hash).
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/discovery.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestPasswordIsNeverReturnedOrStored
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestPublishedCharacteristicsAreTheOnesApplied
+  - id: SCIMS-071
+    specification: rfc7643
+    section: "7"
+    level: SHOULD
+    title: A value with server uniqueness is unique on the service provider
+    question: "What does uniqueness server mean for a SCIM attribute?"
+    statement: >-
+      server The value SHOULD be unique within the context of the current SCIM
+      endpoint (or tenancy) and MAY be globally unique (e.g., a "username", email
+      address, or other server-generated key or counter). No two resources on the
+      same server SHOULD possess the same value.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/storage.go
+      - backend/internal/protocols/scim/discovery.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestUserNameIsUniqueWithoutRegardToCase
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestPublishedCharacteristicsAreTheOnesApplied
+  - id: SCIMS-072
+    specification: rfc7643
+    section: "9.2"
+    level: MUST NOT
+    title: A password is not stored in cleartext
+    question: "Does a SCIM service provider store the password it is sent?"
+    statement: >-
+      While the SCIM protocol uses cleartext passwords for value assignment and
+      equality-testing purposes, password values MUST NOT be stored in cleartext
+      form.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/storage.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestPasswordIsNeverReturnedOrStored
+    notes: >-
+      This service provider does not keep the value at all: it drops the password
+      attribute from a request before the User is stored.
+  - id: SCIMP-001
+    specification: rfc7644
+    section: "2"
+    level: SHALL
+    title: A service provider names its HTTP authentication schemes
+    question: "How does a SCIM client learn which authentication scheme to use?"
+    statement: >-
+      As per Section 4.1 of [RFC7235], a SCIM service provider SHALL indicate
+      supported HTTP authentication schemes via the "WWW-Authenticate" header.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/auth.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/auth_test.go
+        name: TestRequestWithoutCredentialsIsChallengedWithBearer
+  - id: SCIMP-002
+    specification: rfc7644
+    section: "2"
+    level: MUST
+    title: The authenticated client is mapped to an access control policy
+    question: "How does a service provider decide what a SCIM client may do?"
+    statement: >-
+      Regardless of methodology, the SCIM service provider MUST be able to map the
+      authenticated client to an access control policy in order to determine the
+      client's authorization to retrieve and update SCIM resources.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-lifecycle
+    implementation:
+      - backend/internal/protocols/scim/auth.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/auth_test.go
+        name: TestScopeDecidesRetrievalAndUpdate
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/auth_test.go
+        name: TestAccessTokenThatFailsValidationIsRefused
+  - id: SCIMP-003
+    specification: rfc7644
+    section: "2"
+    level: SHOULD
+    title: The subject and the resource decide whether a request is allowed
+    question: "Does a service provider weigh who sends a SCIM request?"
+    statement: >-
+      When processing requests, the service provider SHOULD consider the subject
+      performing the request and whether or not the action is appropriate given the
+      subject and the resource affected by the request.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/auth.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/auth_test.go
+        name: TestScopeDecidesRetrievalAndUpdate
+    notes: >-
+      The subject of an access token here is the client the authorization server
+      issued it to. The scopes the token carries decide what that subject may do to
+      a resource.
+  - id: SCIMP-004
+    specification: rfc7644
+    section: "2.1"
+    level: SHOULD
+    title: The scopes of an access token decide what it allows
+    question: "Which OAuth scopes does a SCIM request need?"
+    statement: >-
+      When using bearer tokens or PoP tokens that represent an authorization grant,
+      such as a grant issued by OAuth (see [RFC6749]), implementers SHOULD consider
+      the type of authorization granted, any authorized scopes (see Section 3.3 of
+      [RFC6749]), and the security subject(s) that SHOULD be mapped from the
+      authorization when considering local access control rules.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-lifecycle
+    implementation:
+      - backend/internal/protocols/scim/auth.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/auth_test.go
+        name: TestScopeDecidesRetrievalAndUpdate
+  - id: SCIMP-005
+    specification: rfc7644
+    section: "3.1"
+    level: SHALL NOT
+    title: Message schemas are not discoverable at /Schemas
+    question: "Does /Schemas list the ListResponse or PatchOp schema?"
+    statement: >-
+      As SCIM protocol messages are fixed and defined by SCIM specifications and
+      registered extensions, SCIM message schemas using the above prefix URN SHALL
+      NOT be discoverable using the "/Schemas" endpoint.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: schema-discovery
+    implementation:
+      - backend/internal/protocols/scim/discovery.go
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestMessageSchemasAreNotDiscoverable
+  - id: SCIMP-006
+    specification: rfc7644
+    section: "3.1"
+    level: SHALL
+    title: A response shows the resource as the service provider holds it
+    question: "Does a SCIM response repeat exactly what the client sent?"
+    statement: >-
+      SCIM responses SHALL reflect resource state as interpreted by the SCIM service
+      provider.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/resources.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestEmailDomainIsCanonicalized
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestClientCannotSetReadOnlyAttributes
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestReadOnlySubAttributesAreIgnored
+  - id: SCIMP-007
+    specification: rfc7644
+    section: "3.2"
+    level: SHOULD
+    title: An error status is in the status code and in the body
+    question: "Where does a SCIM error response carry its status?"
+    statement: >-
+      Error status codes SHOULD be transmitted via the HTTP status code of the
+      response (if possible) and SHOULD also be specified in the body of the
+      response (see Section 3.12).
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/errors.go
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestUnknownEndpointsAnswerWithSCIMErrors
+  - id: SCIMP-008
+    specification: rfc7644
+    section: "3.3"
+    level: SHALL
+    title: readOnly attributes in a POST body are ignored
+    question: "What happens to a readOnly attribute sent in a SCIM POST?"
+    statement: >-
+      In the request body, attributes whose mutability is "readOnly" (see Sections
+      2.2 and 7 of [RFC7643]) SHALL be ignored.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/schema.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestClientCannotSetReadOnlyAttributes
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestReadOnlySubAttributesAreIgnored
+  - id: SCIMP-009
+    specification: rfc7644
+    section: "3.3"
+    level: SHALL
+    title: A created resource is answered with 201
+    question: "Which status code does a successful SCIM create return?"
+    statement: >-
+      When the service provider successfully creates the new resource, an HTTP
+      response SHALL be returned with HTTP status code 201 (Created).
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-lifecycle
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestCreatedUserIsDescribedByItsHeaders
+  - id: SCIMP-010
+    specification: rfc7644
+    section: "3.3"
+    level: SHOULD
+    title: The 201 response carries the created resource
+    question: "Does the response to a SCIM create include the resource?"
+    statement: >-
+      The response body SHOULD contain the service provider's representation of the
+      newly created resource.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-lifecycle
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestCreatedUserIsDescribedByItsHeaders
+  - id: SCIMP-011
+    specification: rfc7644
+    section: "3.3"
+    level: SHALL
+    title: The created resource's URI is in Location and meta.location
+    question: "Where does a client find the URI of the resource it created?"
+    statement: >-
+      The URI of the created resource SHALL include, in the HTTP "Location" header
+      and the HTTP body, a JSON representation [RFC7159] with the attribute
+      "meta.location".
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-lifecycle
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestCreatedUserIsDescribedByItsHeaders
+  - id: SCIMP-012
+    specification: rfc7644
+    section: "3.3"
+    level: MUST
+    title: A create that conflicts is answered with 409 and uniqueness
+    question: "What does a service provider return for a duplicate userName?"
+    statement: >-
+      If the service provider determines that the creation of the requested resource
+      conflicts with existing resources (e.g., a "User" resource with a duplicate
+      "userName"), the service provider MUST return HTTP status code 409 (Conflict)
+      with a "scimType" error code of "uniqueness", as per Section 3.12.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/storage.go
+      - backend/internal/protocols/scim/errors.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestUserNameIsUniqueWithoutRegardToCase
+  - id: SCIMP-013
+    specification: rfc7644
+    section: "3.3.1"
+    level: SHALL
+    title: meta.resourceType is set from the endpoint
+    question: "Who sets meta.resourceType on a created resource?"
+    statement: >-
+      When adding a resource to a specific endpoint, the meta attribute
+      "resourceType" SHALL be set by the HTTP service provider to the corresponding
+      resource type for the endpoint.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-lifecycle
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/storage.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestCreatedUserIsDescribedByItsHeaders
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestClientCannotSetReadOnlyAttributes
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestGroupNeedsADisplayName
+  - id: SCIMP-014
+    specification: rfc7644
+    section: "3.4.2"
+    level: SHOULD
+    title: Unrecognized query parameters are ignored
+    question: "Does a query parameter the service provider does not know fail the query?"
+    statement: >-
+      SCIM service providers MAY support additional query parameters not specified
+      here and SHOULD ignore any query parameters they do not recognize instead of
+      rejecting the query for versioning compatibility reasons.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/query.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestUnrecognizedQueryParametersAreIgnored
+  - id: SCIMP-015
+    specification: rfc7644
+    section: "3.4.2"
+    level: MUST
+    title: A query response is identified by the ListResponse URI
+    question: "Which schemas value identifies a SCIM query response?"
+    statement: >-
+      Responses MUST be identified using the following URI:
+      "urn:ietf:params:scim:api:messages:2.0:ListResponse".
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-discovery
+    implementation:
+      - backend/internal/protocols/scim/query.go
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/resources.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestPagination
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestFilterOperators
+  - id: SCIMP-016
+    specification: rfc7644
+    section: "3.4.2"
+    level: REQUIRED
+    title: A query response carries totalResults
+    question: "What does totalResults count in a SCIM query response?"
+    statement: >-
+      totalResults The total number of results returned by the list or query
+      operation. The value may be larger than the number of resources returned, such
+      as when returning a single page (see Section 3.4.2.4) of results where
+      multiple pages are available. REQUIRED.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-discovery
+    implementation:
+      - backend/internal/protocols/scim/query.go
+      - backend/internal/protocols/scim/resources.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestPagination
+  - id: SCIMP-017
+    specification: rfc7644
+    section: "3.4.2"
+    level: REQUIRED
+    title: A query response with results carries Resources
+    question: "When is Resources present in a SCIM query response?"
+    statement: >-
+      Resources A multi-valued list of complex objects containing the requested
+      resources. This MAY be a subset of the full set of resources if pagination
+      (Section 3.4.2.4) is requested. REQUIRED if "totalResults" is non-zero.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-discovery
+    implementation:
+      - backend/internal/protocols/scim/query.go
+      - backend/internal/protocols/scim/resources.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestPagination
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestFilterOperators
+  - id: SCIMP-018
+    specification: rfc7644
+    section: "3.4.2"
+    level: REQUIRED
+    title: A page of results carries startIndex and itemsPerPage
+    question: "Which attributes tell a client where a page of results sits?"
+    statement: >-
+      startIndex The 1-based index of the first result in the current set of list
+      results. REQUIRED when partial results are returned due to pagination.
+      itemsPerPage The number of resources returned in a list response page.
+      REQUIRED when partial results are returned due to pagination.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-discovery
+    implementation:
+      - backend/internal/protocols/scim/query.go
+      - backend/internal/protocols/scim/resources.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestPagination
+  - id: SCIMP-019
+    specification: rfc7644
+    section: "3.4.2"
+    level: SHALL
+    title: A query with no matches is answered with 200 and totalResults 0
+    question: "What does a SCIM query return when nothing matches?"
+    statement: >-
+      A query that does not return any matches SHALL return success (HTTP status
+      code 200) with "totalResults" set to a value of 0.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/query.go
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestFilterOperators
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestPagination
+  - id: SCIMP-020
+    specification: rfc7644
+    section: "3.4.2.1"
+    level: SHALL
+    title: A query at the Base URI covers every resource type
+    question: "What does a query against the SCIM server root search?"
+    statement: >-
+      A query against a server root indicates that all resources within the server
+      SHALL be included, subject to filtering.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/query.go
+      - backend/internal/protocols/scim/plugin.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestQueryEndpoints
+  - id: SCIMP-021
+    specification: rfc7644
+    section: "3.4.2.1"
+    level: SHALL
+    title: An attribute a resource type lacks has no value in a filter
+    question: "How is a filter on userName applied to a Group?"
+    statement: >-
+      For filtered attributes that are not part of a particular resource type, the
+      service provider SHALL treat the attribute as if there is no attribute value.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/filter.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestQueryEndpoints
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestFilterOperators
+  - id: SCIMP-022
+    specification: rfc7644
+    section: "3.4.2.2"
+    level: SHALL
+    title: Only resources that match the filter are returned
+    question: "Which resources does a filtered SCIM query return?"
+    statement: >-
+      When specified, only those resources matching the filter expression SHALL be
+      returned.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-discovery
+    implementation:
+      - backend/internal/protocols/scim/filter.go
+      - backend/internal/protocols/scim/query.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestFilterOperators
+  - id: SCIMP-023
+    specification: rfc7644
+    section: "3.4.2.2"
+    level: MUST
+    title: A filter holds at least one valid expression
+    question: "What is the smallest valid SCIM filter?"
+    statement: >-
+      The filter parameter MUST contain at least one valid expression (see Table 3).
+      Each expression MUST contain an attribute name followed by an attribute
+      operator and optional value.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-discovery
+    implementation:
+      - backend/internal/protocols/scim/filter.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestInvalidFiltersAreRefused
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestFilterOperators
+  - id: SCIMP-024
+    specification: rfc7644
+    section: "3.4.2.2"
+    level: SHALL
+    title: An ordering operator on a Boolean or Binary attribute is refused
+    question: "Can a SCIM filter use gt on a Boolean attribute?"
+    statement: >-
+      Boolean and Binary attributes SHALL cause a failed response (HTTP status code
+      400) with "scimType" of "invalidFilter".
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/filter.go
+      - backend/internal/protocols/scim/query.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestInvalidFiltersAreRefused
+    notes: >-
+      The sentence closes the Behavior cell of each of the operators "gt", "ge",
+      "lt" and "le" in Table 3.
+  - id: SCIMP-025
+    specification: rfc7644
+    section: "3.4.2.2"
+    level: MUST
+    title: Expressions in square brackets apply to one value
+    question: "How does a filter require two conditions of the same email value?"
+    statement: >-
+      Service providers MAY support complex filters where expressions MUST be
+      applied to the same value of a parent attribute specified immediately before
+      the left square bracket ("[").
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/filter.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestFilterOperators
+  - id: SCIMP-026
+    specification: rfc7644
+    section: "3.4.2.2"
+    level: MUST
+    title: The expression in square brackets filters on sub-attributes
+    question: "What may appear between the square brackets of a SCIM filter?"
+    statement: >-
+      The expression within square brackets ("[" and "]") MUST be a valid filter
+      expression based upon sub-attributes of the parent attribute.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/filter.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestInvalidFiltersAreRefused
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestFilterOperators
+  - id: SCIMP-027
+    specification: rfc7644
+    section: "3.4.2.2"
+    level: MUST
+    title: A filter conforms to the filter ABNF
+    question: "What grammar does a SCIM filter follow?"
+    statement: >-
+      SCIM filters MUST conform to the following ABNF [RFC5234] rules as specified
+      below:
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/filter.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestInvalidFiltersAreRefused
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestFilterOperators
+  - id: SCIMP-028
+    specification: rfc7644
+    section: "3.4.2.2"
+    level: MUST
+    title: Filters are evaluated in the stated order of precedence
+    question: "Does and bind tighter than or in a SCIM filter?"
+    statement: >-
+      Filters MUST be evaluated using the following order of operations, in order of
+      precedence: 1. Grouping operators 2. Logical operators - where "not" takes
+      precedence over "and", which takes precedence over "or" 3. Attribute operators
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-discovery
+    implementation:
+      - backend/internal/protocols/scim/filter.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestFilterOperators
+    notes: >-
+      The parser groups first, gives "not" precedence over "and" and "and" over
+      "or", and takes each attribute expression as an operand of the logical
+      operators. Erratum 4670, held for document update, proposes listing attribute
+      operators before logical operators.
+  - id: SCIMP-029
+    specification: rfc7644
+    section: "3.4.2.2"
+    level: MUST
+    title: A filter on a complex attribute names a sub-attribute
+    question: "How does a filter address a sub-attribute such as name.givenName?"
+    statement: >-
+      For complex attributes, a fully qualified sub-attribute MUST be specified
+      using standard attribute notation (Section 3.10).
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/filter.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestFilterOperators
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestInvalidFiltersAreRefused
+  - id: SCIMP-030
+    specification: rfc7644
+    section: "3.4.2.2"
+    level: MUST
+    title: An unrecognized filter operator is answered with invalidFilter
+    question: "What does a service provider return for an unknown filter operator?"
+    statement: >-
+      Providers MUST decline to filter results if the specified filter operation is
+      not recognized and return an HTTP 400 error with a "scimType" error of
+      "invalidFilter" and an appropriate human-readable response as per Section
+      3.12.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/filter.go
+      - backend/internal/protocols/scim/errors.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestInvalidFiltersAreRefused
+  - id: SCIMP-031
+    specification: rfc7644
+    section: "3.4.2.2"
+    level: SHALL
+    title: caseExact decides the case sensitivity of a string comparison
+    question: "Does a filter on userName match a different case?"
+    statement: >-
+      When comparing attributes of type String, the case sensitivity for String type
+      attributes SHALL be determined by the attribute's "caseExact" characteristic
+      (see Section 2.2 of [RFC7643]).
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-discovery
+    implementation:
+      - backend/internal/protocols/scim/filter.go
+      - backend/internal/protocols/scim/discovery.go
+      - backend/internal/protocols/scim/schema.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestFilterOperators
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/values_test.go
+        name: TestExternalIdIsScopedToTheProvisioningDomain
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestStringsArePreparedBeforeComparison
+  - id: SCIMP-032
+    specification: rfc7644
+    section: "3.4.2.3"
+    level: SHALL
+    title: sortBy names the attribute that orders the results
+    question: "How does a client ask for sorted SCIM results?"
+    statement: >-
+      sortBy The "sortBy" parameter specifies the attribute whose value SHALL be
+      used to order the returned responses.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/query.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestSorting
+  - id: SCIMP-033
+    specification: rfc7644
+    section: "3.4.2.3"
+    level: SHALL
+    title: sortOrder defaults to ascending
+    question: "In which order are results sorted when sortOrder is left out?"
+    statement: >-
+      If a value for "sortBy" is provided and no "sortOrder" is specified,
+      "sortOrder" SHALL default to ascending.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/query.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestSorting
+  - id: SCIMP-034
+    specification: rfc7644
+    section: "3.4.2.3"
+    level: MUST
+    title: Sorting follows the attribute's type and case sensitivity
+    question: "Is a SCIM sort on userName case sensitive?"
+    statement: >-
+      "sortOrder" MUST sort according to the attribute type; i.e., for
+      case-insensitive attributes, sort the result using case-insensitive Unicode
+      alphabetic sort order with no specific locale implied, and for case-exact
+      attribute types, sort the result using case-sensitive Unicode alphabetic sort
+      order.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/query.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestSorting
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestSortingFollowsCaseExact
+  - id: SCIMP-035
+    specification: rfc7644
+    section: "3.4.2.4"
+    level: SHALL
+    title: A startIndex below 1 is read as 1
+    question: "What does a SCIM query with startIndex=0 return?"
+    statement: >-
+      A value less than 1 SHALL be interpreted as 1.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/query.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestPagination
+    notes: >-
+      The sentence is in the Description cell of "startIndex" in Table 6.
+  - id: SCIMP-036
+    specification: rfc7644
+    section: "3.4.2.4"
+    level: SHALL
+    title: A negative count is read as 0
+    question: "What does a SCIM query with a negative count return?"
+    statement: >-
+      A negative value SHALL be interpreted as "0".
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/query.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestPagination
+    notes: >-
+      The sentence is in the Description cell of "count" in Table 6.
+  - id: SCIMP-037
+    specification: rfc7644
+    section: "3.4.2.4"
+    level: MUST NOT
+    title: A page holds no more results than count
+    question: "Can a SCIM response return more resources than count asks for?"
+    statement: >-
+      When specified, the service provider MUST NOT return more results than
+      specified, although it MAY return fewer results.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-discovery
+    implementation:
+      - backend/internal/protocols/scim/query.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestPagination
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestPageHoldsNoMoreThanMaxResults
+    notes: >-
+      The sentence is in the Default cell of "count" in Table 6.
+  - id: SCIMP-038
+    specification: rfc7644
+    section: "3.4.2.5"
+    level: MUST
+    title: attributes and excludedAttributes are supported
+    question: "Does a service provider have to support the attributes parameter?"
+    statement: >-
+      SCIM clients MAY use one of these two OPTIONAL parameters, which MUST be
+      supported by SCIM service providers:
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/query.go
+      - backend/internal/protocols/scim/schema.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestAttributesToReturn
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestAttributesApplyToCreateReplaceAndPatch
+  - id: SCIMP-039
+    specification: rfc7644
+    section: "3.4.2.5"
+    level: SHALL
+    title: excludedAttributes does not remove an always-returned attribute
+    question: "Can excludedAttributes remove id from a SCIM response?"
+    statement: >-
+      excludedAttributes A multi-valued list of strings indicating the names of
+      resource attributes to be removed from the default set of attributes to
+      return. This parameter SHALL have no effect on attributes whose schema
+      "returned" setting is "always" (see Sections 2.2 and 7 of [RFC7643]).
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/query.go
+      - backend/internal/protocols/scim/schema.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestAttributesToReturn
+  - id: SCIMP-040
+    specification: rfc7644
+    section: "3.4.3"
+    level: SHALL
+    title: A POST to /.search is a query
+    question: "How does a client send a SCIM query in a request body?"
+    statement: >-
+      The inclusion of "/.search" on the end of a valid SCIM endpoint SHALL be used
+      to indicate that the HTTP POST verb is intended to be a query operation.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/query.go
+      - backend/internal/protocols/scim/plugin.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestQueryEndpoints
+  - id: SCIMP-041
+    specification: rfc7644
+    section: "3.4.3"
+    level: MUST
+    title: A POST query is identified by the SearchRequest URI
+    question: "Which schemas value identifies a SCIM search request?"
+    statement: >-
+      Query requests MUST be identified using the following URI:
+      "urn:ietf:params:scim:api:messages:2.0:SearchRequest".
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/query.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestQueryEndpoints
+  - id: SCIMP-042
+    specification: rfc7644
+    section: "3.4.3"
+    level: MUST
+    title: The filter of a POST query is a valid filter expression
+    question: "What happens to a POST query with an invalid filter?"
+    statement: >-
+      filter The filter string used to request a subset of resources. The filter
+      string MUST be a valid filter (Section 3.4.2.2) expression. OPTIONAL.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/query.go
+      - backend/internal/protocols/scim/filter.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestQueryEndpoints
+  - id: SCIMP-043
+    specification: rfc7644
+    section: "3.5"
+    level: MUST
+    title: HTTP PUT is supported
+    question: "Does a SCIM service provider have to support PUT?"
+    statement: >-
+      Implementers MUST support HTTP PUT as specified in Section 4.3 of [RFC7231].
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/plugin.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestReplacingAUserKeepsItsIdentityAndCreationTime
+  - id: SCIMP-044
+    specification: rfc7644
+    section: "3.5"
+    level: SHOULD
+    title: HTTP PATCH is supported
+    question: "Does a SCIM service provider have to support PATCH?"
+    statement: >-
+      Resources such as Groups may be very large; hence, implementers SHOULD support
+      HTTP PATCH [RFC5789] to enable partial resource modifications.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-lifecycle
+    implementation:
+      - backend/internal/protocols/scim/patch.go
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchOperations
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestGroupMembership
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestServiceProviderConfigAttributes
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestServiceProviderConfigNamesWhatIsSupported
+  - id: SCIMP-045
+    specification: rfc7644
+    section: "3.5.1"
+    level: MUST NOT
+    title: PUT does not create a resource
+    question: "Can a client create a SCIM resource with PUT?"
+    statement: >-
+      Because SCIM resource identifiers are assigned by the service provider, HTTP
+      PUT MUST NOT be used to create new resources.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestPutDoesNotCreate
+  - id: SCIMP-046
+    specification: rfc7644
+    section: "3.5.1"
+    level: SHALL
+    title: PUT replaces the values of readWrite attributes
+    question: "What does a PUT do to the attributes it carries?"
+    statement: >-
+      readWrite, writeOnly Any values provided SHALL replace the existing attribute
+      values.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestReplacingAUserKeepsItsIdentityAndCreationTime
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestNullAndEmptyArrayAreUnassigned
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestReplaceTakesTheNewValuesAndIgnoresMeta
+  - id: SCIMP-047
+    specification: rfc7644
+    section: "3.5.1"
+    level: SHALL
+    title: PUT ignores values given for readOnly attributes
+    question: "What happens to a readOnly attribute sent in a SCIM PUT?"
+    statement: >-
+      readOnly Any values provided SHALL be ignored.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/schema.go
+      - backend/internal/protocols/scim/storage.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestReplacingAUserKeepsItsIdentityAndCreationTime
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestReplaceTakesTheNewValuesAndIgnoresMeta
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestReadOnlySubAttributesAreIgnored
+  - id: SCIMP-048
+    specification: rfc7644
+    section: "3.5.2"
+    level: MUST
+    title: A PATCH body carries the PatchOp schema URI
+    question: "Which schemas value identifies a SCIM PATCH request?"
+    statement: >-
+      The body of each request MUST contain the "schemas" attribute with the URI
+      value of "urn:ietf:params:scim:api:messages:2.0:PatchOp".
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-lifecycle
+    implementation:
+      - backend/internal/protocols/scim/patch.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchRequestMustBeWellFormed
+  - id: SCIMP-049
+    specification: rfc7644
+    section: "3.5.2"
+    level: MUST
+    title: A PATCH body carries one or more Operations
+    question: "Can a SCIM PATCH request have an empty Operations array?"
+    statement: >-
+      The body of an HTTP PATCH request MUST contain the attribute "Operations",
+      whose value is an array of one or more PATCH operations.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-lifecycle
+    implementation:
+      - backend/internal/protocols/scim/patch.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchRequestMustBeWellFormed
+  - id: SCIMP-050
+    specification: rfc7644
+    section: "3.5.2"
+    level: MUST
+    title: Each PATCH operation has one op member
+    question: "Which values may op take in a SCIM PATCH operation?"
+    statement: >-
+      Each PATCH operation object MUST have exactly one "op" member, whose value
+      indicates the operation to perform and MAY be one of "add", "remove", or
+      "replace".
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-lifecycle
+    implementation:
+      - backend/internal/protocols/scim/patch.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchRequestMustBeWellFormed
+  - id: SCIMP-051
+    specification: rfc7644
+    section: "3.5.2"
+    level: REQUIRED
+    title: A remove operation needs a path
+    question: "Is path required in a SCIM PATCH operation?"
+    statement: >-
+      The "path" attribute is OPTIONAL for "add" and "replace" and is REQUIRED for
+      "remove" operations.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/patch.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchRequestMustBeWellFormed
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchOperations
+  - id: SCIMP-052
+    specification: rfc7644
+    section: "3.5.2"
+    level: SHALL
+    title: An operation the attribute does not allow is answered with an error
+    question: "What does a PATCH of a readOnly attribute return?"
+    statement: >-
+      An operation that is not compatible with an attribute's mutability or schema
+      SHALL return the appropriate HTTP response status code and a JSON detail error
+      response as defined in Section 3.12.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/patch.go
+      - backend/internal/protocols/scim/errors.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchRespectsMutability
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchRequestMustBeWellFormed
+  - id: SCIMP-053
+    specification: rfc7644
+    section: "3.5.2"
+    level: SHALL
+    title: PATCH operations work on the resource's own schemas
+    question: "Which schemas does a PATCH path resolve against?"
+    statement: >-
+      For all operations, the value of the "schemas" attribute on the SCIM service
+      provider's representation of the resource SHALL be assumed by default. If one
+      of the PATCH operations modifies the "schemas" attribute, subsequent
+      operations SHALL assume the modified state of the "schemas" attribute.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/patch.go
+      - backend/internal/protocols/scim/schema.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchAssumesTheResourcesSchemas
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchOperations
+  - id: SCIMP-054
+    specification: rfc7644
+    section: "3.5.2"
+    level: SHALL
+    title: Setting primary on one value clears it on the others
+    question: "What happens to the old primary email when a PATCH sets a new one?"
+    statement: >-
+      For multi-valued attributes, a PATCH operation that sets a value's "primary"
+      sub-attribute to "true" SHALL cause the server to automatically set "primary"
+      to "false" for any other values in the array.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/patch.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchOperations
+  - id: SCIMP-055
+    specification: rfc7644
+    section: "3.5.2"
+    level: SHALL
+    title: A PATCH request is atomic
+    question: "What happens to earlier operations when a later PATCH operation fails?"
+    statement: >-
+      A PATCH request, regardless of the number of operations, SHALL be treated as
+      atomic. If a single operation encounters an error condition, the original SCIM
+      resource MUST be restored, and a failure status SHALL be returned.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/patch.go
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchIsAtomic
+  - id: SCIMP-056
+    specification: rfc7644
+    section: "3.5.2"
+    level: SHALL
+    title: A failed PATCH is answered with a SCIM error response
+    question: "What does a failed SCIM PATCH return?"
+    statement: >-
+      If a request fails, the server SHALL return an HTTP response status code and a
+      JSON detail error response as defined in Section 3.12.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/patch.go
+      - backend/internal/protocols/scim/errors.go
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchRequestMustBeWellFormed
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchIsAtomic
+  - id: SCIMP-057
+    specification: rfc7644
+    section: "3.5.2"
+    level: MUST
+    title: A successful PATCH returns 200 with the resource, or 204
+    question: "What does a successful SCIM PATCH return?"
+    statement: >-
+      On successful completion, the server either MUST return a 200 OK response code
+      and the entire resource within the response body, subject to the "attributes"
+      query parameter (see Section 3.9), or MAY return HTTP status code 204 (No
+      Content) and the appropriate response headers for a successful PATCH request.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-lifecycle
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchOperations
+    notes: >-
+      This service provider always answers a successful PATCH with 200 and the
+      resource.
+  - id: SCIMP-058
+    specification: rfc7644
+    section: "3.5.2"
+    level: MUST
+    title: A PATCH with the attributes parameter returns 200
+    question: "Can a PATCH that asks for attributes be answered with 204?"
+    statement: >-
+      The server MUST return a 200 OK if the "attributes" parameter is specified in
+      the request.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/query.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestAttributesToReturn
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestAttributesApplyToCreateReplaceAndPatch
+  - id: SCIMP-059
+    specification: rfc7644
+    section: "3.5.2.1"
+    level: MUST
+    title: An add operation carries a value
+    question: "Can a SCIM PATCH add operation omit value?"
+    statement: >-
+      The operation MUST contain a "value" member whose content specifies the value
+      to be added.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/patch.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchRequestMustBeWellFormed
+  - id: SCIMP-060
+    specification: rfc7644
+    section: "3.5.2.1"
+    level: SHALL
+    title: An add to a complex attribute gives its sub-attributes
+    question: "What value does a PATCH add to a complex attribute take?"
+    statement: >-
+      If the target location specifies a complex attribute, a set of sub-attributes
+      SHALL be specified in the "value" parameter.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/patch.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchRequestMustBeWellFormed
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchOperations
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchOfAComplexAttributeTakesSubAttributes
+  - id: SCIMP-061
+    specification: rfc7644
+    section: "3.5.2.1"
+    level: SHOULD
+    title: Adding a value that is already there changes nothing
+    question: "What does a PATCH add of an existing value do?"
+    statement: >-
+      If the target location already contains the value specified, no changes SHOULD
+      be made to the resource, and a success response SHOULD be returned.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: group-membership
+    implementation:
+      - backend/internal/protocols/scim/patch.go
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchThatChangesNothingLeavesTheVersion
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestGroupMembership
+  - id: SCIMP-062
+    specification: rfc7644
+    section: "3.5.2.1"
+    level: SHALL NOT
+    title: An add that changes nothing keeps the modify timestamp
+    question: "Does meta.lastModified change when a PATCH changes nothing?"
+    statement: >-
+      Unless other operations change the resource, this operation SHALL NOT change
+      the modify timestamp of the resource.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/patch.go
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/storage.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchThatChangesNothingLeavesTheVersion
+  - id: SCIMP-063
+    specification: rfc7644
+    section: "3.5.2.2"
+    level: SHALL
+    title: Removing a single-valued attribute leaves it unassigned
+    question: "What does a PATCH remove do to a single-valued attribute?"
+    statement: >-
+      If the target location is a single-value attribute, the attribute and its
+      associated value is removed, and the attribute SHALL be considered unassigned.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/patch.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchRemove
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchOperations
+  - id: SCIMP-064
+    specification: rfc7644
+    section: "3.5.2.2"
+    level: SHALL
+    title: Removing a multi-valued attribute removes all its values
+    question: "What does a PATCH remove of emails with no filter do?"
+    statement: >-
+      If the target location is a multi-valued attribute and no filter is specified,
+      the attribute and all values are removed, and the attribute SHALL be
+      considered unassigned.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/patch.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchRemove
+  - id: SCIMP-065
+    specification: rfc7644
+    section: "3.5.2.2"
+    level: SHALL
+    title: A remove with a value filter removes the matching values
+    question: "How does a PATCH remove one member from a Group?"
+    statement: >-
+      If the target location is a multi-valued attribute and a complex filter is
+      specified comparing a "value", the values matched by the filter are removed.
+      If no other values remain after removal of the selected values, the
+      multi-valued attribute SHALL be considered unassigned.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: group-membership
+    implementation:
+      - backend/internal/protocols/scim/patch.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchRemove
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestGroupMembership
+    notes: >-
+      A remove whose filter matches no value changes nothing and is answered 200, as
+      this section has it for a member who is not in the Group. A remove with no path
+      and a replace whose filter matches nothing are answered 400 "noTarget".
+  - id: SCIMP-066
+    specification: rfc7644
+    section: "3.5.2.2"
+    level: SHALL
+    title: A remove with a sub-attribute filter removes the matching records
+    question: "How does a PATCH remove the work email of a User?"
+    statement: >-
+      If the target location is a complex multi-valued attribute and a complex
+      filter is specified based on the attribute's sub-attributes, the matching
+      records are removed. Sub-attributes whose values have been removed SHALL be
+      considered unassigned. If the complex multi-valued attribute has no remaining
+      records, the attribute SHALL be considered unassigned.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/patch.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchRemove
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchOperations
+  - id: SCIMP-067
+    specification: rfc7644
+    section: "3.5.2.2"
+    level: SHALL
+    title: Removing a required or read-only attribute is a mutability error
+    question: "What does a PATCH that removes userName return?"
+    statement: >-
+      If an attribute is removed or becomes unassigned and is defined as a required
+      attribute or a read-only attribute, the server SHALL return an HTTP response
+      status code and a JSON detail error response as defined in Section 3.12, with
+      a "scimType" error code of "mutability".
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/patch.go
+      - backend/internal/protocols/scim/errors.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchRespectsMutability
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestUserNameIsNotEmpty
+  - id: SCIMP-068
+    specification: rfc7644
+    section: "3.5.2.3"
+    level: SHALL
+    title: A replace with no path gives the attributes to replace
+    question: "What value does a PATCH replace with no path take?"
+    statement: >-
+      If the "path" parameter is omitted, the target is assumed to be the resource
+      itself. In this case, the "value" attribute SHALL contain a list of one or
+      more attributes that are to be replaced.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-lifecycle
+    implementation:
+      - backend/internal/protocols/scim/patch.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchOperations
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchRequestMustBeWellFormed
+  - id: SCIMP-069
+    specification: rfc7644
+    section: "3.5.2.3"
+    level: SHALL
+    title: A replace of an attribute with no value is an add
+    question: "What does a PATCH replace do when the attribute has no value?"
+    statement: >-
+      If the target location path specifies an attribute that does not exist, the
+      service provider SHALL treat the operation as an "add".
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/patch.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchReplace
+  - id: SCIMP-070
+    specification: rfc7644
+    section: "3.5.2.3"
+    level: SHALL
+    title: A replace of a complex attribute keeps the other sub-attributes
+    question: "Does a PATCH replace of name clear the sub-attributes it leaves out?"
+    statement: >-
+      If the target location specifies a complex attribute, a set of sub-attributes
+      SHALL be specified in the "value" parameter, which replaces any existing
+      values or adds where an attribute did not previously exist. Sub-attributes
+      that are not specified in the "value" parameter are left unchanged.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/patch.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchOperations
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchRequestMustBeWellFormed
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchOfAComplexAttributeTakesSubAttributes
+  - id: SCIMP-071
+    specification: rfc7644
+    section: "3.5.2.3"
+    level: SHALL
+    title: A replace with a value filter replaces every matching value
+    question: "What does a PATCH replace do when its filter matches two values?"
+    statement: >-
+      If the target location is a multi-valued attribute and a value selection
+      ("valuePath") filter is specified that matches one or more values of the
+      multi-valued attribute, then all matching record values SHALL be replaced.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/patch.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchReplace
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchOperations
+  - id: SCIMP-072
+    specification: rfc7644
+    section: "3.5.2.3"
+    level: SHALL
+    title: A replace whose filter matches nothing is answered with noTarget
+    question: "What does a PATCH replace return when its filter matches no value?"
+    statement: >-
+      If the target location is a multi-valued attribute for which a value selection
+      filter ("valuePath") has been supplied and no record match was made, the
+      service provider SHALL indicate failure by returning HTTP status code 400 and
+      a "scimType" error code of "noTarget".
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/patch.go
+      - backend/internal/protocols/scim/errors.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestPatchIsAtomic
+  - id: SCIMP-073
+    specification: rfc7644
+    section: "3.6"
+    level: MUST
+    title: A deleted resource is answered with 404
+    question: "What does a service provider return for a deleted SCIM resource?"
+    statement: >-
+      Service providers MAY choose not to permanently delete the resource but MUST
+      return a 404 (Not Found) error code for all operations associated with the
+      previously deleted resource.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-lifecycle
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/storage.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestDeletedResourceIsGone
+  - id: SCIMP-074
+    specification: rfc7644
+    section: "3.6"
+    level: MUST
+    title: A deleted resource is left out of query results
+    question: "Does a deleted User still appear in SCIM query results?"
+    statement: >-
+      Service providers MUST omit the resource from future query results.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/storage.go
+      - backend/internal/protocols/scim/query.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestDeletedResourceIsGone
+  - id: SCIMP-075
+    specification: rfc7644
+    section: "3.6"
+    level: SHOULD NOT
+    title: A deleted resource does not cause a uniqueness conflict
+    question: "Can a deleted User's userName be used again?"
+    statement: >-
+      In addition, the service provider SHOULD NOT consider the deleted resource in
+      conflict calculation.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/storage.go
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestDeletedResourceIsGone
+  - id: SCIMP-076
+    specification: rfc7644
+    section: "3.6"
+    level: SHALL
+    title: A successful DELETE is answered with 204
+    question: "Which status code does a successful SCIM DELETE return?"
+    statement: >-
+      In response to a successful DELETE, the server SHALL return a successful HTTP
+      status code 204 (No Content).
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-lifecycle
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestDeletedResourceIsGone
+  - id: SCIMP-077
+    specification: rfc7644
+    section: "3.7"
+    level: REQUIRED
+    title: A bulk request carries Operations
+    question: "What does a SCIM bulk request have to contain?"
+    statement: >-
+      Operations Defines operations within a bulk job. Each operation corresponds to
+      a single HTTP request against a resource endpoint. REQUIRED.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/bulk.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkLimits
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkOperationNeedsItsMembers
+  - id: SCIMP-078
+    specification: rfc7644
+    section: "3.7"
+    level: REQUIRED
+    title: A bulk operation names its HTTP method
+    question: "Which methods may a SCIM bulk operation use?"
+    statement: >-
+      method The HTTP method of the current operation. Possible values are "POST",
+      "PUT", "PATCH", or "DELETE". REQUIRED.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/bulk.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkOperationNeedsItsMembers
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkReportsEachFailure
+  - id: SCIMP-079
+    specification: rfc7644
+    section: "3.7"
+    level: REQUIRED
+    title: A bulk POST operation carries a bulkId
+    question: "Is bulkId required in a SCIM bulk operation?"
+    statement: >-
+      bulkId The transient identifier of a newly created resource, unique within a
+      bulk request and created by the client. The bulkId serves as a surrogate
+      resource id enabling clients to uniquely identify newly created resources in
+      the response and cross-reference new resources in and across operations within
+      a bulk request. REQUIRED when "method" is "POST".
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/bulk.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkOperationNeedsItsMembers
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkReportsEachFailure
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkIdIsUniqueWithinARequest
+  - id: SCIMP-080
+    specification: rfc7644
+    section: "3.7"
+    level: REQUIRED
+    title: A bulk operation names its path
+    question: "What path does a SCIM bulk operation carry?"
+    statement: >-
+      path The resource's relative path to the SCIM service provider's root. If
+      "method" is "POST", the value must specify a resource type endpoint, e.g.,
+      /Users or /Groups, whereas all other "method" values must specify the path to
+      a specific resource, e.g., /Users/2819c223-7f76-453a-919d-413861904646.
+      REQUIRED in a request.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/bulk.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkOperationNeedsItsMembers
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkReportsEachFailure
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkPathFitsItsMethod
+  - id: SCIMP-081
+    specification: rfc7644
+    section: "3.7"
+    level: REQUIRED
+    title: A bulk POST, PUT or PATCH operation carries data
+    question: "When does a SCIM bulk operation need data?"
+    statement: >-
+      data The resource data as it would appear for a single SCIM POST, PUT, or
+      PATCH operation. REQUIRED in a request when "method" is "POST", "PUT", or
+      "PATCH".
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/bulk.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkOperationNeedsItsMembers
+  - id: SCIMP-082
+    specification: rfc7644
+    section: "3.7"
+    level: REQUIRED
+    title: A bulk response operation carries the resource's location
+    question: "Does each SCIM bulk result name the resource it changed?"
+    statement: >-
+      location The resource endpoint URL. REQUIRED in a response, except in the
+      event of a POST failure.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/bulk.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkResolvesBulkIdReferences
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkReportsEachFailure
+  - id: SCIMP-083
+    specification: rfc7644
+    section: "3.7"
+    level: MUST
+    title: A failed bulk operation carries its response body
+    question: "Where is the error of a failed SCIM bulk operation reported?"
+    statement: >-
+      response The HTTP response body for the specified request operation. When
+      indicating a response with an HTTP status other than a 200-series response,
+      the response body MUST be included.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/bulk.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkReportsEachFailure
+  - id: SCIMP-084
+    specification: rfc7644
+    section: "3.7"
+    level: MUST
+    title: A failed bulk operation's response is a SCIM error
+    question: "What does the response of a failed SCIM bulk operation hold?"
+    statement: >-
+      status The HTTP response status code for the requested operation. When
+      indicating an error, the "response" attribute MUST contain the detail error
+      response as per Section 3.12.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/bulk.go
+      - backend/internal/protocols/scim/errors.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkReportsEachFailure
+  - id: SCIMP-085
+    specification: rfc7644
+    section: "3.7"
+    level: MUST
+    title: A processed bulk job is answered with 200
+    question: "Which status code does a SCIM bulk request return?"
+    statement: >-
+      If a bulk job is processed successfully, HTTP response code 200 OK MUST be
+      returned; otherwise, an appropriate HTTP error code MUST be returned.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/bulk.go
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkReportsEachFailure
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkLimits
+  - id: SCIMP-086
+    specification: rfc7644
+    section: "3.7"
+    level: MUST
+    title: A bulk job goes on past a failed operation
+    question: "Does one failed operation stop a SCIM bulk job?"
+    statement: >-
+      The service provider MUST continue performing as many changes as possible and
+      disregard partial failures.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/bulk.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkReportsEachFailure
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkStopsAtFailOnErrors
+  - id: SCIMP-087
+    specification: rfc7644
+    section: "3.7"
+    level: MUST
+    title: A bulk result repeats the operation's bulkId
+    question: "How does a client match a SCIM bulk result to its operation?"
+    statement: >-
+      The service provider MUST return the same "bulkId" together with the newly
+      created resource.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/bulk.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkResolvesBulkIdReferences
+  - id: SCIMP-088
+    specification: rfc7644
+    section: "3.7"
+    level: MUST
+    title: Reordered bulk operations give the same result
+    question: "Can a service provider run SCIM bulk operations out of order?"
+    statement: >-
+      A SCIM service provider MAY elect to optimize the sequence of operations
+      received (e.g., to improve processing performance). When doing so, the service
+      provider MUST ensure that the client's intent is preserved and the same
+      stateful result is achieved as for non-optimized processing.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/bulk.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkResolvesBulkIdReferences
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkKeepsTheOrderOfOperations
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkKeepsTheOrderAcrossACircle
+    notes: >-
+      This service provider changes the order in one case: a POST is performed before
+      an earlier operation that refers by bulkId to the resource it creates. Every
+      other operation keeps its place.
+  - id: SCIMP-089
+    specification: rfc7644
+    section: "3.7.1"
+    level: MUST
+    title: Circular bulkId references are resolved or answered with 409
+    question: "What happens when two SCIM bulk operations refer to each other?"
+    statement: >-
+      The service provider MUST try to resolve circular cross-references between
+      resources in a single bulk job but MAY stop after a failed attempt and instead
+      return HTTP status code 409 (Conflict).
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/bulk.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkResolvesCircularReferences
+  - id: SCIMP-090
+    specification: rfc7644
+    section: "3.7.2"
+    level: MUST
+    title: A bulkId reference is replaced with the resource id
+    question: "How does a SCIM bulk request add a new User to a new Group?"
+    statement: >-
+      The service provider MUST replace the string "bulkId:qwerty" with the
+      permanent resource id once created.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/bulk.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkResolvesBulkIdReferences
+  - id: SCIMP-091
+    specification: rfc7644
+    section: "3.7.2"
+    level: MUST
+    title: bulkId references in extensions are resolved the same way
+    question: "Can a bulkId be used in the enterprise extension's manager?"
+    statement: >-
+      Extensions that include references to other resources MUST be handled in the
+      same way by the service provider.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/bulk.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkResolvesReferencesInExtensions
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkResolvesCircularReferences
+  - id: SCIMP-092
+    specification: rfc7644
+    section: "3.7.3"
+    level: MUST
+    title: A bulk response reports every processed operation
+    question: "Does a SCIM bulk response list every operation?"
+    statement: >-
+      The service provider response MUST include the result of all processed
+      operations.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/bulk.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkReportsEachFailure
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkStopsAtFailOnErrors
+  - id: SCIMP-093
+    specification: rfc7644
+    section: "3.7.3"
+    level: MUST
+    title: Every bulk result but a failed POST carries a location
+    question: "Which SCIM bulk results have no location?"
+    statement: >-
+      A "location" attribute that includes the resource's endpoint MUST be returned
+      for all operations except for failed POST operations (which have no location).
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/bulk.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkReportsEachFailure
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkResolvesBulkIdReferences
+  - id: SCIMP-094
+    specification: rfc7644
+    section: "3.7.4"
+    level: MUST
+    title: The service provider defines its bulk limits
+    question: "How many operations can one SCIM bulk request carry?"
+    statement: >-
+      The service provider MUST define the maximum number of operations and maximum
+      payload size a client may send in a single request.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/bulk.go
+      - backend/internal/protocols/scim/discovery.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkLimits
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestServiceProviderConfigAttributes
+  - id: SCIMP-095
+    specification: rfc7644
+    section: "3.7.4"
+    level: MUST
+    title: A bulk request over a limit is answered with 413
+    question: "What does a SCIM bulk request that is too large return?"
+    statement: >-
+      If either limit is exceeded, the service provider MUST return HTTP response
+      code 413 (Payload Too Large).
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/bulk.go
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkLimits
+  - id: SCIMP-096
+    specification: rfc7644
+    section: "3.7.4"
+    level: MUST
+    title: The 413 response names the limit that was exceeded
+    question: "Does the 413 response of a SCIM bulk request say which limit?"
+    statement: >-
+      The returned response MUST specify the limit exceeded in the body of the error
+      response.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/bulk.go
+      - backend/internal/protocols/scim/errors.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkLimits
+  - id: SCIMP-097
+    specification: rfc7644
+    section: "3.8"
+    level: MUST
+    title: Requests and responses are JSON in UTF-8
+    question: "Which character encoding does SCIM use?"
+    statement: >-
+      Servers MUST accept requests and be able to return JSON-structured responses
+      using UTF-8 encoding [RFC3629]. UTF-8 SHALL be the default encoding format.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestUTF8IsAcceptedAndReturned
+  - id: SCIMP-098
+    specification: rfc7644
+    section: "3.8"
+    level: MUST
+    title: "Accept: application/scim+json is supported"
+    question: "Which Accept values does a SCIM service provider support?"
+    statement: >-
+      Service providers MUST support the "Accept" header "Accept:
+      application/scim+json" and SHOULD support the header "Accept:
+      application/json", both of which specify JSON documents conforming to
+      [RFC7159].
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-lifecycle
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestResponseMediaTypeFollowsAccept
+  - id: SCIMP-099
+    specification: rfc7644
+    section: "3.9"
+    level: MUST
+    title: attributes returns the minimum set and the attributes asked for
+    question: "What does a SCIM response contain when attributes is given?"
+    statement: >-
+      attributes When specified, the default list of attributes SHALL be overridden,
+      and each resource returned MUST contain the minimum set of resource attributes
+      and any attributes or sub-attributes explicitly requested by the "attributes"
+      parameter.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/query.go
+      - backend/internal/protocols/scim/schema.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestAttributesToReturn
+  - id: SCIMP-100
+    specification: rfc7644
+    section: "3.9"
+    level: MUST
+    title: excludedAttributes still returns the minimum set
+    question: "What does a SCIM response contain when excludedAttributes is given?"
+    statement: >-
+      excludedAttributes When specified, each resource returned MUST contain the
+      minimum set of resource attributes.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/query.go
+      - backend/internal/protocols/scim/schema.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestAttributesToReturn
+  - id: SCIMP-101
+    specification: rfc7644
+    section: "3.11"
+    level: SHOULD
+    title: An unsupported /Me alias is answered with 501
+    question: "What does a service provider without /Me return for it?"
+    statement: >-
+      A service provider that does NOT support this feature SHOULD respond with HTTP
+      status code 501 (Not Implemented).
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/plugin.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestUnknownEndpointsAnswerWithSCIMErrors
+  - id: SCIMP-102
+    specification: rfc7644
+    section: "3.12"
+    level: MUST
+    title: Errors are returned in a JSON body
+    question: "What format does a SCIM error response take?"
+    statement: >-
+      In addition to returning an HTTP response code, implementers MUST return the
+      errors in the body of the response in a JSON format, using the attributes
+      described below.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/errors.go
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestUnknownEndpointsAnswerWithSCIMErrors
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/auth_test.go
+        name: TestRequestWithoutCredentialsIsChallengedWithBearer
+  - id: SCIMP-103
+    specification: rfc7644
+    section: "3.12"
+    level: REQUIRED
+    title: The status of an error response is a JSON string
+    question: "Is status in a SCIM error response a number or a string?"
+    statement: >-
+      status The HTTP status code (see Section 6 of [RFC7231]) expressed as a JSON
+      string. REQUIRED.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/errors.go
+      - backend/internal/protocols/scim/resources.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestUnknownEndpointsAnswerWithSCIMErrors
+  - id: SCIMP-104
+    specification: rfc7644
+    section: "3.12"
+    level: SHOULD
+    title: Status codes are used as Table 8 describes
+    question: "Which HTTP status codes does a SCIM service provider use?"
+    statement: >-
+      Implementers SHOULD handle the identified HTTP status codes as described
+      below.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/errors.go
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/auth.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestUnknownEndpointsAnswerWithSCIMErrors
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestIfMatchGuardsChanges
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/auth_test.go
+        name: TestScopeDecidesRetrievalAndUpdate
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/bulk_test.go
+        name: TestBulkLimits
+  - id: SCIMP-105
+    specification: rfc7644
+    section: "3.13"
+    level: MUST
+    title: A version in the path is served or the request is rejected
+    question: "What does a SCIM request for /v1/Users return?"
+    statement: >-
+      When specified, service providers MUST perform the operation using the desired
+      version or reject the request.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/plugin.go
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestProtocolVersionInThePath
+  - id: SCIMP-106
+    specification: rfc7644
+    section: "3.13"
+    level: SHOULD
+    title: A path with no version uses the most recent version
+    question: "Does a SCIM request path need the v2 segment?"
+    statement: >-
+      When omitted, service providers SHOULD perform the operation using the most
+      recent SCIM protocol version supported by the service provider.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/plugin.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestProtocolVersionInThePath
+  - id: SCIMP-107
+    specification: rfc7644
+    section: "3.14"
+    level: MUST
+    title: An ETag is in the ETag header and in meta.version
+    question: "Where does a SCIM service provider put a resource's version?"
+    statement: >-
+      When supported, SCIM ETags MUST be specified as an HTTP header and SHOULD be
+      specified within the 'version' attribute contained in the resource's 'meta'
+      attribute.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: user-lifecycle
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/resources.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestCreatedUserIsDescribedByItsHeaders
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestConditionalRetrieval
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/patch_test.go
+        name: TestIfMatchGuardsChanges
+  - id: SCIMP-108
+    specification: rfc7644
+    section: "4"
+    level: SHALL
+    title: /ServiceProviderConfig returns the ServiceProviderConfig schema
+    question: "Which schemas value does /ServiceProviderConfig return?"
+    statement: >-
+      This endpoint SHALL return responses with a JSON object using a "schemas"
+      attribute of "urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig".
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: schema-discovery
+    implementation:
+      - backend/internal/protocols/scim/discovery.go
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestServiceProviderConfigAttributes
+  - id: SCIMP-109
+    specification: rfc7644
+    section: "4"
+    level: SHALL
+    title: /Schemas returns every supported schema in a ListResponse
+    question: "What does GET /Schemas return?"
+    statement: >-
+      An HTTP GET to the endpoint "/Schemas" SHALL return all supported schemas in
+      ListResponse format (see Figure 3).
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: schema-discovery
+    implementation:
+      - backend/internal/protocols/scim/discovery.go
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestSchemasAreListedAndDescribeTheirAttributes
+    notes: >-
+      This service provider lists the schema and the schema extension its resource
+      types name: User, Group and the enterprise User extension.
+  - id: SCIMP-110
+    specification: rfc7644
+    section: "4"
+    level: SHALL
+    title: ResourceTypes and Schemas are listed in a ListResponse
+    question: "In which form are several ResourceTypes returned?"
+    statement: >-
+      When returning multiple ResourceTypes or Schemas, the message form described
+      by the "urn:ietf:params:scim:api:messages:2.0:ListResponse" (ListResponse)
+      form SHALL be used as shown in Figure 3 and in Figure 9 below.
+    roles: [service_provider]
+    applicability: applicable
+    looking_glass:
+      protocol: scim
+      flow: schema-discovery
+    implementation:
+      - backend/internal/protocols/scim/discovery.go
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestResourceTypesNameTheirSchemas
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestSchemasAreListedAndDescribeTheirAttributes
+  - id: SCIMP-111
+    specification: rfc7644
+    section: "4"
+    level: SHALL
+    title: Discovery endpoints ignore sorting and pagination
+    question: "Does count limit the list /Schemas returns?"
+    statement: >-
+      Query parameters described in Section 3.4.2, such as filtering, sorting, and
+      pagination, SHALL be ignored.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/discovery_test.go
+        name: TestDiscoveryIgnoresSortingAndPagination
+  - id: SCIMP-112
+    specification: rfc7644
+    section: "4"
+    level: SHOULD
+    title: A filter on a discovery endpoint is answered with 403
+    question: "What does /Schemas return when the request has a filter?"
+    statement: >-
+      If a "filter" is provided, the service provider SHOULD respond with HTTP
+      status code 403 (Forbidden) to ensure that clients cannot incorrectly assume
+      that any matching conditions specified in a filter are true.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/auth_test.go
+        name: TestFilteredDiscoveryQueryIsForbidden
+  - id: SCIMP-113
+    specification: rfc7644
+    section: "5"
+    level: MUST
+    title: userName is compared by the PRECIS rules
+    question: "How does a service provider compare two userName values?"
+    statement: >-
+      Before comparing or evaluating the uniqueness of a "userName" or "password"
+      attribute, service providers MUST use the preparation, enforcement, and
+      comparison of internationalized strings (PRECIS) preparation and comparison
+      rules described in Sections 3 and 4, respectively, of [RFC7613], which is
+      based on the PRECIS framework specification [RFC7564].
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/storage.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestUserNameIsUniqueWithoutRegardToCase
+    notes: >-
+      This service provider does not keep a password, so only userName is compared.
+  - id: SCIMP-114
+    specification: rfc7644
+    section: "7.8"
+    level: MUST
+    title: Unicode strings are prepared before they are compared
+    question: "Are two spellings of one userName the same to a service provider?"
+    statement: >-
+      When comparing Unicode strings such as those in query filters or testing for
+      uniqueness of usernames and passwords, strings MUST be appropriately prepared
+      before comparison.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/storage.go
+      - backend/internal/protocols/scim/filter.go
+      - backend/internal/protocols/scim/query.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/resource_test.go
+        name: TestUserNameIsUniqueWithoutRegardToCase
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestFilterOperators
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestStringsArePreparedBeforeComparison
+  - id: SCIMP-115
+    specification: rfc7644
+    section: "7.1"
+    level: MUST NOT
+    title: A client does not put userinfo in a request URI
+    question: "Can a SCIM client send credentials in the URI?"
+    statement: >-
+      As stated in Section 2.7.1 of [RFC7230], a SCIM client MUST NOT generate the
+      "userinfo" (i.e., username and password) component (and its "@" delimiter)
+      when an "http" URI reference is generated with a message, as userinfo and its
+      "@" delimiter are now disallowed in HTTP.
+    roles: [client]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/handlers.go
+      - backend/internal/protocols/scim/client.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/sync_test.go
+        name: TestOutboundTargetCarriesNoUserinfo
+  - id: SCIMP-116
+    specification: rfc7644
+    section: "7.4"
+    level: MUST
+    title: A bearer token has a lifetime the service provider can check
+    question: "Does a SCIM service provider accept an expired access token?"
+    statement: >-
+      Bearer tokens MUST have a limited lifetime that can be determined directly or
+      indirectly (e.g., by checking with a validation service) by the service
+      provider.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/auth.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/auth_test.go
+        name: TestAccessTokenThatFailsValidationIsRefused
+  - id: SCIMP-117
+    specification: rfc7644
+    section: "7.5.2"
+    level: SHOULD
+    title: A GET filter on sensitive information is answered with 403
+    question: "Can a SCIM client filter on password in a GET request?"
+    statement: >-
+      Servers that receive HTTP GET requests using filters that contain sensitive or
+      confidential personal information SHOULD respond with HTTP status code 403 to
+      indicate that the operation is forbidden.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/query.go
+      - backend/internal/protocols/scim/errors.go
+      - backend/internal/protocols/scim/handlers.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/query_test.go
+        name: TestFilterThatNamesThePasswordIsNotTakenInAURI
+    notes: >-
+      This service provider refuses a GET filter that names the "password"
+      attribute, with the "scimType" error code "sensitive". The same filter is
+      taken in a POST query.
+  - id: SCIMP-118
+    specification: rfc7644
+    section: "7.7"
+    level: SHOULD
+    title: Access control tells client applications apart by their need
+    question: "Does every SCIM client get the same access?"
+    statement: >-
+      Service providers SHOULD define an access control model that differentiates
+      between individual client applications and their specific need to access
+      information, and any User self-service rights to review and update personal
+      profile information.
+    roles: [service_provider]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/scim/auth.go
+    tests:
+      - package: ./internal/protocols/scim
+        file: backend/internal/protocols/scim/auth_test.go
+        name: TestScopeDecidesRetrievalAndUpdate
+    notes: >-
+      A client gets the scopes its registration at the authorization server allows:
+      "scim.read" to retrieve and "scim.write" to change. This service provider has
+      no self-service alias, so a User has no access of its own.
 
 examples:
   - id: dpop-proof

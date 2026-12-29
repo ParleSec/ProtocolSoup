@@ -163,7 +163,7 @@ func (p *Plugin) authorize(next http.Handler) http.Handler {
 			if !errors.As(err, &refused) {
 				// The token could not be checked at all; that is not the
 				// client's failure.
-				WriteError(w, ErrInternalServer(err.Error()))
+				p.writeError(w, r, "RFC 7644 Section 2", ErrInternalServer(err.Error()))
 				return
 			}
 			// RFC 6750 Section 3.1, invalid_token: "The access token provided

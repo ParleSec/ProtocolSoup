@@ -1,6 +1,7 @@
 package scim
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -179,6 +180,29 @@ func TestInvalidFiltersAreRefused(t *testing.T) {
 	for name, filter := range map[string]string{
 		"an unknown operator":                  `userName regex "a.*"`,
 		"gt on a boolean":                      `active gt true`,
+		"gt on a binary":                       `x509Certificates gt "a"`,
+		"ge on a binary in a value filter":     `x509Certificates[value ge "a"]`,
+		"a boolean compared in a value filter": `emails[primary eq "true"]`,
+		// "The expression within square brackets ("[" and "]") MUST be a
+		// valid filter expression based upon sub-attributes of the parent
+		// attribute."
+		"no sub-attribute in a value filter": `emails[shoeSize eq "9"]`,
+		"a path in a value filter":           `emails[name.givenName eq "Zed"]`,
+		// "SCIM filters MUST conform to the following ABNF [RFC5234] rules":
+		// attrExp = attrPath SP compareOp SP compValue.
+		"no space before the value":            `userName eq"q.alpha@example.com"`,
+		"no space after the value":             `userName eq "q.alpha@example.com"and active eq true`,
+		"no space before and":                  `(title pr)and (userName pr)`,
+		"no space after or":                    `(title pr) or(userName pr)`,
+		"no space after a square bracket":      `emails[type eq "work"]and active eq true`,
+		"a space inside a bracket":             `( title pr)`,
+		"a space before a closing bracket":     `emails[type eq "work" ]`,
+		"a space before a square bracket":      `emails [type eq "work"]`,
+		"two spaces":                           `userName  pr`,
+		"a sub-attribute after a value filter": `emails[type eq "work"].value pr`,
+		"a space at the end":                   `userName pr `,
+		"a tab between the parts":              "userName\teq \"q.alpha@example.com\"",
+		"a line break in the filter":           "userName eq \"q.alpha@example.com\"\nand active eq true",
 		"le on a boolean":                      `active le false`,
 		"a string that is not closed":          `userName eq "abc`,
 		"an empty filter":                      ``,
@@ -197,10 +221,33 @@ func TestInvalidFiltersAreRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			recorder := f.filter(t, filter, "")
 			body := scimErrorBody(t, recorder)
-			if recorder.Code != http.StatusBadRequest || body["scimType"] != "invalidFilter" || body["status"] != "400" {
-				t.Errorf("status = %d, body = %v; want 400 invalidFilter", recorder.Code, body)
+			detail, _ := body["detail"].(string)
+			if recorder.Code != http.StatusBadRequest || body["scimType"] != "invalidFilter" || body["status"] != "400" || detail == "" {
+				t.Errorf("status = %d, body = %v; want 400 invalidFilter with a detail", recorder.Code, body)
 			}
 		})
+	}
+
+	// The answer does not depend on the resources held: a query over no
+	// Group is refused as it is over many.
+	server := newAuthTestServer(t)
+	var held struct {
+		Resources []struct {
+			ID string `json:"id"`
+		} `json:"Resources"`
+	}
+	if err := json.Unmarshal(server.request(t, http.MethodGet, "/scim/v2/Groups", nil, "").Body.Bytes(), &held); err != nil {
+		t.Fatal(err)
+	}
+	for _, group := range held.Resources {
+		server.request(t, http.MethodDelete, "/scim/v2/Groups/"+group.ID, nil, "")
+	}
+	if names, _ := listed(t, server.request(t, http.MethodGet, "/scim/v2/Groups", nil, "")); len(names) != 0 {
+		t.Fatalf("Groups are still held: %v", names)
+	}
+	recorder := server.request(t, http.MethodGet, "/scim/v2/Groups?filter="+url.QueryEscape(`displayName eq 5`), nil, "")
+	if body := scimErrorBody(t, recorder); recorder.Code != http.StatusBadRequest || body["scimType"] != "invalidFilter" {
+		t.Errorf("a string compared with a number, no Group held = %d %v, want 400 invalidFilter", recorder.Code, body)
 	}
 }
 
@@ -394,6 +441,20 @@ func TestQueryEndpoints(t *testing.T) {
 			t.Errorf("search with %s = %d, want 400", name, status)
 		}
 	}
+	// The refusals name their error: Table 9 has "invalidSyntax" for a body
+	// that "did not conform to the request schema" and "invalidFilter" for a
+	// filter that is not valid.
+	for body, scimType := range map[string]string{
+		`{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"filter":"userName pr"}`: "invalidSyntax",
+		`{"schemas":["` + searchURN + `"],"filter":"userName regex 1"}`:                     "invalidFilter",
+	} {
+		for _, path := range []string{"/scim/v2/.search", "/scim/v2/Users/.search", "/scim/v2/Groups/.search"} {
+			recorder := f.request(t, http.MethodPost, path, nil, body)
+			if got := scimErrorBody(t, recorder); recorder.Code != http.StatusBadRequest || got["scimType"] != scimType || got["status"] != "400" {
+				t.Errorf("POST %s with %s = %d %v, want 400 %s", path, body, recorder.Code, got, scimType)
+			}
+		}
+	}
 }
 
 // RFC 7644 Section 3.12: errors are returned "in the body of the response in
@@ -402,12 +463,187 @@ func TestUnknownEndpointsAnswerWithSCIMErrors(t *testing.T) {
 	f := newQueryFixture(t)
 	for path, want := range map[string]int{"/scim/v2/Widgets": http.StatusNotFound, "/scim/v2/Me": http.StatusNotImplemented} {
 		recorder := f.request(t, http.MethodGet, path, nil, "")
-		if body := scimErrorBody(t, recorder); recorder.Code != want || body["status"] != strconv.Itoa(want) {
-			t.Errorf("GET %s = %d %v, want %d", path, recorder.Code, body, want)
+		body := scimErrorBody(t, recorder)
+		schemas, _ := body["schemas"].([]interface{})
+		detail, _ := body["detail"].(string)
+		if recorder.Code != want || body["status"] != strconv.Itoa(want) || len(schemas) != 1 || schemas[0] != SchemaURNError || detail == "" {
+			t.Errorf("GET %s = %d %v, want %d in an Error message with a detail", path, recorder.Code, body, want)
 		}
 	}
 	recorder := f.request(t, http.MethodPost, "/scim/v2/Users/"+f.alpha, nil, `{}`)
 	if body := scimErrorBody(t, recorder); recorder.Code != http.StatusMethodNotAllowed || body["status"] != "405" {
 		t.Errorf("POST to a resource = %d %v, want a 405 SCIM error", recorder.Code, body)
+	}
+}
+
+// RFC 7644 Section 7.5.2: "Servers that receive HTTP GET requests using
+// filters that contain sensitive or confidential personal information SHOULD
+// respond with HTTP status code 403 to indicate that the operation is
+// forbidden. A "scimType" error code of "sensitive" may be returned to
+// indicate that the request must be submitted using POST."
+func TestFilterThatNamesThePasswordIsNotTakenInAURI(t *testing.T) {
+	f := newQueryFixture(t)
+	// The value compared is drawn for the test and is no credential.
+	filters := []string{
+		`password eq "` + rand.Text() + `"`,
+		`PASSWORD pr`,
+		`userName eq "q.alpha@example.com" and not (password co "x")`,
+		`urn:ietf:params:scim:schemas:core:2.0:User:password sw "t1"`,
+	}
+	for _, filter := range filters {
+		for _, endpoint := range []string{"/scim/v2/Users", "/scim/v2/"} {
+			recorder := f.request(t, http.MethodGet, endpoint+"?filter="+url.QueryEscape(filter), nil, "")
+			body := scimErrorBody(t, recorder)
+			if recorder.Code != http.StatusForbidden || body["scimType"] != "sensitive" || body["status"] != "403" {
+				t.Errorf("GET %s with %s = %d %v, want 403 sensitive", endpoint, filter, recorder.Code, body)
+			}
+		}
+		// The same query sent with POST is answered. The password is never
+		// stored, so no filter on it matches.
+		search, _ := json.Marshal(map[string]interface{}{"schemas": []string{searchURN}, "filter": filter})
+		recorder := f.request(t, http.MethodPost, "/scim/v2/Users/.search", nil, string(search))
+		if recorder.Code != http.StatusOK {
+			t.Errorf("POST /.search with %s = %d %s, want 200", filter, recorder.Code, recorder.Body.String())
+		}
+	}
+	// A filter on another attribute is taken in a URI.
+	if names, _ := listed(t, f.filter(t, `userName eq "q.alpha@example.com"`, "")); len(names) != 1 {
+		t.Errorf("a filter on userName matched %v", names)
+	}
+}
+
+// RFC 7644 Section 3.4.2: service providers "SHOULD ignore any query
+// parameters they do not recognize instead of rejecting the query for
+// versioning compatibility reasons."
+func TestUnrecognizedQueryParametersAreIgnored(t *testing.T) {
+	f := newQueryFixture(t)
+	want, _ := listed(t, f.filter(t, mine+`userName pr`, ""))
+	for _, extra := range []string{"&cursor=abc", "&apiVersion=3&trace=on", "&Filter=nothing"} {
+		recorder := f.filter(t, mine+`userName pr`, extra)
+		if names, _ := listed(t, recorder); recorder.Code != http.StatusOK || len(want) != 3 || !reflect.DeepEqual(names, want) {
+			t.Errorf("query with %q = %d %v, want 200 %v", extra, recorder.Code, names, want)
+		}
+	}
+	if recorder := f.request(t, http.MethodGet, "/scim/v2/Users/"+f.alpha+"?expand=groups", nil, ""); recorder.Code != http.StatusOK {
+		t.Errorf("retrieval with an unrecognized parameter = %d", recorder.Code)
+	}
+}
+
+// RFC 7644 Section 7.8: "When comparing Unicode strings such as those in
+// query filters or testing for uniqueness of usernames and passwords, strings
+// MUST be appropriately prepared before comparison." The stored displayName
+// has the composed character U+00EB; the filters spell it as "e" and the
+// combining diaeresis U+0308.
+func TestStringsArePreparedBeforeComparison(t *testing.T) {
+	f := newQueryFixture(t)
+	recorder, _ := f.createUser(t, `{"schemas":["`+userURN+`"],"userName":"q.zoe@example.com","displayName":"Zo\u00eb Delta","externalId":"Zo\u00eb-7"}`)
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", recorder.Code, recorder.Body.String())
+	}
+	for name, testCase := range map[string]struct {
+		filter string
+		want   int
+	}{
+		"the decomposed form":                             {"displayName eq \"Zoe\u0308 Delta\"", 1},
+		"the decomposed form in another case":             {"displayName eq \"ZOE\u0308 DELTA\"", 1},
+		"the start of the decomposed form":                {"displayName sw \"zoe\u0308\"", 1},
+		"case exact, the decomposed form":                 {"externalId eq \"Zoe\u0308-7\"", 1},
+		"case exact, the decomposed form in another case": {"externalId eq \"ZOE\u0308-7\"", 0},
+		"another character":                               {"displayName eq \"Zoe Delta\"", 0},
+	} {
+		if names, _ := listed(t, f.filter(t, testCase.filter, "")); len(names) != testCase.want {
+			t.Errorf("%s: %s matched %v, want %d", name, testCase.filter, names, testCase.want)
+		}
+	}
+}
+
+// RFC 7644 Section 3.4.2.4, count: "When specified, the service provider MUST
+// NOT return more results than specified, although it MAY return fewer
+// results." The most a page holds is the filter.maxResults that
+// ServiceProviderConfig publishes.
+func TestPageHoldsNoMoreThanMaxResults(t *testing.T) {
+	server := newAuthTestServer(t)
+	for i := 0; i < maxResults+5; i++ {
+		if recorder, _ := server.createUser(t, userBody("page."+strconv.Itoa(i)+"@example.com", "")); recorder.Code != http.StatusCreated {
+			t.Fatalf("create %d = %d %s", i, recorder.Code, recorder.Body.String())
+		}
+	}
+	filter := "/scim/v2/Users?filter=" + url.QueryEscape(`userName sw "page."`)
+	for name, parameters := range map[string]string{"a count above the limit": "&count=500", "no count": ""} {
+		names, list := listed(t, server.request(t, http.MethodGet, filter+parameters, nil, ""))
+		if len(names) != maxResults || list["itemsPerPage"] != float64(maxResults) || list["totalResults"] != float64(maxResults+5) {
+			t.Errorf("%s: %d resources, itemsPerPage %v, totalResults %v; want %d, %d and %d", name, len(names), list["itemsPerPage"], list["totalResults"], maxResults, maxResults, maxResults+5)
+		}
+	}
+	// The rest is on the next page.
+	if names, list := listed(t, server.request(t, http.MethodGet, filter+"&startIndex="+strconv.Itoa(maxResults+1), nil, "")); len(names) != 5 || list["startIndex"] != float64(maxResults+1) {
+		t.Errorf("the second page holds %d resources from startIndex %v, want 5 from %d", len(names), list["startIndex"], maxResults+1)
+	}
+	config := discovered(t, server, "/scim/v2/ServiceProviderConfig")
+	if published, _ := config["filter"].(map[string]interface{}); published["maxResults"] != float64(maxResults) {
+		t.Errorf("filter.maxResults = %v, want %d", published["maxResults"], maxResults)
+	}
+}
+
+// RFC 7644 Section 3.4.2.3 has sorting follow the attribute's type, and for a
+// String its "caseExact" characteristic. externalId is case exact, so "B"
+// sorts before "a"; displayName is not, so "a" sorts before "B".
+func TestSortingFollowsCaseExact(t *testing.T) {
+	server := newAuthTestServer(t)
+	for _, value := range []string{"b", "B", "a"} {
+		name := "lower"
+		if value == "B" {
+			name = "upper"
+		}
+		body := userBody("sort."+name+"."+strings.ToLower(value)+"@example.com", `,"externalId":"`+value+`","displayName":"`+value+` `+name+`"`)
+		if recorder, _ := server.createUser(t, body); recorder.Code != http.StatusCreated {
+			t.Fatalf("create = %d %s", recorder.Code, recorder.Body.String())
+		}
+	}
+	order := func(sortBy string) []string {
+		names, _ := listed(t, server.request(t, http.MethodGet, "/scim/v2/Users?filter="+url.QueryEscape(`userName sw "sort."`)+"&sortBy="+sortBy, nil, ""))
+		return names
+	}
+	if got, want := order("externalId"), []string{"sort.upper.b@example.com", "sort.lower.a@example.com", "sort.lower.b@example.com"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("by externalId = %v, want %v", got, want)
+	}
+	if got, want := order("displayName"), []string{"sort.lower.a@example.com", "sort.lower.b@example.com", "sort.upper.b@example.com"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("by displayName = %v, want %v", got, want)
+	}
+}
+
+// RFC 7644 Section 3.9 names the requests the parameters apply to, the
+// responses to POST, PUT and PATCH among them, and Section 3.5.2: "The server
+// MUST return a 200 OK if the "attributes" parameter is specified in the
+// request."
+func TestAttributesApplyToCreateReplaceAndPatch(t *testing.T) {
+	f := newQueryFixture(t)
+	user := `{"schemas":["` + userURN + `"],"userName":"q.delta@example.com","displayName":"Delta","title":"Engineer","nickName":"Dee"}`
+	keys := func(recorder *httptest.ResponseRecorder, status int) []string {
+		t.Helper()
+		var body map[string]interface{}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil || recorder.Code != status {
+			t.Fatalf("status = %d, want %d: %s", recorder.Code, status, recorder.Body.String())
+		}
+		names := make([]string, 0, len(body))
+		for name := range body {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		return names
+	}
+	created := f.request(t, http.MethodPost, "/scim/v2/Users?attributes=displayName", nil, user)
+	if got, want := keys(created, http.StatusCreated), []string{"displayName", "id", "schemas"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("POST with attributes=displayName returns %v, want %v", got, want)
+	}
+	path := strings.TrimPrefix(created.Header().Get("Location"), testOrigin)
+	if got, want := keys(f.request(t, http.MethodPut, path+"?attributes=title", nil, user), http.StatusOK), []string{"id", "schemas", "title"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("PUT with attributes=title returns %v, want %v", got, want)
+	}
+	if got, want := keys(f.patch(t, path+"?attributes=nickName", `[{"op":"replace","path":"title","value":"Lead"}]`, nil), http.StatusOK), []string{"id", "nickName", "schemas"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("PATCH with attributes=nickName returns %v, want %v", got, want)
+	}
+	if got := keys(f.request(t, http.MethodPut, path+"?excludedAttributes=title,nickName", nil, user), http.StatusOK); strings.Contains(strings.Join(got, ","), "title") || strings.Contains(strings.Join(got, ","), "nickName") {
+		t.Errorf("PUT with excludedAttributes=title,nickName returns %v", got)
 	}
 }
