@@ -974,31 +974,30 @@ requirements:
       redirect_uri: OPTIONAL. String containing a URI. When this parameter is
       present the Wallet MUST redirect the user agent to this URI.
     roles: [wallet]
-    applicability: deviation
-    adr: docs/packages/wallet.md
+    applicability: applicable
     implementation:
       - backend/cmd/walletharness/main.go
-      - backend/cmd/walletharness/outbound.go
       - wallet-ui/src/App.tsx
-      - docs/packages/wallet.md
     tests:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/main_test.go
-        name: TestValidateBrowserRedirectURI
+        name: TestVerifierRedirectEndpointRedirectsTheUserAgentOnce
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/main_test.go
-        name: TestAddVerifierRedirectReportsWhatTheWalletDid
+        name: TestAddVerifierRedirectHoldsTheURIAndReportsIt
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestRequireAbsoluteURI
     notes: >-
-      Behavior covered by this row: the wallet returns an https redirect_uri
-      that has a host and no userinfo to its page, whatever the host, and the
-      page navigates to it. HAIP 1.0 Section 5.1 repeats the requirement for
-      its profile. Deviation: the wallet does not redirect to a URI with any
-      other scheme, apart from http at the origin of its own configured
-      target or issuer on a local run, nor to one that carries userinfo. It
-      reports the URI and the reason as redirect_uri_not_followed and in a
-      verifier_redirect Looking Glass event. Open work, recorded in
-      docs/packages/wallet.md. A relative reference is refused under the same
-      section, which defines the value as an absolute URI.
+      Behavior covered by this row: the wallet holds the redirect_uri and
+      returns wallet_redirect_path, a route of its own that answers the user
+      agent with 303 See Other and the URI, as received, in Location. The
+      scheme, host and userinfo are not judged; the user agent decides what
+      it opens. The wallet page navigates only to that route. HAIP 1.0
+      Section 5.1 repeats the requirement for its profile (CW-H020). A value
+      that is not an absolute URI, as the same section defines redirect_uri,
+      is reported in redirect_uri_not_followed and in a verifier_redirect
+      Looking Glass event.
 
   - id: CI-005
     specification: oid4vci
@@ -4657,6 +4656,33 @@ requirements:
       batch_credential_issuance metadata parameter" (CI-017). The wallet
       reads that parameter and asks for a batch in one Credential Request,
       at issuance and when it refreshes with a Refresh Token (CW-089).
+
+  - id: CW-H020
+    specification: haip
+    section: "5.1"
+    level: MUST
+    title: Wallet follows the redirect to redirect_uri
+    question: "What does a HAIP wallet do with the redirect_uri a Verifier returns after a presentation?"
+    statement: >-
+      Wallets MUST follow the redirect to redirect_uri.
+    roles: [wallet]
+    applicability: applicable
+    implementation:
+      - backend/cmd/walletharness/main.go
+      - wallet-ui/src/App.tsx
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestVerifierRedirectEndpointRedirectsTheUserAgentOnce
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestAddVerifierRedirectHoldsTheURIAndReportsIt
+    notes: >-
+      Behavior covered by this row: after a presentation to a HAIP request
+      the wallet redirects the user agent to the redirect_uri the Response
+      Endpoint returned, by the route VP-031 describes. The same section has
+      the Verifier return redirect_uri and reject a presentation whose
+      redirect back does not arrive.
 
   - id: CW-089
     specification: oid4vci

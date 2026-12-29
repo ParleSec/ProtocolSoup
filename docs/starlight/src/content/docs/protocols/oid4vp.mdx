@@ -226,11 +226,12 @@ Credential Manager), not a hosted web wallet.
   (optional `credential_sets` entries that do not match are omitted).
   Encrypted responses use ECDH-ES JWE (`response=<compact JWE>`).
 - After a presentation, the wallet redirects the user agent to the
-  `redirect_uri` the Response Endpoint returned (Section 8.2). It follows an
-  `https` URI with a host and no userinfo, whatever the host, and an `http`
-  URI only at its own configured target or issuer origin when that origin is
-  `http`. A URI with any other scheme is not followed, and the wallet says so
-  in `redirect_uri_not_followed` and in a `verifier_redirect` Looking Glass
+  `redirect_uri` the Response Endpoint returned (Section 8.2). It holds the
+  URI and returns `wallet_redirect_path`; that route answers the user agent
+  with `303 See Other` and the URI in `Location`, whatever its scheme, and
+  the wallet page navigates only to that route. A value that is not an
+  absolute URI has no redirect, and the wallet says so in
+  `redirect_uri_not_followed`. Both are a `verifier_redirect` Looking Glass
   event.
 - `dc_api.jwt` remains deferred pending a native wallet provider.
 

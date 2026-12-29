@@ -100,7 +100,7 @@ Resolve then present (wallet UI path):
 
 `/api/resolve`, `/api/preview`, `/api/present`, and `/submit` return `_protocol_exchanges`: the wallet's own record of each HTTP hop it made for the call, such as the request object retrieval and the Authorization Response POST to `response_uri`. Error responses carry them too, so a refusal includes the exchange that caused it.
 
-When the verifier's Response Endpoint returns a `redirect_uri` (OpenID4VP 1.0 Section 8.2), `/api/present` and `/submit` return it as `redirect_uri` for the user agent to open, when it is `https` with a host and no userinfo. One the wallet does not follow is left out, and `redirect_uri_not_followed` gives the reason. The verifier's reply is in `upstream_body` as it was received.
+When the verifier's Response Endpoint returns a `redirect_uri` (OpenID4VP 1.0 Section 8.2), `/api/present` and `/submit` return it as `redirect_uri`, as received, with `wallet_redirect_path`. `GET {{ORIGIN}}<wallet_redirect_path>` answers once with `303 See Other` and the URI in `Location`; send the user agent there, or open `redirect_uri` in the user agent that started the request. A value that is not an absolute URI has no redirect, and `redirect_uri_not_followed` gives the reason. The verifier's reply is in `upstream_body` as it was received.
 
 ## Errors
 

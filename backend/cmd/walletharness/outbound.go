@@ -150,22 +150,6 @@ func (s *walletHarnessServer) trustedHostList() []string {
 	return hosts
 }
 
-// isConfiguredHTTPOrigin reports whether hostWithPort is the origin of the
-// wallet's configured target or issuer and that origin is http, as it is on
-// a local or Compose run.
-func (s *walletHarnessServer) isConfiguredHTTPOrigin(hostWithPort string) bool {
-	if s == nil {
-		return false
-	}
-	for _, base := range []string{s.targetBaseURL, s.issuerBaseURL} {
-		configured, err := url.Parse(strings.TrimSpace(base))
-		if err == nil && configured.Scheme == "http" && configured.Host != "" && strings.EqualFold(configured.Host, hostWithPort) {
-			return true
-		}
-	}
-	return false
-}
-
 func (s *walletHarnessServer) isTrustedURLHost(hostWithPort string) bool {
 	hostWithPort = strings.ToLower(strings.TrimSpace(hostWithPort))
 	if hostWithPort == "" {

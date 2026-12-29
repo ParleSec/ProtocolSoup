@@ -119,19 +119,19 @@ wallet-driven authorization-code / HAIP issuance path is exercised.
     an mdoc plan to an SD-JWT plan)
   - Result UI treats `response_uri` 2xx replies (`redirect_uri` or empty
     body) as accepted; Looking Glass `result.policy.allowed` remains the denial
-    signal for ProtocolSoup verifiers. The wallet follows a verifier `redirect_uri`
-    (OID4VP 1.0 Section 8.2) when it is `https` with a host and no userinfo, whatever
-    the host, and when it is `http` at the origin of `WALLET_TARGET_BASE_URL` or
-    `WALLET_ISSUER_BASE_URL` where that origin is `http`. `/api/present` and `/submit`
-    return a followed URI as `redirect_uri`, and the reason for one that is not
-    followed as `redirect_uri_not_followed`. Both are a `verifier_redirect` Looking
-    Glass event.
-  - Deviation (requirement VP-031): OID4VP 1.0 Section 8.2 requires the redirect
-    whenever `redirect_uri` is present (MUST), and HAIP 1.0 Section 5.1 repeats it.
-    The wallet does not follow a URI with a scheme other than those above, such as
-    an app link with a verifier's own scheme, or one that carries userinfo. This is
-    open work: decide which other schemes a wallet that runs in a browser tab can
-    hand to the user agent, and follow those.
+    signal for ProtocolSoup verifiers.
+  - The wallet redirects the user agent to every verifier `redirect_uri` (OID4VP 1.0
+    Section 8.2, HAIP 1.0 Section 5.1; requirements VP-031 and CW-H020). `/api/present`
+    and `/submit` return the URI as `redirect_uri`, as received, with
+    `wallet_redirect_path`. The wallet page navigates to that path.
+  - A `redirect_uri` that is not an absolute URI (RFC 3986 Section 4.3) has no
+    redirect: the response gives the reason as `redirect_uri_not_followed`. Both
+    outcomes are a `verifier_redirect` Looking Glass event.
+- `GET /api/redirect/{handle}`
+  - Answers `303 See Other` with the held `redirect_uri` in `Location`, whatever its
+    scheme, and no body. The user agent decides what it opens.
+  - A handle is answered once, then `404`. A wallet session holds the redirect of its
+    latest presentation only, until it is requested or the session expires.
 - `POST /submit`
   - Supports `mode=one_click` (default)
   - Supports `mode=stepwise` with steps: `bootstrap`, `issue_credential`, `build_presentation`, `submit_response`

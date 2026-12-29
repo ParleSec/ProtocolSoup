@@ -136,6 +136,7 @@ type PresentResponse = {
   response_mode?: string
   response_uri?: string
   redirect_uri?: string
+  wallet_redirect_path?: string
   redirect_uri_not_followed?: string
   wallet_subject?: string
   wallet_scope?: string
@@ -286,10 +287,10 @@ function isLoopbackHostname(host: string): boolean {
   return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]'
 }
 
-// The wallet backend decides whether a verifier redirect_uri is followed
-// (validateBrowserRedirectURI) and returns it only when it is. This check
-// covers what the browser itself must hold to: https, or http to this machine
-// where the caller allows it, and no userinfo.
+// Checks an authorization URL this page navigates to itself: https, or http
+// to this machine where the caller allows it, and no userinfo. A verifier
+// redirect_uri does not pass through here: the wallet backend redirects the
+// user agent to it (walletRedirectPath).
 function requireSafeBrowserNavigationURL(rawURL: string, mode: 'https' | 'https-or-local-http' = 'https'): string {
   let parsed: URL
   try {
@@ -311,6 +312,15 @@ function requireSafeBrowserNavigationURL(rawURL: string, mode: 'https' | 'https-
     return parsed.toString()
   }
   throw new Error('Redirect URL must use HTTPS')
+}
+
+// OpenID4VP 1.0 Section 8.2: the wallet redirects the user agent to the
+// verifier's redirect_uri. This page navigates only to the wallet's own
+// redirect route, which answers 303 with that URI in Location, so no script
+// here opens a URI a verifier chose.
+function walletRedirectPath(rawPath: unknown): string {
+  const path = String(rawPath || '').trim()
+  return /^\/api\/redirect\/[A-Za-z0-9_-]+$/.test(path) ? path : ''
 }
 
 function normalizeAuthorizationRedirectTarget(rawURL: string): string {
@@ -1585,17 +1595,11 @@ export default function WalletApp() {
       try {
         setSession(await apiRequest<SessionPayload>('/api/session', 'GET'))
       } catch { /* the next session load reports it */ }
-      const redirectURI = String(response.redirect_uri || '').trim()
-      if (redirectURI) {
-        try {
-          const safeRedirectURI = requireSafeBrowserNavigationURL(redirectURI, 'https-or-local-http')
-          setBanner('Presentation accepted; continuing to verifier redirect', 'success')
-          window.location.assign(safeRedirectURI)
-          return
-        } catch (error) {
-          setBanner(toErrorMessage(error), 'error')
-          return
-        }
+      const redirectPath = walletRedirectPath(response.wallet_redirect_path)
+      if (redirectPath) {
+        setBanner('Presentation accepted; continuing to verifier redirect', 'success')
+        window.location.assign(redirectPath)
+        return
       }
       const notFollowed = String(response.redirect_uri_not_followed || '').trim()
       if (notFollowed) {

@@ -546,18 +546,31 @@ func init() {
 	capture.RegisterWallet("VP-031", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "redirect-uri-followed",
-			Description: "The hosted wallet first obtains a University Degree Credential from the production issuer, which is not shown. The conformance client has the production verifier create a HAIP direct_post.jwt request and asks the wallet to present to it. The verifier answers the wallet's Authorization Response with a redirect_uri, and the wallet returns that URI unchanged for its page to navigate to, recorded in a verifier_redirect Looking Glass event.",
+			Description: "The hosted wallet first obtains a University Degree Credential from the production issuer, which is not shown. The conformance client has the production verifier create a HAIP direct_post.jwt request and asks the wallet to present to it. The verifier answers the wallet's Authorization Response with a redirect_uri. The wallet returns that URI unchanged with wallet_redirect_path, its own redirect route, and records both in a verifier_redirect Looking Glass event. The conformance client then requests that route as a user agent would, and the wallet answers 303 See Other with the verifier's URI in Location.",
 			Actor:       conformance.ActorHostedWallet,
 			Expected:    conformance.OutcomeAccepted,
 			Run:         followRedirectOfHAIPResponse,
 		},
 		Failing: []*capture.Scenario{{
 			Name:        "relative-redirect-uri",
-			Description: "The hosted wallet first obtains a University Degree Credential from the production issuer, which is not shown. The conformance client then asks it to present to a counterparty request_uri whose request object is valid and ES256-signed. The counterparty's Response Endpoint accepts the Authorization Response and answers with a redirect_uri that is a relative reference, not the absolute URI Section 8.2 defines. The wallet's presentation stands; it does not navigate, and reports the URI and the reason in redirect_uri_not_followed and a verifier_redirect Looking Glass event.",
+			Description: "The hosted wallet first obtains a University Degree Credential from the production issuer, which is not shown. The conformance client then asks it to present to a counterparty request_uri whose request object is valid and ES256-signed. The counterparty's Response Endpoint accepts the Authorization Response and answers with a redirect_uri that is a relative reference, not the absolute URI Section 8.2 defines. The wallet's presentation stands; it offers no redirect route, and reports the value and the reason in redirect_uri_not_followed and a verifier_redirect Looking Glass event.",
 			Actor:       conformance.ActorCounterparty,
 			Expected:    conformance.OutcomeRejected,
 			Run:         relativeRedirectNotFollowed,
 		}},
+	})
+
+	capture.RegisterWallet("CW-H020", capture.Entry{
+		Passing: &capture.Scenario{
+			Name:        "haip-redirect-followed",
+			Description: "The hosted wallet first obtains a University Degree Credential from the production issuer, which is not shown. The conformance client has the production verifier create a HAIP direct_post.jwt request and asks the wallet to present to it. The verifier includes redirect_uri in its answer to the wallet's POST to the response_uri, as HAIP Section 5.1 requires of it. The conformance client requests the wallet's redirect route as a user agent would, and the wallet answers 303 See Other with that URI in Location.",
+			Actor:       conformance.ActorHostedWallet,
+			Expected:    conformance.OutcomeAccepted,
+			Run:         followRedirectOfHAIPResponse,
+		},
+		Unavailable: map[conformance.ArtefactKind]string{
+			conformance.KindFailing: "A HAIP Verifier always returns a redirect_uri and the wallet redirects to every absolute URI, so there is nothing for it to refuse under this profile. A value that is not an absolute URI is shown under VP-031.",
+		},
 	})
 
 	capture.RegisterWallet("VP-030", capture.Entry{
@@ -639,9 +652,11 @@ func init() {
 type verifierRedirect struct {
 	// returned is the redirect_uri member of the Response Endpoint's answer.
 	returned string
-	// followed is the URI the wallet gave its page to navigate to.
-	followed string
-	// notFollowed is the wallet's reason for not navigating.
+	// redirectURI is the URI the wallet reports it redirects to.
+	redirectURI string
+	// redirectPath is the wallet route that redirects the user agent to it.
+	redirectPath string
+	// notFollowed is the wallet's reason for offering no redirect.
 	notFollowed string
 }
 
@@ -666,10 +681,11 @@ func readVerifierRedirect(result *capture.WalletResult) (*verifierRedirect, erro
 		return nil, fmt.Errorf("the Response Endpoint's answer carries no redirect_uri")
 	}
 	redirect := &verifierRedirect{returned: answer.RedirectURI}
-	redirect.followed, _ = result.Body["redirect_uri"].(string)
+	redirect.redirectURI, _ = result.Body["redirect_uri"].(string)
+	redirect.redirectPath, _ = result.Body["wallet_redirect_path"].(string)
 	redirect.notFollowed, _ = result.Body["redirect_uri_not_followed"].(string)
-	if (redirect.followed == "") == (redirect.notFollowed == "") {
-		return nil, fmt.Errorf("the wallet's answer carries redirect_uri %q and redirect_uri_not_followed %q, want exactly one", redirect.followed, redirect.notFollowed)
+	if (redirect.redirectPath == "") == (redirect.notFollowed == "") || (redirect.redirectPath == "") != (redirect.redirectURI == "") {
+		return nil, fmt.Errorf("the wallet's answer carries redirect_uri %q, wallet_redirect_path %q and redirect_uri_not_followed %q, want a URI with its route or a reason", redirect.redirectURI, redirect.redirectPath, redirect.notFollowed)
 	}
 	events, _ := result.Body["_looking_glass_events"].([]any)
 	for _, raw := range events {
@@ -681,15 +697,19 @@ func readVerifierRedirect(result *capture.WalletResult) (*verifierRedirect, erro
 		if reason, _ := data["not_followed"].(string); reason != redirect.notFollowed {
 			return nil, fmt.Errorf("the wallet's verifier_redirect event gives the reason %q, its answer %q", reason, redirect.notFollowed)
 		}
+		if path, _ := data["wallet_redirect_path"].(string); path != redirect.redirectPath {
+			return nil, fmt.Errorf("the wallet's verifier_redirect event names the route %q, its answer %q", path, redirect.redirectPath)
+		}
 		return redirect, nil
 	}
 	return nil, fmt.Errorf("the wallet recorded no verifier_redirect Looking Glass event")
 }
 
-// followRedirectOfHAIPResponse is VP-031's passing scenario. Under the HAIP
-// profile the production verifier answers the Authorization Response with a
-// redirect_uri (HAIP 1.0 Section 5.1), which the wallet gives its page to
-// navigate to.
+// followRedirectOfHAIPResponse is the passing scenario of VP-031 and CW-H020.
+// Under the HAIP profile the production verifier answers the Authorization
+// Response with a redirect_uri (HAIP 1.0 Section 5.1). The wallet returns
+// its own redirect route, and the conformance client requests it as a user
+// agent would: the wallet answers 303 with the verifier's URI in Location.
 func followRedirectOfHAIPResponse(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
 	session, err := walletSessionWithDegree(ctx, env)
 	if err != nil {
@@ -723,8 +743,22 @@ func followRedirectOfHAIPResponse(ctx context.Context, env *capture.Env) (confor
 	if redirect.notFollowed != "" {
 		return conformance.OutcomeRejected, nil
 	}
-	if redirect.followed != redirect.returned {
-		return "", fmt.Errorf("the wallet gave its page %q, the Response Endpoint returned %q", redirect.followed, redirect.returned)
+	if redirect.redirectURI != redirect.returned {
+		return "", fmt.Errorf("the wallet reports the redirect_uri %q, the Response Endpoint returned %q", redirect.redirectURI, redirect.returned)
+	}
+	req, err := http.NewRequest(http.MethodGet, env.WalletURL+redirect.redirectPath, nil)
+	if err != nil {
+		return "", err
+	}
+	answer, err := env.Do(ctx, req)
+	if err != nil {
+		return "", err
+	}
+	if answer.Status != http.StatusSeeOther {
+		return "", fmt.Errorf("the wallet's redirect route answered %d %s, want 303", answer.Status, capture.Truncate(answer.Body))
+	}
+	if location := answer.Header.Get("Location"); location != redirect.returned {
+		return "", fmt.Errorf("the wallet redirects the user agent to %q, the Response Endpoint returned %q", location, redirect.returned)
 	}
 	return conformance.OutcomeAccepted, nil
 }
@@ -733,7 +767,7 @@ func followRedirectOfHAIPResponse(ctx context.Context, env *capture.Env) (confor
 // counterparty's Response Endpoint answers a valid presentation with a
 // redirect_uri that is a relative reference, where Section 8.2 defines an
 // absolute URI. The presentation itself is accepted, so the wallet answers
-// 200 and reports the redirect_uri as not followed.
+// 200, offers no redirect route and reports the value as not followed.
 func relativeRedirectNotFollowed(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
 	requestURI, err := counterpartyRequestURI(env, "vp-031")
 	if err != nil {
@@ -759,11 +793,11 @@ func relativeRedirectNotFollowed(ctx context.Context, env *capture.Env) (conform
 	if parsed, err := url.Parse(redirect.returned); err != nil || parsed.IsAbs() {
 		return "", fmt.Errorf("the counterparty returned redirect_uri %q, want a relative reference", redirect.returned)
 	}
-	if redirect.followed != "" {
+	if redirect.redirectPath != "" {
 		return conformance.OutcomeAccepted, nil
 	}
 	if !strings.Contains(redirect.notFollowed, "not an absolute URI") {
-		return "", fmt.Errorf("the wallet did not follow the redirect_uri for another reason: %s", redirect.notFollowed)
+		return "", fmt.Errorf("the wallet offered no redirect for another reason: %s", redirect.notFollowed)
 	}
 	return conformance.OutcomeRejected, nil
 }

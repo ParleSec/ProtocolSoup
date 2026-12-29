@@ -43,6 +43,7 @@ func (s *walletHarnessServer) registerRoutes(mux *http.ServeMux) {
 	mux.Handle("/api/oid4vci/callback", s.perClient(s.handleAPIOID4VCICallback))
 	mux.Handle("/api/preview", s.perClient(s.handleAPIPreview))
 	mux.Handle("/api/present", s.perClient(s.handleAPIPresent))
+	mux.Handle(verifierRedirectPath+"{handle}", s.perClient(s.handleVerifierRedirect))
 	mux.HandleFunc("/.well-known/did.json", s.handleWalletDIDDocument)
 	mux.HandleFunc("/wallet/", s.handleWalletDIDDocument)
 	mux.HandleFunc("/llms.txt", s.handleLLMsTxt)

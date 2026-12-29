@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/x509"
 	"embed"
 	"encoding/base64"
@@ -119,9 +120,20 @@ type walletMaterial struct {
 	AttestedKeyExpiry map[string]time.Time
 	// Refresh holds, per credential ID, what refreshing that Credential
 	// needs when its issuance returned a refresh_token (credential_refresh.go).
-	Refresh    map[string]*credentialRefresh
-	CreatedAt  time.Time
-	LastAccess time.Time
+	Refresh map[string]*credentialRefresh
+	// PendingRedirect is the redirect_uri the latest presentation's Response
+	// Endpoint returned, until the user agent asks for it
+	// (handleVerifierRedirect).
+	PendingRedirect *verifierRedirect
+	CreatedAt       time.Time
+	LastAccess      time.Time
+}
+
+// verifierRedirect is a redirect_uri a Response Endpoint returned (OpenID4VP
+// 1.0 Section 8.2), held under the handle the wallet answers it at.
+type verifierRedirect struct {
+	Handle string
+	URI    string
 }
 
 type walletCredentialMaterial struct {
@@ -1222,7 +1234,7 @@ func (s *walletHarnessServer) handleAPIPresent(w http.ResponseWriter, r *http.Re
 		"_looking_glass_events":       lgEvents,
 	}
 	instance.addTo(presentResponse)
-	s.addVerifierRedirect(presentResponse, upstreamBody, lgEvents)
+	s.addVerifierRedirect(wallet, presentResponse, upstreamBody, lgEvents)
 	respond(upstreamStatus, presentResponse)
 }
 
@@ -1412,7 +1424,7 @@ func (s *walletHarnessServer) handleSubmit(w http.ResponseWriter, r *http.Reques
 		"_looking_glass_events":       lgEvents,
 	}
 	instance.addTo(presentResponse)
-	s.addVerifierRedirect(presentResponse, upstreamBody, lgEvents)
+	s.addVerifierRedirect(wallet, presentResponse, upstreamBody, lgEvents)
 	respond(upstreamStatus, presentResponse)
 }
 
@@ -2976,7 +2988,7 @@ func (s *walletHarnessServer) handleStepwiseSubmit(respond func(int, interface{}
 			"_looking_glass_events":       submitLGEvents,
 		}
 		instance.addTo(presentResponse)
-		s.addVerifierRedirect(presentResponse, upstreamBody, submitLGEvents)
+		s.addVerifierRedirect(wallet, presentResponse, upstreamBody, submitLGEvents)
 		respond(upstreamStatus, presentResponse)
 		return
 
@@ -3276,15 +3288,21 @@ func extractVerifierRedirectURI(upstreamBody interface{}) string {
 	return strings.TrimSpace(asString(payload["redirect_uri"]))
 }
 
+// verifierRedirectPath is the wallet route that redirects the user agent to
+// a held redirect_uri; the handle follows it.
+const verifierRedirectPath = "/api/redirect/"
+
 // addVerifierRedirect acts on the redirect_uri a Response Endpoint returned.
 // OpenID4VP 1.0 Section 8.2: "When this parameter is present the Wallet MUST
-// redirect the user agent to this URI." The wallet's page is the user agent's
-// current document, so the wallet returns the URI as redirect_uri and the
-// page navigates to it. A URI validateBrowserRedirectURI refuses is not
-// followed: the response names the reason in redirect_uri_not_followed, and
-// the verifier's reply stays in upstream_body as it was received. Either
-// outcome is a Looking Glass event.
-func (s *walletHarnessServer) addVerifierRedirect(response map[string]interface{}, upstreamBody interface{}, events []walletLifecycleEvent) {
+// redirect the user agent to this URI." The wallet does so with an HTTP
+// redirect of its own. It holds the URI in the wallet session and returns
+// wallet_redirect_path, which the user agent requests and
+// handleVerifierRedirect answers with 303 and the URI in Location. The URI
+// is also returned as redirect_uri, as it was received. A value that is not
+// an absolute URI is not one a user agent can be redirected to: the response
+// names the reason in redirect_uri_not_followed. Either outcome is a Looking
+// Glass event.
+func (s *walletHarnessServer) addVerifierRedirect(wallet *walletMaterial, response map[string]interface{}, upstreamBody interface{}, events []walletLifecycleEvent) {
 	redirectURI := extractVerifierRedirectURI(upstreamBody)
 	if redirectURI == "" {
 		return
@@ -3294,56 +3312,108 @@ func (s *walletHarnessServer) addVerifierRedirect(response map[string]interface{
 		"redirect_uri":  redirectURI,
 		"rfc_reference": "OpenID4VP 1.0 Section 8.2",
 	}
-	if followed, err := s.validateBrowserRedirectURI(redirectURI); err == nil {
-		response["redirect_uri"] = followed
-		data["redirect_uri"] = followed
-	} else {
+	if err := requireAbsoluteURI(redirectURI); err != nil {
 		title = "Verifier Redirect Not Followed"
 		response["redirect_uri_not_followed"] = err.Error()
 		data["not_followed"] = err.Error()
+	} else {
+		redirectPath := verifierRedirectPath + s.holdVerifierRedirect(wallet, redirectURI)
+		response["redirect_uri"] = redirectURI
+		response["wallet_redirect_path"] = redirectPath
+		data["wallet_redirect_path"] = redirectPath
+		data["wallet_redirect_status"] = http.StatusSeeOther
 	}
 	response["_looking_glass_events"] = append(events, newWalletEvent("verifier_redirect", title, data))
 }
 
-// validateBrowserRedirectURI decides whether the wallet hands a verifier's
-// redirect_uri to the user agent. The Verifier chooses the URI (OpenID4VP 1.0
-// Section 8.2) and the user agent opens it from the End-User's own network,
-// so its host is not checked: the wallet makes no connection to it. Section
-// 8.2 defines the value as an absolute URI (RFC 3986 Section 4.3), so a
-// relative reference is not one the wallet can follow. The wallet follows an
-// https URI that has a host and no userinfo. It follows an http URI only at
-// the origin of its own configured target or issuer, which is http on a
-// local run. A URI with any other scheme is not followed.
-func (s *walletHarnessServer) validateBrowserRedirectURI(raw string) (string, error) {
-	normalized := strings.TrimSpace(raw)
-	if normalized == "" {
-		return "", fmt.Errorf("redirect_uri is empty")
-	}
-	// Suite alternate-happy-flow returns redirect_uri with a fragment-bound
-	// code_verifier. Some intermediaries percent-encode '#' as %23 inside the
-	// path; restore a real fragment so browsers/HTTP clients strip it correctly.
-	if !strings.Contains(normalized, "#") {
-		if idx := strings.Index(strings.ToLower(normalized), "%23"); idx >= 0 {
-			normalized = normalized[:idx] + "#" + normalized[idx+3:]
-		}
-	}
-	parsed, err := url.Parse(normalized)
+// requireAbsoluteURI reports why raw is not a URI a user agent can be
+// redirected to. OpenID4VP 1.0 Section 8.2 defines redirect_uri as an
+// absolute URI (RFC 3986 Section 4.3) that the Verifier chooses, so the
+// wallet refuses only a value that does not parse as a URI or has no scheme.
+// It does not judge the scheme, host or userinfo: the user agent opens the
+// URI from the End-User's own network and decides what it will open.
+func requireAbsoluteURI(raw string) error {
+	parsed, err := url.Parse(raw)
 	if err != nil {
-		return "", fmt.Errorf("invalid redirect_uri: %w", err)
+		return fmt.Errorf("invalid redirect_uri: %w", err)
 	}
 	if parsed.Scheme == "" {
-		return "", fmt.Errorf("redirect_uri is not an absolute URI (RFC 3986 Section 4.3)")
+		return fmt.Errorf("redirect_uri is not an absolute URI (RFC 3986 Section 4.3)")
 	}
-	if parsed.Scheme != "https" && (parsed.Scheme != "http" || !s.isConfiguredHTTPOrigin(parsed.Host)) {
-		return "", fmt.Errorf("redirect_uri scheme %q is not allowed", parsed.Scheme)
+	return nil
+}
+
+// holdVerifierRedirect keeps uri in the wallet session and returns the
+// handle it is answered at. A session holds one: the redirect of its latest
+// presentation.
+func (s *walletHarnessServer) holdVerifierRedirect(wallet *walletMaterial, uri string) string {
+	handle := randomValue(32)
+	s.mu.Lock()
+	wallet.PendingRedirect = &verifierRedirect{Handle: handle, URI: uri}
+	s.mu.Unlock()
+	return handle
+}
+
+// takeVerifierRedirect returns the URI held under handle and stops holding
+// it, so a handle is answered once.
+func (s *walletHarnessServer) takeVerifierRedirect(handle string) (string, bool) {
+	if handle == "" {
+		return "", false
 	}
-	if parsed.User != nil {
-		return "", fmt.Errorf("redirect_uri must not include userinfo")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pruneExpiredWalletsLocked(time.Now().UTC())
+	for _, wallet := range s.wallets {
+		if wallet == nil || wallet.PendingRedirect == nil {
+			continue
+		}
+		if subtle.ConstantTimeCompare([]byte(wallet.PendingRedirect.Handle), []byte(handle)) == 1 {
+			uri := wallet.PendingRedirect.URI
+			wallet.PendingRedirect = nil
+			return uri, true
+		}
 	}
-	if parsed.Hostname() == "" {
-		return "", fmt.Errorf("redirect_uri host is required")
+	return "", false
+}
+
+// handleVerifierRedirect redirects the user agent to the redirect_uri a
+// Response Endpoint returned (OpenID4VP 1.0 Section 8.2). It answers 303 See
+// Other with the URI in Location, whatever the URI's scheme: the user agent
+// decides what it opens, and no script of the wallet's page navigates to a
+// URI a Verifier chose. The answer has no body.
+func (s *walletHarnessServer) handleVerifierRedirect(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
 	}
-	return parsed.String(), nil
+	uri, held := s.takeVerifierRedirect(r.PathValue("handle"))
+	if !held {
+		writeJSON(w, http.StatusNotFound, map[string]string{
+			"error":             "not_found",
+			"error_description": "no verifier redirect is held under this handle; a handle is answered once",
+		})
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Location", locationFieldValue(uri))
+	w.WriteHeader(http.StatusSeeOther)
+}
+
+// locationFieldValue is uri as a Location field value: every byte that
+// cannot appear in a URI or a field value (a space, a control character, a
+// byte outside ASCII) is percent-encoded, and nothing else changes.
+func locationFieldValue(uri string) string {
+	var value strings.Builder
+	for i := 0; i < len(uri); i++ {
+		if b := uri[i]; b <= 0x20 || b >= 0x7f {
+			fmt.Fprintf(&value, "%%%02X", b)
+		} else {
+			value.WriteByte(b)
+		}
+	}
+	return value.String()
 }
 
 // preparePresentationCredentialOptions decides which Credential a request is
