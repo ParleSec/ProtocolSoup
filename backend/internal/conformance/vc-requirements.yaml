@@ -964,6 +964,42 @@ requirements:
       and redirect_uris, and accepts an attestation that carries other claims
       beside them. The verifier's attestation issuer adds jti.
 
+  - id: VP-031
+    specification: oid4vp
+    section: "8.2"
+    level: MUST
+    title: Wallet redirects the user agent to a returned redirect_uri
+    question: "What does a wallet do with the redirect_uri a Response Endpoint returns?"
+    statement: >-
+      redirect_uri: OPTIONAL. String containing a URI. When this parameter is
+      present the Wallet MUST redirect the user agent to this URI.
+    roles: [wallet]
+    applicability: deviation
+    adr: docs/packages/wallet.md
+    implementation:
+      - backend/cmd/walletharness/main.go
+      - backend/cmd/walletharness/outbound.go
+      - wallet-ui/src/App.tsx
+      - docs/packages/wallet.md
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestValidateBrowserRedirectURI
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/main_test.go
+        name: TestAddVerifierRedirectReportsWhatTheWalletDid
+    notes: >-
+      Behavior covered by this row: the wallet returns an https redirect_uri
+      that has a host and no userinfo to its page, whatever the host, and the
+      page navigates to it. HAIP 1.0 Section 5.1 repeats the requirement for
+      its profile. Deviation: the wallet does not redirect to a URI with any
+      other scheme, apart from http at the origin of its own configured
+      target or issuer on a local run, nor to one that carries userinfo. It
+      reports the URI and the reason as redirect_uri_not_followed and in a
+      verifier_redirect Looking Glass event. Open work, recorded in
+      docs/packages/wallet.md. A relative reference is refused under the same
+      section, which defines the value as an absolute URI.
+
   - id: CI-005
     specification: oid4vci
     section: "8.2"

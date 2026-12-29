@@ -100,6 +100,10 @@ func TestRequestObjectsBreakOneRuleEach(t *testing.T) {
 		"vp-020": func(c jwt.MapClaims) bool {
 			return c["client_id"] == "redirect_uri:"+c["response_uri"].(string) && c["iss"] == c["client_id"]
 		},
+		// VP-031's request is valid; its Response Endpoint's answer is not.
+		"vp-031": func(c jwt.MapClaims) bool {
+			return strings.HasSuffix(c["response_uri"].(string), "/scenarios/vp-031/response") && strings.HasPrefix(c["client_id"].(string), "decentralized_identifier:did:web:")
+		},
 		"vp-011": func(c jwt.MapClaims) bool {
 			entries, _ := c["transaction_data"].([]interface{})
 			if len(entries) != 1 {
@@ -426,6 +430,40 @@ func TestAttestedRequestNeedsAVerifierAttestationJWT(t *testing.T) {
 		if resp.StatusCode != http.StatusBadRequest || decodeJSON(t, body)["error"] != "invalid_request" {
 			t.Fatalf("%s: %d %s", name, resp.StatusCode, body)
 		}
+	}
+}
+
+// The VP-031 Response Endpoint answers a served state with a redirect_uri
+// that is a relative reference, where OpenID4VP 1.0 Section 8.2 defines an
+// absolute URI, and carries a value that differs from one answer to the next.
+func TestVP031ResponseReturnsARelativeRedirectURI(t *testing.T) {
+	server := newTestServer(t)
+	var returned []string
+	for range 2 {
+		_, body := get(t, server.URL+"/scenarios/vp-031/request")
+		claims, err := verifyRequestObject(t, server.URL, "vp-031", string(body))
+		if err != nil {
+			t.Fatalf("vp-031 request: %v", err)
+		}
+		resp, body := postForm(t, server.URL+"/scenarios/vp-031/response", url.Values{"state": {claims["state"].(string)}, "vp_token": {"x"}}, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("served state: %d %s", resp.StatusCode, body)
+		}
+		redirectURI, _ := decodeJSON(t, body)["redirect_uri"].(string)
+		parsed, err := url.Parse(redirectURI)
+		if err != nil || redirectURI == "" || parsed.IsAbs() || parsed.Host != "" {
+			t.Fatalf("redirect_uri = %q (%v), want a relative reference", redirectURI, err)
+		}
+		if !strings.HasPrefix(parsed.Fragment, "response_code=") || len(parsed.Fragment) < len("response_code=")+16 {
+			t.Fatalf("redirect_uri fragment = %q, want a response_code value", parsed.Fragment)
+		}
+		returned = append(returned, redirectURI)
+	}
+	if returned[0] == returned[1] {
+		t.Fatalf("two answers carry the same redirect_uri %q", returned[0])
+	}
+	if resp, body := postForm(t, server.URL+"/scenarios/vp-031/response", url.Values{"state": {"unknown"}, "vp_token": {"x"}}, nil); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unknown state: %d %s", resp.StatusCode, body)
 	}
 }
 

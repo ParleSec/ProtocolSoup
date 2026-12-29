@@ -31,7 +31,7 @@ const requestObjectLifetime = 5 * time.Minute
 // verifierScenarios lists the scenarios that publish a DID Document.
 var verifierScenarios = map[string]bool{
 	"vp-001": true, "vp-002": true, "vp-003": true, "vp-004": true,
-	"vp-011": true, "vp-012": true, "vp-020": true, "cw-h017": true,
+	"vp-011": true, "vp-012": true, "vp-020": true, "vp-031": true, "cw-h017": true,
 }
 
 func (c *counterparty) registerVerifierRoutes(mux *http.ServeMux) {
@@ -54,7 +54,18 @@ func (c *counterparty) registerVerifierRoutes(mux *http.ServeMux) {
 		claims["presentation_definition"] = map[string]interface{}{"id": "removed-draft-parameter", "input_descriptors": []interface{}{}}
 		c.rememberState("vp-003", claims["state"].(string))
 	}))
-	mux.HandleFunc("POST /scenarios/vp-003/response", c.handleVP003Response)
+	mux.HandleFunc("POST /scenarios/vp-003/response", c.receiveAuthorizationResponse("vp-003", func() map[string]interface{} {
+		return map[string]interface{}{}
+	}))
+	// VP-031: a valid, verifiable request whose Response Endpoint answers
+	// with a redirect_uri that is a relative reference, not the absolute URI
+	// OpenID4VP 1.0 Section 8.2 defines.
+	mux.HandleFunc("GET /scenarios/vp-031/request", c.serveRequestObject("vp-031", func(claims jwt.MapClaims) {
+		c.rememberState("vp-031", claims["state"].(string))
+	}))
+	mux.HandleFunc("POST /scenarios/vp-031/response", c.receiveAuthorizationResponse("vp-031", func() map[string]interface{} {
+		return map[string]interface{}{"redirect_uri": "/scenarios/vp-031/continue#response_code=" + randomToken()}
+	}))
 	// VP-004: the signed request wrapped in JSON and served as
 	// application/json instead of application/oauth-authz-req+jwt.
 	mux.HandleFunc("GET /scenarios/vp-004/request", c.handleVP004Request)
@@ -291,24 +302,27 @@ func (c *counterparty) handleCWH017Request(w http.ResponseWriter, _ *http.Reques
 	writeRequestObject(w, strings.Join(parts, "."))
 }
 
-// handleVP003Response receives the wallet's Authorization Response to the
-// VP-003 request (OpenID4VP 1.0 Section 8.2). The counterparty only checks
-// that state names a request it served; it does not verify the presentation.
-func (c *counterparty) handleVP003Response(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-	if err := r.ParseForm(); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": err.Error()})
-		return
+// receiveAuthorizationResponse receives the wallet's Authorization Response
+// to a scenario's request (OpenID4VP 1.0 Section 8.2) and answers it with
+// reply. The counterparty only checks that state names a request it served
+// for that scenario; it does not verify the presentation.
+func (c *counterparty) receiveAuthorizationResponse(scenario string, reply func() map[string]interface{}) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		if err := r.ParseForm(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": err.Error()})
+			return
+		}
+		if !c.consumeState(scenario, r.PostForm.Get("state")) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "state does not name a request this counterparty served"})
+			return
+		}
+		if strings.TrimSpace(r.PostForm.Get("vp_token")) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "vp_token is required"})
+			return
+		}
+		writeJSON(w, http.StatusOK, reply())
 	}
-	if !c.consumeState("vp-003", r.PostForm.Get("state")) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "state does not name a request this counterparty served"})
-		return
-	}
-	if strings.TrimSpace(r.PostForm.Get("vp_token")) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "vp_token is required"})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{})
 }
 
 const (

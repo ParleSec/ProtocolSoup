@@ -62,6 +62,7 @@ Every scenario named `<id>` is identified by `https://<host>/scenarios/<id>`. Re
 | VP-026 | `GET /scenarios/vp-026/request?attestation=<JWT>` | An attestation the counterparty signed whose `exp` passed an hour ago |
 | VP-027 | `GET /scenarios/vp-027/request?attestation=<JWT>` | A JWT the counterparty signed, in the `jwt` JOSE header, whose `typ` is `JWT` |
 | VP-028 | `GET /scenarios/vp-028/request?attestation=<JWT>` | An attestation the counterparty signed whose `nbf` is an hour away |
+| VP-031 | `GET /scenarios/vp-031/request`, `POST /scenarios/vp-031/response` | The request is valid; `/response` accepts a `state` it served, without verifying the presentation, and answers with a `redirect_uri` that is a relative reference |
 | CW-H017 | `GET /scenarios/cw-h017/request` | An ES256 request object whose signature does not verify |
 | CI-010 | `GET /scenarios/ci-010/credential-offer`, issuer and AS metadata, `POST /scenarios/ci-010/token`, `POST /scenarios/ci-010/credential` | The Credential Response carries an empty `credentials` array |
 | CW-006 | `GET /scenarios/cw-006/credential-offer` | The pre-authorized grant carries an empty `tx_code` object |

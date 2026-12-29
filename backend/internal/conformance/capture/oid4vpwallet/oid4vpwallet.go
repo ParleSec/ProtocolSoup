@@ -3,14 +3,16 @@
 // Prefix handling, unrecognised parameters, request_uri retrieval,
 // transaction_data, the wallet_nonce check after POST retrieval, the unsigned
 // request of the redirect_uri Client Identifier Prefix, the Verifier
-// Attestation JWT of the verifier_attestation prefix, and the HAIP floor of
-// validating ES256-signed requests. The conformance client calls the wallet's
-// API; the wallet's own hops join each artefact.
+// Attestation JWT of the verifier_attestation prefix, the HAIP floor of
+// validating ES256-signed requests, and the redirect_uri a Response Endpoint
+// returns. The conformance client calls the wallet's API; the wallet's own
+// hops join each artefact.
 package oid4vpwallet
 
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -541,6 +543,23 @@ func init() {
 		},
 	})
 
+	capture.RegisterWallet("VP-031", capture.Entry{
+		Passing: &capture.Scenario{
+			Name:        "redirect-uri-followed",
+			Description: "The hosted wallet first obtains a University Degree Credential from the production issuer, which is not shown. The conformance client has the production verifier create a HAIP direct_post.jwt request and asks the wallet to present to it. The verifier answers the wallet's Authorization Response with a redirect_uri, and the wallet returns that URI unchanged for its page to navigate to, recorded in a verifier_redirect Looking Glass event.",
+			Actor:       conformance.ActorHostedWallet,
+			Expected:    conformance.OutcomeAccepted,
+			Run:         followRedirectOfHAIPResponse,
+		},
+		Failing: []*capture.Scenario{{
+			Name:        "relative-redirect-uri",
+			Description: "The hosted wallet first obtains a University Degree Credential from the production issuer, which is not shown. The conformance client then asks it to present to a counterparty request_uri whose request object is valid and ES256-signed. The counterparty's Response Endpoint accepts the Authorization Response and answers with a redirect_uri that is a relative reference, not the absolute URI Section 8.2 defines. The wallet's presentation stands; it does not navigate, and reports the URI and the reason in redirect_uri_not_followed and a verifier_redirect Looking Glass event.",
+			Actor:       conformance.ActorCounterparty,
+			Expected:    conformance.OutcomeRejected,
+			Run:         relativeRedirectNotFollowed,
+		}},
+	})
+
 	capture.RegisterWallet("VP-030", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "other-claims-ignored",
@@ -613,6 +632,140 @@ func init() {
 			},
 		}},
 	})
+}
+
+// verifierRedirect is the redirect_uri a Response Endpoint returned
+// (OpenID4VP 1.0 Section 8.2) and what the wallet reported doing with it.
+type verifierRedirect struct {
+	// returned is the redirect_uri member of the Response Endpoint's answer.
+	returned string
+	// followed is the URI the wallet gave its page to navigate to.
+	followed string
+	// notFollowed is the wallet's reason for not navigating.
+	notFollowed string
+}
+
+// readVerifierRedirect reads the redirect_uri from the answer to the wallet's
+// Authorization Response hop, and the wallet's account of it from the
+// wallet's own answer and its verifier_redirect Looking Glass event.
+func readVerifierRedirect(result *capture.WalletResult) (*verifierRedirect, error) {
+	response, err := requireHop(result, stepAuthorizationResponse)
+	if err != nil {
+		return nil, err
+	}
+	if response.ResponseStatus != http.StatusOK {
+		return nil, fmt.Errorf("the Response Endpoint answered the Authorization Response %d %s", response.ResponseStatus, capture.Truncate([]byte(response.ResponseBody)))
+	}
+	var answer struct {
+		RedirectURI string `json:"redirect_uri"`
+	}
+	if err := json.Unmarshal([]byte(hopBody(response.ResponseBody, response.ResponseBodyEncoding)), &answer); err != nil {
+		return nil, fmt.Errorf("the Response Endpoint's answer is not a JSON object: %w", err)
+	}
+	if answer.RedirectURI == "" {
+		return nil, fmt.Errorf("the Response Endpoint's answer carries no redirect_uri")
+	}
+	redirect := &verifierRedirect{returned: answer.RedirectURI}
+	redirect.followed, _ = result.Body["redirect_uri"].(string)
+	redirect.notFollowed, _ = result.Body["redirect_uri_not_followed"].(string)
+	if (redirect.followed == "") == (redirect.notFollowed == "") {
+		return nil, fmt.Errorf("the wallet's answer carries redirect_uri %q and redirect_uri_not_followed %q, want exactly one", redirect.followed, redirect.notFollowed)
+	}
+	events, _ := result.Body["_looking_glass_events"].([]any)
+	for _, raw := range events {
+		event, _ := raw.(map[string]any)
+		if event["type"] != "verifier_redirect" {
+			continue
+		}
+		data, _ := event["data"].(map[string]any)
+		if reason, _ := data["not_followed"].(string); reason != redirect.notFollowed {
+			return nil, fmt.Errorf("the wallet's verifier_redirect event gives the reason %q, its answer %q", reason, redirect.notFollowed)
+		}
+		return redirect, nil
+	}
+	return nil, fmt.Errorf("the wallet recorded no verifier_redirect Looking Glass event")
+}
+
+// followRedirectOfHAIPResponse is VP-031's passing scenario. Under the HAIP
+// profile the production verifier answers the Authorization Response with a
+// redirect_uri (HAIP 1.0 Section 5.1), which the wallet gives its page to
+// navigate to.
+func followRedirectOfHAIPResponse(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
+	session, err := walletSessionWithDegree(ctx, env)
+	if err != nil {
+		return "", err
+	}
+	requestID, requestURI, err := capture.CreateRequest(ctx, env, capture.RequestOptions{
+		HAIP:         true,
+		ResponseMode: "direct_post.jwt",
+		Credential:   capture.SDJWTQuery(capture.UniversityDegreeVCT),
+	})
+	if err != nil {
+		return "", err
+	}
+	result, err := capture.CallWallet(ctx, env, capture.WalletCall{
+		Path: "/api/present", Body: map[string]any{"request_uri": requestURI}, Session: session,
+	})
+	if err != nil || result.Status != http.StatusOK {
+		return outcomeOf(result, err)
+	}
+	redirect, err := readVerifierRedirect(result)
+	if err != nil {
+		return "", err
+	}
+	policy, err := capture.FetchResult(ctx, env, requestID)
+	if err != nil {
+		return "", err
+	}
+	if !policy.Allowed {
+		return "", fmt.Errorf("the verifier denied the presentation: %s (%s)", strings.Join(policy.ReasonCodes, ", "), strings.Join(policy.Reasons, "; "))
+	}
+	if redirect.notFollowed != "" {
+		return conformance.OutcomeRejected, nil
+	}
+	if redirect.followed != redirect.returned {
+		return "", fmt.Errorf("the wallet gave its page %q, the Response Endpoint returned %q", redirect.followed, redirect.returned)
+	}
+	return conformance.OutcomeAccepted, nil
+}
+
+// relativeRedirectNotFollowed is VP-031's failing scenario: the
+// counterparty's Response Endpoint answers a valid presentation with a
+// redirect_uri that is a relative reference, where Section 8.2 defines an
+// absolute URI. The presentation itself is accepted, so the wallet answers
+// 200 and reports the redirect_uri as not followed.
+func relativeRedirectNotFollowed(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
+	requestURI, err := counterpartyRequestURI(env, "vp-031")
+	if err != nil {
+		return "", err
+	}
+	session, err := walletSessionWithDegree(ctx, env)
+	if err != nil {
+		return "", err
+	}
+	result, err := capture.CallWallet(ctx, env, capture.WalletCall{
+		Path: "/api/present", Body: map[string]any{"request_uri": requestURI, "approve_external_trust": true}, Session: session,
+	})
+	if err != nil {
+		return "", err
+	}
+	if result.Status != http.StatusOK {
+		return "", fmt.Errorf("the wallet answered %s %s", capture.WalletStatusText(result.Status), describe(result))
+	}
+	redirect, err := readVerifierRedirect(result)
+	if err != nil {
+		return "", err
+	}
+	if parsed, err := url.Parse(redirect.returned); err != nil || parsed.IsAbs() {
+		return "", fmt.Errorf("the counterparty returned redirect_uri %q, want a relative reference", redirect.returned)
+	}
+	if redirect.followed != "" {
+		return conformance.OutcomeAccepted, nil
+	}
+	if !strings.Contains(redirect.notFollowed, "not an absolute URI") {
+		return "", fmt.Errorf("the wallet did not follow the redirect_uri for another reason: %s", redirect.notFollowed)
+	}
+	return conformance.OutcomeRejected, nil
 }
 
 // resolveHAIPRequest has the production verifier create a HAIP request and
