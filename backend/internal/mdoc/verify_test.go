@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,8 +110,8 @@ func TestVerifyIssuerSignedWithX5Chain(t *testing.T) {
 
 	now := time.Now().Truncate(time.Second)
 	validity := ValidityInfo{
-		Signed:     now.Add(-2 * time.Hour),
-		ValidFrom:  now.Add(-time.Hour),
+		Signed:     now.Add(-time.Minute),
+		ValidFrom:  now.Add(-time.Minute),
 		ValidUntil: now.Add(24 * time.Hour),
 	}
 
@@ -133,6 +134,41 @@ func TestVerifyIssuerSignedWithX5Chain(t *testing.T) {
 	}
 	if verifiedMSO.DocType != DocTypeMDL {
 		t.Errorf("docType = %q, want %q", verifiedMSO.DocType, DocTypeMDL)
+	}
+}
+
+// TestVerifyIssuerSignedRejectsSignedOutsideCertificateValidity covers the
+// ISO/IEC 18013-5 clause 9.3.1 check that validityInfo.signed falls within the
+// validity period of the certificate that signed IssuerAuth. The MSO is
+// otherwise valid at verification time, so only that check can refuse it.
+func TestVerifyIssuerSignedRejectsSignedOutsideCertificateValidity(t *testing.T) {
+	deviceKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	now := time.Now().Truncate(time.Second).UTC()
+
+	within := ValidityInfo{Signed: now.Add(-time.Minute), ValidFrom: now.Add(-time.Minute), ValidUntil: now.Add(24 * time.Hour)}
+	credential, pki := issueTestCredential(t, deviceKey, within)
+	if _, err := VerifyIssuerSigned(credential, pki.TrustAnchors(), now); err != nil {
+		t.Fatalf("signed within the certificate validity period must verify: %v", err)
+	}
+
+	early := ValidityInfo{Signed: now.Add(-certificateBackdate - time.Hour), ValidFrom: now.Add(-time.Hour), ValidUntil: now.Add(24 * time.Hour)}
+	credential, pki = issueTestCredential(t, deviceKey, early)
+	_, err := VerifyIssuerSigned(credential, pki.TrustAnchors(), now)
+	if err == nil {
+		t.Fatal("expected signed before the certificate's notBefore to be rejected")
+	}
+	if !strings.Contains(err.Error(), "outside the document-signer certificate validity period") {
+		t.Fatalf("rejected for another reason: %v", err)
+	}
+
+	cert := pki.DocumentSignerCertificate()
+	for _, signed := range []time.Time{cert.NotBefore, cert.NotAfter} {
+		if err := validateSignedWithinCertificate(ValidityInfo{Signed: signed}, cert); err != nil {
+			t.Errorf("signed %s at the edge of the validity period must be accepted: %v", signed, err)
+		}
+	}
+	if err := validateSignedWithinCertificate(ValidityInfo{Signed: cert.NotAfter.Add(time.Second)}, cert); err == nil {
+		t.Error("expected signed after the certificate's notAfter to be rejected")
 	}
 }
 
@@ -220,8 +256,8 @@ func TestVerifyIssuerSignedAcceptsTrustAnchorAsDocumentSigner(t *testing.T) {
 	devKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	deviceCOSEKey, _ := intcose.ECPublicKeyToCOSEKey(&devKey.PublicKey)
 	validity := ValidityInfo{
-		Signed:     now.Add(-2 * time.Hour),
-		ValidFrom:  now.Add(-time.Hour),
+		Signed:     now.Add(-time.Minute),
+		ValidFrom:  now.Add(-time.Minute),
 		ValidUntil: now.Add(24 * time.Hour),
 	}
 	items := makeVerifyTestItems(t)
@@ -307,8 +343,8 @@ func TestVerifyIssuerSignedRejectsCADocumentSignerBeneathIACA(t *testing.T) {
 	devKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	deviceCOSEKey, _ := intcose.ECPublicKeyToCOSEKey(&devKey.PublicKey)
 	validity := ValidityInfo{
-		Signed:     now.Add(-2 * time.Hour),
-		ValidFrom:  now.Add(-time.Hour),
+		Signed:     now.Add(-time.Minute),
+		ValidFrom:  now.Add(-time.Minute),
 		ValidUntil: now.Add(24 * time.Hour),
 	}
 	items := makeVerifyTestItems(t)

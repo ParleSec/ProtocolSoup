@@ -100,7 +100,7 @@ func issueMdocForVerifierWithProtectedHeader(t *testing.T, deviceKey *ecdsa.Priv
 	}
 	now := time.Now().Truncate(time.Second).UTC()
 	mso := mdoc.BuildMSO(vd, deviceCOSEKey, mdoc.DocTypeMDL, mdoc.ValidityInfo{
-		Signed:     now.Add(-time.Hour),
+		Signed:     now.Add(-time.Minute),
 		ValidFrom:  now.Add(-time.Minute),
 		ValidUntil: now.Add(48 * time.Hour),
 	})

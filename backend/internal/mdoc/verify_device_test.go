@@ -58,7 +58,7 @@ func issueTestCredential(t *testing.T, deviceKey *ecdsa.PrivateKey, validity Val
 
 func validNow() ValidityInfo {
 	now := time.Now().Truncate(time.Second).UTC()
-	return ValidityInfo{Signed: now.Add(-2 * time.Hour), ValidFrom: now.Add(-time.Hour), ValidUntil: now.Add(48 * time.Hour)}
+	return ValidityInfo{Signed: now.Add(-time.Minute), ValidFrom: now.Add(-time.Minute), ValidUntil: now.Add(48 * time.Hour)}
 }
 
 // TestVerifyDeviceResponseRoundTrip verifies that the wallet
