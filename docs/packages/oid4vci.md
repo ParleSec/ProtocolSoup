@@ -172,7 +172,7 @@ The default and lead `credential_configurations_supported` entry is the ISO/IEC 
 - Proof JWT header `typ` is validated as `openid4vci-proof+jwt` before credential issuance.
 - `credential` responses return real artifacts in the negotiated format (`dc+sd-jwt`, `jwt_vc_json`, `jwt_vc_json-ld`, `ldp_vc`, or `mso_mdoc`) from live handler execution using wallet-bound subject data.
 - An SD-JWT VC (`dc+sd-jwt`) names its subject in `sub` with the Mock IdP user id the grant was issued for, the same value the Mock IdP puts in an ID Token's `sub` (SD-JWT VC draft 11 Section 3.2.2.2: "The Issuer MAY use it to provide the Subject identifier known by the Issuer. There is no requirement for a binding to exist between sub and cnf claims."). The holder's key is in `cnf`; `sub` is not a DID and nothing binds it to that key. The offer-creation response and the token events name the same user as `wallet_user_id`.
-- Credential time claims (`iat`/`nbf`/`exp` and mdoc MSO `validityInfo.signed`/`validFrom`/`validUntil`) are rounded to the start of the UTC day per RFC 9901 Section 10.1 so same-dataset credentials issued seconds apart are not linkable by precise issuance time. JWT/SD-JWT lifetime is measured from that rounded instant.
+- Credential time claims (`iat`/`nbf`/`exp` and mdoc MSO `validityInfo.signed`/`validFrom`/`validUntil`) are rounded to the start of the UTC day per RFC 9901 Section 10.1 so same-dataset credentials issued seconds apart are not linkable by precise issuance time. JWT/SD-JWT lifetime is measured from that rounded instant. The generated IACA and document signer certificates have a `notBefore` 24 hours before the PKI is created, so the day-rounded `signed` is within the document signer certificate's validity period, which a reader checks it against (ISO/IEC 18013-5 clause 9.3.1), from the day the PKI is created.
 - `mso_mdoc` metadata uses numeric COSE algorithm identifier `-7` for
   credential signing; JWT holder proofs continue to use JOSE `ES256`.
 - The issuer advertises `batch_credential_issuance.batch_size` (20) and accepts
@@ -197,8 +197,9 @@ The default and lead `credential_configurations_supported` entry is the ISO/IEC 
   evidence, and treat exact retries idempotently.
 - `mso_mdoc` is issued as base64url CBOR `IssuerSigned`; verification enforces
   tagged MSO bytes, MSO and DeviceResponse invariants, unique elements, value
-  digests, and the Annex B document-signer profile against an independent IACA
-  root. Mandatory mDL elements include an identity-derived stylized JPEG
+  digests, the Annex B document-signer profile against an independent IACA
+  root, and `validityInfo.signed` within the validity period of the certificate
+  that signed `IssuerAuth`. Mandatory mDL elements include an identity-derived stylized JPEG
   portrait that is explicitly not presented as a real person's photograph.
   CRL/OCSP revocation requires external trust state.
   The issuer publishes its IACA CRL at `/crl/mdl-iaca.crl`; ProtocolSoup's own

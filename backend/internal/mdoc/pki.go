@@ -35,14 +35,15 @@ var (
 )
 
 const (
-	// iacaMaxValidity is the IACA root certificate validity cap (ISO/IEC
-	// 18013-5 Table B.1: "Not After ... Maximum of 15 years after Not Before").
-	iacaMaxValidity = 15*365*24*time.Hour + 4*24*time.Hour // ~15 years incl. leap days
+	// iacaMaxValidity is the IACA root certificate validity cap. ISO/IEC
+	// 18013-5 Table B.1, Not after: "Maximum of 20 years after "Not before"
+	// date." Twenty years hold at least four leap days.
+	iacaMaxValidity = (20*365 + 4) * 24 * time.Hour
 
-	// dsMaxValidity is the mDL document signer certificate validity cap
-	// (ISO/IEC 18013-5 Table B.3: "Not After ... Maximum of 15 months after
-	// Not Before").
-	dsMaxValidity = 457 * 24 * time.Hour // ~15 months
+	// dsMaxValidity is the mDL document signer certificate validity cap.
+	// ISO/IEC 18013-5 Table B.3, Not after: "Maximum of 457 days after "Not
+	// before" date".
+	dsMaxValidity = 457 * 24 * time.Hour
 
 	// pkiStoreFile is the on-disk name for the persisted issuer PKI bundle.
 	pkiStoreFile = "mdoc_issuer_pki.json"
@@ -59,6 +60,15 @@ const (
 
 	// crlValidity is the interval between a CRL's thisUpdate and nextUpdate.
 	crlValidity = 7 * 24 * time.Hour
+
+	// certificateBackdate is how far before generation the IACA and document
+	// signer certificates' notBefore is set. ISO/IEC 18013-5 clause 9.3.1
+	// step 5 has the reader verify that "the 'signed' date is within the
+	// validity period of the certificate in the MSO header", and the issuer
+	// rounds signed down by up to a day (clause 9.1.2.4), so the certificates
+	// have to be valid a day before the first MSO is signed. An issuer that
+	// rounds by more than this needs a longer backdate.
+	certificateBackdate = 24 * time.Hour
 )
 
 // PKIParams configures generation of the issuer PKI. The country and
@@ -75,9 +85,9 @@ type PKIParams struct {
 	// DSCommonName is the document signer subject common name. It must differ
 	// from the IACA common name.
 	DSCommonName string
-	// IACAValidity is the IACA root lifetime (capped at 15 years).
+	// IACAValidity is the IACA root lifetime (at most 20 years, Table B.1).
 	IACAValidity time.Duration
-	// DSValidity is the document signer lifetime (capped at 15 months).
+	// DSValidity is the document signer lifetime (at most 457 days, Table B.3).
 	DSValidity time.Duration
 	// CRLDistribution is the HTTP CRL distribution point URI, mandatory in
 	// both profiles (Table B.1 / B.3, CRLDistributionPoints).
@@ -122,10 +132,10 @@ func (p PKIParams) validate() error {
 		return errors.New("mdoc: DS common name must differ from the IACA common name")
 	}
 	if p.IACAValidity <= 0 || p.IACAValidity > iacaMaxValidity {
-		return fmt.Errorf("mdoc: IACA validity %s exceeds the 15-year Annex B cap", p.IACAValidity)
+		return fmt.Errorf("mdoc: IACA validity %s exceeds the 20-year maximum of Table B.1", p.IACAValidity)
 	}
 	if p.DSValidity <= 0 || p.DSValidity > dsMaxValidity {
-		return fmt.Errorf("mdoc: DS validity %s exceeds the 15-month Annex B cap", p.DSValidity)
+		return fmt.Errorf("mdoc: DS validity %s exceeds the 457-day maximum of Table B.3", p.DSValidity)
 	}
 	if p.DSValidity > p.IACAValidity {
 		return errors.New("mdoc: DS validity must not exceed IACA validity")
@@ -311,6 +321,10 @@ func buildIACACertificate(params PKIParams, key *ecdsa.PrivateKey, now time.Time
 		return nil, err
 	}
 
+	// The validity period is measured from the backdated notBefore, so it
+	// equals params.IACAValidity and stays inside the Table B.1 maximum.
+	notBefore := now.Add(-certificateBackdate)
+
 	template := &x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{
@@ -318,8 +332,8 @@ func buildIACACertificate(params PKIParams, key *ecdsa.PrivateKey, now time.Time
 			Organization: []string{params.Organization},
 			CommonName:   params.IACACommonName,
 		},
-		NotBefore: now.Add(-5 * time.Minute),
-		NotAfter:  now.Add(params.IACAValidity),
+		NotBefore: notBefore,
+		NotAfter:  notBefore.Add(params.IACAValidity),
 		// Table B.1 Key Usage (critical): keyCertSign and cRLSign only.
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 		BasicConstraintsValid: true,
@@ -358,7 +372,11 @@ func buildDocumentSignerCertificate(params PKIParams, iaca *x509.Certificate, ia
 		return nil, err
 	}
 
-	notAfter := now.Add(params.DSValidity)
+	// The validity period is measured from the backdated notBefore, so it
+	// equals params.DSValidity and stays inside the Table B.3 maximum. The
+	// IACA is backdated by the same amount, so the DS is never valid before it.
+	notBefore := now.Add(-certificateBackdate)
+	notAfter := notBefore.Add(params.DSValidity)
 	if notAfter.After(iaca.NotAfter) {
 		notAfter = iaca.NotAfter // DS must not outlive the IACA (Table B.3 note).
 	}
@@ -370,7 +388,7 @@ func buildDocumentSignerCertificate(params PKIParams, iaca *x509.Certificate, ia
 			Organization: []string{params.Organization},
 			CommonName:   params.DSCommonName,
 		},
-		NotBefore: now.Add(-5 * time.Minute),
+		NotBefore: notBefore,
 		NotAfter:  notAfter,
 		// Table B.3 Key Usage (critical): digitalSignature only.
 		KeyUsage: x509.KeyUsageDigitalSignature,

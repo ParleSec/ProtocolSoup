@@ -15,7 +15,7 @@ func testPKIParams() PKIParams {
 
 // TestIACAProfileConformsToAnnexB checks the IACA root against ISO/IEC 18013-5
 // Table B.1: self-signed, keyCertSign+cRLSign only, CA with pathLen 0, a CRL
-// distribution point, issuerAltName, and a validity inside the 15-year cap.
+// distribution point, issuerAltName, and a validity inside the 20-year maximum.
 func TestIACAProfileConformsToAnnexB(t *testing.T) {
 	pki, err := GenerateIssuerPKI(testPKIParams())
 	if err != nil {
@@ -51,13 +51,13 @@ func TestIACAProfileConformsToAnnexB(t *testing.T) {
 	}
 	span := iaca.NotAfter.Sub(iaca.NotBefore)
 	if span > iacaMaxValidity {
-		t.Errorf("IACA validity %s exceeds Annex B 15-year cap", span)
+		t.Errorf("IACA validity %s exceeds the Table B.1 20-year maximum", span)
 	}
 }
 
 // TestDSProfileConformsToAnnexB checks the document signer against ISO/IEC
 // 18013-5 Table B.3: digitalSignature only, the mDL DS EKU OID, CA=FALSE,
-// authorityKeyId bound to the IACA, validity inside the 15-month cap, and a
+// authorityKeyId bound to the IACA, validity inside the 457-day maximum, and a
 // valid path to the IACA root.
 func TestDSProfileConformsToAnnexB(t *testing.T) {
 	pki, err := GenerateIssuerPKI(testPKIParams())
@@ -87,7 +87,7 @@ func TestDSProfileConformsToAnnexB(t *testing.T) {
 	}
 	span := ds.NotAfter.Sub(ds.NotBefore)
 	if span > dsMaxValidity {
-		t.Errorf("DS validity %s exceeds Annex B 15-month cap", span)
+		t.Errorf("DS validity %s exceeds the Table B.3 457-day maximum", span)
 	}
 	if ds.NotAfter.After(iaca.NotAfter) {
 		t.Error("DS must not outlive the IACA root")
@@ -96,6 +96,30 @@ func TestDSProfileConformsToAnnexB(t *testing.T) {
 	roots := pki.TrustAnchors()
 	if _, err := ds.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}); err != nil {
 		t.Errorf("DS must validate against the IACA root: %v", err)
+	}
+}
+
+// TestCertificateValidityPeriodsMatchParams checks that the backdate is part
+// of each certificate's validity period, which stays at the configured length
+// (and so inside the Annex B maximums PKIParams enforces), and that the DS is
+// never valid before the IACA.
+func TestCertificateValidityPeriodsMatchParams(t *testing.T) {
+	params := testPKIParams()
+	pki, err := GenerateIssuerPKI(params)
+	if err != nil {
+		t.Fatalf("GenerateIssuerPKI: %v", err)
+	}
+	ds := pki.DocumentSignerCertificate()
+	iaca := pki.IACACertificate()
+
+	if iaca.NotBefore.After(ds.NotBefore) {
+		t.Errorf("IACA notBefore %s is after the DS notBefore %s", iaca.NotBefore, ds.NotBefore)
+	}
+	if span := ds.NotAfter.Sub(ds.NotBefore); span != params.DSValidity {
+		t.Errorf("DS validity period = %s, want %s", span, params.DSValidity)
+	}
+	if span := iaca.NotAfter.Sub(iaca.NotBefore); span != params.IACAValidity {
+		t.Errorf("IACA validity period = %s, want %s", span, params.IACAValidity)
 	}
 }
 
@@ -118,15 +142,15 @@ func TestDocumentSignerChainExcludesRoot(t *testing.T) {
 // TestPKIParamsRejectOverlongValidity ensures the profile caps are enforced.
 func TestPKIParamsRejectOverlongValidity(t *testing.T) {
 	params := testPKIParams()
-	params.DSValidity = 500 * 24 * time.Hour // > 15 months
+	params.DSValidity = 500 * 24 * time.Hour // > 457 days
 	if _, err := GenerateIssuerPKI(params); err == nil {
-		t.Fatal("expected error for DS validity beyond the Annex B cap")
+		t.Fatal("expected error for DS validity beyond the Annex B maximum")
 	}
 
 	params = testPKIParams()
-	params.IACAValidity = 20 * 365 * 24 * time.Hour // > 15 years
+	params.IACAValidity = 21 * 365 * 24 * time.Hour // > 20 years
 	if _, err := GenerateIssuerPKI(params); err == nil {
-		t.Fatal("expected error for IACA validity beyond the Annex B cap")
+		t.Fatal("expected error for IACA validity beyond the Annex B maximum")
 	}
 }
 

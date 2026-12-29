@@ -118,6 +118,19 @@ func init() {
 			conformance.KindFailing: "The issuer builds every mDL's data elements itself from its own identity record and document-signer PKI, and no Credential Request parameter can make it leave out a mandatory element or replace the portrait.",
 		},
 	})
+
+	capture.Register("MDOC-007", capture.Entry{
+		Passing: &capture.Scenario{
+			Name:        "signed-within-document-signer-validity",
+			Description: presentDescription + " The MSO's validityInfo.signed is not before the notBefore and not after the notAfter of the document-signer certificate in the IssuerAuth x5chain, so the verifier must allow the presentation.",
+			Actor:       conformance.ActorConformanceClient,
+			Expected:    conformance.OutcomeAccepted,
+			Run:         presentConformant,
+		},
+		Unavailable: map[conformance.ArtefactKind]string{
+			conformance.KindFailing: "The signed date sits inside the issuer-signed MSO and the issuer sets it within its own document-signer certificate's validity period, so no presentation can change it without breaking the IssuerAuth signature, and a certificate with another validity period put in the x5chain does not chain to an IACA root the verifier is configured with and is refused at path validation first.",
+		},
+	})
 }
 
 // presentConformant presents an unaltered mDL; the verifier must allow it.

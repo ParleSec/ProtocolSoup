@@ -36,7 +36,13 @@ const (
 	// credentialTimeRounding is the RFC 9901 Section 10.1 quantization for
 	// issuance time claims (iat/nbf/exp and mdoc validityInfo). Rounding to
 	// the start of the UTC day prevents same-dataset credentials issued
-	// seconds apart from embedding the precise inter-issuance gap.
+	// seconds apart from embedding the precise inter-issuance gap. For the
+	// MSO, ISO/IEC 18013-5 clause 9.1.2.4 says the same: "the issuing
+	// authority infrastructure should set these timestamps with a precision
+	// that limits the linkability information." The mdoc issuer PKI backdates
+	// its certificates by this much (mdoc.GenerateIssuerPKI), so a rounded
+	// signed time is never before the document signer certificate's
+	// notBefore.
 	credentialTimeRounding = 24 * time.Hour
 )
 

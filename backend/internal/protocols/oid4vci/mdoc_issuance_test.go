@@ -82,6 +82,30 @@ func TestMdocValidityInfoDoesNotTrackPreciseIssuanceGap(t *testing.T) {
 	}
 }
 
+// TestDocumentSignerCertificateCoversRoundedSignedTime checks that a document
+// signer certificate generated now is already valid at the earliest
+// validityInfo.signed the issuer can write: the rounded issuance time, up to
+// credentialTimeRounding back. ISO/IEC 18013-5 clause 9.3.1 step 5 has the
+// reader verify that "the 'signed' date is within the validity period of the
+// certificate in the MSO header". It fails if the rounding is ever lengthened
+// past the certificate backdate.
+func TestDocumentSignerCertificateCoversRoundedSignedTime(t *testing.T) {
+	server, testPlugin, _ := newMdocTestEnv(t)
+	defer server.Close()
+
+	now := time.Now().UTC()
+	documentSigner := testPlugin.mdocPKI.DocumentSignerCertificate()
+	if earliest := now.Add(-credentialTimeRounding); documentSigner.NotBefore.After(earliest) {
+		t.Errorf("document signer notBefore %s is after %s, the earliest rounded signed time", documentSigner.NotBefore, earliest)
+	}
+	if signed := roundCredentialIssuanceTime(now); signed.Before(documentSigner.NotBefore) || signed.After(documentSigner.NotAfter) {
+		t.Errorf("rounded signed time %s is outside the document signer certificate's validity period (%s to %s)", signed, documentSigner.NotBefore, documentSigner.NotAfter)
+	}
+	if iaca := testPlugin.mdocPKI.IACACertificate(); iaca.NotBefore.After(documentSigner.NotBefore) {
+		t.Errorf("IACA notBefore %s is after the document signer notBefore %s", iaca.NotBefore, documentSigner.NotBefore)
+	}
+}
+
 // newMdocTestEnv builds an OID4VCI server alongside the live plugin and mock IdP
 // so a test can drive the HTTP flow and still reach the issuer trust anchor.
 func newMdocTestEnv(t *testing.T) (*httptest.Server, *Plugin, *mockidp.MockIdP) {

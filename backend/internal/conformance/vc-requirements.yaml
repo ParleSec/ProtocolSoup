@@ -3642,6 +3642,35 @@ requirements:
         file: backend/internal/protocols/oid4vci/mdoc_issuance_test.go
         name: TestMsoMdocPreAuthorizedIssuance
 
+  - id: MDOC-007
+    specification: iso18013-5
+    section: "9.3.1"
+    level: SHALL
+    title: MSO signed date within the document signer certificate validity period
+    question: "Must an mdoc's signed date fall within its signing certificate's validity period?"
+    statement: >-
+      The mdoc reader shall perform the following or functionally equivalent
+      steps to verify that the received data is authentic and valid. [...]
+      5. Validate the elements in the ValidityInfo structure, i.e. verify
+      that: [...] the 'signed' date is within the validity period of the
+      certificate in the MSO header,
+    roles: [issuer, wallet, verifier]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vp
+      flow: oid4vp-direct-post-jwt
+      credential_format: mso_mdoc
+    implementation:
+      - backend/internal/mdoc/verify.go
+      - backend/internal/mdoc/pki.go
+    tests:
+      - package: ./internal/mdoc
+        file: backend/internal/mdoc/verify_test.go
+        name: TestVerifyIssuerSignedRejectsSignedOutsideCertificateValidity
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/mdoc_issuance_test.go
+        name: TestDocumentSignerCertificateCoversRoundedSignedTime
+
   - id: SDJWT-001
     specification: rfc9901
     section: "4.1"
