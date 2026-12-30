@@ -37,7 +37,7 @@ const LOOKING_GLASS_PATH = /^\/looking-glass(\?[^#]*)?$/
 export interface OID4VPReplacedSession {
   /** transaction_id of the request the session created. */
   transactionID: string
-  /** The Looking Glass address the session was at. */
+  /** The Looking Glass link that selects the session's flow again. */
   returnPath: string
 }
 
@@ -79,11 +79,8 @@ function tabStorage(): Storage | null {
  * sessionStorage belongs to the tab: a tab opened for the redirect holds a
  * copy made when it was opened, before this is written.
  */
-export function keepOID4VPSessionForThisTab(transactionID: string): void {
-  const session: OID4VPReplacedSession = {
-    transactionID,
-    returnPath: window.location.pathname + window.location.search,
-  }
+export function keepOID4VPSessionForThisTab(transactionID: string, returnPath: string): void {
+  const session: OID4VPReplacedSession = { transactionID, returnPath }
   try {
     tabStorage()?.setItem(OID4VP_REPLACED_SESSION_KEY, JSON.stringify(session))
   } catch {

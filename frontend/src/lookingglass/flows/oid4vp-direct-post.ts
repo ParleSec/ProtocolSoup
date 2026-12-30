@@ -35,6 +35,8 @@ export interface OID4VPDirectPostConfig extends FlowExecutorConfig {
   requestURIMethod?: string
   /** Create the request under the HAIP profile */
   haip?: boolean
+  /** Looking Glass link that selects this flow and its options again */
+  returnPath?: string
 }
 
 export class OID4VPDirectPostExecutor extends FlowExecutorBase {
@@ -115,7 +117,7 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
    */
   private readonly keepSessionForThisTab = (): void => {
     if (this.transactionID) {
-      keepOID4VPSessionForThisTab(this.transactionID)
+      keepOID4VPSessionForThisTab(this.transactionID, this.flowConfig.returnPath || '')
     }
   }
 

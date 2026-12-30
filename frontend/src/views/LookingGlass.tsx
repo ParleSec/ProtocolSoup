@@ -537,6 +537,30 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
     }
   }, [oid4vpClientIDPrefix])
 
+  // The link that selects this flow with its options again. Looking Glass
+  // removes the selection from its own address once it has loaded.
+  const flowDeepLink = useMemo(() => (
+    selectedProtocol && selectedFlow
+      ? buildLookingGlassPath({
+        protocolId: selectedProtocol.id,
+        flowId: selectedFlow.id,
+        clientAuth: isClientCredentialsFlow ? clientCredentialsAuthMethod : undefined,
+        accessTokenMode: isClientCredentialsFlow ? clientCredentialsAccessTokenMode : undefined,
+        credentialFormat: showVCTab ? oid4vciCredentialFormat : undefined,
+        haip: showVCTab ? oid4vciHaip : undefined,
+      })
+      : ''
+  ), [
+    selectedProtocol,
+    selectedFlow,
+    isClientCredentialsFlow,
+    clientCredentialsAuthMethod,
+    clientCredentialsAccessTokenMode,
+    showVCTab,
+    oid4vciCredentialFormat,
+    oid4vciHaip,
+  ])
+
   const realExecutor = useRealFlowExecutor({
     protocolId: selectedProtocol?.id || null,
     flowId: selectedProtocol?.id === 'ssf' ? 'ssf-lab' : (selectedFlow?.id || null),
@@ -562,6 +586,7 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
     oid4vpClientIDPrefix: oid4vpClientIDPrefixForExecutor,
     oid4vpHaip: isOID4VPFlow && oid4vciHaip,
     oid4vpRequestURIMethod: oid4vpRequestURIMethodForExecutor,
+    oid4vpReturnPath: isOID4VPFlow && flowDeepLink ? flowDeepLink : undefined,
     lookingGlassSessionId: wireSessionId || undefined,
     lookingGlassSessionToken: wireSessionToken || undefined,
   })
@@ -1523,30 +1548,13 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
   }, [searchParams, protocols, protocolsLoading, handleQuickSelect, handleProtocolSelect, router, pathname])
 
   const copyShareableLink = useCallback(() => {
-    if (!selectedProtocol || !selectedFlow) return
-    const deepLink = buildLookingGlassPath({
-      protocolId: selectedProtocol.id,
-      flowId: selectedFlow.id,
-      clientAuth: isClientCredentialsFlow ? clientCredentialsAuthMethod : undefined,
-      accessTokenMode: isClientCredentialsFlow ? clientCredentialsAccessTokenMode : undefined,
-      credentialFormat: showVCTab ? oid4vciCredentialFormat : undefined,
-      haip: showVCTab ? oid4vciHaip : undefined,
-    })
-    const url = `${window.location.origin}${deepLink}`
+    if (!flowDeepLink) return
+    const url = `${window.location.origin}${flowDeepLink}`
     navigator.clipboard.writeText(url).then(() => {
       setShareCopied(true)
       setTimeout(() => setShareCopied(false), 1500)
     })
-  }, [
-    selectedProtocol,
-    selectedFlow,
-    isClientCredentialsFlow,
-    clientCredentialsAuthMethod,
-    clientCredentialsAccessTokenMode,
-    showVCTab,
-    oid4vciCredentialFormat,
-    oid4vciHaip,
-  ])
+  }, [flowDeepLink])
 
   const quickStartFlows = [
     {
