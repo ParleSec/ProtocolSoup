@@ -229,19 +229,12 @@ func TestDeclineSendsAnAuthorizationErrorResponse(t *testing.T) {
 
 	// The redirect_uri the Response Endpoint returned is followed as after a
 	// presentation: held in the session and answered once with 303.
-	redirectPath, _ := declined["wallet_redirect_path"].(string)
-	if declined["redirect_uri"] != redirectURI || !strings.HasPrefix(redirectPath, verifierRedirectPath) {
-		t.Fatalf("redirect_uri = %v, wallet_redirect_path = %q", declined["redirect_uri"], redirectPath)
+	if declined["redirect_uri"] != redirectURI {
+		t.Fatalf("redirect_uri = %v, want %q", declined["redirect_uri"], redirectURI)
 	}
 	walletEvent(t, declined, "Verifier Redirect")
-	userAgent := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	redirected, err := userAgent.Get(wallet.URL + redirectPath)
-	if err != nil {
-		t.Fatalf("request wallet redirect route: %v", err)
-	}
-	defer redirected.Body.Close()
-	if redirected.StatusCode != http.StatusSeeOther || redirected.Header.Get("Location") != redirectURI {
-		t.Fatalf("wallet redirect route answered %d Location %q", redirected.StatusCode, redirected.Header.Get("Location"))
+	if location := followWalletRedirect(t, wallet.URL, declined); location != redirectURI {
+		t.Fatalf("wallet redirect route answered Location %q, want %q", location, redirectURI)
 	}
 }
 

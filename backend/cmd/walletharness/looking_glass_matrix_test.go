@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -436,7 +437,7 @@ func (env *lookingGlassMatrixEnv) requireAuthorizationErrorReleased(t *testing.T
 		t.Fatalf("profile %q request was answered with redirect_uri %q", asString(created["profile"]), redirectURI)
 	}
 	if redirectURI != "" {
-		location := env.followWalletRedirect(t, answered)
+		location := followWalletRedirect(t, env.walletURL, answered)
 		if location != redirectURI {
 			t.Fatalf("wallet redirected the user agent to %q, want the redirect_uri %q", location, redirectURI)
 		}
@@ -748,7 +749,7 @@ func (env *lookingGlassMatrixEnv) requirePresentationAllowed(t *testing.T, creat
 		if status != http.StatusOK || withheld["status"] != "awaiting_redirect" || withheld["result"] != nil {
 			t.Fatalf("result before the wallet's redirect is followed: %d %v", status, withheld)
 		}
-		location := env.followWalletRedirect(t, submitted)
+		location := followWalletRedirect(t, env.walletURL, submitted)
 		if location != redirectURI {
 			t.Fatalf("wallet redirected the user agent to %q, want the redirect_uri %q", location, redirectURI)
 		}
@@ -773,14 +774,33 @@ func (env *lookingGlassMatrixEnv) requirePresentationAllowed(t *testing.T, creat
 	}
 }
 
-// followWalletRedirect requests the wallet's redirect route as the user agent
-// does after a presentation, without following the redirect it answers, and
-// returns the Location the wallet sends the user agent to.
-func (env *lookingGlassMatrixEnv) followWalletRedirect(t *testing.T, submitted map[string]interface{}) string {
+// verifierRedirectRoute is the whole of a wallet_redirect_path: the wallet's
+// redirect route and one handle of the characters randomValue returns.
+var verifierRedirectRoute = regexp.MustCompile(`^` + regexp.QuoteMeta(verifierRedirectPath) + `([A-Za-z0-9_-]+)$`)
+
+// walletRedirectRouteURL returns the URL of the redirect route redirectPath
+// names on the wallet at walletURL. A value that is not the route with one
+// handle fails the test, so no request is built from it.
+func walletRedirectRouteURL(t *testing.T, walletURL, redirectPath string) string {
 	t.Helper()
-	redirectPath := asString(submitted["wallet_redirect_path"])
-	if !strings.HasPrefix(redirectPath, verifierRedirectPath) {
-		t.Fatalf("wallet returned wallet_redirect_path %q (redirect_uri_not_followed %q)", redirectPath, asString(submitted["redirect_uri_not_followed"]))
+	route := verifierRedirectRoute.FindStringSubmatch(redirectPath)
+	if route == nil {
+		t.Fatalf("wallet_redirect_path = %q, want %s and one handle", redirectPath, verifierRedirectPath)
+	}
+	wallet, err := url.Parse(walletURL)
+	if err != nil {
+		t.Fatalf("parse wallet URL: %v", err)
+	}
+	return wallet.JoinPath(verifierRedirectPath, route[1]).String()
+}
+
+// followWalletRedirect requests the redirect route in a wallet answer as the
+// user agent does, without following the redirect it answers, and returns the
+// Location the wallet sends the user agent to.
+func followWalletRedirect(t *testing.T, walletURL string, answer map[string]interface{}) string {
+	t.Helper()
+	if reason := asString(answer["redirect_uri_not_followed"]); reason != "" {
+		t.Fatalf("wallet did not follow the redirect_uri: %s", reason)
 	}
 	userAgent := &http.Client{
 		Timeout: 10 * time.Second,
@@ -788,7 +808,7 @@ func (env *lookingGlassMatrixEnv) followWalletRedirect(t *testing.T, submitted m
 			return http.ErrUseLastResponse
 		},
 	}
-	resp, err := userAgent.Get(env.walletURL + redirectPath)
+	resp, err := userAgent.Get(walletRedirectRouteURL(t, walletURL, asString(answer["wallet_redirect_path"])))
 	if err != nil {
 		t.Fatalf("request wallet redirect route: %v", err)
 	}

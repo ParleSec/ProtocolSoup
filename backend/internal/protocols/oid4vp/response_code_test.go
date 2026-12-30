@@ -494,7 +494,7 @@ func TestResultIsReadByTransactionIDOnly(t *testing.T) {
 	if status != http.StatusBadRequest || body["error"] != "invalid_request" {
 		t.Fatalf("no transaction_id: %d %v, want 400 invalid_request", status, body)
 	}
-	byPath, err := http.Get(wallet.serverURL + "/oid4vp/result/" + requestID)
+	byPath, err := http.Get(verifierRouteURL(t, wallet.serverURL, "/oid4vp/result", requestID))
 	if err != nil {
 		t.Fatalf("GET result by request_id: %v", err)
 	}

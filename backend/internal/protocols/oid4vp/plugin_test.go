@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -2860,6 +2861,25 @@ func decodeVPJSONMap(t *testing.T, resp *http.Response) map[string]interface{} {
 	return payload
 }
 
+// verifierIdentifier is an identifier as the verifier makes it: one path
+// segment of URL-safe characters.
+var verifierIdentifier = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// verifierRouteURL returns the URL of route with identifier as its last
+// segment on the verifier at serverURL. An identifier that is not one segment
+// of URL-safe characters fails the test, so no request is built from it.
+func verifierRouteURL(t *testing.T, serverURL, route, identifier string) string {
+	t.Helper()
+	if !verifierIdentifier.MatchString(identifier) {
+		t.Fatalf("identifier %q is not one path segment of URL-safe characters", identifier)
+	}
+	server, err := url.Parse(serverURL)
+	if err != nil {
+		t.Fatalf("parse verifier URL: %v", err)
+	}
+	return server.JoinPath(route, identifier).String()
+}
+
 func asVPString(value interface{}) string {
 	switch typed := value.(type) {
 	case string:
@@ -2922,7 +2942,7 @@ func TestExpiredRequestObjectServedReturnsError(t *testing.T) {
 	}
 	env.vpPlugin.mu.Unlock()
 
-	getResp, err := http.Get(env.Server.URL + "/oid4vp/request/" + requestID)
+	getResp, err := http.Get(verifierRouteURL(t, env.Server.URL, "/oid4vp/request", requestID))
 	if err != nil {
 		t.Fatalf("GET request object failed: %v", err)
 	}
@@ -2931,7 +2951,7 @@ func TestExpiredRequestObjectServedReturnsError(t *testing.T) {
 		t.Fatalf("expected 400 for expired request, got %d", getResp.StatusCode)
 	}
 
-	postResp, err := http.Post(env.Server.URL+"/oid4vp/request/"+requestID, "application/x-www-form-urlencoded", nil)
+	postResp, err := http.Post(verifierRouteURL(t, env.Server.URL, "/oid4vp/request", requestID), "application/x-www-form-urlencoded", nil)
 	if err != nil {
 		t.Fatalf("POST request object failed: %v", err)
 	}
@@ -2947,7 +2967,7 @@ func TestAuthorizationRequestGETReturnsCompactJWTBody(t *testing.T) {
 
 	createPayload := createSignedVPRequest(t, env.Server.URL, "")
 	requestID := asVPString(createPayload["request_id"])
-	resp, err := http.Get(env.Server.URL + "/oid4vp/request/" + requestID)
+	resp, err := http.Get(verifierRouteURL(t, env.Server.URL, "/oid4vp/request", requestID))
 	if err != nil {
 		t.Fatalf("GET request object failed: %v", err)
 	}
@@ -2973,7 +2993,7 @@ func TestAuthorizationRequestPOSTBindsWalletNonceAndIsSafelyRepeatable(t *testin
 
 	createPayload := createSignedVPRequest(t, env.Server.URL, "post")
 	requestID := asVPString(createPayload["request_id"])
-	endpoint := env.Server.URL + "/oid4vp/request/" + requestID
+	endpoint := verifierRouteURL(t, env.Server.URL, "/oid4vp/request", requestID)
 
 	getResp, err := http.Get(endpoint)
 	if err != nil {
@@ -3096,7 +3116,7 @@ func TestRequestObjectTypHeaderValidatedByVerifier(t *testing.T) {
 	}
 	env.vpPlugin.mu.Unlock()
 
-	resp, err := http.Get(env.Server.URL + "/oid4vp/request/" + requestID)
+	resp, err := http.Get(verifierRouteURL(t, env.Server.URL, "/oid4vp/request", requestID))
 	if err != nil {
 		t.Fatalf("GET request failed: %v", err)
 	}

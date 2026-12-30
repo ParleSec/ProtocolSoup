@@ -3297,9 +3297,9 @@ func TestVerifierRedirectEndpointRedirectsTheUserAgentOnce(t *testing.T) {
 	defer walletServer.Close()
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
-	request := func(method, path string) *http.Response {
+	request := func(method, redirectPath string) *http.Response {
 		t.Helper()
-		req, err := http.NewRequest(method, walletServer.URL+path, nil)
+		req, err := http.NewRequest(method, walletRedirectRouteURL(t, walletServer.URL, redirectPath), nil)
 		if err != nil {
 			t.Fatal(err)
 		}

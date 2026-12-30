@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -702,6 +703,25 @@ func readVerifierRedirect(result *capture.WalletResult) (*verifierRedirect, erro
 	return nil, fmt.Errorf("the wallet recorded no verifier_redirect Looking Glass event")
 }
 
+// walletRedirectRoute is the whole of a wallet_redirect_path: the wallet's
+// redirect route and one handle of URL-safe characters.
+var walletRedirectRoute = regexp.MustCompile(`^/api/redirect/([A-Za-z0-9_-]+)$`)
+
+// walletRedirectRequest builds the user agent's request for the redirect
+// route the wallet returned. A wallet_redirect_path that is not that route
+// with one handle is refused, so no request is built from it.
+func walletRedirectRequest(env *capture.Env, redirectPath string) (*http.Request, error) {
+	route := walletRedirectRoute.FindStringSubmatch(redirectPath)
+	if route == nil {
+		return nil, fmt.Errorf("the wallet returned wallet_redirect_path %q, want /api/redirect/ and one handle", redirectPath)
+	}
+	wallet, err := url.Parse(env.WalletURL)
+	if err != nil {
+		return nil, fmt.Errorf("parse the wallet URL: %w", err)
+	}
+	return http.NewRequest(http.MethodGet, wallet.JoinPath("api", "redirect", route[1]).String(), nil)
+}
+
 // followRedirectOfHAIPResponse is the passing scenario of VP-031 and CW-H020.
 // Under the HAIP profile the production verifier answers the Authorization
 // Response with a redirect_uri (HAIP 1.0 Section 5.1). The wallet returns
@@ -736,7 +756,7 @@ func followRedirectOfHAIPResponse(ctx context.Context, env *capture.Env) (confor
 	if redirect.redirectURI != redirect.returned {
 		return "", fmt.Errorf("the wallet reports the redirect_uri %q, the Response Endpoint returned %q", redirect.redirectURI, redirect.returned)
 	}
-	req, err := http.NewRequest(http.MethodGet, env.WalletURL+redirect.redirectPath, nil)
+	req, err := walletRedirectRequest(env, redirect.redirectPath)
 	if err != nil {
 		return "", err
 	}
