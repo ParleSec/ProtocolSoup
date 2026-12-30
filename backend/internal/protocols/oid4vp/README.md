@@ -52,7 +52,7 @@ The OID4VP implementation is mounted as plugin ID `oid4vp` in the backend protoc
 | POST | `/oid4vp/request/{requestID}` | Retrieve request object via POST transport |
 | GET | `/oid4vp/request-signer-ca.cer` | Trust anchor of the request-signing chain, one DER certificate (`application/pkix-cert`), for wallets not deployed beside this verifier |
 | POST | `/oid4vp/response` | Wallet submission endpoint (`direct_post` / `direct_post.jwt` correlated by `state`; `dc_api.jwt` correlated by `request_id`). Takes a `vp_token` or an Authorization Error Response (`error`, `error_description`, `error_uri`) |
-| POST | `/oid4vp/result` | Read verification status/result (`pending`, `awaiting_redirect`, `completed` or `authorization_error`) with the `transaction_id` from request creation and, once a `redirect_uri` was returned, its `response_code` |
+| POST | `/oid4vp/result` | Read verification status/result (`pending`, `awaiting_redirect`, `completed` or `authorization_error`) with the `transaction_id` from request creation and, once a `redirect_uri` was returned, its `response_code`. A result is released once |
 
 ## Supported Flows
 

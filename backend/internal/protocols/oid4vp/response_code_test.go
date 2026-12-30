@@ -303,6 +303,85 @@ func TestResultRequiresTheResponseCode(t *testing.T) {
 	}
 }
 
+// TestResultIsReleasedOnce covers step 10 of the design in OID4VP 1.0 Section
+// 13.3: "The Verifier then consumes the VP Token and invalidates the
+// transaction-id, request-id and nonce in the session." A transaction_id and
+// Response Code that released a result release nothing a second time, and the
+// request's state no longer names a request.
+func TestResultIsReleasedOnce(t *testing.T) {
+	wallet := newHAIPWallet(t)
+	engine := lookingglass.NewEngine()
+	defer engine.Stop()
+	wallet.verifier.lookingGlass = engine
+	lookingGlassSession, _, err := engine.CreateSession("oid4vp", "oid4vp-direct-post-jwt")
+	if err != nil {
+		t.Fatalf("create Looking Glass session: %v", err)
+	}
+	captured := map[string]string{"X-Looking-Glass-Session": lookingGlassSession.ID}
+
+	for name, haip := range map[string]bool{"with a Response Code": true, "without a redirect_uri": false} {
+		t.Run(name, func(t *testing.T) {
+			created := wallet.createRequest(t, haip, captured)
+			read := map[string]interface{}{"transaction_id": asVPString(created["transaction_id"])}
+			reply := wallet.respond(t, created, captured)
+			if haip {
+				_, code := responseCodeOf(t, reply)
+				// A Response Code that is refused leaves the result where
+				// it is.
+				refused := map[string]interface{}{"transaction_id": read["transaction_id"], "response_code": code[:len(code)-1]}
+				if status, body := resultStatus(t, wallet.serverURL, refused, captured); status != http.StatusForbidden {
+					t.Fatalf("with a truncated Response Code: %d %v, want 403", status, body)
+				}
+				read["response_code"] = code
+			}
+
+			status, body := resultStatus(t, wallet.serverURL, read, captured)
+			if status != http.StatusOK || body["status"] != "completed" {
+				t.Fatalf("first read: %d %v, want 200 completed", status, body)
+			}
+			assertPolicyAllowed(t, body)
+
+			status, body = resultStatus(t, wallet.serverURL, read, captured)
+			if status != http.StatusNotFound || body["error"] != "invalid_request" {
+				t.Fatalf("second read: %d %v, want 404 invalid_request", status, body)
+			}
+			if _, released := body["result"]; released {
+				t.Fatal("the result was released a second time")
+			}
+
+			wallet.verifier.mu.RLock()
+			_, byRequestID := wallet.verifier.requests[asVPString(created["request_id"])]
+			_, byState := wallet.verifier.requestsByState[asVPString(created["state"])]
+			_, byTransaction := wallet.verifier.requestsByTransaction[asVPString(created["transaction_id"])]
+			wallet.verifier.mu.RUnlock()
+			if byRequestID || byState || byTransaction {
+				t.Fatalf("the verifier still finds the request by request_id=%v, state=%v, transaction_id=%v", byRequestID, byState, byTransaction)
+			}
+
+			// The state of a consumed request names no request, so a
+			// second Authorization Response is not processed.
+			resp := postWalletForm(t, wallet.serverURL, url.Values{"error": {"access_denied"}, "state": {asVPString(created["state"])}}, nil)
+			assertVPStatus(t, resp, http.StatusBadRequest)
+		})
+	}
+
+	recorded, _ := engine.GetSession(lookingGlassSession.ID)
+	invalidated := 0
+	for _, event := range recorded.Events {
+		if event.Title != "OID4VP Result Released" {
+			continue
+		}
+		for _, annotation := range event.Annotations {
+			if annotation.Reference == "OpenID4VP 1.0 Section 13.3" {
+				invalidated++
+			}
+		}
+	}
+	if invalidated != 2 {
+		t.Fatalf("%d of 2 \"OID4VP Result Released\" events cite OpenID4VP 1.0 Section 13.3", invalidated)
+	}
+}
+
 // TestRedirectBackOutsideTheInitiatingSessionReleasesNoPresentation covers
 // HAIP 1.0 Section 5.1: "Verifiers MUST reject presentations if Wallets do
 // not follow the redirect back or the redirect back arrives in a different

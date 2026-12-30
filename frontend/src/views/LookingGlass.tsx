@@ -57,7 +57,7 @@ import { toDataURL as toQRCodeDataURL } from 'qrcode'
 
 import { describeWalletAPIError, walletAPIURL, LOOKING_GLASS_HAIP_COERCION_GUIDANCE, OID4VP_REQUEST_SIGNER_CA_PATH } from '../lookingglass/wallet-client'
 
-import { walletRedirectURL } from '../lookingglass/oid4vp-redirect'
+import { clearOID4VPSessionOfThisTab, walletRedirectURL } from '../lookingglass/oid4vp-redirect'
 
 const OID4VP_WALLET_SUBMIT_URL = walletAPIURL('/submit')
 const SAFE_QR_DATA_URL_PREFIX = 'data:image/png;base64,'
@@ -879,17 +879,25 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
   // route, and only when the redirect_uri is this verifier's own. The page the
   // redirect loads hands the Response Code to this session. Returns whether
   // the wallet returned a redirect to follow.
-  const followOID4VPRedirect = useCallback((responsePayload: Record<string, unknown> | null): boolean => {
+  // Opens the wallet's redirect route for this browser to follow. The message
+  // it returns is empty when the browser refused: the banner says so.
+  const followOID4VPRedirect = useCallback((responsePayload: Record<string, unknown> | null): string => {
     const redirectURL = walletRedirectURL(
       String(responsePayload?.redirect_uri || '').trim(),
       String(responsePayload?.wallet_redirect_path || '').trim(),
     )
     if (!redirectURL) {
-      return false
+      return ''
     }
     const opened = window.open(redirectURL, '_blank')
     setOID4VPBlockedRedirectURI(opened ? '' : redirectURL)
-    return true
+    return opened ? 'Opened the wallet redirect to redirect_uri.' : ''
+  }, [])
+
+  // A Looking Glass page that runs in this tab was not replaced by a redirect,
+  // so nothing is kept for /callback.
+  useEffect(() => {
+    clearOID4VPSessionOfThisTab()
   }, [])
 
   const injectWalletLifecycleEvents = useCallback((responsePayload: Record<string, unknown> | null) => {
@@ -973,7 +981,7 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
           effectiveWalletSubject ? `Wallet subject: ${effectiveWalletSubject}.` : '',
           disclosureClaims.length > 0 ? `Disclosed claims: ${disclosureClaims.join(', ')}.` : '',
           sourceMessage,
-          redirected ? 'Wallet redirected to redirect_uri.' : '',
+          redirected,
           'Checking verifier result...',
         ].filter(Boolean).join(' '),
       )
@@ -1067,7 +1075,7 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
       }
       setOID4VPStepwiseLastStep(step)
 
-      const redirected = step === 'submit_response' && followOID4VPRedirect(responsePayload)
+      const redirected = step === 'submit_response' ? followOID4VPRedirect(responsePayload) : ''
       const upstreamStatus = Number(responsePayload?.upstream_status || 0)
       const credentialSource = String(responsePayload?.credential_source || '').trim()
       const disclosureClaims = Array.isArray(responsePayload?.disclosure_claims)
@@ -1081,7 +1089,7 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
           disclosureClaims.length > 0 ? `Disclosed claims: ${disclosureClaims.join(', ')}.` : '',
           step === 'build_presentation' && nextVPToken ? 'vp_token generated and cached for submit step.' : '',
           step === 'submit_response' && upstreamStatus > 0 ? `Verifier callback accepted (upstream ${upstreamStatus}).` : '',
-          redirected ? 'Wallet redirected to redirect_uri.' : '',
+          redirected,
         ].filter(Boolean).join(' '),
       )
 

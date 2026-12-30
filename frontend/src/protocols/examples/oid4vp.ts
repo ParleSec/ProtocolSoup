@@ -128,7 +128,8 @@ await fetch(createRequest.response_uri, {
 // (OpenID4VP 1.0 Section 8.2, HAIP 1.0 Section 5.1). Its fragment carries a
 // response_code. The result is released to the transaction_id together with
 // that Response Code (OpenID4VP 1.0 Section 14.2); without it the status is
-// "awaiting_redirect".
+// "awaiting_redirect". The verifier releases a result once, then invalidates
+// the transaction_id (Section 13.3, step 10).
 const responseCode = new URLSearchParams(window.location.hash.slice(1)).get('response_code');
 const result = await fetch('/oid4vp/result', {
   method: 'POST',

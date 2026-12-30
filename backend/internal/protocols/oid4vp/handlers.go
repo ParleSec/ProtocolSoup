@@ -1078,7 +1078,8 @@ type verificationResultRequest struct {
 // internal interface." The result is found by transaction_id alone, which
 // only the session that created the request holds, and, when the Response
 // Endpoint returned a redirect_uri, is released only with the Response Code
-// that redirect carried.
+// that redirect carried. It is released once: step 10 of Section 13.3 has the
+// Verifier consume the response and then invalidate what found it.
 func (p *Plugin) handleVerificationResult(w http.ResponseWriter, r *http.Request) {
 	sessionID := p.getSessionFromRequest(r)
 
@@ -1094,9 +1095,10 @@ func (p *Plugin) handleVerificationResult(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	p.mu.RLock()
+	p.mu.Lock()
 	var (
 		found         bool
+		released      bool
 		requestID     string
 		responseCode  string
 		result        *models.OID4VPVerificationResult
@@ -1109,8 +1111,18 @@ func (p *Plugin) handleVerificationResult(w http.ResponseWriter, r *http.Request
 		responseCode = session.ResponseCode
 		result = session.Result
 		errorResponse = session.ErrorResponse
+		concluded := result != nil || errorResponse != nil
+		if concluded && (responseCode == "" || subtle.ConstantTimeCompare([]byte(presentedCode), []byte(responseCode)) == 1) {
+			// OID4VP 1.0 Section 13.3, step 10: "The Verifier then consumes
+			// the VP Token and invalidates the transaction-id, request-id
+			// and nonce in the session." The session is removed in the same
+			// critical section that decides the release, so a transaction_id
+			// and Response Code release the result to one request only.
+			p.forgetRequestSessionLocked(session)
+			released = true
+		}
 	}
-	p.mu.RUnlock()
+	p.mu.Unlock()
 	if !found {
 		writeOID4VPError(w, http.StatusNotFound, "invalid_request", "transaction not found")
 		return
@@ -1149,7 +1161,7 @@ func (p *Plugin) handleVerificationResult(w http.ResponseWriter, r *http.Request
 			})
 			return
 		}
-		if subtle.ConstantTimeCompare([]byte(presentedCode), []byte(responseCode)) != 1 {
+		if !released {
 			eventData["response_code_matched"] = false
 			eventData["result_released"] = false
 			p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "OID4VP Response Code Rejected", eventData,
@@ -1160,13 +1172,14 @@ func (p *Plugin) handleVerificationResult(w http.ResponseWriter, r *http.Request
 		eventData["response_code_matched"] = true
 	}
 	eventData["result_released"] = true
+	eventData["transaction_invalidated"] = true
 	if errorResponse != nil {
 		// The Wallet answered the request with an Authorization Error
 		// Response, so there is no presentation and no policy decision. The
 		// error is released as the Wallet sent it.
 		eventData["authorization_error"] = errorResponse
 		p.emitEvent(sessionID, lookingglass.EventTypeSecurityWarning, "OID4VP Authorization Error Response Released", eventData,
-			append(p.vpAnnotation("transaction_id"), p.vpAnnotation("error_response")...)...)
+			append(append(p.vpAnnotation("transaction_id"), p.vpAnnotation("error_response")...), p.vpAnnotation("transaction_invalidated")...)...)
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"request_id":          requestID,
 			"status":              "authorization_error",
@@ -1176,7 +1189,7 @@ func (p *Plugin) handleVerificationResult(w http.ResponseWriter, r *http.Request
 	}
 	eventData["policy_allowed"] = result.Policy.Allowed
 	p.emitEvent(sessionID, lookingglass.EventTypeFlowStep, "OID4VP Result Released", eventData,
-		append(p.vpAnnotation("transaction_id"), p.vpAnnotation("result_release")...)...)
+		append(append(p.vpAnnotation("transaction_id"), p.vpAnnotation("result_release")...), p.vpAnnotation("transaction_invalidated")...)...)
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"request_id": requestID,
 		"status":     "completed",

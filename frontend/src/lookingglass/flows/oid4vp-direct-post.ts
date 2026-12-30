@@ -14,7 +14,12 @@
 
 import { FlowExecutorBase, type FlowExecutorConfig } from './base'
 import { decodeJWTWithoutValidation } from '../../utils/crypto'
-import { openOID4VPRedirectChannel, readOID4VPRedirectMessage } from '../oid4vp-redirect'
+import {
+  clearOID4VPSessionOfThisTab,
+  keepOID4VPSessionForThisTab,
+  openOID4VPRedirectChannel,
+  readOID4VPRedirectMessage,
+} from '../oid4vp-redirect'
 
 /** What POST /result answered: a released result, or why none was released. */
 type VerificationResultAnswer =
@@ -65,13 +70,19 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
    */
   private listenForRedirect(): void {
     this.closeRedirectChannel()
+    if (typeof window !== 'undefined') {
+      clearOID4VPSessionOfThisTab()
+      window.addEventListener('pagehide', this.keepSessionForThisTab)
+      window.addEventListener('pageshow', clearOID4VPSessionOfThisTab)
+    }
     const channel = openOID4VPRedirectChannel()
     if (!channel) {
       return
     }
     channel.onmessage = (event: MessageEvent) => {
       const message = readOID4VPRedirectMessage(event.data)
-      if (message?.type !== 'response_code') {
+      // /callback can hand the same code over more than once.
+      if (message?.type !== 'response_code' || message.responseCode === this.responseCode) {
         return
       }
       this.responseCode = message.responseCode
@@ -89,8 +100,23 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
   }
 
   private closeRedirectChannel(): void {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pagehide', this.keepSessionForThisTab)
+      window.removeEventListener('pageshow', clearOID4VPSessionOfThisTab)
+    }
     this.redirectChannel?.close()
     this.redirectChannel = null
+  }
+
+  /**
+   * Runs as this page is unloaded while the result is still unread. A
+   * browser that loads the wallet's redirect in this tab replaces Looking
+   * Glass with /callback, which reads the result with this transaction_id.
+   */
+  private readonly keepSessionForThisTab = (): void => {
+    if (this.transactionID) {
+      keepOID4VPSessionForThisTab(this.transactionID)
+    }
   }
 
   async execute(): Promise<void> {
@@ -546,11 +572,11 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
   private applyAuthorizationError(requestID: string, resultData: Record<string, unknown>): void {
     const sent = (resultData.authorization_error || {}) as Record<string, unknown>
     const code = String(sent.error || '')
-    const description = String(sent.error_description || '')
+    const description = [code, String(sent.error_description || '')].filter(Boolean).join(': ')
     this.addEvent({
       type: 'error',
       title: 'Authorization Error Response',
-      description: [code, description].filter(Boolean).join(': '),
+      description,
       rfcReference: 'OpenID4VP 1.0 Section 8.5',
       data: {
         requestId: requestID,
@@ -562,7 +588,7 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
       currentStep: 'Wallet answered with an Authorization Error Response',
       error: {
         code,
-        description: description || `The Wallet answered request_id=${requestID} with no error_description.`,
+        description,
       },
     })
   }

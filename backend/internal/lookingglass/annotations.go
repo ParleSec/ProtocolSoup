@@ -424,6 +424,15 @@ func (l *AnnotationLibrary) OID4VPAnnotations() map[string][]Annotation {
 				Reference:   "OpenID4VP 1.0 Section 8.5",
 			},
 		},
+		"transaction_invalidated": {
+			{
+				Type:        AnnotationTypeSecurityHint,
+				Title:       "Result Released Once",
+				Description: "\"The Verifier then consumes the VP Token and invalidates the transaction-id, request-id and nonce in the session.\" Once the result has been read, the Verifier removes the request with its transaction_id, state, nonce and Response Code. A second read with the same values finds no transaction.",
+				Reference:   "OpenID4VP 1.0 Section 13.3",
+				Severity:    "info",
+			},
+		},
 		"transaction_id": {
 			{
 				Type:        AnnotationTypeSecurityHint,

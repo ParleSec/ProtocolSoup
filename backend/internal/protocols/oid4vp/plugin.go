@@ -289,18 +289,25 @@ func (p *Plugin) evictExpiredSessions() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	for id, session := range p.requests {
+	for _, session := range p.requests {
 		if now.After(session.ExpiresAt.Add(requestSessionGrace)) {
-			delete(p.requests, id)
-			if session.State != "" {
-				delete(p.requestsByState, session.State)
-			}
-			if session.TransactionID != "" {
-				delete(p.requestsByTransaction, session.TransactionID)
-			}
-			p.removeRequestSessionFileLocked(id)
+			p.forgetRequestSessionLocked(session)
 		}
 	}
+}
+
+// forgetRequestSessionLocked removes a request session with every value that
+// finds it: its request_id, its state and its transaction_id. Its nonce and
+// its result go with it.
+func (p *Plugin) forgetRequestSessionLocked(session *requestSession) {
+	delete(p.requests, session.ID)
+	if session.State != "" {
+		delete(p.requestsByState, session.State)
+	}
+	if session.TransactionID != "" {
+		delete(p.requestsByTransaction, session.TransactionID)
+	}
+	p.removeRequestSessionFileLocked(session.ID)
 }
 
 // RegisterRoutes registers OID4VP verifier endpoints.
@@ -450,6 +457,7 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 						"The request_id, which the request_uri and the Request Object carry, reads no result",
 						"Without the Response Code the status is awaiting_redirect and no result is released",
 						"A Response Code that is not the one returned for the transaction is refused with 403 access_denied",
+						"A result is released once; the transaction_id, state, nonce and Response Code are invalidated with it (OID4VP 1.0 Section 13.3)",
 					},
 				},
 			},
@@ -568,6 +576,7 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 						"The request_id, which the request_uri and the Request Object carry, reads no result",
 						"Without the Response Code the status is awaiting_redirect and no result is released",
 						"A Response Code that is not the one returned for the transaction is refused with 403 access_denied",
+						"A result is released once; the transaction_id, state, nonce and Response Code are invalidated with it (OID4VP 1.0 Section 13.3)",
 					},
 				},
 			},
@@ -629,7 +638,7 @@ func (p *Plugin) verifierBaseURL() string {
 
 // requestSessionGrace is how long a request session is kept after it expires,
 // so that a result can still be read once the request itself is no longer
-// answerable.
+// answerable. A session whose result has been read is removed at once.
 const requestSessionGrace = 2 * requestObjectTTL
 
 // requestSessionIDPattern is the shape of a request_id as randomValue makes

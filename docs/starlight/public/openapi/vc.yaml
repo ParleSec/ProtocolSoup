@@ -1205,6 +1205,9 @@ paths:
         sent. When the Response Endpoint returned a `redirect_uri`, the result
         is released only with the Response Code from that URI (Section 14.2,
         HAIP 1.0 Section 5.1). Both values travel in the body, never in a URL.
+        A result is released once: the answer that carries it removes the
+        request with its `transaction_id`, `state`, `nonce` and Response Code
+        (Section 13.3, step 10).
       requestBody:
         required: true
         content:
@@ -1236,7 +1239,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/OAuthError"
         "404":
-          description: No request session for this transaction_id, or the session has expired (invalid_request).
+          description: No request session for this transaction_id, the session has expired, or its result has already been released (invalid_request).
           content:
             application/json:
               schema:
