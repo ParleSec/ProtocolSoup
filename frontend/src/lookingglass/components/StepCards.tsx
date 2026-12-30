@@ -446,7 +446,7 @@ function HttpExchangeBlock({
       {/* Key parameters (always visible) */}
       {!!requestBody && (
         <div className="px-3 pb-2">
-          <ParamTable body={requestBody} />
+          <ParamTable body={requestBody} mediaType={requestMediaType(exchange?.request.headers)} />
         </div>
       )}
 
@@ -472,9 +472,17 @@ function HttpExchangeBlock({
   )
 }
 
-function ParamTable({ body }: { body: Record<string, string> | string }) {
-  const params = typeof body === 'string' ? parseFormParams(body) : body
-  if (!params || typeof params !== 'object') return null
+function ParamTable({ body, mediaType }: { body: Record<string, string> | string; mediaType: string }) {
+  const params = typeof body === 'string' ? requestBodyParams(body, mediaType) : body
+  if (!params) return null
+  if (typeof params === 'string') {
+    // Not form-encoded and not a JSON object: the body as it was sent.
+    return (
+      <div className="text-[11px] font-mono text-surface-300 break-all">
+        {params.length > 200 ? params.substring(0, 197) + '...' : params}
+      </div>
+    )
+  }
   const entries = Object.entries(params).filter(([k]) => !k.startsWith('_'))
   if (entries.length === 0) return null
 
@@ -932,15 +940,42 @@ function summarizeValue(v: unknown): string {
   return JSON.stringify(v)
 }
 
-function parseFormParams(body: string): Record<string, string> | null {
-  try {
-    const params = new URLSearchParams(body)
-    const result: Record<string, string> = {}
-    params.forEach((v, k) => { result[k] = v })
-    return Object.keys(result).length > 0 ? result : null
-  } catch {
-    return null
+/** Media type of a request's Content-Type header, without its parameters. */
+function requestMediaType(headers: Record<string, string> | undefined): string {
+  const contentType = Object.entries(headers ?? {}).find(([name]) => name.toLowerCase() === 'content-type')?.[1] ?? ''
+  return contentType.split(';')[0].trim().toLowerCase()
+}
+
+/**
+ * Reads a request body by its media type. Form decoding turns "+" into a
+ * space and splits at "&" and "=", so it is applied to a form-encoded body
+ * only. A JSON object is read member by member. Any other body is returned as
+ * it was sent.
+ */
+function requestBodyParams(body: string, mediaType: string): Record<string, string> | string | null {
+  if (mediaType === 'application/x-www-form-urlencoded') {
+    return parseFormParams(body) ?? body
   }
+  if (mediaType === '' || mediaType === 'application/json' || mediaType.endsWith('+json')) {
+    try {
+      const parsed: unknown = JSON.parse(body)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return Object.fromEntries(
+          Object.entries(parsed).map(([name, value]) => [name, typeof value === 'string' ? value : JSON.stringify(value)]),
+        )
+      }
+    } catch {
+      // Not JSON: shown as sent.
+    }
+  }
+  return body
+}
+
+function parseFormParams(body: string): Record<string, string> | null {
+  const params = new URLSearchParams(body)
+  const result: Record<string, string> = {}
+  params.forEach((v, k) => { result[k] = v })
+  return Object.keys(result).length > 0 ? result : null
 }
 
 function filterEventData(data: Record<string, unknown>): Record<string, unknown> {
