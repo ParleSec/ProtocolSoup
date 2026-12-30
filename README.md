@@ -145,7 +145,7 @@ Fetch these URLs directly rather than scraping the JavaScript UI. The wallet is 
 - [https://wallet.protocolsoup.com/llms.txt](https://wallet.protocolsoup.com/llms.txt)
 - [https://wallet.protocolsoup.com/.well-known/agent-skills/use-wallet-harness/SKILL.md](https://wallet.protocolsoup.com/.well-known/agent-skills/use-wallet-harness/SKILL.md)
 
-Headless wallet interface: `POST /api/issue`, `POST /api/import`, `POST /api/resolve`, `POST /api/present`, `GET /api/session`, `POST /submit`. QR and deeplinks are human handoffs. Apex MCP at `/mcp` is read-only catalog/decode and does not drive the wallet. Pin the skill template in [`backend/cmd/walletharness/agent-skills/use-wallet-harness.md`](backend/cmd/walletharness/agent-skills/use-wallet-harness.md) by git SHA and verify the `sha256` in the wallet skills index.
+Headless wallet interface: `POST /api/issue`, `POST /api/import`, `POST /api/resolve`, `POST /api/present`, `POST /api/decline`, `GET /api/session`, `POST /submit`. QR and deeplinks are human handoffs. Apex MCP at `/mcp` is read-only catalog/decode and does not drive the wallet. Pin the skill template in [`backend/cmd/walletharness/agent-skills/use-wallet-harness.md`](backend/cmd/walletharness/agent-skills/use-wallet-harness.md) by git SHA and verify the `sha256` in the wallet skills index.
 
 <br>
 

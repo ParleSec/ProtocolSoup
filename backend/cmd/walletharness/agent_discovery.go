@@ -43,6 +43,7 @@ func (s *walletHarnessServer) registerRoutes(mux *http.ServeMux) {
 	mux.Handle("/api/oid4vci/callback", s.perClient(s.handleAPIOID4VCICallback))
 	mux.Handle("/api/preview", s.perClient(s.handleAPIPreview))
 	mux.Handle("/api/present", s.perClient(s.handleAPIPresent))
+	mux.Handle("/api/decline", s.perClient(s.handleAPIDecline))
 	mux.Handle(verifierRedirectPath+"{handle}", s.perClient(s.handleVerifierRedirect))
 	mux.HandleFunc("/.well-known/did.json", s.handleWalletDIDDocument)
 	mux.HandleFunc("/wallet/", s.handleWalletDIDDocument)
@@ -295,7 +296,7 @@ func walletLLMsTxt(origin, site string) string {
 		"- Issue mdoc (`mso_mdoc`) and SD-JWT VC credentials from a live issuer.",
 		"- Present those credentials to a live verifier (`direct_post` / `direct_post.jwt`, including HAIP).",
 		"- Looking Glass on " + site + " creates issuer/verifier traffic; this wallet performs the holder-side hops.",
-		"- Headless interface: HTTP JSON (`/api/issue`, `/api/import`, `/api/refresh`, `/api/resolve`, `/api/present`, `/api/session`, `/submit`). QR and deeplinks are human handoffs.",
+		"- Headless interface: HTTP JSON (`/api/issue`, `/api/import`, `/api/refresh`, `/api/resolve`, `/api/present`, `/api/decline`, `/api/session`, `/submit`). QR and deeplinks are human handoffs.",
 		"",
 		"## Start here",
 		"",

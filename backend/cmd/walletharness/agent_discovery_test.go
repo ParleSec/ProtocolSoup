@@ -201,7 +201,7 @@ func TestWalletCountsTheRoutesItActsOnPerClient(t *testing.T) {
 		return recorder.Code
 	}
 
-	acting := []string{"/authorize", "/submit", "/api/resolve", "/api/session", "/api/issue", "/api/import", "/api/refresh", "/api/oid4vci/callback", "/api/preview", "/api/present"}
+	acting := []string{"/authorize", "/submit", "/api/resolve", "/api/session", "/api/issue", "/api/import", "/api/refresh", "/api/oid4vci/callback", "/api/preview", "/api/present", "/api/decline"}
 	for i := 0; i < walletRequestsPerMinute; i++ {
 		if got := call(acting[i%len(acting)], "203.0.113.9"); got == http.StatusTooManyRequests {
 			t.Fatalf("request %d = 429, want it admitted", i+1)

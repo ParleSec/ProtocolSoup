@@ -278,6 +278,188 @@ func TestRedirectURIRequestThroughTheWalletAPI(t *testing.T) {
 	}
 }
 
+// TestWalletAuthorizationErrorReachesTheVerifierResult runs the wallet's
+// Authorization Error Response against the verifier. OID4VP 1.0 Section 8.5
+// gives access_denied to an End-User who "did not give consent to share the
+// requested Credentials with the Verifier" and to a Wallet that "did not
+// have the requested Credentials to satisfy the Authorization Request". The
+// wallet posts it to the Response URI in the request's Response Mode (Section
+// 5.6), the verifier answers as it answers a presentation, and the session
+// that created the request reads the error where it would read a result.
+func TestWalletAuthorizationErrorReachesTheVerifierResult(t *testing.T) {
+	env := startLookingGlassMatrixEnv(t)
+	degreeQuery := func(vct string) map[string]interface{} {
+		return map[string]interface{}{
+			"credentials": []map[string]interface{}{{
+				"id":     "university_degree",
+				"format": "dc+sd-jwt",
+				"meta":   map[string]interface{}{"vct_values": []string{vct}},
+			}},
+		}
+	}
+	const degreeVCT = "https://protocolsoup.com/credentials/university_degree"
+	mdlQuery := map[string]interface{}{
+		"credentials": []map[string]interface{}{{
+			"id":     "mdl",
+			"format": "mso_mdoc",
+			"meta":   map[string]interface{}{"doctype_value": "org.iso.18013.5.1.mDL"},
+		}},
+	}
+
+	declines := []struct {
+		name      string
+		create    map[string]interface{}
+		encrypted bool
+	}{
+		{
+			name:   "redirect_uri/direct_post",
+			create: map[string]interface{}{"client_id_prefix": "redirect_uri", "response_mode": "direct_post", "dcql_query": degreeQuery(degreeVCT)},
+		},
+		{
+			name:   "x509_san_dns/direct_post",
+			create: map[string]interface{}{"client_id_prefix": "x509_san_dns", "response_mode": "direct_post", "dcql_query": degreeQuery(degreeVCT)},
+		},
+		{
+			name:      "verifier_attestation/direct_post.jwt",
+			create:    map[string]interface{}{"client_id_prefix": "verifier_attestation", "response_mode": "direct_post.jwt", "dcql_query": degreeQuery(degreeVCT)},
+			encrypted: true,
+		},
+		{
+			// HAIP 1.0 Section 5.1: the Response Endpoint answers with a
+			// redirect_uri, and the error is released with its Response Code.
+			name:      "haip/x509_hash/direct_post.jwt",
+			create:    map[string]interface{}{"client_id_prefix": "x509_hash", "response_mode": "direct_post.jwt", "profile": "haip", "dcql_query": mdlQuery},
+			encrypted: true,
+		},
+	}
+	for _, decline := range declines {
+		t.Run("decline/"+decline.name, func(t *testing.T) {
+			created, request := env.createPresentationRequest(t, decline.create)
+			request["looking_glass_session_id"] = "lg-decline"
+			status, declined := env.postJSON(t, env.walletURL+"/api/decline", request)
+			if status != http.StatusOK {
+				t.Fatalf("wallet decline status %d: %v", status, declined)
+			}
+			report, _ := declined["authorization_error_response"].(map[string]interface{})
+			if report["sent"] != true || report["error"] != "access_denied" || report["encrypted"] != decline.encrypted || report["state"] != created["state"] {
+				t.Fatalf("authorization_error_response = %v", report)
+			}
+			env.requireAuthorizationErrorReleased(t, created, declined)
+		})
+	}
+
+	t.Run("no matching credential", func(t *testing.T) {
+		created, request := env.createPresentationRequest(t, map[string]interface{}{
+			"client_id_prefix": "x509_san_dns",
+			"response_mode":    "direct_post",
+			"dcql_query":       degreeQuery("https://protocolsoup.com/credentials/not_issued"),
+		})
+		request["credential_format"] = "dc+sd-jwt"
+		request["credential_configuration_id"] = "UniversityDegreeCredential"
+		status, refused := env.postJSON(t, env.walletURL+"/api/present", request)
+		if status != http.StatusBadRequest || refused["error"] != "access_denied" {
+			t.Fatalf("wallet present answered %d %v, want 400 access_denied", status, refused)
+		}
+		matches, _ := refused["credential_matches"].(map[string]interface{})
+		if matches["matched"] != false {
+			t.Fatalf("credential_matches = %v", matches)
+		}
+		// OID4VP 1.0 Section 15.1: the wallet returns an error once the
+		// End-User has it do so. Until then the Verifier has no answer.
+		held, _ := refused["authorization_error_response"].(map[string]interface{})
+		if held["sent"] != false || held["awaiting_end_user"] != true || held["error"] != "access_denied" {
+			t.Fatalf("authorization_error_response = %v", held)
+		}
+		if _, described := held["error_description"]; described {
+			t.Fatalf("the Verifier must not be told why the wallet does not present: %v", held)
+		}
+		status, pending := env.postJSON(t, env.baseURL+"/oid4vp/result", map[string]interface{}{"transaction_id": asString(created["transaction_id"])})
+		if status != http.StatusOK || pending["status"] != "pending" {
+			t.Fatalf("result before the End-User declined: %d %v", status, pending)
+		}
+
+		status, declined := env.postJSON(t, env.walletURL+"/api/decline", request)
+		if status != http.StatusOK {
+			t.Fatalf("wallet decline status %d: %v", status, declined)
+		}
+		report, _ := declined["authorization_error_response"].(map[string]interface{})
+		if report["sent"] != true || report["error"] != "access_denied" {
+			t.Fatalf("authorization_error_response = %v", report)
+		}
+		if _, described := report["error_description"]; described {
+			t.Fatalf("the Verifier must not be told why the wallet does not present: %v", report)
+		}
+		env.requireAuthorizationErrorReleased(t, created, declined)
+	})
+}
+
+// createPresentationRequest creates a presentation request at the verifier
+// and returns its answer with the members a wallet API call names the request
+// by: the Request Object, or the openid4vp: URI of a request that is not
+// signed.
+func (env *lookingGlassMatrixEnv) createPresentationRequest(t *testing.T, body map[string]interface{}) (map[string]interface{}, map[string]interface{}) {
+	t.Helper()
+	body["response_uri"] = env.baseURL + "/oid4vp/response"
+	status, created := env.postJSON(t, env.baseURL+"/oid4vp/request/create", body)
+	if status != http.StatusCreated {
+		t.Fatalf("VP create status %d: %v", status, created)
+	}
+	request := map[string]interface{}{"request_id": asString(created["request_id"])}
+	if parameters, unsigned := created["authorization_request_parameters"].(map[string]interface{}); unsigned {
+		query := url.Values{}
+		for name, value := range parameters {
+			query.Set(name, asString(value))
+		}
+		request["openid4vp_uri"] = (&url.URL{Scheme: "openid4vp", Host: "authorize", RawQuery: query.Encode()}).String()
+	} else {
+		request["request"] = asString(created["request"])
+		request["request_uri"] = asString(created["request_uri"])
+	}
+	return created, request
+}
+
+// requireAuthorizationErrorReleased checks that the verifier releases the
+// wallet's Authorization Error Response to the session that created the
+// request: with the transaction_id and, when the Response Endpoint answered
+// the wallet with a redirect_uri, the Response Code the wallet's redirect
+// carries (OID4VP 1.0 Section 14.2).
+func (env *lookingGlassMatrixEnv) requireAuthorizationErrorReleased(t *testing.T, created, answered map[string]interface{}) {
+	t.Helper()
+	body := map[string]interface{}{"transaction_id": asString(created["transaction_id"])}
+	report, _ := answered["authorization_error_response"].(map[string]interface{})
+	if report["upstream_status"] != float64(http.StatusOK) {
+		t.Fatalf("the Response Endpoint answered the error with %v: %v", report["upstream_status"], report["upstream_body"])
+	}
+	upstream, _ := report["upstream_body"].(map[string]interface{})
+	redirectURI := strings.TrimSpace(asString(upstream["redirect_uri"]))
+	if haip := asString(created["profile"]) == "haip"; haip != (redirectURI != "") {
+		t.Fatalf("profile %q request was answered with redirect_uri %q", asString(created["profile"]), redirectURI)
+	}
+	if redirectURI != "" {
+		location := env.followWalletRedirect(t, answered)
+		if location != redirectURI {
+			t.Fatalf("wallet redirected the user agent to %q, want the redirect_uri %q", location, redirectURI)
+		}
+		parsed, err := url.Parse(location)
+		if err != nil {
+			t.Fatalf("redirect_uri %q: %v", location, err)
+		}
+		fragment, err := url.ParseQuery(parsed.Fragment)
+		if err != nil || fragment.Get("response_code") == "" {
+			t.Fatalf("redirect_uri %q carries no response_code in its fragment (%v)", location, err)
+		}
+		body["response_code"] = fragment.Get("response_code")
+	}
+	status, released := env.postJSON(t, env.baseURL+"/oid4vp/result", body)
+	if status != http.StatusOK || released["status"] != "authorization_error" || released["result"] != nil {
+		t.Fatalf("result status %d: %v", status, released)
+	}
+	authorizationError, _ := released["authorization_error"].(map[string]interface{})
+	if authorizationError["error"] != "access_denied" || len(authorizationError) != 1 {
+		t.Fatalf("authorization_error = %v, want only error=access_denied", authorizationError)
+	}
+}
+
 // TestSubmitDoesNotTakeACredentialFromTheRequest proves the wallet presents
 // only Credentials it obtained itself. A wallet without attestation material
 // holds the educational mDL; a request that names the HAIP configuration and
@@ -781,6 +963,7 @@ func startLookingGlassMatrixEnv(t *testing.T) *lookingGlassMatrixEnv {
 	mux.HandleFunc("/api/resolve", wallet.handleAPIResolve)
 	mux.HandleFunc("/api/preview", wallet.handleAPIPreview)
 	mux.HandleFunc("/api/present", wallet.handleAPIPresent)
+	mux.HandleFunc("/api/decline", wallet.handleAPIDecline)
 	mux.HandleFunc("/submit", wallet.handleSubmit)
 	mux.HandleFunc(verifierRedirectPath+"{handle}", wallet.handleVerifierRedirect)
 	walletServer := httptest.NewServer(mux)

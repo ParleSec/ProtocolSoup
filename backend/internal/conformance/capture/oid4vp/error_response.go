@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -94,23 +93,11 @@ func authorizationErrorResponseAnswered(ctx context.Context, env *capture.Env) (
 	if err != nil {
 		return "", err
 	}
-	if result.Status != http.StatusOK {
-		return "", fmt.Errorf("result endpoint answered %d %s", result.Status, capture.Truncate(result.Body))
+	released, err := capture.ReleasedAuthorizationError(result)
+	if err != nil {
+		return "", err
 	}
-	var released struct {
-		Status             string `json:"status"`
-		AuthorizationError struct {
-			Error            string `json:"error"`
-			ErrorDescription string `json:"error_description"`
-		} `json:"authorization_error"`
-	}
-	if err := json.Unmarshal(result.Body, &released); err != nil {
-		return "", fmt.Errorf("decode result: %w", err)
-	}
-	if released.Status != "authorization_error" {
-		return "", fmt.Errorf("result endpoint answered with status %q, want authorization_error: %s", released.Status, capture.Truncate(result.Body))
-	}
-	if released.AuthorizationError.Error != "access_denied" || released.AuthorizationError.ErrorDescription != sentErrorDescription {
+	if released.Error != "access_denied" || released.ErrorDescription != sentErrorDescription {
 		return "", fmt.Errorf("the released error is not the one sent: %s", capture.Truncate(result.Body))
 	}
 	return conformance.OutcomeAccepted, nil

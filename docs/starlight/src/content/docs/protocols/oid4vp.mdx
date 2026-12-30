@@ -423,7 +423,7 @@ Under the HAIP profile the Response Endpoint returns `redirect_uri`. HAIP 1.0 Se
 | Request | Answer |
 |---------|--------|
 | No `transaction_id` | `400 invalid_request` |
-| Unknown or expired `transaction_id` | `404 invalid_request` |
+| Unknown or expired `transaction_id`, or one whose result was already released | `404 invalid_request` |
 | Wallet has not responded | `200`, `status: "pending"` |
 | `redirect_uri` returned, no `response_code` sent | `200`, `status: "awaiting_redirect"`, no result |
 | `redirect_uri` returned, `response_code` is not the one issued | `403 access_denied` |
@@ -433,7 +433,9 @@ Under the HAIP profile the Response Endpoint returns `redirect_uri`. HAIP 1.0 Se
 
 OpenID4VP 1.0 Section 14.2: "The Verifier's Response URI MUST include a fresh secret (Response Code) into the redirect URI returned to the Wallet and the Verifier's Response URI MUST require the frontend to pass the respective Response Code when fetching the Authorization Response." HAIP 1.0 Section 5.1: "Verifiers MUST reject presentations if Wallets do not follow the redirect back or the redirect back arrives in a different user session to the one the request was initiated in." A redirect that is not followed delivers no Response Code. A redirect that arrives in another session finds no `transaction_id` there. In both cases the presentation is released to no one.
 
-In Looking Glass the browser opens the wallet's redirect route (`wallet_redirect_path`) in a new tab. The wallet answers `303 See Other` and the tab lands on `/callback`. The page shows the `response_code`, removes it from the address, and hands it to the Looking Glass tab that created the request in the same browser. That tab holds the `transaction_id` and reads the result. If the browser blocks the new tab, use **Open redirect_uri**. The result stays `awaiting_redirect` until the redirect has been followed.
+A result is released once. Step 10 of the design in Section 13.3: "The Verifier then consumes the VP Token and invalidates the transaction-id, request-id and nonce in the session." The answer that carries the result removes the request with its `transaction_id`, `state`, `nonce` and Response Code, so the same values read nothing a second time and the `state` accepts no further Authorization Response.
+
+In Looking Glass the browser opens the wallet's redirect route (`wallet_redirect_path`) in a new tab. The wallet answers `303 See Other` and the tab lands on `/callback`. The page shows the `response_code`, removes it from the address, and hands it to the Looking Glass tab that created the request in the same browser. That tab holds the `transaction_id` and reads the result. If the browser blocks the new tab, use **Open redirect_uri**. A browser that loads the redirect in the Looking Glass tab leaves `/callback` as the page of that session: it reads the result with the session's `transaction_id` and shows the answer. The result stays `awaiting_redirect` until the redirect has been followed.
 
 Earlier releases served the result at `GET /oid4vp/result/{requestID}`. That route is gone, which is a breaking change for callers that read results: send the `transaction_id` from `POST /oid4vp/request/create` to `POST /oid4vp/result`.
 
@@ -459,6 +461,27 @@ The Response Endpoint answers `400 invalid_request` and the request stays `pendi
 - `state` maps to no request
 - `error` is sent with `vp_token` or `response`
 - a parameter has a character outside the sets of RFC 6749 Section 4.1.2.1
+
+### What the hosted wallet sends
+
+OpenID4VP 1.0 Section 15.1: "Wallets SHOULD obtain explicit, informed consent from the End-User before releasing any Verifiable Credential or Presentation to a Verifier, or returning an error." The hosted wallet returns an error on a decline only: **Decline** in the wallet page, **Send error to verifier** on a request it refused, or `POST /api/decline`. Resolving a request sends the verifier nothing.
+
+| Request | `error` | `error_description` |
+|---------|---------|---------------------|
+| One the wallet could present to, whether or not it holds a matching Credential | `access_denied` | none |
+| `redirect_uri` beside `response_uri` (Section 8.2) | `invalid_request` | fixed text naming the parameter |
+| `transaction_data` (Section 8.4) | `invalid_transaction_data` | fixed text |
+| `direct_post.jwt` with no key in `client_metadata.jwks` (Section 8.3) | `invalid_request` | fixed text, sent without encryption |
+| Unknown `scope` | `invalid_scope` | fixed text |
+| `dcql_query` with `scope`, or neither | `invalid_request` | fixed text |
+| `response_type` other than `vp_token` | `unsupported_response_type` | fixed text |
+| No `nonce`, no `response_type`, or a Request Object outside its validity period | `invalid_request` | fixed text |
+
+Section 15.9: "Error responses SHOULD avoid including sensitive or detailed contextual information that could be used to infer the End-User's data." A decline carries `error` and `state` only, so the verifier cannot tell an End-User who declined from a wallet that holds nothing to present.
+
+The wallet sends the error in the request's Response Mode. Under `direct_post.jwt` it encrypts the parameters to the verifier's key and sends them as `response`. It follows a `redirect_uri` in the verifier's answer as it does after a presentation.
+
+The wallet sends no error for a request it has not tied to a verifier: a Request Object whose signature it could not validate, a `client_id` that does not match its Client Identifier Prefix, or a `response_uri` the Client Identifier does not name. It reports the refusal to its own caller with an **Authorization Error Response Not Sent** event.
 
 ## Endpoints
 

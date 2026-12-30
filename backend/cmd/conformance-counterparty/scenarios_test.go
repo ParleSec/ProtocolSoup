@@ -112,6 +112,15 @@ func TestRequestObjectsBreakOneRuleEach(t *testing.T) {
 			decoded, err := base64.RawURLEncoding.DecodeString(entries[0].(string))
 			return err == nil && strings.Contains(string(decoded), "/scenarios/vp-011/transaction-type")
 		},
+		"vp-036": func(c jwt.MapClaims) bool {
+			redirectURI, _ := c["redirect_uri"].(string)
+			return redirectURI != "" && c["response_mode"] == "direct_post" && strings.HasSuffix(c["response_uri"].(string), "/scenarios/vp-036/response")
+		},
+		"vp-037": func(c jwt.MapClaims) bool {
+			metadata, _ := c["client_metadata"].(map[string]interface{})
+			_, hasKeys := metadata["jwks"]
+			return c["response_mode"] == "direct_post.jwt" && metadata != nil && !hasKeys
+		},
 	} {
 		resp, body := get(t, server.URL+"/scenarios/"+scenario+"/request")
 		if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/oauth-authz-req+jwt" {
@@ -464,6 +473,45 @@ func TestVP031ResponseReturnsARelativeRedirectURI(t *testing.T) {
 	}
 	if resp, body := postForm(t, server.URL+"/scenarios/vp-031/response", url.Values{"state": {"unknown"}, "vp_token": {"x"}}, nil); resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("unknown state: %d %s", resp.StatusCode, body)
+	}
+}
+
+// The scenarios the wallet answers with an Authorization Error Response
+// (OpenID4VP 1.0 Section 8.5) receive it at /response: a served state with an
+// error parameter is answered 200 with a JSON object, once.
+func TestErrorResponseRoutesAcceptOnlyAServedStateWithAnError(t *testing.T) {
+	server := newTestServer(t)
+	for _, scenario := range []string{"vp-011", "vp-036", "vp-037"} {
+		responseURI := server.URL + "/scenarios/" + scenario + "/response"
+		served := func() string {
+			_, body := get(t, server.URL+"/scenarios/"+scenario+"/request")
+			claims, err := verifyRequestObject(t, server.URL, scenario, string(body))
+			if err != nil {
+				t.Fatalf("%s request: %v", scenario, err)
+			}
+			if route := "/scenarios/" + scenario + "/response"; !strings.HasSuffix(claims["response_uri"].(string), route) {
+				t.Fatalf("%s response_uri = %v, want the route %s", scenario, claims["response_uri"], route)
+			}
+			return claims["state"].(string)
+		}
+
+		state := served()
+		if resp, body := postForm(t, responseURI, url.Values{"state": {"unknown"}, "error": {"invalid_request"}}, nil); resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s unknown state: %d %s", scenario, resp.StatusCode, body)
+		}
+		resp, body := postForm(t, responseURI, url.Values{"state": {state}, "error": {"invalid_request"}}, nil)
+		if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
+			t.Fatalf("%s served state: %d %s %s", scenario, resp.StatusCode, resp.Header.Get("Content-Type"), body)
+		}
+		if answer := decodeJSON(t, body); len(answer) != 0 {
+			t.Fatalf("%s answer = %v, want an empty JSON object", scenario, answer)
+		}
+		if resp, _ := postForm(t, responseURI, url.Values{"state": {state}, "error": {"invalid_request"}}, nil); resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s: a state must be answered once", scenario)
+		}
+		if resp, body := postForm(t, responseURI, url.Values{"state": {served()}}, nil); resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s response without error: %d %s", scenario, resp.StatusCode, body)
+		}
 	}
 }
 

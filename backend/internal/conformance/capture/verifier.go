@@ -360,6 +360,11 @@ func ResponseCode(resp *Response) (string, error) {
 	if raw == "" {
 		return "", fmt.Errorf("the Response Endpoint returned no redirect_uri: %s", Truncate(resp.Body))
 	}
+	return ResponseCodeOf(raw)
+}
+
+// ResponseCodeOf reads the Response Code from the fragment of a redirect_uri.
+func ResponseCodeOf(raw string) (string, error) {
 	redirectURI, err := url.Parse(raw)
 	if err != nil {
 		return "", fmt.Errorf("redirect_uri is not a URI: %w", err)
@@ -422,6 +427,33 @@ func ResultStatus(resp *Response) (string, *Policy, error) {
 		return body.Status, nil, nil
 	}
 	return body.Status, &body.Result.Policy, nil
+}
+
+// AuthorizationError is the Authorization Error Response a Wallet answered a
+// request with (OID4VP 1.0 Section 8.5), as /oid4vp/result releases it.
+type AuthorizationError struct {
+	Error            string `json:"error"`
+	ErrorDescription string `json:"error_description"`
+	ErrorURI         string `json:"error_uri"`
+}
+
+// ReleasedAuthorizationError reads the error parameters from a 200 answer of
+// /oid4vp/result whose status is authorization_error.
+func ReleasedAuthorizationError(resp *Response) (*AuthorizationError, error) {
+	if resp.Status != http.StatusOK {
+		return nil, fmt.Errorf("result endpoint answered %d %s", resp.Status, Truncate(resp.Body))
+	}
+	var body struct {
+		Status             string              `json:"status"`
+		AuthorizationError *AuthorizationError `json:"authorization_error"`
+	}
+	if err := json.Unmarshal(resp.Body, &body); err != nil {
+		return nil, fmt.Errorf("decode result: %w", err)
+	}
+	if body.Status != "authorization_error" || body.AuthorizationError == nil {
+		return nil, fmt.Errorf("result endpoint answered with status %q, want authorization_error: %s", body.Status, Truncate(resp.Body))
+	}
+	return body.AuthorizationError, nil
 }
 
 // FetchResult reads the verifier's decision on requestID from /oid4vp/result,

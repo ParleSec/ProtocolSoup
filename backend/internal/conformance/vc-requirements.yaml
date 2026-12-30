@@ -399,10 +399,21 @@ requirements:
     applicability: applicable
     implementation:
       - backend/cmd/walletharness/main.go
+      - backend/cmd/walletharness/authorization_error.go
     tests:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/main_test.go
         name: TestPresentationAPIsRejectUnsupportedTransactionData
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/authorization_error_test.go
+        name: TestRequestErrorsAreAnsweredWithAnAuthorizationErrorResponse
+    notes: >-
+      Behavior covered by this row: the wallet supports no transaction data
+      type. Every route that reads a request refuses one that carries
+      transaction_data and answers its caller invalid_transaction_data. The
+      wallet POSTs error=invalid_transaction_data with the request's state to
+      the response_uri, as an Authorization Error Response of Section 8.5,
+      when its End-User declines the request (Section 15.1, VP-039).
 
   - id: VP-012
     specification: oid4vp
@@ -977,6 +988,7 @@ requirements:
     applicability: applicable
     implementation:
       - backend/cmd/walletharness/main.go
+      - backend/cmd/walletharness/authorization_error.go
       - wallet-ui/src/App.tsx
     tests:
       - package: ./cmd/walletharness
@@ -988,12 +1000,17 @@ requirements:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/main_test.go
         name: TestRequireAbsoluteURI
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/authorization_error_test.go
+        name: TestDeclineSendsAnAuthorizationErrorResponse
     notes: >-
       Behavior covered by this row: the wallet holds the redirect_uri and
       returns wallet_redirect_path, a route of its own that answers the user
       agent with 303 See Other and the URI, as received, in Location. The
       scheme, host and userinfo are not judged; the user agent decides what
-      it opens. The wallet page navigates only to that route. HAIP 1.0
+      it opens. The wallet page navigates only to that route. The wallet
+      does the same with a redirect_uri in the answer to an Authorization
+      Error Response. HAIP 1.0
       Section 5.1 repeats the requirement for its profile (CW-H020). A value
       that is not an absolute URI, as the same section defines redirect_uri,
       is reported in redirect_uri_not_followed and in a verifier_redirect
@@ -1068,6 +1085,9 @@ requirements:
       that carries the transaction_id and that Response Code, compared in
       constant time. Without the Response Code it answers awaiting_redirect
       with no result, and with another value it answers 403 access_denied.
+      The answer that releases the result removes the request, so the same
+      transaction_id and Response Code release nothing a second time
+      (TestResultIsReleasedOnce).
 
   - id: VP-034
     specification: oid4vp
@@ -1145,6 +1165,139 @@ requirements:
       that carries a vp_token or response beside the error, or whose
       parameters leave the character sets of RFC 6749 Section 4.1.2.1 is
       answered 400 invalid_request and concludes nothing.
+
+  - id: VP-036
+    specification: oid4vp
+    section: "8.2"
+    level: MUST
+    title: invalid_request for a redirect_uri in a direct_post request
+    question: "What does a wallet do with a direct_post request that also carries a redirect_uri?"
+    statement: >-
+      If the redirect_uri Authorization Request parameter is present when the
+      Response Mode is direct_post, the Wallet MUST return an invalid_request
+      Authorization Response error.
+    roles: [wallet]
+    applicability: applicable
+    implementation:
+      - backend/cmd/walletharness/main.go
+      - backend/cmd/walletharness/authorization_error.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/authorization_error_test.go
+        name: TestRequestErrorsAreAnsweredWithAnAuthorizationErrorResponse
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/authorization_error_test.go
+        name: TestAuthorizationErrorResponseIsNotSentToAnUnverifiedVerifier
+    notes: >-
+      Behavior covered by this row: every route that reads a request refuses
+      this one and answers its caller invalid_request. The wallet POSTs
+      error=invalid_request with the request's state to the response_uri, as
+      an Authorization Error Response of Section 8.5, when its End-User
+      declines the request (Section 15.1, VP-039). It answers a
+      direct_post.jwt request the same way. The wallet sends an
+      Authorization Error Response only for a request it has tied to a
+      Verifier: one whose Request Object signature it validated under the
+      Client Identifier Prefix, or an unsigned request whose redirect_uri
+      Client Identifier names the response_uri. For any other request it
+      reports the refusal to its own caller and records an Authorization
+      Error Response Not Sent event.
+
+  - id: VP-037
+    specification: oid4vp
+    section: "8.3.1"
+    level: MAY
+    title: Error response without encryption when the wallet cannot encrypt
+    question: "How does a wallet answer a direct_post.jwt request it cannot encrypt a response for?"
+    statement: >-
+      If a Wallet is unable to generate an encrypted response, it MAY send an
+      error response without encryption as per Section 8.2.
+    roles: [wallet]
+    applicability: applicable
+    implementation:
+      - backend/cmd/walletharness/main.go
+      - backend/cmd/walletharness/authorization_error.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/authorization_error_test.go
+        name: TestAuthorizationErrorResponseUnderDirectPostJWT
+    notes: >-
+      Behavior covered by this row: under direct_post.jwt the wallet encrypts
+      the parameters of an Authorization Error Response to the key in
+      client_metadata.jwks and sends the JWT as the response parameter. A
+      direct_post.jwt request that carries no key the wallet can encrypt to
+      is refused by every route that reads a request. When the End-User
+      declines it, the wallet POSTs error=invalid_request with the request's
+      state to the response_uri as form parameters, without encryption. The
+      wallet's
+      authorization_error_response report says which happened in encrypted
+      and not_encrypted.
+
+  - id: VP-038
+    specification: oid4vp
+    section: "15.9"
+    level: SHOULD
+    title: Error responses carry nothing that reveals End-User data
+    question: "What may a wallet's error response tell the Verifier about the End-User?"
+    statement: >-
+      Error responses SHOULD avoid including sensitive or detailed contextual
+      information that could be used to infer the End-User's data.
+    roles: [wallet]
+    applicability: applicable
+    implementation:
+      - backend/cmd/walletharness/authorization_error.go
+      - backend/cmd/walletharness/main.go
+      - wallet-ui/src/App.tsx
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/authorization_error_test.go
+        name: TestDeclineSendsAnAuthorizationErrorResponse
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/looking_glass_matrix_test.go
+        name: TestWalletAuthorizationErrorReachesTheVerifierResult
+    notes: >-
+      Behavior covered by this row: the decline of a request the wallet could
+      present to, and the decline of a request that no Credential it holds
+      satisfies, send the same Authorization Error Response of Section 8.5:
+      error=access_denied and the request's state, with no error_description.
+      The Verifier cannot tell from the response which of the two happened.
+      An error about the request itself carries an error_description that
+      names the request parameter at fault and nothing from the wallet's
+      Credentials or session.
+
+  - id: VP-039
+    specification: oid4vp
+    section: "15.1"
+    level: SHOULD
+    title: Consent before a presentation is released or an error is returned
+    question: "When may a wallet answer a Verifier with a presentation or an error?"
+    statement: >-
+      Wallets SHOULD obtain explicit, informed consent from the End-User
+      before releasing any Verifiable Credential or Presentation to a
+      Verifier, or returning an error.
+    roles: [wallet]
+    applicability: applicable
+    implementation:
+      - backend/cmd/walletharness/authorization_error.go
+      - backend/cmd/walletharness/main.go
+      - wallet-ui/src/App.tsx
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/authorization_error_test.go
+        name: TestErrorIsReturnedOnlyWhenTheEndUserDeclines
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/looking_glass_matrix_test.go
+        name: TestWalletAuthorizationErrorReachesTheVerifierResult
+    notes: >-
+      Behavior covered by this row: the wallet posts to a Verifier's
+      response_uri on two acts of its End-User. A request to present (Present
+      in the wallet page, POST /api/present or POST /submit) releases a
+      presentation, and a decline (Decline or Send error in the wallet page,
+      POST /api/decline) returns an error. Resolving or previewing a request
+      sends the Verifier nothing. A request the wallet refuses, and a request
+      to present that no Credential satisfies, are answered to the wallet's
+      caller with the Authorization Error Response the wallet holds, marked
+      awaiting_end_user, and the wallet page shows that response beside the
+      control that sends it.
 
   - id: HAIP-VP-003
     specification: haip

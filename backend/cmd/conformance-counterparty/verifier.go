@@ -31,7 +31,8 @@ const requestObjectLifetime = 5 * time.Minute
 // verifierScenarios lists the scenarios that publish a DID Document.
 var verifierScenarios = map[string]bool{
 	"vp-001": true, "vp-002": true, "vp-003": true, "vp-004": true,
-	"vp-011": true, "vp-012": true, "vp-020": true, "vp-031": true, "cw-h017": true,
+	"vp-011": true, "vp-012": true, "vp-020": true, "vp-031": true, "vp-036": true,
+	"vp-037": true, "cw-h017": true,
 }
 
 func (c *counterparty) registerVerifierRoutes(mux *http.ServeMux) {
@@ -70,13 +71,32 @@ func (c *counterparty) registerVerifierRoutes(mux *http.ServeMux) {
 	// application/json instead of application/oauth-authz-req+jwt.
 	mux.HandleFunc("GET /scenarios/vp-004/request", c.handleVP004Request)
 	// VP-011: a transaction_data entry of a type the wallet cannot support.
+	// The wallet's Authorization Error Response is received at /response.
 	mux.HandleFunc("GET /scenarios/vp-011/request", c.serveRequestObject("vp-011", func(claims jwt.MapClaims) {
 		transaction, _ := json.Marshal(map[string]interface{}{
 			"type":           c.scenarioURL("vp-011") + "/transaction-type",
 			"credential_ids": []string{dcqlCredentialID},
 		})
 		claims["transaction_data"] = []string{base64.RawURLEncoding.EncodeToString(transaction)}
+		c.rememberState("vp-011", claims["state"].(string))
 	}))
+	mux.HandleFunc("POST /scenarios/vp-011/response", c.receiveAuthorizationErrorResponse("vp-011"))
+	// VP-036: a redirect_uri beside the response_uri of a direct_post
+	// request, which OpenID4VP 1.0 Section 8.2 has the Wallet answer with
+	// invalid_request.
+	mux.HandleFunc("GET /scenarios/vp-036/request", c.serveRequestObject("vp-036", func(claims jwt.MapClaims) {
+		claims["redirect_uri"] = c.scenarioURL("vp-036") + "/callback"
+		c.rememberState("vp-036", claims["state"].(string))
+	}))
+	mux.HandleFunc("POST /scenarios/vp-036/response", c.receiveAuthorizationErrorResponse("vp-036"))
+	// VP-037: a direct_post.jwt request whose client_metadata carries no
+	// jwks, so the Wallet has no key to encrypt its response to (OpenID4VP
+	// 1.0 Section 8.3).
+	mux.HandleFunc("GET /scenarios/vp-037/request", c.serveRequestObject("vp-037", func(claims jwt.MapClaims) {
+		claims["response_mode"] = "direct_post.jwt"
+		c.rememberState("vp-037", claims["state"].(string))
+	}))
+	mux.HandleFunc("POST /scenarios/vp-037/response", c.receiveAuthorizationErrorResponse("vp-037"))
 	// VP-012: POST retrieval answered with a wallet_nonce other than the one
 	// the wallet sent.
 	mux.HandleFunc("POST /scenarios/vp-012/request", c.serveRequestObject("vp-012", func(claims jwt.MapClaims) {
@@ -322,6 +342,30 @@ func (c *counterparty) receiveAuthorizationResponse(scenario string, reply func(
 			return
 		}
 		writeJSON(w, http.StatusOK, reply())
+	}
+}
+
+// receiveAuthorizationErrorResponse receives the Authorization Error Response
+// the wallet answers a scenario's request with (OpenID4VP 1.0 Section 8.5),
+// form-encoded as Section 8.2 defines, and answers 200 with an empty JSON
+// object. state has to name a request the counterparty served for that
+// scenario, and error has to be present.
+func (c *counterparty) receiveAuthorizationErrorResponse(scenario string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		if err := r.ParseForm(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": err.Error()})
+			return
+		}
+		if !c.consumeState(scenario, r.PostForm.Get("state")) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "state does not name a request this counterparty served"})
+			return
+		}
+		if strings.TrimSpace(r.PostForm.Get("error")) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "error is required"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{})
 	}
 }
 

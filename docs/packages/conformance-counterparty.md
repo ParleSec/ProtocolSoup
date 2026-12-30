@@ -50,7 +50,7 @@ Every scenario named `<id>` is identified by `https://<host>/scenarios/<id>`. Re
 | VP-002 | `GET /scenarios/vp-002/request` | `client_id` uses an unrecognized prefix |
 | VP-003 | `GET /scenarios/vp-003/request`, `POST /scenarios/vp-003/response` | Nothing: a valid request carrying unrecognized parameters; `/response` accepts a `state` it served, without verifying the presentation |
 | VP-004 | `GET /scenarios/vp-004/request` | The signed request wrapped in JSON and served as `application/json` |
-| VP-011 | `GET /scenarios/vp-011/request` | A `transaction_data` entry of a type no wallet supports |
+| VP-011 | `GET /scenarios/vp-011/request`, `POST /scenarios/vp-011/response` | A `transaction_data` entry of a type no wallet supports; `/response` accepts an Authorization Error Response with a `state` it served |
 | VP-012 | `POST /scenarios/vp-012/request` | The returned request object's `wallet_nonce` differs from the one POSTed |
 | VP-020 | `GET /scenarios/vp-020/request` | A validly signed request object whose `client_id` is `redirect_uri:` followed by its `response_uri`, a prefix that gives the wallet no key to verify it with |
 | VP-021 | `GET /scenarios/vp-021/request?attestation=<JWT>` | The supplied Verifier Attestation JWT, unchanged, in a request whose `client_id` names the counterparty and not the attestation's `sub` |
@@ -63,6 +63,8 @@ Every scenario named `<id>` is identified by `https://<host>/scenarios/<id>`. Re
 | VP-027 | `GET /scenarios/vp-027/request?attestation=<JWT>` | A JWT the counterparty signed, in the `jwt` JOSE header, whose `typ` is `JWT` |
 | VP-028 | `GET /scenarios/vp-028/request?attestation=<JWT>` | An attestation the counterparty signed whose `nbf` is an hour away |
 | VP-031 | `GET /scenarios/vp-031/request`, `POST /scenarios/vp-031/response` | The request is valid; `/response` accepts a `state` it served, without verifying the presentation, and answers with a `redirect_uri` that is a relative reference |
+| VP-036 | `GET /scenarios/vp-036/request`, `POST /scenarios/vp-036/response` | A `direct_post` request with a `redirect_uri` beside its `response_uri`; `/response` accepts an Authorization Error Response with a `state` it served |
+| VP-037 | `GET /scenarios/vp-037/request`, `POST /scenarios/vp-037/response` | A `direct_post.jwt` request whose `client_metadata` has no `jwks`; `/response` accepts an Authorization Error Response with a `state` it served |
 | CW-H017 | `GET /scenarios/cw-h017/request` | An ES256 request object whose signature does not verify |
 | CI-010 | `GET /scenarios/ci-010/credential-offer`, issuer and AS metadata, `POST /scenarios/ci-010/token`, `POST /scenarios/ci-010/credential` | The Credential Response carries an empty `credentials` array |
 | CW-006 | `GET /scenarios/cw-006/credential-offer` | The pre-authorized grant carries an empty `tx_code` object |
