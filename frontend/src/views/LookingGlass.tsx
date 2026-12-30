@@ -1007,7 +1007,6 @@ export function LookingGlass({ openIDProviderIssuer, ssfTransmitterIssuer }: Loo
           disclosureClaims.length > 0 ? `Disclosed claims: ${disclosureClaims.join(', ')}.` : '',
           sourceMessage,
           redirected,
-          'Checking verifier result...',
         ].filter(Boolean).join(' '),
       )
       setTimeout(() => {
