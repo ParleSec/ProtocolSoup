@@ -19,8 +19,13 @@ import (
 // answers it. Shared by every scenario package that presents to the
 // verifier.
 
-// RequestObjectLifetime is how long the verifier keeps a request session.
+// RequestObjectLifetime is how long a Wallet may answer a request the
+// verifier created.
 const RequestObjectLifetime = 5 * time.Minute
+
+// ResultLifetime is how long the verifier answers for a request's result, and
+// so how long the transaction_id and Response Code a run holds stay usable.
+const ResultLifetime = 3 * RequestObjectLifetime
 
 // DCQLCredentialID names the single Credential Query in every request the
 // conformance client creates.
@@ -90,7 +95,8 @@ func CreateRequest(ctx context.Context, env *Env, opts RequestOptions) (requestI
 	if requestID == "" || requestURI == "" {
 		return "", "", fmt.Errorf("request creation returned no request_id or request_uri")
 	}
-	env.NoteExpiry(RequestObjectLifetime)
+	env.noteTransaction(created)
+	env.NoteExpiry(ResultLifetime)
 	return requestID, requestURI, nil
 }
 
@@ -145,7 +151,10 @@ func RequestUnsignedRequest(ctx context.Context, env *Env, opts RequestOptions, 
 	if err != nil {
 		return nil, err
 	}
-	env.NoteExpiry(RequestObjectLifetime)
+	if created, err := resp.JSON(); err == nil {
+		env.noteTransaction(created)
+	}
+	env.NoteExpiry(ResultLifetime)
 	return resp, nil
 }
 
@@ -339,33 +348,137 @@ func (p *Policy) HasReason(code, detail string) bool {
 	return false
 }
 
-// FetchResult reads the verifier's decision from /oid4vp/result/{id},
-// recorded, since a direct_post acknowledgement does not carry it.
-func FetchResult(ctx context.Context, env *Env, requestID string) (*Policy, error) {
-	req, err := http.NewRequest(http.MethodGet, env.BaseURL+"/oid4vp/result/"+url.PathEscape(requestID), nil)
+// ResponseCode reads the Response Code from the redirect_uri in the Response
+// Endpoint's answer to an Authorization Response (OID4VP 1.0 Section 8.2), as
+// the user agent that follows the redirect receives it: in the fragment.
+func ResponseCode(resp *Response) (string, error) {
+	answer, err := resp.JSON()
+	if err != nil {
+		return "", err
+	}
+	raw, _ := answer["redirect_uri"].(string)
+	if raw == "" {
+		return "", fmt.Errorf("the Response Endpoint returned no redirect_uri: %s", Truncate(resp.Body))
+	}
+	return ResponseCodeOf(raw)
+}
+
+// ResponseCodeOf reads the Response Code from the fragment of a redirect_uri.
+func ResponseCodeOf(raw string) (string, error) {
+	redirectURI, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("redirect_uri is not a URI: %w", err)
+	}
+	fragment, err := url.ParseQuery(redirectURI.Fragment)
+	if err != nil {
+		return "", fmt.Errorf("redirect_uri fragment: %w", err)
+	}
+	responseCode := fragment.Get("response_code")
+	if responseCode == "" {
+		return "", fmt.Errorf("the redirect_uri fragment carries no response_code")
+	}
+	return responseCode, nil
+}
+
+// PostResult sends the transaction_id of requestID, and responseCode when it
+// is not empty, to /oid4vp/result, recorded, and returns the verifier's
+// answer whatever its status.
+func PostResult(ctx context.Context, env *Env, requestID, responseCode string) (*Response, error) {
+	transactionID, err := env.TransactionID(requestID)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := env.Do(ctx, req)
+	return PostResultBody(ctx, env, transactionID, responseCode)
+}
+
+// PostResultBody sends transactionID and responseCode, each left out when
+// empty, to /oid4vp/result, recorded.
+func PostResultBody(ctx context.Context, env *Env, transactionID, responseCode string) (*Response, error) {
+	body := map[string]string{}
+	if transactionID != "" {
+		body["transaction_id"] = transactionID
+	}
+	if responseCode != "" {
+		body["response_code"] = responseCode
+	}
+	req, err := NewJSON(env.BaseURL+"/oid4vp/result", body)
 	if err != nil {
 		return nil, err
 	}
+	return env.Do(ctx, req)
+}
+
+// ResultStatus reads the status member of a 200 answer from /oid4vp/result,
+// and the decision when the status is completed.
+func ResultStatus(resp *Response) (string, *Policy, error) {
 	if resp.Status != http.StatusOK {
-		return nil, fmt.Errorf("result endpoint answered %d %s", resp.Status, Truncate(resp.Body))
+		return "", nil, fmt.Errorf("result endpoint answered %d %s", resp.Status, Truncate(resp.Body))
 	}
 	var body struct {
 		Status string `json:"status"`
-		Result struct {
+		Result *struct {
 			Policy Policy `json:"policy"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(resp.Body, &body); err != nil {
+		return "", nil, fmt.Errorf("decode result: %w", err)
+	}
+	if body.Result == nil {
+		return body.Status, nil, nil
+	}
+	return body.Status, &body.Result.Policy, nil
+}
+
+// AuthorizationError is the Authorization Error Response a Wallet answered a
+// request with (OID4VP 1.0 Section 8.5), as /oid4vp/result releases it.
+type AuthorizationError struct {
+	Error            string `json:"error"`
+	ErrorDescription string `json:"error_description"`
+	ErrorURI         string `json:"error_uri"`
+}
+
+// ReleasedAuthorizationError reads the error parameters from a 200 answer of
+// /oid4vp/result whose status is authorization_error.
+func ReleasedAuthorizationError(resp *Response) (*AuthorizationError, error) {
+	if resp.Status != http.StatusOK {
+		return nil, fmt.Errorf("result endpoint answered %d %s", resp.Status, Truncate(resp.Body))
+	}
+	var body struct {
+		Status             string              `json:"status"`
+		AuthorizationError *AuthorizationError `json:"authorization_error"`
+	}
+	if err := json.Unmarshal(resp.Body, &body); err != nil {
 		return nil, fmt.Errorf("decode result: %w", err)
 	}
-	if body.Status != "completed" {
-		return nil, fmt.Errorf("result status is %q, want completed", body.Status)
+	if body.Status != "authorization_error" || body.AuthorizationError == nil {
+		return nil, fmt.Errorf("result endpoint answered with status %q, want authorization_error: %s", body.Status, Truncate(resp.Body))
 	}
-	return &body.Result.Policy, nil
+	return body.AuthorizationError, nil
+}
+
+// FetchResult reads the verifier's decision on requestID from /oid4vp/result,
+// recorded, since a direct_post acknowledgement does not carry it. The
+// request is one whose Response Endpoint returned no redirect_uri, so the
+// transaction_id this client was given when it created the request reads it.
+func FetchResult(ctx context.Context, env *Env, requestID string) (*Policy, error) {
+	return FetchResultAfterRedirect(ctx, env, requestID, "")
+}
+
+// FetchResultAfterRedirect reads the verifier's decision on requestID with
+// the Response Code its redirect_uri carried.
+func FetchResultAfterRedirect(ctx context.Context, env *Env, requestID, responseCode string) (*Policy, error) {
+	resp, err := PostResult(ctx, env, requestID, responseCode)
+	if err != nil {
+		return nil, err
+	}
+	status, policy, err := ResultStatus(resp)
+	if err != nil {
+		return nil, err
+	}
+	if status != "completed" || policy == nil {
+		return nil, fmt.Errorf("result status is %q, want completed", status)
+	}
+	return policy, nil
 }
 
 // PresentationDecision POSTs vp_token with the request's state to the

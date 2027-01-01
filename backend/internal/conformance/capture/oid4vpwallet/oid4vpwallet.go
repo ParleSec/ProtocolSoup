@@ -4,9 +4,10 @@
 // transaction_data, the wallet_nonce check after POST retrieval, the unsigned
 // request of the redirect_uri Client Identifier Prefix, the Verifier
 // Attestation JWT of the verifier_attestation prefix, the HAIP floor of
-// validating ES256-signed requests, and the redirect_uri a Response Endpoint
-// returns. The conformance client calls the wallet's API; the wallet's own
-// hops join each artefact.
+// validating ES256-signed requests, the redirect_uri a Response Endpoint
+// returns, and the Authorization Error Responses the wallet sends. The
+// conformance client calls the wallet's API; the wallet's own hops join each
+// artefact.
 package oid4vpwallet
 
 import (
@@ -16,6 +17,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -133,16 +135,12 @@ func init() {
 		},
 		Failing: []*capture.Scenario{{
 			Name:        "unsupported-transaction-data",
-			Description: "The conformance client asks the hosted wallet to resolve a counterparty request_uri whose signed request object carries a transaction_data entry of a type no wallet implements. The wallet, which supports no transaction data type, returns invalid_transaction_data instead of ignoring the parameter.",
+			Description: "The conformance client asks the hosted wallet to decline a counterparty request_uri whose signed request object carries a transaction_data entry of a type no wallet implements. The wallet, which supports no transaction data type, does not ignore the parameter: it refuses the request for it and POSTs error=invalid_transaction_data with the request's state to the response_uri, which answers 200.",
 			Actor:       conformance.ActorCounterparty,
 			Expected:    conformance.OutcomeRejected,
 			Run: func(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
-				result, err := resolveCounterpartyRequest(ctx, env, "vp-011", nil)
-				if err != nil {
-					return "", err
-				}
 				check := `transaction data type "` + env.CounterpartyURL + `/scenarios/vp-011/transaction-type" is not supported`
-				return refusal(result, "invalid_transaction_data", check, stepFetchRequestObject)
+				return declineCounterpartyRequest(ctx, env, "vp-011", "invalid_transaction_data", check)
 			},
 		}},
 	})
@@ -546,7 +544,7 @@ func init() {
 	capture.RegisterWallet("VP-031", capture.Entry{
 		Passing: &capture.Scenario{
 			Name:        "redirect-uri-followed",
-			Description: "The hosted wallet first obtains a University Degree Credential from the production issuer, which is not shown. The conformance client has the production verifier create a HAIP direct_post.jwt request and asks the wallet to present to it. The verifier answers the wallet's Authorization Response with a redirect_uri. The wallet returns that URI unchanged with wallet_redirect_path, its own redirect route, and records both in a verifier_redirect Looking Glass event. The conformance client then requests that route as a user agent would, and the wallet answers 303 See Other with the verifier's URI in Location.",
+			Description: "The hosted wallet first obtains a University Degree Credential from the production issuer, which is not shown. The conformance client has the production verifier create a HAIP direct_post.jwt request and asks the wallet to present to it. The verifier answers the wallet's Authorization Response with a redirect_uri. The wallet returns that URI unchanged with wallet_redirect_path, its own redirect route, and records both in a verifier_redirect Looking Glass event. The conformance client then requests that route as a user agent would, and the wallet answers 303 See Other with the verifier's URI in Location. The verifier releases its decision to the Response Code in that URI.",
 			Actor:       conformance.ActorHostedWallet,
 			Expected:    conformance.OutcomeAccepted,
 			Run:         followRedirectOfHAIPResponse,
@@ -705,6 +703,25 @@ func readVerifierRedirect(result *capture.WalletResult) (*verifierRedirect, erro
 	return nil, fmt.Errorf("the wallet recorded no verifier_redirect Looking Glass event")
 }
 
+// walletRedirectRoute is the whole of a wallet_redirect_path: the wallet's
+// redirect route and one handle of URL-safe characters.
+var walletRedirectRoute = regexp.MustCompile(`^/api/redirect/([A-Za-z0-9_-]+)$`)
+
+// walletRedirectRequest builds the user agent's request for the redirect
+// route the wallet returned. A wallet_redirect_path that is not that route
+// with one handle is refused, so no request is built from it.
+func walletRedirectRequest(env *capture.Env, redirectPath string) (*http.Request, error) {
+	route := walletRedirectRoute.FindStringSubmatch(redirectPath)
+	if route == nil {
+		return nil, fmt.Errorf("the wallet returned wallet_redirect_path %q, want /api/redirect/ and one handle", redirectPath)
+	}
+	wallet, err := url.Parse(env.WalletURL)
+	if err != nil {
+		return nil, fmt.Errorf("parse the wallet URL: %w", err)
+	}
+	return http.NewRequest(http.MethodGet, wallet.JoinPath("api", "redirect", route[1]).String(), nil)
+}
+
 // followRedirectOfHAIPResponse is the passing scenario of VP-031 and CW-H020.
 // Under the HAIP profile the production verifier answers the Authorization
 // Response with a redirect_uri (HAIP 1.0 Section 5.1). The wallet returns
@@ -733,20 +750,13 @@ func followRedirectOfHAIPResponse(ctx context.Context, env *capture.Env) (confor
 	if err != nil {
 		return "", err
 	}
-	policy, err := capture.FetchResult(ctx, env, requestID)
-	if err != nil {
-		return "", err
-	}
-	if !policy.Allowed {
-		return "", fmt.Errorf("the verifier denied the presentation: %s (%s)", strings.Join(policy.ReasonCodes, ", "), strings.Join(policy.Reasons, "; "))
-	}
 	if redirect.notFollowed != "" {
 		return conformance.OutcomeRejected, nil
 	}
 	if redirect.redirectURI != redirect.returned {
 		return "", fmt.Errorf("the wallet reports the redirect_uri %q, the Response Endpoint returned %q", redirect.redirectURI, redirect.returned)
 	}
-	req, err := http.NewRequest(http.MethodGet, env.WalletURL+redirect.redirectPath, nil)
+	req, err := walletRedirectRequest(env, redirect.redirectPath)
 	if err != nil {
 		return "", err
 	}
@@ -757,8 +767,22 @@ func followRedirectOfHAIPResponse(ctx context.Context, env *capture.Env) (confor
 	if answer.Status != http.StatusSeeOther {
 		return "", fmt.Errorf("the wallet's redirect route answered %d %s, want 303", answer.Status, capture.Truncate(answer.Body))
 	}
-	if location := answer.Header.Get("Location"); location != redirect.returned {
+	location := answer.Header.Get("Location")
+	if location != redirect.returned {
 		return "", fmt.Errorf("the wallet redirects the user agent to %q, the Response Endpoint returned %q", location, redirect.returned)
+	}
+	// The verifier releases its decision to the Response Code the redirected
+	// user agent received (OID4VP 1.0 Section 14.2).
+	responseCode, err := capture.ResponseCodeOf(location)
+	if err != nil {
+		return "", err
+	}
+	policy, err := capture.FetchResultAfterRedirect(ctx, env, requestID, responseCode)
+	if err != nil {
+		return "", err
+	}
+	if !policy.Allowed {
+		return "", fmt.Errorf("the verifier denied the presentation: %s (%s)", strings.Join(policy.ReasonCodes, ", "), strings.Join(policy.Reasons, "; "))
 	}
 	return conformance.OutcomeAccepted, nil
 }

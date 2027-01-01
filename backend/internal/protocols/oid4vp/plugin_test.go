@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -208,7 +209,7 @@ func TestDirectPostFlowEndToEnd(t *testing.T) {
 	createPayload := createVPRequest(t, env.Server.URL, "direct_post")
 	postWalletResponse(t, env.Server.URL, env.KeySet, createPayload, wallet, "")
 
-	resultPayload := fetchVerificationResult(t, env.Server.URL, asVPString(createPayload["request_id"]))
+	resultPayload := fetchVerificationResult(t, env.Server.URL, createPayload)
 	assertPolicyAllowed(t, resultPayload)
 }
 
@@ -220,7 +221,7 @@ func TestDirectPostJWTFlowEndToEnd(t *testing.T) {
 	createPayload := createVPRequest(t, env.Server.URL, "direct_post.jwt")
 	postWalletResponse(t, env.Server.URL, env.KeySet, createPayload, wallet, "")
 
-	resultPayload := fetchVerificationResult(t, env.Server.URL, asVPString(createPayload["request_id"]))
+	resultPayload := fetchVerificationResult(t, env.Server.URL, createPayload)
 	assertPolicyAllowed(t, resultPayload)
 }
 
@@ -393,7 +394,7 @@ func presentRawJSONLDCredentialWith(
 	}
 	assertVPStatus(t, formResp, http.StatusOK)
 
-	return fetchVerificationResult(t, env.Server.URL, asVPString(createPayload["request_id"]))
+	return fetchVerificationResult(t, env.Server.URL, createPayload)
 }
 
 func assertPolicyDeniedWithCode(t *testing.T, resultPayload map[string]interface{}, code string) {
@@ -1036,7 +1037,7 @@ func TestDirectPostPolicyDenialForNonceMismatch(t *testing.T) {
 	createPayload := createVPRequest(t, env.Server.URL, "direct_post")
 	postWalletResponse(t, env.Server.URL, env.KeySet, createPayload, wallet, "invalid-nonce")
 
-	resultPayload := fetchVerificationResult(t, env.Server.URL, asVPString(createPayload["request_id"]))
+	resultPayload := fetchVerificationResult(t, env.Server.URL, createPayload)
 	resultObj := resultPayload["result"].(map[string]interface{})
 	policyObj := resultObj["policy"].(map[string]interface{})
 	if allowed, ok := policyObj["allowed"].(bool); !ok || allowed {
@@ -1057,7 +1058,7 @@ func TestDirectPostPolicyDenialForNonceFromDifferentRequest(t *testing.T) {
 	requestB := createVPRequest(t, env.Server.URL, "direct_post")
 	postWalletResponse(t, env.Server.URL, env.KeySet, requestA, wallet, asVPString(requestB["nonce"]))
 
-	resultPayload := fetchVerificationResult(t, env.Server.URL, asVPString(requestA["request_id"]))
+	resultPayload := fetchVerificationResult(t, env.Server.URL, requestA)
 	policyObj := extractVPPolicy(t, resultPayload)
 	if allowed, ok := policyObj["allowed"].(bool); !ok || allowed {
 		t.Fatalf("expected denied policy decision")
@@ -1139,7 +1140,7 @@ func TestDirectPostPolicyAllowsSelectiveDisclosureSubsetForMatchingDCQL(t *testi
 	wallet.CredentialJWT = degreeOnlyCredential
 	postWalletResponse(t, env.Server.URL, env.KeySet, createPayload, wallet, "")
 
-	resultPayload := fetchVerificationResult(t, env.Server.URL, asVPString(createPayload["request_id"]))
+	resultPayload := fetchVerificationResult(t, env.Server.URL, createPayload)
 	assertPolicyAllowed(t, resultPayload)
 
 	resultObj := extractVPResult(t, resultPayload)
@@ -1165,7 +1166,7 @@ func TestDirectPostPolicyDeniesMissingRequiredDisclosureClaim(t *testing.T) {
 	wallet.CredentialJWT = filterCredentialDisclosures(t, wallet.CredentialJWT, []string{"degree"})
 	postWalletResponse(t, env.Server.URL, env.KeySet, createPayload, wallet, "")
 
-	resultPayload := fetchVerificationResult(t, env.Server.URL, asVPString(createPayload["request_id"]))
+	resultPayload := fetchVerificationResult(t, env.Server.URL, createPayload)
 	policyObj := extractVPPolicy(t, resultPayload)
 	if allowed, ok := policyObj["allowed"].(bool); !ok || allowed {
 		t.Fatalf("expected denied policy decision")
@@ -1190,7 +1191,7 @@ func TestDirectPostPolicyDeniesDCQLFormatMismatch(t *testing.T) {
 	})
 	postWalletResponse(t, env.Server.URL, env.KeySet, createPayload, wallet, "")
 
-	resultPayload := fetchVerificationResult(t, env.Server.URL, asVPString(createPayload["request_id"]))
+	resultPayload := fetchVerificationResult(t, env.Server.URL, createPayload)
 	policyObj := extractVPPolicy(t, resultPayload)
 	if allowed, ok := policyObj["allowed"].(bool); !ok || allowed {
 		t.Fatalf("expected denied policy decision")
@@ -1248,7 +1249,7 @@ func TestDirectPostPolicyAllowsCredentialSetSatisfiedByOneAlternative(t *testing
 	}))
 	postWalletResponse(t, env.Server.URL, env.KeySet, createPayload, wallet, "")
 
-	resultPayload := fetchVerificationResult(t, env.Server.URL, asVPString(createPayload["request_id"]))
+	resultPayload := fetchVerificationResult(t, env.Server.URL, createPayload)
 	assertPolicyAllowed(t, resultPayload)
 }
 
@@ -1269,7 +1270,7 @@ func TestDirectPostPolicyDeniesUnsatisfiedRequiredCredentialSet(t *testing.T) {
 	}))
 	postWalletResponse(t, env.Server.URL, env.KeySet, createPayload, wallet, "")
 
-	resultPayload := fetchVerificationResult(t, env.Server.URL, asVPString(createPayload["request_id"]))
+	resultPayload := fetchVerificationResult(t, env.Server.URL, createPayload)
 	policyObj := extractVPPolicy(t, resultPayload)
 	if allowed, ok := policyObj["allowed"].(bool); !ok || allowed {
 		t.Fatalf("expected denied policy decision, got %v", policyObj)
@@ -1294,7 +1295,7 @@ func TestDirectPostPolicyAllowsUnsatisfiedOptionalCredentialSet(t *testing.T) {
 	}))
 	postWalletResponse(t, env.Server.URL, env.KeySet, createPayload, wallet, "")
 
-	resultPayload := fetchVerificationResult(t, env.Server.URL, asVPString(createPayload["request_id"]))
+	resultPayload := fetchVerificationResult(t, env.Server.URL, createPayload)
 	assertPolicyAllowed(t, resultPayload)
 }
 
@@ -1357,7 +1358,7 @@ func TestDirectPostPolicyAllowsDCQLAcrossSupportedFormats(t *testing.T) {
 				})
 				postWalletResponse(t, env.Server.URL, env.KeySet, createPayload, wallet, "")
 
-				resultPayload := fetchVerificationResult(t, env.Server.URL, asVPString(createPayload["request_id"]))
+				resultPayload := fetchVerificationResult(t, env.Server.URL, createPayload)
 				assertPolicyAllowed(t, resultPayload)
 
 				evidence, ok := extractVPResult(t, resultPayload)["credential_evidence"].(map[string]interface{})
@@ -1401,7 +1402,7 @@ func TestDirectPostPolicyDeniesSDJWTWithoutIssuerCertificateChain(t *testing.T) 
 	wallet.CredentialJWT = createSDJWTWithoutX5C(t, wallet)
 	postWalletResponse(t, env.Server.URL, env.KeySet, createPayload, wallet, "")
 
-	resultPayload := fetchVerificationResult(t, env.Server.URL, asVPString(createPayload["request_id"]))
+	resultPayload := fetchVerificationResult(t, env.Server.URL, createPayload)
 	assertPolicyDeniedWithCode(t, resultPayload, "credential_signature_invalid")
 }
 
@@ -1420,7 +1421,7 @@ func TestDirectPostFlowSurvivesVerifierRestartWithPersistentState(t *testing.T) 
 	defer env2.Server.Close()
 
 	postWalletResponse(t, env2.Server.URL, env2.KeySet, createPayload, wallet, "")
-	resultPayload := fetchVerificationResult(t, env2.Server.URL, asVPString(createPayload["request_id"]))
+	resultPayload := fetchVerificationResult(t, env2.Server.URL, createPayload)
 	assertPolicyAllowed(t, resultPayload)
 }
 
@@ -1849,7 +1850,7 @@ func runExternalWalletFlow(
 	}
 	_ = submitResp.Body.Close()
 
-	resultPayload := fetchVerificationResultWithTimeout(t, baseURL, requestID, 45*time.Second)
+	resultPayload := fetchVerificationResultWithTimeout(t, baseURL, createPayload, 45*time.Second)
 	assertPolicyAllowed(t, resultPayload)
 }
 
@@ -2230,7 +2231,7 @@ func postVPTokenForResult(t *testing.T, serverURL string, createPayload map[stri
 	}
 	assertVPStatus(t, formResp, http.StatusOK)
 	_ = formResp.Body.Close()
-	return fetchVerificationResult(t, serverURL, asVPString(createPayload["request_id"]))
+	return fetchVerificationResult(t, serverURL, createPayload)
 }
 
 // postRawSDJWTKBResponse posts an SD-JWT+KB as the Presentation for the
@@ -2259,7 +2260,7 @@ func TestDirectPostPolicyAllowsFreshKBJWTIat(t *testing.T) {
 	vpToken := buildRawSDJWTKBVPToken(t, createPayload, wallet, time.Now().UTC())
 	postRawSDJWTKBResponse(t, env.Server.URL, createPayload, vpToken)
 
-	resultPayload := fetchVerificationResult(t, env.Server.URL, asVPString(createPayload["request_id"]))
+	resultPayload := fetchVerificationResult(t, env.Server.URL, createPayload)
 	assertPolicyAllowed(t, resultPayload)
 }
 
@@ -2291,7 +2292,7 @@ func TestDirectPostPolicyRejectsKBJWTCriticalHeader(t *testing.T) {
 	)
 	postRawSDJWTKBResponse(t, env.Server.URL, createPayload, vpToken)
 
-	resultPayload := fetchVerificationResult(t, env.Server.URL, asVPString(createPayload["request_id"]))
+	resultPayload := fetchVerificationResult(t, env.Server.URL, createPayload)
 	policyObj := extractVPPolicy(t, resultPayload)
 	if allowed, ok := policyObj["allowed"].(bool); !ok || allowed {
 		t.Fatal("expected a KB-JWT with a crit Header Parameter to be rejected")
@@ -2338,7 +2339,7 @@ func TestDirectPostPolicyRejectsUncommittedSDJWTDisclosure(t *testing.T) {
 	)
 	postRawSDJWTKBResponse(t, env.Server.URL, createPayload, vpToken)
 
-	resultPayload := fetchVerificationResult(t, env.Server.URL, asVPString(createPayload["request_id"]))
+	resultPayload := fetchVerificationResult(t, env.Server.URL, createPayload)
 	policyObj := extractVPPolicy(t, resultPayload)
 	if allowed, ok := policyObj["allowed"].(bool); !ok || allowed {
 		t.Fatal("expected uncommitted disclosure to be rejected")
@@ -2378,7 +2379,7 @@ func TestDirectPostPolicyDeniesStaleKBJWTIat(t *testing.T) {
 	vpToken := buildRawSDJWTKBVPToken(t, createPayload, wallet, staleIat)
 	postRawSDJWTKBResponse(t, env.Server.URL, createPayload, vpToken)
 
-	resultPayload := fetchVerificationResult(t, env.Server.URL, asVPString(createPayload["request_id"]))
+	resultPayload := fetchVerificationResult(t, env.Server.URL, createPayload)
 	policyObj := extractVPPolicy(t, resultPayload)
 	if allowed, ok := policyObj["allowed"].(bool); !ok || allowed {
 		t.Fatalf("expected denied policy decision for stale kb-jwt iat")
@@ -2402,7 +2403,7 @@ func TestDirectPostPolicyDeniesFutureKBJWTIat(t *testing.T) {
 	vpToken := buildRawSDJWTKBVPToken(t, createPayload, wallet, futureIat)
 	postRawSDJWTKBResponse(t, env.Server.URL, createPayload, vpToken)
 
-	resultPayload := fetchVerificationResult(t, env.Server.URL, asVPString(createPayload["request_id"]))
+	resultPayload := fetchVerificationResult(t, env.Server.URL, createPayload)
 	policyObj := extractVPPolicy(t, resultPayload)
 	if allowed, ok := policyObj["allowed"].(bool); !ok || allowed {
 		t.Fatalf("expected denied policy decision for future kb-jwt iat")
@@ -2647,12 +2648,22 @@ func createSDJWTWithoutX5C(t *testing.T, wallet *walletFixture) string {
 	return vc.BuildSDJWTSerialization(signed, nil, "")
 }
 
-func fetchVerificationResult(t *testing.T, serverURL string, requestID string) map[string]interface{} {
+// postVerificationResult asks the verifier for the result of the request
+// createPayload describes, as the session that created it: with the
+// transaction_id the verifier returned to that session, and with
+// responseCode when it is not empty.
+func postVerificationResult(t *testing.T, serverURL string, createPayload map[string]interface{}, responseCode string) *http.Response {
 	t.Helper()
-	resultResp, err := http.Get(serverURL + "/oid4vp/result/" + requestID)
-	if err != nil {
-		t.Fatalf("result request failed: %v", err)
+	body := map[string]interface{}{"transaction_id": asVPString(createPayload["transaction_id"])}
+	if responseCode != "" {
+		body["response_code"] = responseCode
 	}
+	return postVPJSON(t, serverURL+"/oid4vp/result", body)
+}
+
+func fetchVerificationResult(t *testing.T, serverURL string, createPayload map[string]interface{}) map[string]interface{} {
+	t.Helper()
+	resultResp := postVerificationResult(t, serverURL, createPayload, "")
 	assertVPStatus(t, resultResp, http.StatusOK)
 	resultPayload := decodeVPJSONMap(t, resultResp)
 	if asVPString(resultPayload["status"]) != "completed" {
@@ -2661,19 +2672,16 @@ func fetchVerificationResult(t *testing.T, serverURL string, requestID string) m
 	return resultPayload
 }
 
-func fetchVerificationResultWithTimeout(t *testing.T, baseURL string, requestID string, timeout time.Duration) map[string]interface{} {
+func fetchVerificationResultWithTimeout(t *testing.T, baseURL string, createPayload map[string]interface{}, timeout time.Duration) map[string]interface{} {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 
 	for {
 		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for completed verification result for request %s", requestID)
+			t.Fatalf("timed out waiting for completed verification result for request %s", asVPString(createPayload["request_id"]))
 		}
 
-		resultResp, err := http.Get(baseURL + "/oid4vp/result/" + requestID)
-		if err != nil {
-			t.Fatalf("result request failed: %v", err)
-		}
+		resultResp := postVerificationResult(t, baseURL, createPayload, "")
 		assertVPStatus(t, resultResp, http.StatusOK)
 		resultPayload := decodeVPJSONMap(t, resultResp)
 		if asVPString(resultPayload["status"]) == "completed" {
@@ -2853,6 +2861,25 @@ func decodeVPJSONMap(t *testing.T, resp *http.Response) map[string]interface{} {
 	return payload
 }
 
+// verifierIdentifier is an identifier as the verifier makes it: one path
+// segment of URL-safe characters.
+var verifierIdentifier = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// verifierRouteURL returns the URL of route with identifier as its last
+// segment on the verifier at serverURL. An identifier that is not one segment
+// of URL-safe characters fails the test, so no request is built from it.
+func verifierRouteURL(t *testing.T, serverURL, route, identifier string) string {
+	t.Helper()
+	if !verifierIdentifier.MatchString(identifier) {
+		t.Fatalf("identifier %q is not one path segment of URL-safe characters", identifier)
+	}
+	server, err := url.Parse(serverURL)
+	if err != nil {
+		t.Fatalf("parse verifier URL: %v", err)
+	}
+	return server.JoinPath(route, identifier).String()
+}
+
 func asVPString(value interface{}) string {
 	switch typed := value.(type) {
 	case string:
@@ -2915,7 +2942,7 @@ func TestExpiredRequestObjectServedReturnsError(t *testing.T) {
 	}
 	env.vpPlugin.mu.Unlock()
 
-	getResp, err := http.Get(env.Server.URL + "/oid4vp/request/" + requestID)
+	getResp, err := http.Get(verifierRouteURL(t, env.Server.URL, "/oid4vp/request", requestID))
 	if err != nil {
 		t.Fatalf("GET request object failed: %v", err)
 	}
@@ -2924,7 +2951,7 @@ func TestExpiredRequestObjectServedReturnsError(t *testing.T) {
 		t.Fatalf("expected 400 for expired request, got %d", getResp.StatusCode)
 	}
 
-	postResp, err := http.Post(env.Server.URL+"/oid4vp/request/"+requestID, "application/x-www-form-urlencoded", nil)
+	postResp, err := http.Post(verifierRouteURL(t, env.Server.URL, "/oid4vp/request", requestID), "application/x-www-form-urlencoded", nil)
 	if err != nil {
 		t.Fatalf("POST request object failed: %v", err)
 	}
@@ -2940,7 +2967,7 @@ func TestAuthorizationRequestGETReturnsCompactJWTBody(t *testing.T) {
 
 	createPayload := createSignedVPRequest(t, env.Server.URL, "")
 	requestID := asVPString(createPayload["request_id"])
-	resp, err := http.Get(env.Server.URL + "/oid4vp/request/" + requestID)
+	resp, err := http.Get(verifierRouteURL(t, env.Server.URL, "/oid4vp/request", requestID))
 	if err != nil {
 		t.Fatalf("GET request object failed: %v", err)
 	}
@@ -2966,7 +2993,7 @@ func TestAuthorizationRequestPOSTBindsWalletNonceAndIsSafelyRepeatable(t *testin
 
 	createPayload := createSignedVPRequest(t, env.Server.URL, "post")
 	requestID := asVPString(createPayload["request_id"])
-	endpoint := env.Server.URL + "/oid4vp/request/" + requestID
+	endpoint := verifierRouteURL(t, env.Server.URL, "/oid4vp/request", requestID)
 
 	getResp, err := http.Get(endpoint)
 	if err != nil {
@@ -3089,7 +3116,7 @@ func TestRequestObjectTypHeaderValidatedByVerifier(t *testing.T) {
 	}
 	env.vpPlugin.mu.Unlock()
 
-	resp, err := http.Get(env.Server.URL + "/oid4vp/request/" + requestID)
+	resp, err := http.Get(verifierRouteURL(t, env.Server.URL, "/oid4vp/request", requestID))
 	if err != nil {
 		t.Fatalf("GET request failed: %v", err)
 	}

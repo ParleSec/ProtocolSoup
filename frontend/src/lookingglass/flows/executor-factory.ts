@@ -435,6 +435,8 @@ export interface ExecutorFactoryConfig {
   oid4vpHaip?: boolean
   /** OID4VP request_uri_method override ('get' or 'post') */
   oid4vpRequestURIMethod?: string
+  /** Looking Glass link that selects the OID4VP flow and its options again */
+  oid4vpReturnPath?: string
 }
 
 /**
@@ -594,6 +596,7 @@ export function createFlowExecutor(
       requestURIMethod?: string
     }).requestURIMethod = requestURIMethod
     ;(fullConfig as { haip?: boolean }).haip = config.oid4vpHaip
+    ;(fullConfig as { returnPath?: string }).returnPath = config.oid4vpReturnPath
   }
 
   // Handle Token Introspection flow

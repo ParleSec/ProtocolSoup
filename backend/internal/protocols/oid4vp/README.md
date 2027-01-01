@@ -51,8 +51,8 @@ The OID4VP implementation is mounted as plugin ID `oid4vp` in the backend protoc
 | GET | `/oid4vp/request/{requestID}` | Retrieve a signed request object by URI |
 | POST | `/oid4vp/request/{requestID}` | Retrieve request object via POST transport |
 | GET | `/oid4vp/request-signer-ca.cer` | Trust anchor of the request-signing chain, one DER certificate (`application/pkix-cert`), for wallets not deployed beside this verifier |
-| POST | `/oid4vp/response` | Wallet submission endpoint (`direct_post` / `direct_post.jwt` correlated by `state`; `dc_api.jwt` correlated by `request_id`) |
-| GET | `/oid4vp/result/{requestID}` | Fetch verification status/result (`pending` or `completed`) |
+| POST | `/oid4vp/response` | Wallet submission endpoint (`direct_post` / `direct_post.jwt` correlated by `state`; `dc_api.jwt` correlated by `request_id`). Takes a `vp_token` or an Authorization Error Response (`error`, `error_description`, `error_uri`) |
+| POST | `/oid4vp/result` | Read verification status/result (`pending`, `awaiting_redirect`, `completed` or `authorization_error`) with the `transaction_id` from request creation and, once a `redirect_uri` was returned, its `response_code`. A result is released once |
 
 ## Supported Flows
 
@@ -153,7 +153,7 @@ When durable data storage is enabled, each OID4VP request session is persisted t
 
 - `vc/oid4vp_request_sessions/{request_id}.json`
 
-The verifier reads these files once, at startup, and answers every request from memory. A request writes only its own session file, and a session's file is deleted when the session is evicted (from 10 minutes after its request object expires). This keeps verifier result retrieval working across process restarts at a cost that does not grow with the number of live sessions. Session files are read, written and removed only inside that directory: a file name is the server-generated `request_id`, and a symbolic link that leads out of the directory is not followed, so the verifier refuses to start while one is there. A `vc/oid4vp_request_sessions.json` left by an earlier release is no longer read or written and can be deleted.
+The verifier reads these files once, at startup, and answers every request from memory. A request writes only its own session file, and a session's file is deleted when the session is evicted (from 10 minutes after its request object expires). This keeps verifier result retrieval working across process restarts at a cost that does not grow with the number of live sessions. The file holds the session's `transaction_id` and, once the Response Endpoint has issued one, its Response Code, so after a restart a result is still released only to the session that created the request. Session files are read, written and removed only inside that directory: a file name is the server-generated `request_id`, and a symbolic link that leads out of the directory is not followed, so the verifier refuses to start while one is there. A `vc/oid4vp_request_sessions.json` left by an earlier release is no longer read or written and can be deleted.
 
 ## Error Semantics
 

@@ -2,8 +2,8 @@ import { CallbackClient } from '@/views/client/CallbackClient'
 import { createPageMetadata } from '@/lib/seo'
 
 export const metadata = createPageMetadata({
-  title: 'OAuth Callback',
-  description: 'OAuth and OpenID Connect callback handler.',
+  title: 'Callback',
+  description: 'OAuth 2.0, OpenID Connect and OpenID4VP redirect handler.',
   path: '/callback',
   type: 'website',
   noIndex: true,

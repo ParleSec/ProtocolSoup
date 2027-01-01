@@ -42,7 +42,7 @@ Use VC service when you want standalone OID4VCI and OID4VP capabilities without 
 - `GET /oid4vp/verifier-attestation-ca.cer` -- trust anchor of the Verifier Attestation issuer (one DER certificate)
 - `GET /oid4vp/request-signer-ca.cer` -- trust anchor of the request-signing chain (one DER certificate)
 - `POST /oid4vp/response` -- wallet response (`direct_post`, `direct_post.jwt`)
-- `GET /oid4vp/result/{requestID}` -- verification result
+- `POST /oid4vp/result` -- verification result, read with `transaction_id` and, after a `redirect_uri`, `response_code`
 
 ## Configuration
 

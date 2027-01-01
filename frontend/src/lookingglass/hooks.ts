@@ -352,6 +352,8 @@ export interface UseRealFlowExecutorOptions {
   oid4vpHaip?: boolean
   /** OID4VP request_uri_method override ('get' or 'post') */
   oid4vpRequestURIMethod?: string
+  /** Looking Glass link that selects the OID4VP flow and its options again */
+  oid4vpReturnPath?: string
   /** Looking Glass session ID for wire capture */
   lookingGlassSessionId?: string
   /** Owner capability for owner-only Looking Glass actions */
@@ -641,6 +643,7 @@ export function useRealFlowExecutor(options: UseRealFlowExecutorOptions): RealFl
       oid4vpClientIDPrefix: options.oid4vpClientIDPrefix,
       oid4vpHaip: options.oid4vpHaip,
       oid4vpRequestURIMethod: options.oid4vpRequestURIMethod,
+      oid4vpReturnPath: options.oid4vpReturnPath,
       lookingGlassSessionId: options.lookingGlassSessionId,
       lookingGlassSessionToken: options.lookingGlassSessionToken,
     }
@@ -698,6 +701,7 @@ export function useRealFlowExecutor(options: UseRealFlowExecutorOptions): RealFl
     options.oid4vpClientIDPrefix,
     options.oid4vpHaip,
     options.oid4vpRequestURIMethod,
+    options.oid4vpReturnPath,
     options.lookingGlassSessionId,
     options.lookingGlassSessionToken,
   ])

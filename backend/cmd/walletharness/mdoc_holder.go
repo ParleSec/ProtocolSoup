@@ -505,10 +505,6 @@ func selectMdocResponseEnc(encValues []string) jose.ContentEncryption {
 // goes into the payload byte for byte. The second return value is the JWE
 // plaintext, so the Authorization Response hop can show what was encrypted.
 func encryptMdocResponseForVerifier(encJWK intcrypto.JWK, vpToken string, state string, enc jose.ContentEncryption) (string, []byte, error) {
-	pub, err := intcrypto.ParseECPublicKeyFromJWK(encJWK)
-	if err != nil {
-		return "", nil, fmt.Errorf("parse verifier response-encryption key: %w", err)
-	}
 	var keyed map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(vpToken), &keyed); err != nil || keyed == nil {
 		return "", nil, fmt.Errorf("vp_token must be a JSON object keyed by Credential Query id (OpenID4VP 1.0 Section 8.1)")
@@ -521,23 +517,39 @@ func encryptMdocResponseForVerifier(encJWK intcrypto.JWK, vpToken string, state 
 	if err != nil {
 		return "", nil, fmt.Errorf("marshal Authorization Response payload: %w", err)
 	}
+	compact, err := encryptAuthorizationResponsePayload(encJWK, plaintext, enc)
+	if err != nil {
+		return "", nil, err
+	}
+	return compact, plaintext, nil
+}
+
+// encryptAuthorizationResponsePayload encrypts the JSON payload of an
+// Authorization Response, or of an Authorization Error Response, to the
+// Verifier's response-encryption key as a compact JWE (OID4VP 1.0 Section
+// 8.3).
+func encryptAuthorizationResponsePayload(encJWK intcrypto.JWK, plaintext []byte, enc jose.ContentEncryption) (string, error) {
+	pub, err := intcrypto.ParseECPublicKeyFromJWK(encJWK)
+	if err != nil {
+		return "", fmt.Errorf("parse verifier response-encryption key: %w", err)
+	}
 	recipient := jose.Recipient{Algorithm: jose.ECDH_ES, Key: pub}
 	if kid := strings.TrimSpace(encJWK.Kid); kid != "" {
 		recipient.KeyID = kid
 	}
 	encrypter, err := jose.NewEncrypter(enc, recipient, (&jose.EncrypterOptions{}).WithType("JWT"))
 	if err != nil {
-		return "", nil, fmt.Errorf("build Authorization Response encrypter: %w", err)
+		return "", fmt.Errorf("build Authorization Response encrypter: %w", err)
 	}
 	object, err := encrypter.Encrypt(plaintext)
 	if err != nil {
-		return "", nil, fmt.Errorf("encrypt Authorization Response: %w", err)
+		return "", fmt.Errorf("encrypt Authorization Response: %w", err)
 	}
 	compact, err := object.CompactSerialize()
 	if err != nil {
-		return "", nil, fmt.Errorf("serialize Authorization Response JWE: %w", err)
+		return "", fmt.Errorf("serialize Authorization Response JWE: %w", err)
 	}
-	return compact, plaintext, nil
+	return compact, nil
 }
 
 // createMdocVPToken builds the mso_mdoc vp_token: a base64url CBOR DeviceResponse

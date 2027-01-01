@@ -129,8 +129,28 @@ type PreviewResponse = {
   trust?: TrustPayload
 }
 
+// The wallet's account of the Authorization Error Response of a request
+// (OpenID4VP 1.0 Section 8.5): the one it sent, the one it holds until the
+// End-User declines the request (Section 15.1), or why there is none.
+type AuthorizationErrorReport = {
+  sent?: boolean
+  awaiting_end_user?: boolean
+  not_sent?: string
+  error?: string
+  error_description?: string
+  wallet_reason?: string
+  state?: string
+  response_uri?: string
+  response_mode?: string
+  encrypted?: boolean
+  not_encrypted?: string
+  upstream_status?: number
+  upstream_body?: Record<string, unknown>
+}
+
 type PresentResponse = {
   mode?: string
+  authorization_error_response?: AuthorizationErrorReport
   request_id?: string
   request_uri?: string
   response_mode?: string
@@ -201,10 +221,22 @@ type IssuanceRequirements = {
 
 type WalletInputKind = 'empty' | 'offer' | 'issuer' | 'credential' | 'resource' | 'presentation' | 'as_discovery' | 'unknown'
 
+// How a wallet API call names a presentation request.
+type WalletRequestReference = {
+  request_id?: unknown
+  openid4vp_uri?: unknown
+  request?: unknown
+  request_uri?: unknown
+  client_id?: unknown
+}
+
 type ProtocolErrorState = {
-  source: 'import' | 'issue' | 'resolve' | 'preview' | 'present' | 'session'
+  source: 'import' | 'issue' | 'resolve' | 'preview' | 'present' | 'decline' | 'session'
   error: string
   errorDescription: string
+  authorizationErrorResponse?: AuthorizationErrorReport
+  // The request the refused call named, as a decline names it.
+  declinePayload?: WalletRequestReference
   txCodeRequired?: boolean
   txCodeDescription?: string
   txCodeLength?: number
@@ -929,7 +961,7 @@ export default function WalletApp() {
   const [scannerActive, setScannerActive] = useState(false)
   const [scannerStartRequestID, setScannerStartRequestID] = useState(0)
   const [resolveInFlight, setResolveInFlight] = useState(false)
-  const [actionPending, setActionPending] = useState<'refresh' | 'issue' | 'import' | 'preview' | 'present' | ''>('')
+  const [actionPending, setActionPending] = useState<'refresh' | 'issue' | 'import' | 'preview' | 'present' | 'decline' | ''>('')
   const [authorizationContinued, setAuthorizationContinued] = useState(false)
   const [stepExpanded, setStepExpanded] = useState<Partial<Record<IssueStepID, boolean>>>({})
 
@@ -1025,13 +1057,22 @@ export default function WalletApp() {
     source: ProtocolErrorState['source'],
     payloadObject: Record<string, unknown>,
     fallback: string,
+    sentPayload?: unknown,
   ) => {
     const errorCode = String(payloadObject.error || '').trim()
     const errorDescription = String(payloadObject.error_description || payloadObject.error || fallback).trim() || fallback
+    const authorizationErrorResponse = (payloadObject.authorization_error_response && typeof payloadObject.authorization_error_response === 'object')
+      ? payloadObject.authorization_error_response as AuthorizationErrorReport
+      : undefined
+    const sent = (sentPayload && typeof sentPayload === 'object') ? sentPayload as WalletRequestReference : undefined
     const nextError: ProtocolErrorState = {
       source,
       error: errorCode || 'request_failed',
       errorDescription,
+      authorizationErrorResponse,
+      declinePayload: (authorizationErrorResponse?.awaiting_end_user && sent)
+        ? { request_id: sent.request_id, openid4vp_uri: sent.openid4vp_uri, request: sent.request, request_uri: sent.request_uri, client_id: sent.client_id }
+        : undefined,
       txCodeRequired: Boolean(payloadObject.tx_code_required),
       txCodeDescription: String(payloadObject.tx_code_description || '').trim() || undefined,
       txCodeLength: Number(payloadObject.tx_code_length || 0) || undefined,
@@ -1171,7 +1212,7 @@ export default function WalletApp() {
       try { body = await response.json() } catch { body = {} }
       if (!response.ok) {
         const payloadObject = (body && typeof body === 'object') ? body as Record<string, unknown> : {}
-        const protocolError = recordProtocolError(errorSource, payloadObject, `Request failed with HTTP ${response.status}`)
+        const protocolError = recordProtocolError(errorSource, payloadObject, `Request failed with HTTP ${response.status}`, payload)
         let errorDescription = protocolError.errorDescription
         if (protocolError.error && protocolError.error !== 'request_failed') {
           errorDescription = `${protocolError.error}: ${errorDescription}`
@@ -1539,6 +1580,33 @@ export default function WalletApp() {
     return payload
   }, [activeCredentialEntry, externalTrustApproval, resolved, selectedCredentialID, selectedDisclosureClaims, selectedIssueOption])
 
+  // OpenID4VP 1.0 Section 15.1 has a Wallet return an error to a Verifier
+  // with its End-User's consent, so the wallet sends its Authorization Error
+  // Response (Section 8.5) on this act alone: access_denied for a request
+  // it could present to, or the error it holds for a request it refused.
+  // This page shows what was sent and what came back.
+  const declineRequest = useCallback(async (refused?: WalletRequestReference) => {
+    setActionPending('decline')
+    setBanner('Declining request')
+    try {
+      const { request_id, openid4vp_uri, request, request_uri, client_id } = refused || buildWalletPayload()
+      const response = await apiRequest<PresentResponse>('/api/decline', 'POST', { request_id, openid4vp_uri, request, request_uri, client_id }, 'decline')
+      setPreview(null); setResult(response); setActiveView('result')
+      const redirectPath = walletRedirectPath(response.wallet_redirect_path)
+      if (redirectPath) {
+        setBanner('Request declined; continuing to verifier redirect')
+        window.location.assign(redirectPath)
+        return
+      }
+      const notFollowed = String(response.redirect_uri_not_followed || '').trim()
+      if (notFollowed) {
+        setBanner(`Verifier redirect not followed: ${notFollowed}`, 'error')
+        return
+      }
+      setBanner('Request declined')
+    } finally { setActionPending('') }
+  }, [apiRequest, buildWalletPayload, setBanner])
+
   const issueCredential = useCallback(
     async (forceIssue: boolean, overrides?: { format?: string; configurationID?: string }) => {
       setActionPending('issue')
@@ -1756,7 +1824,7 @@ export default function WalletApp() {
   // OID4VP response_uri replies are usually 2xx with { redirect_uri } or an
   // empty body — those are acceptance, not denial.
   const resultAllowed = useMemo(() => {
-    if (!result) return false
+    if (!result || result.mode === 'decline') return false
     const status = Number(result.upstream_status || 0)
     if (status > 0 && (status < 200 || status >= 300)) return false
     const body = result.upstream_body
@@ -1773,7 +1841,19 @@ export default function WalletApp() {
     return status === 0 || (status >= 200 && status < 300)
   }, [result])
 
+  const declinedReport = useMemo(
+    () => (result?.mode === 'decline' ? (result.authorization_error_response || {}) : null),
+    [result],
+  )
+  const resultStatus = declinedReport ? declinedReport.upstream_status : result?.upstream_status
+  const resultVerifierResponse = declinedReport ? declinedReport.upstream_body : result?.upstream_body
+
   const resultTitle = useMemo(() => {
+    if (declinedReport) {
+      return declinedReport.sent
+        ? `Request declined (${String(declinedReport.error || '')} sent to verifier)`
+        : 'Request declined (no error sent to verifier)'
+    }
     if (!result) return 'Presentation denied'
     if (resultAllowed) {
       if (String(result.redirect_uri_not_followed || '').trim()) return 'Presentation accepted (verifier redirect not followed)'
@@ -1782,7 +1862,7 @@ export default function WalletApp() {
         : 'Presentation accepted'
     }
     return 'Presentation denied'
-  }, [result, resultAllowed])
+  }, [declinedReport, result, resultAllowed])
 
   return (
     <main className="min-h-screen bg-canvas relative">
@@ -1979,6 +2059,22 @@ export default function WalletApp() {
                   </div>
                   <div className="text-[11px] sm:text-xs font-mono text-red-200/90 break-all">{lastProtocolError.error}</div>
                   <div className="text-[11px] sm:text-xs text-surface-300 leading-relaxed">{lastProtocolError.errorDescription}</div>
+                  {lastProtocolError.authorizationErrorResponse && (
+                    <div className="space-y-1">
+                      <div className="text-[11px] sm:text-xs text-surface-300">authorization_error_response</div>
+                      <pre className="text-[11px] sm:text-xs leading-relaxed whitespace-pre-wrap break-all font-mono text-surface-300">{formatJSON(lastProtocolError.authorizationErrorResponse)}</pre>
+                    </div>
+                  )}
+                  {lastProtocolError.declinePayload && (
+                    <button
+                      type="button"
+                      className="btn-danger"
+                      disabled={actionPending === 'decline'}
+                      onClick={() => { void declineRequest(lastProtocolError.declinePayload).catch((e: unknown) => setBanner(toErrorMessage(e), 'error')) }}
+                    >
+                      <Send className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> Send error to verifier
+                    </button>
+                  )}
                   {lastProtocolError.txCodeRequired && protocolMode !== 'oid4vp' && (
                     <div className="text-[11px] text-amber-300">Provide the required tx_code above and retry Import.</div>
                   )}
@@ -2190,7 +2286,7 @@ export default function WalletApp() {
                   <button className="btn-secondary" onClick={() => setActiveView('credentials')}>
                     <CreditCard className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> Credentials
                   </button>
-                  <button className="btn-danger" onClick={() => { resetProtocolMode(); setBanner('Request declined') }}>
+                  <button className="btn-danger" title="Send access_denied to the verifier" disabled={actionPending === 'decline'} onClick={() => { void declineRequest().catch((e: unknown) => setBanner(toErrorMessage(e), 'error')) }}>
                     <X className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> Decline
                   </button>
                 </div>
@@ -2418,7 +2514,7 @@ export default function WalletApp() {
                   }`}>
                     {resultAllowed ? <CheckCircle2 className="w-4 h-4" /> : <XCircle className="w-4 h-4" />}
                     {resultTitle}
-                    <span className="ml-auto text-surface-400 font-normal font-mono text-xs">HTTP {String(result.upstream_status || 'n/a')}</span>
+                    <span className="ml-auto text-surface-400 font-normal font-mono text-xs">HTTP {String(resultStatus || 'n/a')}</span>
                   </div>
                   <div className="rounded-lg border border-white/10 bg-surface-900/50 p-3 space-y-0.5">
                     <MetricRow label="request_id" value={String(result.request_id || 'n/a')} />
@@ -2437,8 +2533,13 @@ export default function WalletApp() {
                       {formatJSON(result.credential_instance)}
                     </Expandable>
                   )}
+                  {result.authorization_error_response && (
+                    <Expandable title="Authorization Error Response" icon={FileCode2} defaultOpen>
+                      {formatJSON(result.authorization_error_response)}
+                    </Expandable>
+                  )}
                   <Expandable title="Verifier Response" icon={FileCode2} defaultOpen>
-                    {formatJSON(result.upstream_body || {})}
+                    {formatJSON(resultVerifierResponse || {})}
                   </Expandable>
                 </>
               )}

@@ -115,7 +115,7 @@ export async function GET() {
     '',
     `- To issue a credential from the ProtocolSoup issuer into the wallet, \`POST ${WALLET_ORIGIN}/api/issue\`.`,
     `- To redeem a credential offer, \`POST ${WALLET_ORIGIN}/api/import\`.`,
-    `- To resolve an OID4VP authorization request, \`POST ${WALLET_ORIGIN}/api/resolve\`, then \`POST ${WALLET_ORIGIN}/api/present\` to send the presentation. \`POST ${WALLET_ORIGIN}/submit\` does both in one call.`,
+    `- To resolve an OID4VP authorization request, \`POST ${WALLET_ORIGIN}/api/resolve\`, then \`POST ${WALLET_ORIGIN}/api/present\` to send the presentation. \`POST ${WALLET_ORIGIN}/submit\` does both in one call. \`POST ${WALLET_ORIGIN}/api/decline\` answers the verifier with an Authorization Error Response instead.`,
     `- To read the wallet's stored credentials, \`GET ${WALLET_ORIGIN}/api/session\`. Send the same \`X-Wallet-Session\` header on every wallet call.`,
     `- [Wallet request bodies](${WALLET_ORIGIN}/llms-full.txt)`,
     `- [Wallet llms.txt](${WALLET_ORIGIN}/llms.txt)`,

@@ -710,7 +710,7 @@ func (s *walletHarnessServer) handleAPIResolve(w http.ResponseWriter, r *http.Re
 		RequestID:        req.RequestID,
 	})
 	if err != nil {
-		respond(http.StatusBadRequest, presentationRequestError(err))
+		respond(http.StatusBadRequest, s.refusePresentationRequest(requestContext, trust, err))
 		return
 	}
 	matchSummary := walletRequestMatchSummary{}
@@ -953,7 +953,7 @@ func (s *walletHarnessServer) handleAPIPreview(w http.ResponseWriter, r *http.Re
 
 	envelope, requestContext, trust, err := s.resolveWalletPresentationContext(r.Context(), req)
 	if err != nil {
-		respond(http.StatusBadRequest, presentationRequestError(err))
+		respond(http.StatusBadRequest, s.refusePresentationRequest(requestContext, trust, err))
 		return
 	}
 	if err := s.ensurePresentationRequestTrust(trust, false, false); err != nil {
@@ -1118,7 +1118,7 @@ func (s *walletHarnessServer) handleAPIPresent(w http.ResponseWriter, r *http.Re
 
 	envelope, requestContext, trust, err := s.resolveWalletPresentationContext(r.Context(), req)
 	if err != nil {
-		respond(http.StatusBadRequest, presentationRequestError(err))
+		respond(http.StatusBadRequest, s.refusePresentationRequest(requestContext, trust, err))
 		return
 	}
 	if err := s.ensurePresentationRequestTrust(trust, true, req.ApproveExternalTrust); err != nil {
@@ -1146,11 +1146,7 @@ func (s *walletHarnessServer) handleAPIPresent(w http.ResponseWriter, r *http.Re
 
 	matchSummary, matchedActiveCredential := ensureWalletMatchesPresentationRequest(wallet, envelope, requestContext)
 	if matchSummary.QueryType != "" && !matchSummary.Matched {
-		respond(http.StatusBadRequest, map[string]interface{}{
-			"error":              "invalid_request",
-			"error_description":  "wallet does not have a credential that satisfies the presentation request",
-			"credential_matches": matchSummary,
-		})
+		respond(http.StatusBadRequest, s.refuseForMissingCredential(requestContext, trust, matchSummary))
 		return
 	}
 	if matchSummary.QueryType != "" && !matchedActiveCredential {
@@ -1316,7 +1312,7 @@ func (s *walletHarnessServer) handleSubmit(w http.ResponseWriter, r *http.Reques
 		OpenID4VP:  req.OpenID4VP,
 	})
 	if err != nil {
-		respond(http.StatusBadRequest, presentationRequestError(err))
+		respond(http.StatusBadRequest, s.refusePresentationRequest(requestContext, trust, err))
 		return
 	}
 	if err := s.ensurePresentationRequestTrust(trust, true, req.ApproveExternalTrust); err != nil {
@@ -1344,11 +1340,7 @@ func (s *walletHarnessServer) handleSubmit(w http.ResponseWriter, r *http.Reques
 
 	matchSummary, matchedActiveCredential := ensureWalletMatchesPresentationRequest(wallet, envelope, requestContext)
 	if matchSummary.QueryType != "" && !matchSummary.Matched {
-		respond(http.StatusBadRequest, map[string]interface{}{
-			"error":              "invalid_request",
-			"error_description":  "wallet does not have a credential that satisfies the presentation request",
-			"credential_matches": matchSummary,
-		})
+		respond(http.StatusBadRequest, s.refuseForMissingCredential(requestContext, trust, matchSummary))
 		return
 	}
 	if matchSummary.QueryType != "" && !matchedActiveCredential {
@@ -1445,18 +1437,18 @@ func decodeJSONBody(r *http.Request, target interface{}) error {
 }
 
 // presentationRequestError is the 400 body for a presentation request the
-// wallet could not resolve.
-func presentationRequestError(err error) map[string]string {
+// wallet could not resolve: the error code the failure has, and the wallet's
+// own account of it.
+func presentationRequestError(err error) map[string]interface{} {
 	errorCode := "invalid_request"
+	var requestErr *authorizationRequestError
 	switch {
-	case errors.Is(err, errInvalidTransactionData):
-		errorCode = "invalid_transaction_data"
-	case errors.Is(err, errInvalidScope):
-		errorCode = "invalid_scope"
+	case errors.As(err, &requestErr):
+		errorCode = requestErr.Code
 	case errors.Is(err, errInvalidRequestObject):
 		errorCode = "invalid_request_object"
 	}
-	return map[string]string{
+	return map[string]interface{}{
 		"error":             errorCode,
 		"error_description": err.Error(),
 	}
@@ -1522,9 +1514,12 @@ func (s *walletHarnessServer) resolveWalletPresentationContext(
 	if err != nil {
 		return nil, nil, trustEvaluation{}, err
 	}
-	requestContext, err := s.resolveRequestContext(envelope, true)
-	if err != nil {
-		return nil, nil, trustEvaluation{}, err
+	// A request that names where it is answered and by whom is evaluated
+	// whether or not it is valid, so that the caller knows if the wallet may
+	// answer its Verifier with an Authorization Error Response.
+	requestContext, requestErr := s.resolveRequestContext(envelope, true)
+	if requestContext == nil {
+		return nil, nil, trustEvaluation{}, requestErr
 	}
 	trust := s.evaluateTrust(ctx, requestContext, envelope.DecodedPayload)
 	keyType, err := s.verifyRequestObjectSignature(ctx, envelope, requestContext, trust)
@@ -1537,7 +1532,7 @@ func (s *walletHarnessServer) resolveWalletPresentationContext(
 	} else if keyType != "" {
 		trust.RequestObjectVerification = &requestObjectVerificationResult{Verified: true, KeyType: keyType}
 	}
-	return envelope, requestContext, trust, nil
+	return envelope, requestContext, trust, requestErr
 }
 
 func (s *walletHarnessServer) ensurePresentationRequestTrust(
@@ -1666,9 +1661,6 @@ func (s *walletHarnessServer) resolveRequestEnvelope(ctx context.Context, req ap
 	for key, value := range decodedRequest.Payload {
 		payload[key] = value
 	}
-	if err := rejectUnsupportedTransactionData(payload); err != nil {
-		return nil, err
-	}
 	return &resolvedRequestEnvelope{
 		RequestJWT:       requestJWT,
 		RequestURI:       requestURI,
@@ -1719,9 +1711,6 @@ func rejectUnsupportedTransactionData(payload map[string]interface{}) error {
 func unsignedRequestEnvelope(authorizationRequestURI string, requestID string, parameters url.Values) (*resolvedRequestEnvelope, error) {
 	payload, err := authorizationRequestParameters(parameters)
 	if err != nil {
-		return nil, err
-	}
-	if err := rejectUnsupportedTransactionData(payload); err != nil {
 		return nil, err
 	}
 	if requestID == "" {
@@ -2794,7 +2783,7 @@ func (s *walletHarnessServer) handleStepwiseSubmit(respond func(int, interface{}
 			OpenID4VP:  req.OpenID4VP,
 		})
 		if err != nil {
-			respond(http.StatusBadRequest, presentationRequestError(err))
+			respond(http.StatusBadRequest, s.refusePresentationRequest(requestContext, trust, err))
 			return
 		}
 		if err := s.ensurePresentationRequestTrust(trust, false, false); err != nil {
@@ -2890,7 +2879,7 @@ func (s *walletHarnessServer) handleStepwiseSubmit(respond func(int, interface{}
 			OpenID4VP:  req.OpenID4VP,
 		})
 		if err != nil {
-			respond(http.StatusBadRequest, presentationRequestError(err))
+			respond(http.StatusBadRequest, s.refusePresentationRequest(requestContext, trust, err))
 			return
 		}
 		if err := s.ensurePresentationRequestTrust(trust, true, req.ApproveExternalTrust); err != nil {
@@ -2913,11 +2902,7 @@ func (s *walletHarnessServer) handleStepwiseSubmit(respond func(int, interface{}
 		}
 		matchSummary, matchedActiveCredential := ensureWalletMatchesPresentationRequest(wallet, envelope, requestContext)
 		if matchSummary.QueryType != "" && !matchSummary.Matched {
-			respond(http.StatusBadRequest, map[string]interface{}{
-				"error":              "invalid_request",
-				"error_description":  "wallet does not have a credential that satisfies the presentation request",
-				"credential_matches": matchSummary,
-			})
+			respond(http.StatusBadRequest, s.refuseForMissingCredential(requestContext, trust, matchSummary))
 			return
 		}
 		if matchSummary.QueryType != "" && !matchedActiveCredential {
@@ -3833,6 +3818,26 @@ func (s *walletHarnessServer) submitToVerifier(
 		form.Set("vp_token", normalizedVPToken)
 	}
 
+	responseStep := protocolStep{Step: "Authorization Response", RFCReference: "OpenID4VP 1.0 Section 8.2", Actor: "wallet→verifier"}
+	if requestContext.ResponseMode == "direct_post.jwt" {
+		responseStep.RFCReference = "OpenID4VP 1.0 Section 8.3.1"
+	}
+	return s.postAuthorizationResponse(ctx, requestContext, form, responseStep, lookingGlassSessionID)
+}
+
+// postAuthorizationResponse sends form, the parameters of an Authorization
+// Response or of an Authorization Error Response, to the Response URI of a
+// request and returns the status and body the Response Endpoint answered
+// with. OID4VP 1.0 Section 8.2: "The Authorization Response MUST be encoded
+// in the request body using the format defined by the
+// application/x-www-form-urlencoded HTTP content type."
+func (s *walletHarnessServer) postAuthorizationResponse(
+	ctx context.Context,
+	requestContext *resolvedRequestContext,
+	form url.Values,
+	step protocolStep,
+	lookingGlassSessionID string,
+) (int, interface{}, error) {
 	upstreamReq, err := http.NewRequestWithContext(ctx, http.MethodPost, requestContext.ResponseURI, strings.NewReader(form.Encode()))
 	if err != nil {
 		return 0, nil, fmt.Errorf("build upstream request: %w", err)
@@ -3842,12 +3847,7 @@ func (s *walletHarnessServer) submitToVerifier(
 	if lookingGlassSessionID != "" {
 		upstreamReq.Header.Set("X-Looking-Glass-Session", lookingGlassSessionID)
 	}
-
-	responseStep := protocolStep{Step: "Authorization Response", RFCReference: "OpenID4VP 1.0 Section 8.2", Actor: "wallet→verifier"}
-	if requestContext.ResponseMode == "direct_post.jwt" {
-		responseStep.RFCReference = "OpenID4VP 1.0 Section 8.3.1"
-	}
-	upstreamResp, err := s.doHTTP(withProtocolStep(ctx, responseStep), upstreamReq)
+	upstreamResp, err := s.doHTTP(withProtocolStep(ctx, step), upstreamReq)
 	if err != nil {
 		return 0, nil, &authorizationResponseTransitError{cause: err}
 	}
@@ -3866,6 +3866,14 @@ func (s *walletHarnessServer) submitToVerifier(
 // returns what the wallet needs to answer it. The request is the claims of a
 // Request Object, or the Authorization Request parameters of a request that
 // is not signed.
+//
+// It works in two parts. The first finds where the request is answered and by
+// whom: the Response Mode, the Response URI and the Client Identifier. A
+// failure there returns no context, because the request names no Response URI
+// the wallet may post to. The second validates the rest of the request. A
+// failure there is an *authorizationRequestError and is returned together
+// with the context, so that the caller can answer the Verifier with an
+// Authorization Error Response (OID4VP 1.0 Section 8.5).
 func (s *walletHarnessServer) resolveRequestContext(envelope *resolvedRequestEnvelope, allowExternal bool) (*resolvedRequestContext, error) {
 	parameters := envelope.DecodedPayload
 	signed := envelope.RequestJWT != ""
@@ -3880,10 +3888,6 @@ func (s *walletHarnessServer) resolveRequestContext(envelope *resolvedRequestEnv
 		}
 	}
 
-	responseType := strings.TrimSpace(asString(parameters["response_type"]))
-	if responseType != "vp_token" {
-		return nil, fmt.Errorf("%s response_type must be vp_token, got %q", subject, responseType)
-	}
 	responseMode := strings.TrimSpace(asString(parameters["response_mode"]))
 	if responseMode != "direct_post" && responseMode != "direct_post.jwt" {
 		return nil, fmt.Errorf("unsupported response_mode %q", responseMode)
@@ -3891,12 +3895,6 @@ func (s *walletHarnessServer) resolveRequestContext(envelope *resolvedRequestEnv
 	clientID := strings.TrimSpace(asString(parameters["client_id"]))
 	clientIDPrefix := inferClientIDPrefix(clientID, parameters)
 	responseURI := strings.TrimSpace(asString(parameters["response_uri"]))
-	redirectURI := strings.TrimSpace(asString(parameters["redirect_uri"]))
-	// OID4VP 1.0 §5: redirect_uri MUST NOT be present when response_uri is used
-	// for direct_post / direct_post.jwt.
-	if responseURI != "" && redirectURI != "" {
-		return nil, fmt.Errorf("%s must not include redirect_uri when response_uri is present", subject)
-	}
 	if clientIDPrefix == "redirect_uri" {
 		// OID4VP 1.0 Section 5.9.3: under this prefix the Client Identifier
 		// without its prefix "is the Verifier's Redirect URI (or Response URI
@@ -3939,8 +3937,6 @@ func (s *walletHarnessServer) resolveRequestContext(envelope *resolvedRequestEnv
 			return nil, fmt.Errorf("%s response_uri is not allowed: %w", subject, err)
 		}
 	}
-	state := strings.TrimSpace(asString(parameters["state"]))
-	nonce := strings.TrimSpace(asString(parameters["nonce"]))
 	if clientID == "" {
 		return nil, fmt.Errorf("%s is missing client_id", subject)
 	}
@@ -3965,62 +3961,92 @@ func (s *walletHarnessServer) resolveRequestContext(envelope *resolvedRequestEnv
 	if uriClientID := strings.TrimSpace(envelope.URIClientID); uriClientID != "" && uriClientID != clientID {
 		return nil, fmt.Errorf("request object client_id %q does not match URI client_id %q", clientID, uriClientID)
 	}
-	if nonce == "" {
-		return nil, fmt.Errorf("%s is missing nonce", subject)
-	}
 
-	if signed {
-		// A Request Object is a JWT, so its exp and nbf claims bound when the
-		// wallet may act on it (RFC 7519 Section 4.1.4 and 4.1.5).
-		if err := checkJWTValidityPeriod("request object", parameters, requestClockSkew); err != nil {
-			return nil, err
-		}
-		if iatVal, ok := parameters["iat"]; ok {
-			if iatFloat, fok := iatVal.(float64); fok {
-				if time.Unix(int64(iatFloat), 0).After(time.Now().Add(requestClockSkew)) {
-					return nil, fmt.Errorf("request object iat is in the future (iat=%d)", int64(iatFloat))
-				}
-			}
-		}
+	requestContext := &resolvedRequestContext{
+		RequestID:    requestID,
+		State:        strings.TrimSpace(asString(parameters["state"])),
+		ClientID:     clientID,
+		ResponseMode: responseMode,
+		ResponseURI:  responseURI,
+		Trusted:      trusted,
 	}
-
-	dcqlQuery, _, err := requestedDCQLQuery(parameters)
-	if err != nil {
-		return nil, err
-	}
-
 	// OID4VP 1.0 Section 8.3: the verifier advertises its ephemeral response
 	// encryption key (and supported content encryption algorithms) in
 	// client_metadata. For mso_mdoc the EC key's thumbprint is bound into the
 	// SessionTranscript handover and the response is encrypted to it.
-	var responseEncryptionJWK *intcrypto.JWK
-	var responseEncValues []string
-	var vpFormatsSupported map[string]interface{}
 	if clientMetadata, ok := parameters["client_metadata"].(map[string]interface{}); ok {
-		responseEncryptionJWK = extractResponseEncryptionJWK(clientMetadata)
-		vpFormatsSupported, _ = clientMetadata["vp_formats_supported"].(map[string]interface{})
+		requestContext.ResponseEncryptionJWK = extractResponseEncryptionJWK(clientMetadata)
+		requestContext.VPFormatsSupported, _ = clientMetadata["vp_formats_supported"].(map[string]interface{})
 		if rawEncValues, ok := clientMetadata["encrypted_response_enc_values_supported"].([]interface{}); ok {
 			for _, rawEncValue := range rawEncValues {
 				if encValue := strings.TrimSpace(asString(rawEncValue)); encValue != "" {
-					responseEncValues = append(responseEncValues, encValue)
+					requestContext.ResponseEncValues = append(requestContext.ResponseEncValues, encValue)
 				}
 			}
 		}
 	}
 
-	return &resolvedRequestContext{
-		RequestID:             requestID,
-		State:                 state,
-		Nonce:                 nonce,
-		ClientID:              clientID,
-		ResponseMode:          responseMode,
-		ResponseURI:           responseURI,
-		Trusted:               trusted,
-		DCQLQuery:             dcqlQuery,
-		ResponseEncryptionJWK: responseEncryptionJWK,
-		VPFormatsSupported:    vpFormatsSupported,
-		ResponseEncValues:     responseEncValues,
-	}, nil
+	// From here the wallet knows where the request is answered. Each failure
+	// below carries the error code of an Authorization Error Response.
+	switch responseType := strings.TrimSpace(asString(parameters["response_type"])); responseType {
+	case "vp_token":
+	case "":
+		return requestContext, requestError("invalid_request", "response_type is missing",
+			fmt.Errorf("%s response_type must be vp_token, got %q", subject, responseType))
+	default:
+		return requestContext, requestError("unsupported_response_type", "response_type is not vp_token",
+			fmt.Errorf("%s response_type must be vp_token, got %q", subject, responseType))
+	}
+	// OID4VP 1.0 Section 8.2: "If the redirect_uri Authorization Request
+	// parameter is present when the Response Mode is direct_post, the Wallet
+	// MUST return an invalid_request Authorization Response error." Section
+	// 8.3.1 has the mechanisms of Section 8.2 apply to direct_post.jwt.
+	if redirectURI := strings.TrimSpace(asString(parameters["redirect_uri"])); redirectURI != "" {
+		return requestContext, requestError("invalid_request", "redirect_uri is present and the Response Mode is direct_post",
+			fmt.Errorf("%s must not include redirect_uri when the Response Mode is %s", subject, responseMode))
+	}
+	// OID4VP 1.0 Section 8.3 has the Wallet encrypt the response to a key
+	// from client metadata. A direct_post.jwt request that carries none
+	// cannot be answered with a presentation, and Section 8.3.1 lets the
+	// Wallet say so in the clear: "If a Wallet is unable to generate an
+	// encrypted response, it MAY send an error response without encryption
+	// as per Section 8.2."
+	if responseMode == "direct_post.jwt" && requestContext.ResponseEncryptionJWK == nil {
+		return requestContext, requestError("invalid_request", "client_metadata carries no key the response can be encrypted to",
+			fmt.Errorf("%s asks for direct_post.jwt and carries no response encryption key in client_metadata.jwks (OpenID4VP 1.0 Section 8.3)", subject))
+	}
+	requestContext.Nonce = strings.TrimSpace(asString(parameters["nonce"]))
+	if requestContext.Nonce == "" {
+		return requestContext, requestError("invalid_request", "nonce is missing", fmt.Errorf("%s is missing nonce", subject))
+	}
+	if signed {
+		// A Request Object is a JWT, so its exp and nbf claims bound when the
+		// wallet may act on it (RFC 7519 Section 4.1.4 and 4.1.5).
+		const outsideValidity = "the request object is outside its validity period"
+		if err := checkJWTValidityPeriod("request object", parameters, requestClockSkew); err != nil {
+			return requestContext, requestError("invalid_request", outsideValidity, err)
+		}
+		if iatVal, ok := parameters["iat"]; ok {
+			if iatFloat, fok := iatVal.(float64); fok {
+				if time.Unix(int64(iatFloat), 0).After(time.Now().Add(requestClockSkew)) {
+					return requestContext, requestError("invalid_request", outsideValidity,
+						fmt.Errorf("request object iat is in the future (iat=%d)", int64(iatFloat)))
+				}
+			}
+		}
+	}
+	if err := rejectUnsupportedTransactionData(parameters); err != nil {
+		return requestContext, requestError("invalid_transaction_data", "transaction_data is not supported", err)
+	}
+	dcqlQuery, _, err := requestedDCQLQuery(parameters)
+	if errors.Is(err, errInvalidScope) {
+		return requestContext, requestError("invalid_scope", "the requested scope value is not known", err)
+	}
+	if err != nil {
+		return requestContext, requestError("invalid_request", "exactly one of dcql_query and scope must be present", err)
+	}
+	requestContext.DCQLQuery = dcqlQuery
+	return requestContext, nil
 }
 
 // requestedDCQLQuery returns the DCQL query a request object asks for, and

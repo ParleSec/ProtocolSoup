@@ -6,11 +6,25 @@
  *   Authorization Request parameters under the redirect_uri Client
  *   Identifier Prefix (OpenID4VP 1.0 Section 5.9.3)
  * - Hand off request to an external wallet
- * - Fetch verifier result and policy decision
+ * - Receive the Response Code the Wallet's redirect delivers to /callback,
+ *   when the Response Endpoint returned a redirect_uri (Section 8.2)
+ * - Fetch verifier result and policy decision with the transaction_id, and
+ *   that Response Code when there is one (Sections 14.2 and 14.3.3)
  */
 
 import { FlowExecutorBase, type FlowExecutorConfig } from './base'
 import { decodeJWTWithoutValidation } from '../../utils/crypto'
+import {
+  clearOID4VPSessionOfThisTab,
+  keepOID4VPSessionForThisTab,
+  openOID4VPRedirectChannel,
+  readOID4VPRedirectMessage,
+} from '../oid4vp-redirect'
+
+/** What POST /result answered: a released result, or why none was released. */
+type VerificationResultAnswer =
+  | { status: 'completed' | 'authorization_error'; payload: Record<string, unknown> }
+  | { status: 'pending' | 'awaiting_redirect' | 'response_code_rejected' }
 
 export interface OID4VPDirectPostConfig extends FlowExecutorConfig {
   responseMode?: 'direct_post' | 'direct_post.jwt'
@@ -21,6 +35,8 @@ export interface OID4VPDirectPostConfig extends FlowExecutorConfig {
   requestURIMethod?: string
   /** Create the request under the HAIP profile */
   haip?: boolean
+  /** Looking Glass link that selects this flow and its options again */
+  returnPath?: string
 }
 
 export class OID4VPDirectPostExecutor extends FlowExecutorBase {
@@ -29,10 +45,80 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
   readonly rfcReference = 'OpenID4VP 1.0'
 
   private flowConfig: OID4VPDirectPostConfig
+  /**
+   * transaction_id of the request this session created. The verifier returns
+   * it to the creator only and finds the result by it (OpenID4VP 1.0 Section
+   * 14.3.3).
+   */
+  private transactionID = ''
+  /** Response Code the Wallet's redirect delivered to this browser. */
+  private responseCode = ''
+  private redirectChannel: BroadcastChannel | null = null
 
   constructor(config: OID4VPDirectPostConfig) {
     super(config)
     this.flowConfig = config
+  }
+
+  abort(): void {
+    this.closeRedirectChannel()
+    super.abort()
+  }
+
+  /**
+   * Listens for the Response Code that /callback hands over when the Wallet
+   * redirects the user agent there, and checks the result as soon as one
+   * arrives.
+   */
+  private listenForRedirect(): void {
+    this.closeRedirectChannel()
+    if (typeof window !== 'undefined') {
+      clearOID4VPSessionOfThisTab()
+      window.addEventListener('pagehide', this.keepSessionForThisTab)
+      window.addEventListener('pageshow', clearOID4VPSessionOfThisTab)
+    }
+    const channel = openOID4VPRedirectChannel()
+    if (!channel) {
+      return
+    }
+    channel.onmessage = (event: MessageEvent) => {
+      const message = readOID4VPRedirectMessage(event.data)
+      // /callback can hand the same code over more than once.
+      if (message?.type !== 'response_code' || message.responseCode === this.responseCode) {
+        return
+      }
+      this.responseCode = message.responseCode
+      this.addEvent({
+        type: 'security',
+        title: 'Response Code Received',
+        description: 'The Wallet redirected this browser to redirect_uri, which carried a Response Code in its fragment',
+        rfcReference: 'OpenID4VP 1.0 Section 8.2',
+      })
+      if (this.state.status === 'awaiting_user') {
+        void this.execute()
+      }
+    }
+    this.redirectChannel = channel
+  }
+
+  private closeRedirectChannel(): void {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pagehide', this.keepSessionForThisTab)
+      window.removeEventListener('pageshow', clearOID4VPSessionOfThisTab)
+    }
+    this.redirectChannel?.close()
+    this.redirectChannel = null
+  }
+
+  /**
+   * Runs as this page is unloaded while the result is still unread. A
+   * browser that loads the wallet's redirect in this tab replaces Looking
+   * Glass with /callback, which reads the result with this transaction_id.
+   */
+  private readonly keepSessionForThisTab = (): void => {
+    if (this.transactionID) {
+      keepOID4VPSessionForThisTab(this.transactionID, this.flowConfig.returnPath || '')
+    }
   }
 
   async execute(): Promise<void> {
@@ -42,13 +128,13 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
 
     if (this.state.status === 'awaiting_user') {
       const requestID = String(this.state.securityParams.requestId || '').trim()
-      if (!requestID) {
+      if (!requestID || !this.transactionID) {
         this.updateState({
           status: 'error',
           currentStep: 'OID4VP flow failed',
           error: {
             code: 'oid4vp_flow_failed',
-            description: 'Missing request_id for result lookup',
+            description: 'Missing transaction_id for result lookup',
           },
         })
         return
@@ -62,21 +148,26 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
       })
 
       try {
-        const resultData = await this.fetchVerificationResult(requestID)
-        if (!resultData) {
-          this.updateState({
-            status: 'awaiting_user',
-            currentStep: 'Waiting for wallet response callback',
-          })
-          this.addEvent({
-            type: 'info',
-            title: 'Still Waiting for Wallet Callback',
-            description: `No completed verifier result for request_id=${requestID} yet. Complete wallet handoff, then check again.`,
-          })
+        // A Response Code that arrives while a check is in flight is used
+        // by the next one.
+        let presentedCode = this.responseCode
+        let answer = await this.fetchVerificationResult(presentedCode)
+        while (!('payload' in answer) && this.responseCode !== presentedCode) {
+          presentedCode = this.responseCode
+          answer = await this.fetchVerificationResult(presentedCode)
+        }
+        if (!('payload' in answer)) {
+          this.reportWithheldResult(requestID, answer.status)
           return
         }
 
-        this.applyVerificationResult(requestID, resultData)
+        this.redirectChannel?.postMessage({ type: 'response_code_accepted' })
+        this.closeRedirectChannel()
+        if (answer.status === 'authorization_error') {
+          this.applyAuthorizationError(requestID, answer.payload)
+          return
+        }
+        this.applyVerificationResult(requestID, answer.payload)
         this.updateState({
           status: 'completed',
           currentStep: 'OID4VP flow completed',
@@ -250,6 +341,13 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
     if (!requestID) {
       throw new Error('OID4VP request response missing request_id')
     }
+    const transactionID = String(requestData.transaction_id || '')
+    if (!transactionID) {
+      throw new Error('OID4VP request response missing transaction_id')
+    }
+    this.transactionID = transactionID
+    this.responseCode = ''
+    this.listenForRedirect()
     const requestURI = String(requestData.request_uri || '')
     const requestJWT = String(requestData.request || '')
     const decodedRequestJWT = requestJWT ? decodeJWTWithoutValidation(requestJWT) : null
@@ -387,22 +485,114 @@ export class OID4VPDirectPostExecutor extends FlowExecutorBase {
     return requestData
   }
 
-  private async fetchVerificationResult(requestID: string): Promise<Record<string, unknown> | null> {
-    const { response, data } = await this.makeRequest('GET', `${this.config.baseUrl}/result/${requestID}`, {
-      headers: { Accept: 'application/json' },
+  /**
+   * Asks the verifier for the result of the request this session created.
+   * The transaction_id finds it. When the Response Endpoint returned a
+   * redirect_uri, the verifier releases it only with the Response Code that
+   * redirect carried (OpenID4VP 1.0 Section 14.2).
+   */
+  private async fetchVerificationResult(responseCode: string): Promise<VerificationResultAnswer> {
+    const body: Record<string, string> = { transaction_id: this.transactionID }
+    if (responseCode) {
+      body.response_code = responseCode
+    }
+    const { response, data } = await this.makeRequest('POST', `${this.config.baseUrl}/result`, {
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
       step: 'Fetch verifier result',
-      rfcReference: 'OpenID4VP 1.0',
+      rfcReference: responseCode ? 'OpenID4VP 1.0 Section 14.2' : 'OpenID4VP 1.0 Section 14.3.3',
     })
+    const payload = (data || {}) as Record<string, unknown>
+    if (response.status === 403 && payload.error === 'access_denied') {
+      // The code came from the redirect of another request in this browser.
+      if (this.responseCode === responseCode) {
+        this.responseCode = ''
+      }
+      return { status: 'response_code_rejected' }
+    }
     if (!response.ok) {
-      throw new Error(`Result lookup failed (${response.status})`)
+      const wireError = [payload.error, payload.error_description]
+        .map((part) => String(part || '').trim())
+        .filter(Boolean)
+        .join(': ')
+      throw new Error(wireError || `Result lookup failed (${response.status})`)
     }
 
-    const payload = data as Record<string, unknown>
     const status = String(payload.status || '')
-    if (status !== 'completed') {
-      return null
+    if (status === 'completed' || status === 'authorization_error') {
+      return { status, payload }
     }
-    return payload
+    if (status === 'pending' || status === 'awaiting_redirect') {
+      return { status }
+    }
+    throw new Error(`Result lookup answered with status "${status}"`)
+  }
+
+  /** Returns to waiting and says what the verifier is waiting for. */
+  private reportWithheldResult(requestID: string, status: 'pending' | 'awaiting_redirect' | 'response_code_rejected'): void {
+    if (status === 'pending') {
+      this.updateState({
+        status: 'awaiting_user',
+        currentStep: 'Waiting for wallet response callback',
+      })
+      this.addEvent({
+        type: 'info',
+        title: 'Still Waiting for Wallet Callback',
+        description: `No completed verifier result for request_id=${requestID} yet. Complete wallet handoff, then check again.`,
+      })
+      return
+    }
+    this.updateState({
+      status: 'awaiting_user',
+      currentStep: 'Waiting for the wallet redirect',
+    })
+    if (status === 'awaiting_redirect') {
+      this.addEvent({
+        type: 'security',
+        title: 'Result Withheld Until Redirect',
+        description: `The verifier processed the Authorization Response for request_id=${requestID} and returned a redirect_uri to the Wallet. It releases the result once the Wallet's redirect delivers the Response Code to this browser.`,
+        rfcReference: 'HAIP 1.0 Section 5.1',
+      })
+      return
+    }
+    this.addEvent({
+      type: 'error',
+      title: 'Response Code Rejected',
+      description: `403 access_denied: the Response Code this browser received is not the one the verifier returned for request_id=${requestID}.`,
+      rfcReference: 'OpenID4VP 1.0 Section 14.2',
+    })
+  }
+
+  /**
+   * Ends the flow with the Authorization Error Response the Wallet sent in
+   * place of a VP Token (OpenID4VP 1.0 Section 8.5), as the verifier released
+   * it.
+   */
+  private applyAuthorizationError(requestID: string, resultData: Record<string, unknown>): void {
+    const sent = (resultData.authorization_error || {}) as Record<string, unknown>
+    const code = String(sent.error || '')
+    const description = [code, String(sent.error_description || '')].filter(Boolean).join(': ')
+    this.addEvent({
+      type: 'error',
+      title: 'Authorization Error Response',
+      description,
+      rfcReference: 'OpenID4VP 1.0 Section 8.5',
+      data: {
+        requestId: requestID,
+        ...sent,
+      },
+    })
+    this.updateState({
+      status: 'error',
+      currentStep: 'Wallet answered with an Authorization Error Response',
+      error: {
+        code,
+        description,
+      },
+    })
   }
 
   private applyVerificationResult(requestID: string, resultData: Record<string, unknown>): void {

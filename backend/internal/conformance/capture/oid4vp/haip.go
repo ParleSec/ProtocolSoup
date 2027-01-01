@@ -51,7 +51,7 @@ func init() {
 		},
 		Failing: []*capture.Scenario{{
 			Name:        "self-made-issuer-ca",
-			Description: "The conformance client creates its own CA and issuer certificate, signs an SD-JWT VC with the issuer key, and puts only the issuer certificate in the x5c header, leaving its root out as HAIP requires. It presents the credential, with a valid Key Binding JWT, in an encrypted direct_post.jwt response to a HAIP request at /oid4vp/response. Its chain leads to no trust anchor this verifier holds, so the verifier must deny it in the result at /oid4vp/result.",
+			Description: "The conformance client creates its own CA and issuer certificate, signs an SD-JWT VC with the issuer key, and puts only the issuer certificate in the x5c header, leaving its root out as HAIP requires. It presents the credential, with a valid Key Binding JWT, in an encrypted direct_post.jwt response to a HAIP request at /oid4vp/response. Its chain leads to no trust anchor this verifier holds, so the verifier must deny it in the result, which the client reads at /oid4vp/result with the Response Code from the redirect_uri.",
 			Actor:       conformance.ActorConformanceClient,
 			Expected:    conformance.OutcomeRejected,
 			Run:         selfMadeIssuerCA,
@@ -173,9 +173,18 @@ func issuerCredentialThroughX5C(ctx context.Context, env *capture.Env) (conforma
 	return conformance.OutcomeAccepted, nil
 }
 
-// haipDecision presents h's credential in an encrypted response to a HAIP
-// request and returns the verifier's decision.
-func haipDecision(ctx context.Context, env *capture.Env, h *capture.SDJWTHolder) (*capture.Policy, error) {
+// haipPresentation is one HAIP request the conformance client created and
+// answered: the request as a wallet received it, and what the Response
+// Endpoint answered the Authorization Response with.
+type haipPresentation struct {
+	RequestID string
+	Object    *capture.RequestObject
+	Answer    *capture.Response
+}
+
+// presentToHAIPRequest has the verifier create a HAIP request and presents
+// h's credential to it in an encrypted response.
+func presentToHAIPRequest(ctx context.Context, env *capture.Env, h *capture.SDJWTHolder) (*haipPresentation, error) {
 	requestID, requestURI, err := capture.CreateRequest(ctx, env, capture.RequestOptions{HAIP: true, ResponseMode: "direct_post.jwt", Credential: capture.SDJWTQuery(h.VCT)})
 	if err != nil {
 		return nil, err
@@ -199,7 +208,23 @@ func haipDecision(ctx context.Context, env *capture.Env, h *capture.SDJWTHolder)
 	if resp.Status != http.StatusOK {
 		return nil, fmt.Errorf("response_uri answered %d %s", resp.Status, capture.Truncate(resp.Body))
 	}
-	return capture.FetchResult(ctx, env, requestID)
+	return &haipPresentation{RequestID: requestID, Object: object, Answer: resp}, nil
+}
+
+// haipDecision presents h's credential in an encrypted response to a HAIP
+// request and returns the verifier's decision.
+func haipDecision(ctx context.Context, env *capture.Env, h *capture.SDJWTHolder) (*capture.Policy, error) {
+	presentation, err := presentToHAIPRequest(ctx, env, h)
+	if err != nil {
+		return nil, err
+	}
+	// HAIP 1.0 Section 5.1: the Response Endpoint returns a redirect_uri, and
+	// the result is read with the Response Code that redirect carries.
+	responseCode, err := capture.ResponseCode(presentation.Answer)
+	if err != nil {
+		return nil, err
+	}
+	return capture.FetchResultAfterRedirect(ctx, env, presentation.RequestID, responseCode)
 }
 
 // untrustedIssuerHolder mints an SD-JWT VC under a CA the conformance client

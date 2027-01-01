@@ -98,9 +98,16 @@ Resolve then present (wallet UI path):
     POST {{ORIGIN}}/api/present
     {"request_id": "...", "approve_external_trust": false}
 
-`/api/resolve`, `/api/preview`, `/api/present`, and `/submit` return `_protocol_exchanges`: the wallet's own record of each HTTP hop it made for the call, such as the request object retrieval and the Authorization Response POST to `response_uri`. Error responses carry them too, so a refusal includes the exchange that caused it.
+Decline in place of presenting:
 
-When the verifier's Response Endpoint returns a `redirect_uri` (OpenID4VP 1.0 Section 8.2), `/api/present` and `/submit` return it as `redirect_uri`, as received, with `wallet_redirect_path`. `GET {{ORIGIN}}<wallet_redirect_path>` answers once with `303 See Other` and the URI in `Location`; send the user agent there, or open `redirect_uri` in the user agent that started the request. A value that is not an absolute URI has no redirect, and `redirect_uri_not_followed` gives the reason. The verifier's reply is in `upstream_body` as it was received.
+    POST {{ORIGIN}}/api/decline
+    {"request_uri": "https://verifier.example/request/..."}
+
+`/api/decline` is the only route that returns an error to the verifier (OpenID4VP 1.0 Sections 8.5 and 15.1). It posts `error=access_denied` and `state` to `response_uri`, or the request's own error (`invalid_request`, `invalid_scope`, `invalid_transaction_data`, `unsupported_response_type`) when the wallet refused the request. `authorization_error_response` reports what was sent and the verifier's answer. A 400 from `/api/resolve`, `/api/preview`, `/api/present` or `/submit` that carries `authorization_error_response` with `"awaiting_end_user": true` names the error the wallet holds: nothing has been sent, and `/api/decline` sends it.
+
+`/api/resolve`, `/api/preview`, `/api/present`, `/api/decline`, and `/submit` return `_protocol_exchanges`: the wallet's own record of each HTTP hop it made for the call, such as the request object retrieval and the Authorization Response POST to `response_uri`. Error responses carry them too, so a refusal includes the exchange that caused it.
+
+When the verifier's Response Endpoint returns a `redirect_uri` (OpenID4VP 1.0 Section 8.2), `/api/present`, `/api/decline` and `/submit` return it as `redirect_uri`, as received, with `wallet_redirect_path`. `GET {{ORIGIN}}<wallet_redirect_path>` answers once with `303 See Other` and the URI in `Location`; send the user agent there, or open `redirect_uri` in the user agent that started the request. A value that is not an absolute URI has no redirect, and `redirect_uri_not_followed` gives the reason. The verifier's reply is in `upstream_body` as it was received.
 
 ## Errors
 

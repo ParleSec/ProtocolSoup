@@ -55,7 +55,20 @@ var defaultDCQLQuery = map[string]interface{}{
 }
 
 type requestSession struct {
-	ID             string
+	ID string
+	// TransactionID is the second of the "Two cryptographically random
+	// numbers" of OID4VP 1.0 Section 14.3.3, the one "used to ensure that only
+	// a legitimate component of the Verifier can obtain the Authorization
+	// Response data". It is returned once, to the party that created the
+	// request, and is in nothing the Wallet is sent: not the request_uri, not
+	// the Request Object, not the Response Endpoint's reply.
+	TransactionID string `json:",omitempty"`
+	// ResponseCode is the "fresh secret (Response Code)" of OID4VP 1.0
+	// Section 14.2. The Response Endpoint creates it when it has processed
+	// the Authorization Response and returns it in redirect_uri; the result
+	// is then released only to a caller that passes it. Empty when the
+	// Response Endpoint returned no redirect_uri.
+	ResponseCode   string `json:",omitempty"`
 	ClientID       string
 	ClientIDPrefix ClientIDPrefix
 	Nonce          string
@@ -111,6 +124,10 @@ type requestSession struct {
 	CreatedAt      time.Time
 	ExpiresAt      time.Time
 	Result         *models.OID4VPVerificationResult
+	// ErrorResponse is the Authorization Error Response the Wallet sent for
+	// this request in place of a VP Token (OID4VP 1.0 Section 8.5). A request
+	// ends with a Result or with an ErrorResponse, never both.
+	ErrorResponse *authorizationErrorResponse `json:",omitempty"`
 }
 
 // isDCAPI reports whether this session uses the W3C Digital Credentials API
@@ -129,6 +146,17 @@ func (s *requestSession) expectedResponseAudience() string {
 		return dcAPIAudience(s.Origin)
 	}
 	return s.ClientID
+}
+
+// returnsRedirectURI reports whether the Response Endpoint answers this
+// request's Authorization Response with a redirect_uri. HAIP 1.0 Section 5.1:
+// "Verifiers MUST include redirect_uri in the HTTP response to the Wallet's
+// HTTP POST to the response_uri, as defined in Section 8.2 of [OIDF.OID4VP]."
+// A request outside the HAIP profile can be answered by a Wallet on another
+// device, whose user agent holds no session to redirect back to, so its
+// reply carries none (OID4VP 1.0 Section 8.2 makes redirect_uri OPTIONAL).
+func (s *requestSession) returnsRedirectURI() bool {
+	return !s.isDCAPI() && s.Profile == profileHAIP
 }
 
 // Plugin implements OpenID for Verifiable Presentations with DCQL-first semantics.
@@ -168,10 +196,13 @@ type Plugin struct {
 	// stable across restarts rather than churning every process start.
 	dataDir string
 
-	mu                sync.RWMutex
-	requests          map[string]*requestSession
-	requestsByState   map[string]string
-	requestSessionDir string
+	mu              sync.RWMutex
+	requests        map[string]*requestSession
+	requestsByState map[string]string
+	// requestsByTransaction maps a transaction_id to its request_id. The
+	// result of a request is looked up through it and through nothing else.
+	requestsByTransaction map[string]string
+	requestSessionDir     string
 
 	stopPruning chan struct{}
 }
@@ -190,6 +221,7 @@ func NewPlugin() *Plugin {
 		supportedClientIDPrefixes: DefaultClientIDPrefixSet(),
 		requests:                  make(map[string]*requestSession),
 		requestsByState:           make(map[string]string),
+		requestsByTransaction:     make(map[string]string),
 	}
 }
 
@@ -257,15 +289,25 @@ func (p *Plugin) evictExpiredSessions() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	for id, session := range p.requests {
+	for _, session := range p.requests {
 		if now.After(session.ExpiresAt.Add(requestSessionGrace)) {
-			delete(p.requests, id)
-			if session.State != "" {
-				delete(p.requestsByState, session.State)
-			}
-			p.removeRequestSessionFileLocked(id)
+			p.forgetRequestSessionLocked(session)
 		}
 	}
+}
+
+// forgetRequestSessionLocked removes a request session with every value that
+// finds it: its request_id, its state and its transaction_id. Its nonce and
+// its result go with it.
+func (p *Plugin) forgetRequestSessionLocked(session *requestSession) {
+	delete(p.requests, session.ID)
+	if session.State != "" {
+		delete(p.requestsByState, session.State)
+	}
+	if session.TransactionID != "" {
+		delete(p.requestsByTransaction, session.TransactionID)
+	}
+	p.removeRequestSessionFileLocked(session.ID)
 }
 
 // RegisterRoutes registers OID4VP verifier endpoints.
@@ -276,7 +318,7 @@ func (p *Plugin) RegisterRoutes(router chi.Router) {
 	router.Get(verifierAttestationCAPath, p.handleVerifierAttestationCA)
 	router.Get(requestSignerCAPath, p.handleRequestSignerCA)
 	router.Post("/response", p.handleWalletResponse)
-	router.Get("/result/{requestID}", p.handleGetVerificationResult)
+	router.Post("/result", p.handleVerificationResult)
 }
 
 // GetInspectors returns OID4VP-specific inspectors.
@@ -384,6 +426,40 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 						"Credential signature and issuer trust must be verified before policy allow",
 					},
 				},
+				{
+					Order:       5,
+					Name:        "Response Endpoint Answer",
+					Description: "Verifier answers the processed Authorization Response or Authorization Error Response with 200 and a JSON object (OID4VP §8.2). Under the HAIP profile the object carries redirect_uri, with a fresh Response Code in its fragment, and the Wallet redirects the user agent there (OID4VP §8.2, HAIP §5.1). Outside the profile the object is empty.",
+					From:        "Verifier",
+					To:          "Wallet",
+					Type:        "response",
+					Parameters: map[string]string{
+						"redirect_uri": "Absolute URI at the origin of response_uri, with response_code in the fragment (HAIP profile)",
+					},
+					Security: []string{
+						"The Response Code is 256 bits from the system's random source, created after the Authorization Response is processed (OID4VP §8.2)",
+						"It is in the fragment, which a user agent sends to no server",
+						"The Wallet must redirect the user agent to redirect_uri when it is present (OID4VP §8.2)",
+					},
+				},
+				{
+					Order:       6,
+					Name:        "Result Release",
+					Description: "The session that created the request posts its transaction_id to the Verifier's result interface (OID4VP §13.3, §14.3.3). When a redirect_uri was returned, the Verifier releases the result only with the Response Code that redirect delivered (OID4VP §14.2, HAIP §5.1). A request the Wallet answered with an Authorization Error Response releases that error, with the status authorization_error (OID4VP §8.5).",
+					From:        "Verifier",
+					To:          "Verifier",
+					Type:        "internal",
+					Parameters: map[string]string{
+						"transaction_id": "Returned at request creation to its creator, and in nothing the Wallet is sent (REQUIRED)",
+						"response_code":  "Response Code from the redirect_uri fragment (REQUIRED when a redirect_uri was returned)",
+					},
+					Security: []string{
+						"The request_id, which the request_uri and the Request Object carry, reads no result",
+						"Without the Response Code the status is awaiting_redirect and no result is released",
+						"A Response Code that is not the one returned for the transaction is refused with 403 access_denied",
+						"A result is released once; the transaction_id, state, nonce and Response Code are invalidated with it (OID4VP 1.0 Section 13.3)",
+					},
+				},
 			},
 		},
 		{
@@ -469,6 +545,40 @@ func (p *Plugin) GetFlowDefinitions() []plugin.FlowDefinition {
 						"Policy decision is stored as allowed/denied with reason codes",
 					},
 				},
+				{
+					Order:       5,
+					Name:        "Response Endpoint Answer",
+					Description: "Verifier answers the processed Authorization Response or Authorization Error Response with 200 and a JSON object (OID4VP §8.2). Under the HAIP profile the object carries redirect_uri, with a fresh Response Code in its fragment, and the Wallet redirects the user agent there (OID4VP §8.2, HAIP §5.1). Outside the profile the object is empty.",
+					From:        "Verifier",
+					To:          "Wallet",
+					Type:        "response",
+					Parameters: map[string]string{
+						"redirect_uri": "Absolute URI at the origin of response_uri, with response_code in the fragment (HAIP profile)",
+					},
+					Security: []string{
+						"The Response Code is 256 bits from the system's random source, created after the Authorization Response is processed (OID4VP §8.2)",
+						"It is in the fragment, which a user agent sends to no server",
+						"The Wallet must redirect the user agent to redirect_uri when it is present (OID4VP §8.2)",
+					},
+				},
+				{
+					Order:       6,
+					Name:        "Result Release",
+					Description: "The session that created the request posts its transaction_id to the Verifier's result interface (OID4VP §13.3, §14.3.3). When a redirect_uri was returned, the Verifier releases the result only with the Response Code that redirect delivered (OID4VP §14.2, HAIP §5.1). A request the Wallet answered with an Authorization Error Response releases that error, with the status authorization_error (OID4VP §8.5).",
+					From:        "Verifier",
+					To:          "Verifier",
+					Type:        "internal",
+					Parameters: map[string]string{
+						"transaction_id": "Returned at request creation to its creator, and in nothing the Wallet is sent (REQUIRED)",
+						"response_code":  "Response Code from the redirect_uri fragment (REQUIRED when a redirect_uri was returned)",
+					},
+					Security: []string{
+						"The request_id, which the request_uri and the Request Object carry, reads no result",
+						"Without the Response Code the status is awaiting_redirect and no result is released",
+						"A Response Code that is not the one returned for the transaction is refused with 403 access_denied",
+						"A result is released once; the transaction_id, state, nonce and Response Code are invalidated with it (OID4VP 1.0 Section 13.3)",
+					},
+				},
 			},
 		},
 	}
@@ -528,7 +638,7 @@ func (p *Plugin) verifierBaseURL() string {
 
 // requestSessionGrace is how long a request session is kept after it expires,
 // so that a result can still be read once the request itself is no longer
-// answerable.
+// answerable. A session whose result has been read is removed at once.
 const requestSessionGrace = 2 * requestObjectTTL
 
 // requestSessionIDPattern is the shape of a request_id as randomValue makes
@@ -591,6 +701,9 @@ func (p *Plugin) loadRequestSessions(dir string) error {
 		if state := strings.TrimSpace(session.State); state != "" {
 			p.requestsByState[state] = requestID
 		}
+		if session.TransactionID != "" {
+			p.requestsByTransaction[session.TransactionID] = requestID
+		}
 	}
 	return nil
 }
@@ -647,9 +760,20 @@ func randomAuthorizationNonce() (string, error) {
 	// OID4VP 1.0 §5.2 requires a fresh, cryptographically random nonce with
 	// sufficient entropy. Encode all 32 random bytes (256 bits) so empirical
 	// entropy estimators remain above 128 bits.
+	nonce, err := randomSecret()
+	if err != nil {
+		return "", fmt.Errorf("generate authorization nonce: %w", err)
+	}
+	return nonce, nil
+}
+
+// randomSecret returns 32 bytes from crypto/rand, base64url encoded: 256
+// bits, above the "128 bits or more" OID4VP 1.0 Section 8.2 recommends for
+// the random value in a redirect_uri.
+func randomSecret() (string, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
-		return "", fmt.Errorf("generate authorization nonce: %w", err)
+		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(raw), nil
 }

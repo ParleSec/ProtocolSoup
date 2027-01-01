@@ -1152,6 +1152,13 @@ paths:
         `kid` selects the request's ephemeral decryption key. DC API-shaped
         backend scaffolding is not a browser-mediated conformance surface.
         Accepts both `application/json` and `application/x-www-form-urlencoded`.
+
+        A wallet can answer with an Authorization Error Response instead
+        (OID4VP 1.0 Section 8.5): `error`, optional `error_description` and
+        `error_uri`, and `state`, with no `vp_token`. It is read form-encoded
+        under either response mode (Section 8.3.1) and as members of the
+        encrypted `response` payload. The verifier records it as the outcome
+        of the request and evaluates no presentation.
       requestBody:
         required: true
         content:
@@ -1160,42 +1167,79 @@ paths:
               $ref: "#/components/schemas/WalletResponsePayload"
           application/x-www-form-urlencoded:
             schema:
-              $ref: "#/components/schemas/WalletResponsePayload"
+              anyOf:
+                - $ref: "#/components/schemas/WalletResponsePayload"
+                - $ref: "#/components/schemas/WalletAuthorizationErrorResponse"
       responses:
         "200":
-          description: Verifier policy result with decision, reason codes, and validation flags.
+          description: >-
+            The Authorization Response or Authorization Error Response was
+            processed (OpenID4VP 1.0 Section 8.2). The object is empty outside
+            the HAIP profile. Under the HAIP profile it carries redirect_uri
+            (HAIP 1.0 Section 5.1), whatever the policy decision or the
+            wallet's error. The outcome is read at /oid4vp/result.
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: true
+                $ref: "#/components/schemas/WalletResponseAcknowledgement"
         "400":
-          description: Invalid wallet response payload or unknown session state.
+          description: >-
+            Invalid wallet response payload, unknown session state, an error
+            sent beside vp_token or response, or an error parameter with a
+            character outside the sets of RFC 6749 Section 4.1.2.1
+            (invalid_request).
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/OAuthError"
-  /oid4vp/result/{requestID}:
-    get:
+  /oid4vp/result:
+    post:
       tags: [OID4VP]
-      summary: Get verification result
-      operationId: vcGetVerificationResult
-      parameters:
-        - in: path
-          name: requestID
-          required: true
-          schema:
-            type: string
+      summary: Read a verification result
+      operationId: vcReadVerificationResult
+      description: |
+        The interface the verifier's frontend reads a presentation result
+        through (OpenID4VP 1.0 Sections 13.3 and 14.3.3). The result is found
+        by `transaction_id`, which `/oid4vp/request/create` returns to the
+        caller that created the request and which is in nothing the wallet is
+        sent. When the Response Endpoint returned a `redirect_uri`, the result
+        is released only with the Response Code from that URI (Section 14.2,
+        HAIP 1.0 Section 5.1). Both values travel in the body, never in a URL.
+        A result is released once: the answer that carries it removes the
+        request with its `transaction_id`, `state`, `nonce` and Response Code
+        (Section 13.3, step 10).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerificationResultRequest"
       responses:
         "200":
-          description: Verification status payload.
+          description: >-
+            Status of the transaction. pending: the wallet has not responded.
+            awaiting_redirect: a redirect_uri was returned and the request
+            carries no response_code, so no result is released. completed: the
+            result. authorization_error: the wallet answered with an
+            Authorization Error Response, returned in authorization_error.
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: true
+                $ref: "#/components/schemas/VerificationResultResponse"
+        "400":
+          description: The body is not a JSON object, or has no transaction_id (invalid_request).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+        "403":
+          description: response_code is not the Response Code returned for this transaction (access_denied).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
         "404":
-          description: Result not found.
+          description: No request session for this transaction_id, the session has expired, or its result has already been released (invalid_request).
           content:
             application/json:
               schema:
@@ -1409,7 +1453,14 @@ components:
       properties:
         request_id:
           type: string
-          description: Identifier of the request session, the requestID path parameter of the request and result endpoints.
+          description: Identifier of the request session, the requestID path parameter of the request endpoint and the jti of a signed Request Object.
+        transaction_id:
+          type: string
+          description: >-
+            256 random bits, base64url. Returned only here, to the caller that
+            created the request, and in nothing the wallet is sent (OpenID4VP
+            1.0 Section 13.3). Sent to /oid4vp/result to read the result of
+            this request.
         request_uri:
           type: string
           format: uri
@@ -1474,6 +1525,68 @@ components:
         response:
           type: string
           description: Compact JWE containing the wallet response (for direct_post.jwt and dc_api.jwt response modes).
+    WalletAuthorizationErrorResponse:
+      type: object
+      required: [error, state]
+      properties:
+        error:
+          type: string
+          description: Error code (OpenID4VP 1.0 Section 8.5), for example access_denied. Characters %x20-21 / %x23-5B / %x5D-7E (RFC 6749 Section 4.1.2.1).
+        error_description:
+          type: string
+          description: Text from the wallet about the error. Same character set as error.
+        error_uri:
+          type: string
+          description: URI of a page about the error. Characters %x21 / %x23-5B / %x5D-7E.
+        state:
+          type: string
+          description: The state of the authorization request.
+    WalletResponseAcknowledgement:
+      type: object
+      properties:
+        redirect_uri:
+          type: string
+          format: uri
+          description: >-
+            Present under the HAIP profile. The path /callback at the origin of
+            the request's response_uri, with a Response Code of 256 random
+            bits as response_code in the fragment. The Response Code is created
+            when the Authorization Response is processed (OpenID4VP 1.0
+            Section 8.2). The wallet redirects the user agent to this URI.
+    VerificationResultRequest:
+      type: object
+      required: [transaction_id]
+      properties:
+        transaction_id:
+          type: string
+          description: The transaction_id that /oid4vp/request/create returned for the request.
+        response_code:
+          type: string
+          description: The Response Code from the fragment of the redirect_uri the Response Endpoint returned. Required for a completed result when a redirect_uri was returned (OpenID4VP 1.0 Section 14.2).
+    VerificationResultResponse:
+      type: object
+      required: [request_id, status]
+      properties:
+        request_id:
+          type: string
+        status:
+          type: string
+          enum: [pending, awaiting_redirect, completed, authorization_error]
+        result:
+          type: object
+          additionalProperties: true
+          description: Present when status is completed. The verifier's policy decision with reason codes, the validation flags and the verified credential evidence.
+        authorization_error:
+          type: object
+          required: [error]
+          description: Present when status is authorization_error. The parameters of the wallet's Authorization Error Response, as the wallet sent them.
+          properties:
+            error:
+              type: string
+            error_description:
+              type: string
+            error_uri:
+              type: string
     ApiIndexResponse:
       type: object
       required: [service, version, protocols, endpoints]

@@ -35,7 +35,9 @@ const createRequest = await fetch('/oid4vp/request/create', {
 // Prefix: client_id is "x509_hash:" followed by the hash of the certificate
 // that signs the request (OpenID4VP 1.0 Section 5.9.3). createRequest includes
 // request_id, state, nonce, client_id, request (the signed Request Object) and
-// request_uri, where the wallet fetches it.
+// request_uri, where the wallet fetches it. It also includes transaction_id,
+// which is in nothing the wallet is sent: keep it in the session that created
+// the request (OpenID4VP 1.0 Section 14.3.3).
 
 // 2) Hand the request to the wallet by reference (RFC 9101 Section 5.2). The
 //    URI is short enough for a QR code (OpenID4VP 1.0 Section 5.7).
@@ -55,9 +57,12 @@ await fetch(createRequest.response_uri, {
   }),
 });
 
-// 4) Verifier checks policy decision
-const result = await fetch('/oid4vp/result/' + createRequest.request_id)
-  .then(r => r.json());
+// 4) Verifier frontend reads the policy decision with its transaction_id
+const result = await fetch('/oid4vp/result', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ transaction_id: createRequest.transaction_id }),
+}).then(r => r.json());
 
 // result.status: "pending" | "completed"
 // result.result.policy: { allowed, code, message, reasons, reason_codes }`,
@@ -116,6 +121,29 @@ await fetch(createRequest.response_uri, {
 });
 
 // Verifier decrypts with the key of this request, checks state, then verifies
-// each Presentation in vp_token.`,
+// each Presentation in vp_token.
+
+// Under the HAIP profile ("profile": "haip" at creation) the Response Endpoint
+// answers with { redirect_uri } and the wallet redirects the user agent there
+// (OpenID4VP 1.0 Section 8.2, HAIP 1.0 Section 5.1). Its fragment carries a
+// response_code. The result is released to the transaction_id together with
+// that Response Code (OpenID4VP 1.0 Section 14.2); without it the status is
+// "awaiting_redirect". The verifier releases a result once, then invalidates
+// the transaction_id (Section 13.3, step 10).
+const responseCode = new URLSearchParams(window.location.hash.slice(1)).get('response_code');
+const result = await fetch('/oid4vp/result', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    transaction_id: createRequest.transaction_id,
+    response_code: responseCode,
+  }),
+}).then(r => r.json());
+
+// A wallet can answer with an Authorization Error Response instead: error,
+// error_description and state in place of vp_token (OpenID4VP 1.0 Section
+// 8.5). The Response Endpoint answers it the same way, result.status is
+// "authorization_error", and result.authorization_error holds the wallet's
+// parameters.`,
   },
 }

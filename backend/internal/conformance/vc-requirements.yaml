@@ -399,10 +399,21 @@ requirements:
     applicability: applicable
     implementation:
       - backend/cmd/walletharness/main.go
+      - backend/cmd/walletharness/authorization_error.go
     tests:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/main_test.go
         name: TestPresentationAPIsRejectUnsupportedTransactionData
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/authorization_error_test.go
+        name: TestRequestErrorsAreAnsweredWithAnAuthorizationErrorResponse
+    notes: >-
+      Behavior covered by this row: the wallet supports no transaction data
+      type. Every route that reads a request refuses one that carries
+      transaction_data and answers its caller invalid_transaction_data. The
+      wallet POSTs error=invalid_transaction_data with the request's state to
+      the response_uri, as an Authorization Error Response of Section 8.5,
+      when its End-User declines the request (Section 15.1, VP-039).
 
   - id: VP-012
     specification: oid4vp
@@ -977,6 +988,7 @@ requirements:
     applicability: applicable
     implementation:
       - backend/cmd/walletharness/main.go
+      - backend/cmd/walletharness/authorization_error.go
       - wallet-ui/src/App.tsx
     tests:
       - package: ./cmd/walletharness
@@ -988,16 +1000,373 @@ requirements:
       - package: ./cmd/walletharness
         file: backend/cmd/walletharness/main_test.go
         name: TestRequireAbsoluteURI
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/authorization_error_test.go
+        name: TestDeclineSendsAnAuthorizationErrorResponse
     notes: >-
       Behavior covered by this row: the wallet holds the redirect_uri and
       returns wallet_redirect_path, a route of its own that answers the user
       agent with 303 See Other and the URI, as received, in Location. The
       scheme, host and userinfo are not judged; the user agent decides what
-      it opens. The wallet page navigates only to that route. HAIP 1.0
+      it opens. The wallet page navigates only to that route. The wallet
+      does the same with a redirect_uri in the answer to an Authorization
+      Error Response. HAIP 1.0
       Section 5.1 repeats the requirement for its profile (CW-H020). A value
       that is not an absolute URI, as the same section defines redirect_uri,
       is reported in redirect_uri_not_followed and in a verifier_redirect
       Looking Glass event.
+
+  - id: VP-032
+    specification: oid4vp
+    section: "8.2"
+    level: MUST
+    title: Fresh random value in the redirect_uri a Response Endpoint returns
+    question: "What must a verifier put in the redirect_uri its Response Endpoint returns?"
+    statement: >-
+      The Verifier MUST include a fresh, cryptographically random value in
+      the URL. This value is used to ensure only the receiver of the redirect
+      can fetch and process the Authorization Response. The value can be
+      added as a path component, as a fragment or as a parameter to the URL.
+      It is RECOMMENDED to use a cryptographic random value of 128 bits or
+      more.
+    roles: [verifier]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vp
+      flow: oid4vp-direct-post-jwt
+      haip: true
+    implementation:
+      - backend/internal/protocols/oid4vp/handlers.go
+      - backend/internal/protocols/oid4vp/plugin.go
+    tests:
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/response_code_test.go
+        name: TestResponseEndpointRedirectURICarriesFreshResponseCode
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/response_code_test.go
+        name: TestRedirectURIFallsBackToTheVerifierOrigin
+    notes: >-
+      Behavior covered by this row: the Response Endpoint creates a 256-bit
+      value from the system's random source once it has processed the
+      Authorization Response, and returns it as the response_code parameter
+      in the fragment of the redirect_uri. The redirect_uri is at the origin
+      of the request's response_uri. The value is not derived from the
+      request_id, transaction_id, state or nonce, and is in no Looking Glass
+      event.
+
+  - id: VP-033
+    specification: oid4vp
+    section: "14.2"
+    level: MUST
+    title: Response Code required to fetch the Authorization Response
+    question: "What must a verifier's frontend present to fetch the result of a presentation after the redirect?"
+    statement: >-
+      The Verifier's Response URI MUST include a fresh secret (Response Code)
+      into the redirect URI returned to the Wallet and the Verifier's Response
+      URI MUST require the frontend to pass the respective Response Code when
+      fetching the Authorization Response.
+    roles: [verifier]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vp
+      flow: oid4vp-direct-post-jwt
+      haip: true
+    implementation:
+      - backend/internal/protocols/oid4vp/handlers.go
+      - frontend/src/lookingglass/flows/oid4vp-direct-post.ts
+      - frontend/src/views/Callback.tsx
+    tests:
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/response_code_test.go
+        name: TestResultRequiresTheResponseCode
+    notes: >-
+      Behavior covered by this row: when the Response Endpoint returned a
+      redirect_uri, POST /oid4vp/result releases the result only to a request
+      that carries the transaction_id and that Response Code, compared in
+      constant time. Without the Response Code it answers awaiting_redirect
+      with no result, and with another value it answers 403 access_denied.
+      The answer that releases the result removes the request, so the same
+      transaction_id and Response Code release nothing a second time
+      (TestResultIsReleasedOnce).
+
+  - id: VP-034
+    specification: oid4vp
+    section: "14.3.3"
+    level: MUST
+    title: Authorization Response data read only by the initiating session
+    question: "How must a verifier protect the interface its frontend reads presentation results through?"
+    statement: >-
+      This specification assumes that the Verifier's Response URI offers an
+      internal interface to other components of the Verifier to obtain (and
+      subsequently process) Authorization Response data. [...] Implementations
+      of this specification MUST have security mechanisms in place to prevent
+      inadvertent requests against this internal interface.
+    roles: [verifier]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vp
+      flow: oid4vp-direct-post
+    implementation:
+      - backend/internal/protocols/oid4vp/handlers.go
+      - backend/internal/protocols/oid4vp/plugin.go
+      - frontend/src/lookingglass/flows/oid4vp-direct-post.ts
+    tests:
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/response_code_test.go
+        name: TestResultIsReadByTransactionIDOnly
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/response_code_test.go
+        name: TestTransactionAndResponseCodeSurviveRestart
+    notes: >-
+      Behavior covered by this row: of the implementation options Section
+      14.3.3 lists, the verifier uses the second, two cryptographically random
+      numbers. The state manages the exchange between the Wallet and the
+      Verifier. The transaction_id, 256 bits, is returned only to the caller
+      that created the request, is in nothing the Wallet is sent, and is what
+      POST /oid4vp/result finds a result by. The request_id, which the
+      request_uri and the Request Object carry, reads no result.
+
+  - id: VP-035
+    specification: oid4vp
+    section: "8.2"
+    level: MUST
+    title: Authorization Error Response answered with 200 and a JSON object
+    question: "How must a Response Endpoint answer a wallet that sends an error instead of a presentation?"
+    statement: >-
+      If the Response URI has successfully processed the Authorization
+      Response or Authorization Error Response, it MUST respond with an HTTP
+      status code of 200 with Content-Type of application/json and a JSON
+      object in the response body.
+    roles: [verifier]
+    applicability: applicable
+    implementation:
+      - backend/internal/protocols/oid4vp/handlers.go
+      - backend/internal/protocols/oid4vp/mdoc_online.go
+      - frontend/src/lookingglass/flows/oid4vp-direct-post.ts
+    tests:
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/error_response_test.go
+        name: TestResponseEndpointProcessesAnAuthorizationErrorResponse
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/error_response_test.go
+        name: TestAuthorizationErrorResponseThatCannotBeProcessedIsRefused
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/error_response_test.go
+        name: TestAuthorizationErrorResponseSurvivesRestart
+    notes: >-
+      Behavior covered by this row: the Response Endpoint reads error,
+      error_description and error_uri with the request's state, form-encoded
+      under either Response Mode (Section 8.3.1 lets a Wallet send an error
+      response without encryption) or as members of the encrypted response of
+      direct_post.jwt. It records them as the outcome of the request,
+      evaluates no presentation, and answers 200 with a JSON object. POST
+      /oid4vp/result then answers with the status authorization_error and the
+      parameters as the Wallet sent them. A response that maps to no request,
+      that carries a vp_token or response beside the error, or whose
+      parameters leave the character sets of RFC 6749 Section 4.1.2.1 is
+      answered 400 invalid_request and concludes nothing.
+
+  - id: VP-036
+    specification: oid4vp
+    section: "8.2"
+    level: MUST
+    title: invalid_request for a redirect_uri in a direct_post request
+    question: "What does a wallet do with a direct_post request that also carries a redirect_uri?"
+    statement: >-
+      If the redirect_uri Authorization Request parameter is present when the
+      Response Mode is direct_post, the Wallet MUST return an invalid_request
+      Authorization Response error.
+    roles: [wallet]
+    applicability: applicable
+    implementation:
+      - backend/cmd/walletharness/main.go
+      - backend/cmd/walletharness/authorization_error.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/authorization_error_test.go
+        name: TestRequestErrorsAreAnsweredWithAnAuthorizationErrorResponse
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/authorization_error_test.go
+        name: TestAuthorizationErrorResponseIsNotSentToAnUnverifiedVerifier
+    notes: >-
+      Behavior covered by this row: every route that reads a request refuses
+      this one and answers its caller invalid_request. The wallet POSTs
+      error=invalid_request with the request's state to the response_uri, as
+      an Authorization Error Response of Section 8.5, when its End-User
+      declines the request (Section 15.1, VP-039). It answers a
+      direct_post.jwt request the same way. The wallet sends an
+      Authorization Error Response only for a request it has tied to a
+      Verifier: one whose Request Object signature it validated under the
+      Client Identifier Prefix, or an unsigned request whose redirect_uri
+      Client Identifier names the response_uri. For any other request it
+      reports the refusal to its own caller and records an Authorization
+      Error Response Not Sent event.
+
+  - id: VP-037
+    specification: oid4vp
+    section: "8.3.1"
+    level: MAY
+    title: Error response without encryption when the wallet cannot encrypt
+    question: "How does a wallet answer a direct_post.jwt request it cannot encrypt a response for?"
+    statement: >-
+      If a Wallet is unable to generate an encrypted response, it MAY send an
+      error response without encryption as per Section 8.2.
+    roles: [wallet]
+    applicability: applicable
+    implementation:
+      - backend/cmd/walletharness/main.go
+      - backend/cmd/walletharness/authorization_error.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/authorization_error_test.go
+        name: TestAuthorizationErrorResponseUnderDirectPostJWT
+    notes: >-
+      Behavior covered by this row: under direct_post.jwt the wallet encrypts
+      the parameters of an Authorization Error Response to the key in
+      client_metadata.jwks and sends the JWT as the response parameter. A
+      direct_post.jwt request that carries no key the wallet can encrypt to
+      is refused by every route that reads a request. When the End-User
+      declines it, the wallet POSTs error=invalid_request with the request's
+      state to the response_uri as form parameters, without encryption. The
+      wallet's
+      authorization_error_response report says which happened in encrypted
+      and not_encrypted.
+
+  - id: VP-038
+    specification: oid4vp
+    section: "15.9"
+    level: SHOULD
+    title: Error responses carry nothing that reveals End-User data
+    question: "What may a wallet's error response tell the Verifier about the End-User?"
+    statement: >-
+      Error responses SHOULD avoid including sensitive or detailed contextual
+      information that could be used to infer the End-User's data.
+    roles: [wallet]
+    applicability: applicable
+    implementation:
+      - backend/cmd/walletharness/authorization_error.go
+      - backend/cmd/walletharness/main.go
+      - wallet-ui/src/App.tsx
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/authorization_error_test.go
+        name: TestDeclineSendsAnAuthorizationErrorResponse
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/looking_glass_matrix_test.go
+        name: TestWalletAuthorizationErrorReachesTheVerifierResult
+    notes: >-
+      Behavior covered by this row: the decline of a request the wallet could
+      present to, and the decline of a request that no Credential it holds
+      satisfies, send the same Authorization Error Response of Section 8.5:
+      error=access_denied and the request's state, with no error_description.
+      The Verifier cannot tell from the response which of the two happened.
+      An error about the request itself carries an error_description that
+      names the request parameter at fault and nothing from the wallet's
+      Credentials or session.
+
+  - id: VP-039
+    specification: oid4vp
+    section: "15.1"
+    level: SHOULD
+    title: Consent before a presentation is released or an error is returned
+    question: "When may a wallet answer a Verifier with a presentation or an error?"
+    statement: >-
+      Wallets SHOULD obtain explicit, informed consent from the End-User
+      before releasing any Verifiable Credential or Presentation to a
+      Verifier, or returning an error.
+    roles: [wallet]
+    applicability: applicable
+    implementation:
+      - backend/cmd/walletharness/authorization_error.go
+      - backend/cmd/walletharness/main.go
+      - wallet-ui/src/App.tsx
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/authorization_error_test.go
+        name: TestErrorIsReturnedOnlyWhenTheEndUserDeclines
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/looking_glass_matrix_test.go
+        name: TestWalletAuthorizationErrorReachesTheVerifierResult
+    notes: >-
+      Behavior covered by this row: the wallet posts to a Verifier's
+      response_uri on two acts of its End-User. A request to present (Present
+      in the wallet page, POST /api/present or POST /submit) releases a
+      presentation, and a decline (Decline or Send error in the wallet page,
+      POST /api/decline) returns an error. Resolving or previewing a request
+      sends the Verifier nothing. A request the wallet refuses, and a request
+      to present that no Credential satisfies, are answered to the wallet's
+      caller with the Authorization Error Response the wallet holds, marked
+      awaiting_end_user, and the wallet page shows that response beside the
+      control that sends it.
+
+  - id: HAIP-VP-003
+    specification: haip
+    section: "5.1"
+    level: MUST
+    title: redirect_uri in the Response Endpoint's answer to a HAIP response
+    question: "Must a HAIP verifier return a redirect_uri from its Response Endpoint?"
+    statement: >-
+      Verifiers MUST include redirect_uri in the HTTP response to the Wallet's
+      HTTP POST to the response_uri, as defined in Section 8.2 of
+      [OIDF.OID4VP].
+    roles: [verifier]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vp
+      flow: oid4vp-direct-post-jwt
+      haip: true
+    implementation:
+      - backend/internal/protocols/oid4vp/handlers.go
+      - backend/internal/protocols/oid4vp/plugin.go
+    tests:
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/response_code_test.go
+        name: TestResponseEndpointRedirectURICarriesFreshResponseCode
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/error_response_test.go
+        name: TestAuthorizationErrorResponseUnderHAIPIsAnsweredWithRedirectURI
+    notes: >-
+      Behavior covered by this row: every Authorization Response and every
+      Authorization Error Response the Response Endpoint processes for a HAIP
+      request that was invoked by redirect is answered with a redirect_uri,
+      and the error is released as a result is, only with that redirect's
+      Response Code. HAIP 1.0 Section 5.1 states the rule for
+      the same-device flow, which is the one flow the verifier offers under
+      the HAIP profile. A request outside the profile is answered without a
+      redirect_uri.
+
+  - id: HAIP-VP-004
+    specification: haip
+    section: "5.1"
+    level: MUST
+    title: Presentation rejected unless redirected to the initiating session
+    question: "What must a HAIP verifier do when the redirect does not reach the initiating session?"
+    statement: >-
+      Verifiers MUST reject presentations if Wallets do not follow the
+      redirect back or the redirect back arrives in a different user session
+      to the one the request was initiated in.
+    roles: [verifier]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vp
+      flow: oid4vp-direct-post-jwt
+      haip: true
+    implementation:
+      - backend/internal/protocols/oid4vp/handlers.go
+      - frontend/src/lookingglass/flows/oid4vp-direct-post.ts
+      - frontend/src/views/Callback.tsx
+    tests:
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/response_code_test.go
+        name: TestRedirectBackOutsideTheInitiatingSessionReleasesNoPresentation
+    notes: >-
+      Behavior covered by this row: the user session that initiated a request
+      is the one that holds its transaction_id, and the redirect back delivers
+      the Response Code. POST /oid4vp/result releases a HAIP presentation only
+      to a request that carries both. A redirect that is not followed delivers
+      no Response Code, and one that arrives in another session meets no
+      transaction_id or another request's, so the presentation is released to
+      no one.
 
   - id: CI-005
     specification: oid4vci

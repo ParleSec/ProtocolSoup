@@ -131,7 +131,29 @@ wallet-driven authorization-code / HAIP issuance path is exercised.
   - Answers `303 See Other` with the held `redirect_uri` in `Location`, whatever its
     scheme, and no body. The user agent decides what it opens.
   - A handle is answered once, then `404`. A wallet session holds the redirect of its
-    latest presentation only, until it is requested or the session expires.
+    latest presentation or decline only, until it is requested or the session expires.
+- `POST /api/decline`
+  - Returns an Authorization Error Response to the verifier (OID4VP 1.0 Section 8.5).
+    It is the only route that does: Section 15.1 has a wallet obtain its End-User's
+    consent before it returns an error.
+  - Takes the request as `/api/present` does. Sends `error=access_denied` and `state`,
+    with no `error_description` (Section 15.9), for a request the wallet could present
+    to. Sends the request's own error (`invalid_request`, `invalid_scope`,
+    `invalid_transaction_data`, `unsupported_response_type`) with a fixed
+    `error_description` for a request the wallet refused.
+  - Posts to `response_uri` as `application/x-www-form-urlencoded`. For
+    `direct_post.jwt` the parameters are encrypted to the key in `client_metadata.jwks`
+    and sent as `response`; with no key they are sent as form parameters
+    (Section 8.3.1).
+  - Returns `mode: "decline"` and `authorization_error_response`: `sent`, `error`,
+    `error_description`, `wallet_reason`, `state`, `response_uri`, `response_mode`,
+    `encrypted`, `not_encrypted`, `upstream_status` and `upstream_body`. A
+    `redirect_uri` in the verifier's answer is returned and followed as after a
+    presentation.
+  - Sends nothing, and reports why in `not_sent`, for a request it has not tied to a
+    verifier: a Request Object whose signature it could not validate, or a
+    `response_uri` the Client Identifier does not name.
+  - Looking Glass events: `Authorization Error Response Sent`, `Held` or `Not Sent`.
 - `POST /submit`
   - Supports `mode=one_click` (default)
   - Supports `mode=stepwise` with steps: `bootstrap`, `issue_credential`, `build_presentation`, `submit_response`
@@ -141,7 +163,8 @@ wallet-driven authorization-code / HAIP issuance path is exercised.
 - An unsigned request is one under the `redirect_uri` Client Identifier Prefix (OID4VP 1.0 Section 5.9.3). The wallet reads it from the Authorization Request parameters, with `dcql_query` and `client_metadata` as JSON-serialized strings, sends its response to the URI the `client_id` names, and refuses a `response_uri` that names another. `/api/resolve` returns the request as `openid4vp_uri`, and `/api/preview`, `/api/present` and `/submit` take it back in that member. A request that carries `request_uri_method` without a `request_uri` is refused (Section 5.1).
 - A request object the wallet cannot verify with a key the Client Identifier Prefix associates with the verifier is refused with 400 `invalid_request_object` (RFC 9101 Section 6.2). That includes every request object under `redirect_uri:`. An unsigned request under a prefix that requires a signature is refused with `invalid_request`. The wallet registers no verifiers, so a `client_id` that carries no prefix it supports is refused as well.
 - A session has one wallet. Responses report its holder DID as `wallet_subject`, which the wallet derives from its own key by `WALLET_DID_METHOD`. Requests cannot set it: `wallet_subject` is no longer a request field, and the `/api/*` endpoints, which refuse unknown fields, answer 400 `invalid_request` to a body that still sends it. `WALLET_DEFAULT_SUBJECT`, the placeholder `did:example` value sessions used to start from, no longer exists.
-- `/api/resolve`, `/api/preview`, `/api/present`, and `/submit` return `_protocol_exchanges`, on error responses as well as successes: every HTTP hop the wallet made for the call, such as the request object retrieval, DID and verifier attestation issuer lookups, any issuance the call ran, and the Authorization Response to `response_uri`. A body larger than 1 MiB is not recorded, and the hop's `extra` says so. When the wallet sends a Credential Request as a JWE, or receives an encrypted Credential Response, the hop keeps the JWE as its body and adds `request_plaintext` or `response_plaintext`: the exact bytes the wallet encrypted or decrypted. The Authorization Response of a `direct_post.jwt` request is recorded the same way: the body is the form whose `response` is the JWE, and `request_plaintext` is the JSON the wallet encrypted, with the `vp_token` object in it.
+- A request the wallet refuses after it knows the `response_uri` and Client Identifier is answered 400 with `authorization_error_response`: the error the wallet holds for the verifier, with `"sent": false` and `"awaiting_end_user": true`. `/api/resolve`, `/api/preview`, `/api/present` and `/submit` send the verifier nothing for it; `POST /api/decline` returns it. That covers a `redirect_uri` beside `response_uri` (Section 8.2), `transaction_data` (Section 8.4), a `direct_post.jwt` request with no key in `client_metadata.jwks` (Section 8.3), an unknown `scope`, and a missing `nonce` or `response_type`. A request to present that no stored Credential satisfies is answered 400 `access_denied` the same way.
+- `/api/resolve`, `/api/preview`, `/api/present`, `/api/decline`, and `/submit` return `_protocol_exchanges`, on error responses as well as successes: every HTTP hop the wallet made for the call, such as the request object retrieval, DID and verifier attestation issuer lookups, any issuance the call ran, and the Authorization Response or Authorization Error Response to `response_uri`. A body larger than 1 MiB is not recorded, and the hop's `extra` says so. When the wallet sends a Credential Request as a JWE, or receives an encrypted Credential Response, the hop keeps the JWE as its body and adds `request_plaintext` or `response_plaintext`: the exact bytes the wallet encrypted or decrypted. The Authorization Response of a `direct_post.jwt` request is recorded the same way: the body is the form whose `response` is the JWE, and `request_plaintext` is the JSON the wallet encrypted, with the `vp_token` object in it.
 - A request made with `scope` in place of `dcql_query` is answered as the DCQL query the value is an alias for (OpenID4VP 1.0 Section 5.5), with `vp_token` keyed by that query's Credential Query ids. The wallet knows the four scope values the ProtocolSoup verifier defines (`com.protocolsoup.mobile_driving_licence_presentation`, `com.protocolsoup.university_degree_sd_jwt_presentation`, `com.protocolsoup.university_degree_jwt_vc_json_presentation`, `com.protocolsoup.university_degree_ldp_vc_presentation`) and answers any other with a 400 whose `error` is `invalid_scope`.
 - When several stored credentials satisfy a request, the wallet presents the one that is active and only changes it when the request names another configuration or format, or a `credential_id`. A request that names none of them is answered with a stored Credential that satisfies its query, whatever configuration it is of; only when it holds no Credential that does, the wallet obtains one from its own issuer. It reads the issuer's `credential_configurations_supported` and asks for a configuration in the requested format whose `vct` is one of the Credential Query's `vct_values`, or whose `doctype` is its `doctype_value`; among those, a wallet with attestation material takes one that requires a key attestation and a wallet without it takes one that does not. A configuration the request names is asked for as named. The instances of a batch are presented one after another, each once and each signed with its own key.
 - The wallet presents only Credentials it obtained through OID4VCI. `credential_jwt` is a member of its responses; no request can hand it a Credential. The `/api/*` endpoints answer 400 `invalid_request` to a body that sends `credential_jwt`, and `/submit` does not read it. A request picks among the Credentials the session holds with `credential_id`.
