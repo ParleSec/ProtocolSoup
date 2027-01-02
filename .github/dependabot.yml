@@ -1,5 +1,9 @@
 version: 2
 
+# Every ecosystem waits seven days after a release before proposing it, so a
+# compromised or broken release is usually withdrawn before it reaches a pull
+# request. Security updates are not delayed.
+
 updates:
   - package-ecosystem: "gomod"
     directory: "/backend"
@@ -7,10 +11,25 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     labels:
       - "dependencies"
       - "area: backend"
     groups:
+      # Token, signature, and credential libraries. dependabot-auto-merge.yml
+      # leaves this group for a maintainer to merge. Listed first: a dependency
+      # joins the first group it matches.
+      go-protocol-crypto:
+        patterns:
+          - "github.com/go-jose/go-jose*"
+          - "github.com/golang-jwt/jwt*"
+          - "github.com/russellhaering/goxmldsig"
+          - "github.com/veraison/go-cose"
+          - "github.com/fxamacker/cbor*"
+          - "github.com/spiffe/go-spiffe*"
+          - "github.com/beevik/etree"
+          - "github.com/piprate/json-gold"
       go-dependencies:
         patterns:
           - "*"
@@ -21,6 +40,8 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     labels:
       - "dependencies"
       - "area: frontend"
@@ -35,6 +56,8 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     labels:
       - "dependencies"
       - "area: wallet"
@@ -49,6 +72,8 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     labels:
       - "dependencies"
       - "area: docs"
@@ -63,6 +88,8 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     labels:
       - "dependencies"
       - "area: github-actions"
@@ -79,10 +106,28 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     labels:
       - "dependencies"
       - "area: docker"
     groups:
       docker-images:
+        patterns:
+          - "*"
+
+  - package-ecosystem: "docker-compose"
+    directory: "/docker"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    labels:
+      - "dependencies"
+      - "area: docker"
+    groups:
+      compose-images:
         patterns:
           - "*"
