@@ -32,6 +32,10 @@ func sdJWTVCBoundTo(t *testing.T, holderJWK intcrypto.JWK) string {
 	return vc.BuildSDJWTSerialization(signed, nil, "")
 }
 
+// acceptAnyIssuerSignature stands in for the issuer signature check in tests of
+// what the wallet does with a credential once its issuer is verified.
+func acceptAnyIssuerSignature(string, string) error { return nil }
+
 func credentialResponseOf(credentials ...string) map[string]interface{} {
 	entries := make([]interface{}, 0, len(credentials))
 	for _, credential := range credentials {
@@ -122,7 +126,7 @@ func TestStoreIssuedCredentialsKeepsEachBatchProofKey(t *testing.T) {
 		sdJWTVCBoundTo(t, fixture.proofKeys[1].PublicJWK),
 		sdJWTVCBoundTo(t, fixture.proofKeys[0].PublicJWK),
 	)
-	primary, err := fixture.server.storeIssuedCredentials(context.Background(), fixture.wallet, response, fixture.proofKeys, "UniversityDegreeCredential", "dc+sd-jwt", nil)
+	primary, err := fixture.server.storeIssuedCredentials(context.Background(), fixture.wallet, response, fixture.proofKeys, "UniversityDegreeCredential", "dc+sd-jwt", acceptAnyIssuerSignature)
 	if err != nil {
 		t.Fatalf("storeIssuedCredentials: %v", err)
 	}
@@ -202,7 +206,7 @@ func TestStoreIssuedCredentialsRefusesAKeyTheWalletSentNoProofFor(t *testing.T) 
 		sdJWTVCBoundTo(t, fixture.proofKeys[1].PublicJWK),
 		sdJWTVCBoundTo(t, foreignKey.PublicJWK),
 	)
-	_, err = fixture.server.storeIssuedCredentials(context.Background(), fixture.wallet, response, fixture.proofKeys, "UniversityDegreeCredential", "dc+sd-jwt", nil)
+	_, err = fixture.server.storeIssuedCredentials(context.Background(), fixture.wallet, response, fixture.proofKeys, "UniversityDegreeCredential", "dc+sd-jwt", acceptAnyIssuerSignature)
 	if err == nil || !strings.Contains(err.Error(), "not one of the 2 the wallet sent a proof for") {
 		t.Fatalf("storeIssuedCredentials error = %v, want a refusal of the unknown key", err)
 	}
@@ -248,7 +252,7 @@ func TestCreateVPTokenPresentsABatchCopyAsTheDIDOfItsProofKey(t *testing.T) {
 	}
 	credential := signedCredentialJWTWithClaims(t, batchDID)
 	// The Issuer may issue fewer Credentials than it was sent proofs.
-	primary, err := fixture.server.storeIssuedCredentials(context.Background(), fixture.wallet, credentialResponseOf(credential), fixture.proofKeys, "UniversityDegreeCredentialJWT", "jwt_vc_json", nil)
+	primary, err := fixture.server.storeIssuedCredentials(context.Background(), fixture.wallet, credentialResponseOf(credential), fixture.proofKeys, "UniversityDegreeCredentialJWT", "jwt_vc_json", acceptAnyIssuerSignature)
 	if err != nil {
 		t.Fatalf("storeIssuedCredentials: %v", err)
 	}
@@ -284,7 +288,7 @@ func TestRemoveWalletCredentialDropsItsBatchAndTheirProofKeys(t *testing.T) {
 		sdJWTVCBoundTo(t, fixture.proofKeys[0].PublicJWK),
 		sdJWTVCBoundTo(t, fixture.proofKeys[1].PublicJWK),
 	)
-	primary, err := fixture.server.storeIssuedCredentials(context.Background(), fixture.wallet, response, fixture.proofKeys, "UniversityDegreeCredential", "dc+sd-jwt", nil)
+	primary, err := fixture.server.storeIssuedCredentials(context.Background(), fixture.wallet, response, fixture.proofKeys, "UniversityDegreeCredential", "dc+sd-jwt", acceptAnyIssuerSignature)
 	if err != nil {
 		t.Fatalf("storeIssuedCredentials: %v", err)
 	}
@@ -320,7 +324,7 @@ func TestStoreIssuedCredentialsRefusesTwoCredentialsForOneKey(t *testing.T) {
 		sdJWTVCBoundTo(t, fixture.proofKeys[0].PublicJWK),
 		sdJWTVCBoundTo(t, fixture.proofKeys[0].PublicJWK),
 	)
-	_, err := fixture.server.storeIssuedCredentials(context.Background(), fixture.wallet, response, fixture.proofKeys, "UniversityDegreeCredential", "dc+sd-jwt", nil)
+	_, err := fixture.server.storeIssuedCredentials(context.Background(), fixture.wallet, response, fixture.proofKeys, "UniversityDegreeCredential", "dc+sd-jwt", acceptAnyIssuerSignature)
 	if err == nil || !strings.Contains(err.Error(), "binds more than one Credential to the key") {
 		t.Fatalf("storeIssuedCredentials error = %v, want a refusal of the second Credential for one key", err)
 	}
@@ -337,7 +341,7 @@ func TestStoreIssuedCredentialsRefusesTwoCredentialsForOneKey(t *testing.T) {
 func TestWalletDoesNotUseAKeyAfterItsKeyAttestationExpires(t *testing.T) {
 	fixture := newBatchWalletFixture(t, []string{"jwk"})
 	credential := sdJWTVCBoundTo(t, fixture.proofKeys[0].PublicJWK)
-	record, err := fixture.server.storeIssuedCredentials(context.Background(), fixture.wallet, credentialResponseOf(credential), fixture.proofKeys, "UniversityDegreeCredential", "dc+sd-jwt", nil)
+	record, err := fixture.server.storeIssuedCredentials(context.Background(), fixture.wallet, credentialResponseOf(credential), fixture.proofKeys, "UniversityDegreeCredential", "dc+sd-jwt", acceptAnyIssuerSignature)
 	if err != nil {
 		t.Fatalf("storeIssuedCredentials: %v", err)
 	}

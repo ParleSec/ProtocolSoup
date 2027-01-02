@@ -24,7 +24,7 @@ func storedBatchFixture(t *testing.T) (*batchWalletFixture, walletCredentialMate
 		sdJWTVCBoundTo(t, fixture.proofKeys[0].PublicJWK),
 		sdJWTVCBoundTo(t, fixture.proofKeys[1].PublicJWK),
 	)
-	primary, err := fixture.server.storeIssuedCredentials(context.Background(), fixture.wallet, response, fixture.proofKeys, "UniversityDegreeCredential", "dc+sd-jwt", nil)
+	primary, err := fixture.server.storeIssuedCredentials(context.Background(), fixture.wallet, response, fixture.proofKeys, "UniversityDegreeCredential", "dc+sd-jwt", acceptAnyIssuerSignature)
 	if err != nil {
 		t.Fatalf("storeIssuedCredentials: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestSettlePresentedInstanceKeepsACredentialIssuedAlone(t *testing.T) {
 		t.Fatalf("walletActiveHolderKey: %v", err)
 	}
 	response := credentialResponseOf(sdJWTVCBoundTo(t, ownKey.PublicJWK))
-	sole, err := fixture.server.storeIssuedCredentials(context.Background(), fixture.wallet, response, []*walletHolderKey{ownKey}, "UniversityDegreeCredential", "dc+sd-jwt", nil)
+	sole, err := fixture.server.storeIssuedCredentials(context.Background(), fixture.wallet, response, []*walletHolderKey{ownKey}, "UniversityDegreeCredential", "dc+sd-jwt", acceptAnyIssuerSignature)
 	if err != nil {
 		t.Fatalf("storeIssuedCredentials: %v", err)
 	}

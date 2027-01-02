@@ -73,11 +73,12 @@ func (p *Plugin) initSDJWTIssuerTrustAnchors(dataDir string) error {
 }
 
 // trustedIssuerKeys determines the key or keys the verifier accepts for the
-// issuer of a presented credential. The answer comes from the verifier's own
-// trust configuration and the credential itself. Nothing is looked up in a
-// record of what an issuer issued: OID4VCI 1.0 Section 15.3 says "After
-// Issuance, Credential Issuers SHOULD NOT store the Issuer-signed Credentials
-// if they contain privacy-sensitive data", so there is no such record.
+// issuer of a presented credential, and who that issuer is. The answer comes
+// from the verifier's own trust configuration and the credential itself.
+// Nothing is looked up in a record of what an issuer issued: OID4VCI 1.0
+// Section 15.3 says "After Issuance, Credential Issuers SHOULD NOT store the
+// Issuer-signed Credentials if they contain privacy-sensitive data", so there
+// is no such record.
 //
 //   - dc+sd-jwt: the X.509 Certificates mechanism of SD-JWT VC draft 11
 //     Section 3.5. "If a recipient cannot validate that the public
@@ -88,22 +89,25 @@ func (p *Plugin) initSDJWTIssuerTrustAnchors(dataDir string) error {
 //
 // An mso_mdoc is presented as a DeviceResponse and verified against the IACA
 // roots in verifyMdocPresentation; it has no place in this path.
-func (p *Plugin) trustedIssuerKeys(credentialFormat string, rawCredential string, parsedCredential *vc.ParsedCredential) ([]crypto.JWK, error) {
+func (p *Plugin) trustedIssuerKeys(credentialFormat string, rawCredential string, parsedCredential *vc.ParsedCredential) (keys []crypto.JWK, issuer string, err error) {
 	switch credentialFormat {
 	case credentialFormatDCSdJWT:
-		issuerKey, err := p.sdJWTIssuerJWK(rawCredential)
+		issuerKey, issuer, err := p.sdJWTIssuer(rawCredential)
 		if err != nil {
-			return nil, newVerifierPolicyError("credential_signature_invalid", "SD-JWT VC issuer key validation failed", err)
+			if _, isPolicyErr := asVerifierPolicyError(err); isPolicyErr {
+				return nil, "", err
+			}
+			return nil, "", newVerifierPolicyError("credential_signature_invalid", "SD-JWT VC issuer key validation failed", err)
 		}
-		return []crypto.JWK{issuerKey}, nil
+		return []crypto.JWK{issuerKey}, issuer, nil
 	case credentialFormatJWTVCJSON, credentialFormatLDPVC:
 		issuerKeys, err := p.trustedW3CIssuerKeys(parsedCredential)
 		if err != nil {
-			return nil, newVerifierPolicyError("credential_issuer_untrusted", "presented credential issuer is not an issuer this verifier trusts", err)
+			return nil, "", newVerifierPolicyError("credential_issuer_untrusted", "presented credential issuer is not an issuer this verifier trusts", err)
 		}
-		return issuerKeys, nil
+		return issuerKeys, strings.TrimSpace(parsedCredential.Issuer), nil
 	default:
-		return nil, newVerifierPolicyError("credential_format_mismatch", fmt.Sprintf("presented credential format %q is not accepted in a Verifiable Presentation", credentialFormat), nil)
+		return nil, "", newVerifierPolicyError("credential_format_mismatch", fmt.Sprintf("presented credential format %q is not accepted in a Verifiable Presentation", credentialFormat), nil)
 	}
 }
 
@@ -420,47 +424,56 @@ func externalHTTPSClient(resource string) *http.Client {
 	}
 }
 
-// sdJWTIssuerJWK determines and validates the key an SD-JWT VC is verified
-// with, by the X.509 Certificates mechanism of SD-JWT VC draft 11 Section
-// 3.5: "the recipient uses the public key from the end-entity certificate of
-// the certificates from the x5c header parameter and validates the X.509
-// certificate chain accordingly." HAIP 1.0 Section 6.1.1: "The X.509
-// certificate of the trust anchor MUST NOT be included in the x5c JOSE header
-// of the SD-JWT VC."
-func (p *Plugin) sdJWTIssuerJWK(rawCredential string) (crypto.JWK, error) {
+// sdJWTIssuer determines and validates the key an SD-JWT VC is verified with,
+// and the Issuer it belongs to, by the X.509 Certificates mechanism of SD-JWT
+// VC draft 11 Section 3.5: "the recipient uses the public key from the
+// end-entity certificate of the certificates from the x5c header parameter and
+// validates the X.509 certificate chain accordingly." HAIP 1.0 Section 6.1.1:
+// "The X.509 certificate of the trust anchor MUST NOT be included in the x5c
+// JOSE header of the SD-JWT VC."
+//
+// The Issuer is iss when the end-entity certificate names it, and the subject
+// of that certificate otherwise. A certificate that names another Issuer is
+// refused (vc.CertificateIssuer).
+func (p *Plugin) sdJWTIssuer(rawCredential string) (crypto.JWK, string, error) {
 	if p.sdJWTIssuerTrustAnchors == nil {
-		return crypto.JWK{}, fmt.Errorf("no SD-JWT VC issuer trust anchor is configured")
+		return crypto.JWK{}, "", fmt.Errorf("no SD-JWT VC issuer trust anchor is configured")
 	}
 	envelope, err := vc.ParseSDJWTEnvelope(rawCredential)
 	if err != nil {
-		return crypto.JWK{}, fmt.Errorf("parse SD-JWT: %w", err)
+		return crypto.JWK{}, "", fmt.Errorf("parse SD-JWT: %w", err)
 	}
 	decoded, err := crypto.DecodeTokenWithoutValidation(envelope.IssuerSignedJWT)
 	if err != nil {
-		return crypto.JWK{}, fmt.Errorf("decode issuer JWT: %w", err)
+		return crypto.JWK{}, "", fmt.Errorf("decode issuer JWT: %w", err)
 	}
 	chain, err := crypto.ParseX5CCertificateChain(decoded.Header["x5c"])
 	if err != nil {
-		return crypto.JWK{}, fmt.Errorf("issuer x5c: %w", err)
+		return crypto.JWK{}, "", fmt.Errorf("issuer x5c: %w", err)
 	}
 	if len(chain) == 0 {
-		return crypto.JWK{}, fmt.Errorf("issuer x5c is empty")
+		return crypto.JWK{}, "", fmt.Errorf("issuer x5c is empty")
 	}
 	for _, certificate := range chain {
 		if certificate.IsCA && certificate.CheckSignatureFrom(certificate) == nil {
-			return crypto.JWK{}, fmt.Errorf("issuer x5c must exclude the trust anchor")
+			return crypto.JWK{}, "", fmt.Errorf("issuer x5c must exclude the trust anchor")
 		}
 	}
 	leaf, err := crypto.ValidateCertificateChainAgainstRoots(chain, p.sdJWTIssuerTrustAnchors, time.Now().UTC())
 	if err != nil {
-		return crypto.JWK{}, fmt.Errorf("issuer x5c chain is untrusted: %w", err)
+		return crypto.JWK{}, "", fmt.Errorf("issuer x5c chain is untrusted: %w", err)
+	}
+	iss, _ := decoded.Payload["iss"].(string)
+	issuer, _, err := vc.CertificateIssuer(iss, leaf)
+	if err != nil {
+		return crypto.JWK{}, "", newVerifierPolicyError("credential_issuer_untrusted", "the issuer certificate of the SD-JWT VC does not name its iss", err)
 	}
 	switch publicKey := leaf.PublicKey.(type) {
 	case *ecdsa.PublicKey:
-		return crypto.JWKFromECPublicKey(publicKey, ""), nil
+		return crypto.JWKFromECPublicKey(publicKey, ""), issuer, nil
 	case *rsa.PublicKey:
-		return crypto.JWKFromRSAPublicKey(publicKey, ""), nil
+		return crypto.JWKFromRSAPublicKey(publicKey, ""), issuer, nil
 	default:
-		return crypto.JWK{}, fmt.Errorf("issuer certificate key type %T is unsupported", leaf.PublicKey)
+		return crypto.JWK{}, "", fmt.Errorf("issuer certificate key type %T is unsupported", leaf.PublicKey)
 	}
 }

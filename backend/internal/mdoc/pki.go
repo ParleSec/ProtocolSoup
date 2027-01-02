@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -95,6 +96,10 @@ type PKIParams struct {
 	// IssuerAltNameURI is the issuer contact URI carried in issuerAltName,
 	// mandatory in both profiles (Table B.1 / B.3, IssuerAltName).
 	IssuerAltNameURI string
+	// CredentialIssuer is the Credential Issuer Identifier the document signer
+	// signs for. The certificate names it as a subjectAltName URI, which binds
+	// the iss of an SD-JWT VC signed with the same key to the certificate.
+	CredentialIssuer string
 }
 
 // DefaultPKIParams returns sensible Annex B-conformant defaults derived from the
@@ -114,6 +119,7 @@ func DefaultPKIParams(issuerID string) PKIParams {
 		DSValidity:       365 * 24 * time.Hour,
 		CRLDistribution:  base + CRLDistributionPath,
 		IssuerAltNameURI: base,
+		CredentialIssuer: base,
 	}
 }
 
@@ -146,7 +152,18 @@ func (p PKIParams) validate() error {
 	if strings.TrimSpace(p.IssuerAltNameURI) == "" {
 		return errors.New("mdoc: issuerAltName URI is required (Table B.1 / B.3)")
 	}
+	if _, err := p.credentialIssuerURI(); err != nil {
+		return err
+	}
 	return nil
+}
+
+func (p PKIParams) credentialIssuerURI() (*url.URL, error) {
+	parsed, err := url.Parse(p.CredentialIssuer)
+	if err != nil || !parsed.IsAbs() || parsed.Host == "" {
+		return nil, fmt.Errorf("mdoc: the document signer must name an absolute Credential Issuer URL, got %q", p.CredentialIssuer)
+	}
+	return parsed, nil
 }
 
 // IssuerPKI holds the persistent IACA root and the document signer chained to
@@ -276,6 +293,12 @@ func GenerateIssuerPKI(params PKIParams) (*IssuerPKI, error) {
 // the same keys and certificates so the trust anchor and signing key remain
 // stable across restarts (device binding and verifier trust depend on this). An
 // empty dir yields an ephemeral in-memory PKI (development and tests only).
+//
+// The certificate of a loaded document signer is issued again, by the same IACA
+// for the same key, when it does not name params.CredentialIssuer: a store that
+// predates that name, or a deployment whose issuer URL changed. Neither the
+// trust anchor nor the signing key changes, so credentials already issued stay
+// valid and no verifier or wallet has to be configured again.
 func LoadOrCreateIssuerPKI(dir string, params PKIParams) (*IssuerPKI, error) {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
@@ -290,6 +313,15 @@ func LoadOrCreateIssuerPKI(dir string, params PKIParams) (*IssuerPKI, error) {
 		if loadErr != nil {
 			return nil, fmt.Errorf("mdoc: load PKI from %q: %w", path, loadErr)
 		}
+		if pki.documentSignerNames(params.CredentialIssuer) {
+			return pki, nil
+		}
+		if err := pki.reissueDocumentSigner(params, time.Now().UTC()); err != nil {
+			return nil, fmt.Errorf("mdoc: reissue document signer from %q: %w", path, err)
+		}
+		if err := pki.persist(dir); err != nil {
+			return nil, fmt.Errorf("mdoc: persist reissued document signer to %q: %w", dir, err)
+		}
 		return pki, nil
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		return nil, fmt.Errorf("mdoc: stat PKI store %q: %w", path, statErr)
@@ -303,6 +335,26 @@ func LoadOrCreateIssuerPKI(dir string, params PKIParams) (*IssuerPKI, error) {
 		return nil, fmt.Errorf("mdoc: persist new PKI to %q: %w", dir, err)
 	}
 	return pki, nil
+}
+
+// documentSignerNames reports whether the document signer certificate names
+// credentialIssuer, and nothing else, as its subjectAltName URI.
+func (p *IssuerPKI) documentSignerNames(credentialIssuer string) bool {
+	return len(p.dsCert.URIs) == 1 && p.dsCert.URIs[0].String() == credentialIssuer
+}
+
+// reissueDocumentSigner replaces the document signer certificate with one the
+// same IACA issues for the same key under params.
+func (p *IssuerPKI) reissueDocumentSigner(params PKIParams, now time.Time) error {
+	if err := params.validate(); err != nil {
+		return err
+	}
+	dsCert, err := buildDocumentSignerCertificate(params, p.iacaCert, p.iacaKey, &p.dsKey.PublicKey, now)
+	if err != nil {
+		return err
+	}
+	p.dsCert = dsCert
+	return nil
 }
 
 // buildIACACertificate builds the self-signed IACA root per ISO/IEC 18013-5
@@ -372,6 +424,11 @@ func buildDocumentSignerCertificate(params PKIParams, iaca *x509.Certificate, ia
 		return nil, err
 	}
 
+	credentialIssuer, err := params.credentialIssuerURI()
+	if err != nil {
+		return nil, err
+	}
+
 	// The validity period is measured from the backdated notBefore, so it
 	// equals params.DSValidity and stays inside the Table B.3 maximum. The
 	// IACA is backdated by the same amount, so the DS is never valid before it.
@@ -396,6 +453,7 @@ func buildDocumentSignerCertificate(params PKIParams, iaca *x509.Certificate, ia
 		UnknownExtKeyUsage:    []asn1.ObjectIdentifier{OIDExtKeyUsageMDLDS},
 		BasicConstraintsValid: true,
 		IsCA:                  false, // Table B.3 Basic Constraints: CA = FALSE.
+		URIs:                  []*url.URL{credentialIssuer},
 		SignatureAlgorithm:    x509.ECDSAWithSHA256,
 		SubjectKeyId:          skid,
 		AuthorityKeyId:        iaca.SubjectKeyId,

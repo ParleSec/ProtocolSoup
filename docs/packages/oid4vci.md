@@ -67,7 +67,9 @@ OpenID for Verifiable Credential Issuance (OID4VCI 1.0) endpoints exposed by the
   `credential_identifiers`, and credential request
 - Access-token-bound, idempotent credential status notifications
 - JWT VC Issuer Metadata at `/.well-known/jwt-vc-issuer/oid4vci`, and every
-  SD-JWT VC signed with the certificate-backed ES256 key and carrying `x5c`,
+  SD-JWT VC signed with the certificate-backed ES256 key and carrying `x5c`
+  (the certificate names the Credential Issuer Identifier in a subjectAltName
+  URI and is reissued with the same key when that identifier changes),
   so a recipient can validate the key by either Issuer Signature Mechanism of
   SD-JWT VC draft 11 Section 3.5
 - Signed Credential Issuer Metadata and HAIP SD-JWT

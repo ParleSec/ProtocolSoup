@@ -225,6 +225,24 @@ func init() {
 			conformance.KindFailing: "The sentence constrains how the wallet asks for Credentials. The hosted wallet sends a batch Credential Request whenever the Credential Issuer Metadata carries batch_credential_issuance, so it never makes consecutive single requests to such an Issuer.",
 		},
 	})
+	capture.RegisterWallet("CW-H021", capture.Entry{
+		Passing: &capture.Scenario{
+			Name: "issuer-signature-validated-through-x5c",
+			Description: "The conformance client has the issuer create a pre-authorized offer for the " + haipConfigurationID + " configuration and asks the hosted wallet to import it. " +
+				"The capture checks that the x5c header of the Credential's issuer-signed JWT leaves the trust anchor out, that its leaf names the Credential's iss, and that the signature verifies with the leaf's key. The wallet stored the Credential.",
+			Actor:    conformance.ActorHostedWallet,
+			Expected: conformance.OutcomeAccepted,
+			Run:      issuerSignatureThroughX5C,
+		},
+		Failing: []*capture.Scenario{{
+			Name: "counterparty-credential-under-untrusted-ca",
+			Description: "The conformance client asks the hosted wallet to import the counterparty's cw-h021 offer. The counterparty issues an SD-JWT VC whose signature verifies with the certificate in its x5c header, under a CA the counterparty made. " +
+				"The chain reaches no trust anchor the wallet holds, so the wallet refuses the Credential and stores nothing.",
+			Actor:    conformance.ActorCounterparty,
+			Expected: conformance.OutcomeRejected,
+			Run:      counterpartyUntrustedIssuerCA,
+		}},
+	})
 	capture.RegisterWallet("CW-101", capture.Entry{
 		Passing: &capture.Scenario{
 			Name: "key-attestation-without-assurance-levels",

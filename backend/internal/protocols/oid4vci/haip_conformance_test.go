@@ -70,6 +70,9 @@ func TestHAIPSDJWTCredentialUsesTrustedX5CSigner(t *testing.T) {
 	if chain[0].IsCA || chain[0].CheckSignatureFrom(chain[0]) == nil {
 		t.Fatal("x5c leaf must not be a self-signed trust anchor")
 	}
+	if iss, _ := decoded.Payload["iss"].(string); iss == "" || len(chain[0].URIs) != 1 || chain[0].URIs[0].String() != iss {
+		t.Fatalf("x5c leaf names %v, want the iss %q", chain[0].URIs, decoded.Payload["iss"])
+	}
 	if _, err := crypto.ValidateCertificateChainAgainstRoots(
 		chain,
 		env.Plugin.mdocPKI.TrustAnchors(),

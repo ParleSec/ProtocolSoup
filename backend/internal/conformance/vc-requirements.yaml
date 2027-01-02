@@ -378,6 +378,7 @@ requirements:
     implementation:
       - backend/internal/protocols/oid4vp/issuer_trust.go
       - backend/internal/protocols/oid4vp/handlers.go
+      - backend/internal/vc/issuer_certificate.go
     tests:
       - package: ./internal/protocols/oid4vp
         file: backend/internal/protocols/oid4vp/plugin_test.go
@@ -385,6 +386,19 @@ requirements:
       - package: ./internal/protocols/oid4vp
         file: backend/internal/protocols/oid4vp/plugin_test.go
         name: TestDirectPostPolicyDeniesSDJWTWithoutIssuerCertificateChain
+      - package: ./internal/protocols/oid4vp
+        file: backend/internal/protocols/oid4vp/plugin_test.go
+        name: TestDirectPostPolicyBindsSDJWTIssuerToItsCertificate
+      - package: ./internal/vc
+        file: backend/internal/vc/issuer_certificate_test.go
+        name: TestCertificateIssuer
+    notes: >-
+      SD-JWT VC Section 3.5: "In this case, the Issuer of the Verifiable
+      Credential is the subject of the end-entity certificate." The verifier
+      reports iss as the Issuer only when a subjectAltName of that
+      certificate names it, denies a Credential whose certificate names
+      another issuer, and reports the certificate's subject when it names
+      none.
 
   - id: VP-011
     specification: oid4vp
@@ -1876,6 +1890,7 @@ requirements:
       - backend/internal/protocols/oid4vci/handlers.go
       - backend/internal/protocols/oid4vci/issuance_drivers.go
       - backend/internal/protocols/oid4vci/status_list.go
+      - backend/internal/mdoc/pki.go
     tests:
       - package: ./internal/protocols/oid4vci
         file: backend/internal/protocols/oid4vci/haip_conformance_test.go
@@ -1893,7 +1908,8 @@ requirements:
       Section 6.1 requires each Credential to have its own unique,
       unpredictable status list index. Behavior covered by this row: HAIP
       SD-JWT VC metadata and credentials use an asymmetric
-      certificate-backed signer, and issued credentials carry unique OAuth
+      certificate-backed signer whose certificate names the Credential
+      Issuer Identifier in its subjectAltName, and issued credentials carry unique OAuth
       Status List references. URL-based vct values resolve to matching Type
       Metadata, and SD-JWT claims use the top-level claim model.
 
@@ -5081,6 +5097,41 @@ requirements:
       Endpoint returned, by the route VP-031 describes. The same section has
       the Verifier return redirect_uri and reject a presentation whose
       redirect back does not arrive.
+
+  - id: CW-H021
+    specification: haip
+    section: "6.1.1"
+    level: MUST
+    title: Wallet validates the SD-JWT VC issuer signature through x5c
+    question: "How must a HAIP wallet validate the issuer signature of an SD-JWT VC?"
+    statement: >-
+      This specification mandates the support for X.509 certificate-based key
+      resolution to validate the issuer signature of an SD-JWT VC. This MUST
+      be supported by all entities (Issuer, Wallet, Verifier).
+    roles: [wallet]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vci
+      flow: oid4vci-pre-authorized
+      credential_format: dc+sd-jwt
+      haip: true
+    implementation:
+      - backend/cmd/walletharness/oid4vci_external.go
+      - backend/cmd/walletharness/main.go
+      - backend/internal/vc/format.go
+      - backend/internal/vc/issuer_certificate.go
+    tests:
+      - package: ./cmd/walletharness
+        file: backend/cmd/walletharness/issuer_signature_test.go
+        name: TestOwnIssuerCredentialsAreVerifiedBeforeStorage
+      - package: ./internal/vc
+        file: backend/internal/vc/issuer_certificate_test.go
+        name: TestCertificateIssuer
+    notes: >-
+      The wallet stores a Credential of any format, from any issuer, only
+      after its issuer signature verifies. For an SD-JWT VC the x5c chain
+      leads to a root in WALLET_MDOC_IACA_ROOT_PEM, and the leaf certificate
+      does not name an issuer other than iss.
 
   - id: CW-089
     specification: oid4vci

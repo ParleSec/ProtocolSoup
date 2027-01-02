@@ -74,6 +74,7 @@ Every scenario named `<id>` is identified by `https://<host>/scenarios/<id>`. Re
 | CW-072 (`cw-072-plaintext`) | offer, issuer and AS metadata, token, `POST /scenarios/cw-072-plaintext/credential` | The encrypted Credential Request that asked for an encrypted response is answered as plaintext `application/json`, deferring issuance |
 | CW-H003 | issuer and AS metadata | The authorization server requires PAR but offers only the `plain` PKCE method |
 | CW-H004 | offer, issuer and AS metadata, `POST /scenarios/cw-h004/token` | The AS metadata advertises DPoP and `attest_jwt_client_auth`; the Token Endpoint answers a DPoP-bound Token Request with `400 use_dpop_nonce` and no `DPoP-Nonce` header |
+| CW-H021 | offer, issuer and AS metadata, token, `POST /scenarios/cw-h021/credential` | The SD-JWT VC is signed under the counterparty's own CA, which no wallet trusts. Its signature verifies with its `x5c` leaf, and the leaf names its `iss` |
 | CW-101 | offer, issuer and AS metadata | `key_attestations_required` demands `iso_18045_high` levels a software wallet cannot back |
 
 | CID-003 | `GET /scenarios/cid-003/keys/{key}` | The controlled identifier document's `id` is another URL than the one it is served at |
@@ -86,7 +87,7 @@ The `cid-*` routes serve a controlled identifier document (Controlled Identifier
 
 The `attestation` query parameter of the Verifier Attestation routes is a Verifier Attestation JWT (OpenID4VP 1.0 Section 12) that the issuer a wallet trusts made for its own Verifier. The conformance client reads it from the `jwt` JOSE header of a Request Object that Verifier created; a Verifier sends it to every wallet that retrieves its request. The counterparty validates nothing in it and requests nothing: it puts it in a request of its own unchanged, or copies its `iss`, `sub` and `redirect_uris` into an attestation it signs with a key and CA it generates at start. Such an attestation carries the counterparty's request-signing key in `cnf` and one `x5c` certificate naming the host of `iss`, so it differs from one a wallet accepts in its trust anchor and in what the scenario names. Without a Verifier Attestation JWT that carries `iss`, `sub` and `redirect_uris`, of at most 8192 characters, the route answers `400 invalid_request`.
 
-Pre-authorized codes are single use and last 15 minutes; access tokens last 5 minutes. `cw-h004` never redeems its code, since its Token Endpoint only challenges. No scenario issues a Credential, so the counterparty holds no credential-signing key.
+Pre-authorized codes are single use and last 15 minutes; access tokens last 5 minutes. `cw-h004` never redeems its code, since its Token Endpoint only challenges. Only `cw-h021` issues a Credential, signed with a key and CA the counterparty generates at start.
 
 ## Local Use
 

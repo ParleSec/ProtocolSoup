@@ -97,6 +97,12 @@ type CredentialValidationInput struct {
 	// absent trust anchor into a misleading certificate-path error that
 	// reads as IssuerTrustFailed.
 	IssuerTrustAnchors *x509.CertPool
+	// IssuedByNamedIssuer says the caller received the credential from the
+	// Credential Issuer its iss names, in the issuance itself. That binds iss
+	// for an x5c credential whose certificate carries no name to compare it
+	// with. Without it such a credential is refused, because any holder of a
+	// certificate under the same trust anchor could have written that iss.
+	IssuedByNamedIssuer bool
 }
 
 // ParsedCredential is a normalized, format-agnostic view of a held credential.
@@ -344,7 +350,7 @@ func (f *SDJWTFormat) ValidateIssuerSignature(input CredentialValidationInput) (
 	if err != nil {
 		return IssuerTrustNotEvaluated, err
 	}
-	return validateJWTSignature(parsed.IssuerSignedJWT, input.IssuerKeys, input.IssuerTrustAnchors)
+	return validateJWTSignature(parsed.IssuerSignedJWT, input.IssuerKeys, input.IssuerTrustAnchors, input.IssuedByNamedIssuer)
 }
 
 // CheckW3CVPFormatsSupported applies a Verifier's vp_formats_supported entry to
@@ -660,7 +666,7 @@ func (f *JWTVCFormat) ValidateIssuerSignature(input CredentialValidationInput) (
 	if err != nil {
 		return IssuerTrustNotEvaluated, err
 	}
-	return validateJWTSignature(parsed.Original, input.IssuerKeys, input.IssuerTrustAnchors)
+	return validateJWTSignature(parsed.Original, input.IssuerKeys, input.IssuerTrustAnchors, input.IssuedByNamedIssuer)
 }
 
 // LDPVCFormat implements ldp_vc: a VC Data Model 1.1 credential secured with
@@ -1110,7 +1116,7 @@ func parseJSONLDCredential(raw string, formatID string) (*ParsedCredential, erro
 // negative outcome -- an unusable key, a signature that does not verify --
 // is IssuerTrustFailed, because a check was actually attempted against real
 // trust material and did not succeed.
-func validateJWTSignature(token string, issuerKeys []intcrypto.JWK, trustAnchors *x509.CertPool) (IssuerTrustStatus, error) {
+func validateJWTSignature(token string, issuerKeys []intcrypto.JWK, trustAnchors *x509.CertPool, issuedByNamedIssuer bool) (IssuerTrustStatus, error) {
 	normalized := strings.TrimSpace(token)
 	if normalized == "" {
 		return IssuerTrustNotEvaluated, fmt.Errorf("credential jwt is required")
@@ -1175,6 +1181,12 @@ func validateJWTSignature(token string, issuerKeys []intcrypto.JWK, trustAnchors
 		leaf, err := intcrypto.ValidateCertificateChainAgainstRoots(certificates, trustAnchors, time.Now().UTC())
 		if err != nil {
 			return IssuerTrustFailed, fmt.Errorf("validate credential x5c chain: %w", err)
+		}
+		iss, _ := decoded.Payload["iss"].(string)
+		if _, bound, err := CertificateIssuer(iss, leaf); err != nil {
+			return IssuerTrustFailed, fmt.Errorf("validate credential issuer: %w", err)
+		} else if iss != "" && !bound && !issuedByNamedIssuer {
+			return IssuerTrustFailed, fmt.Errorf("validate credential issuer: the issuer certificate %q has no name that binds iss %q", leaf.Subject, iss)
 		}
 		valid, err := intcrypto.VerifySignatureWithKey(normalized, leaf.PublicKey)
 		if err != nil {
