@@ -79,8 +79,9 @@ type walletHarnessServer struct {
 	// and x509_hash request objects. Roots carried in an x5c header are never
 	// trusted merely because the sender included them.
 	verifierX509Roots *x509.CertPool
-	// mdocIssuerRoots anchors IssuerAuth document-signer chains when the wallet
-	// accepts an issued mso_mdoc credential.
+	// mdocIssuerRoots anchors the issuer certificate chain of a Credential the
+	// wallet is about to store: IssuerAuth of an mso_mdoc and the x5c header of
+	// a dc+sd-jwt.
 	mdocIssuerRoots *x509.CertPool
 
 	mu                sync.Mutex
@@ -4495,20 +4496,24 @@ func (s *walletHarnessServer) issueCredentialForWallet(ctx context.Context, wall
 		EncValuesSupported: []string{"A128GCM", "A256GCM"},
 	}
 	var requestEncryptionSupport *credentialRequestEncryptionSupport
+	issuerMetadata, err := s.resolveExternalIssuerMetadata(ctx, s.oid4vciIssuerAudience(), options.LookingGlassSessionID)
+	if err != nil {
+		return nil, err
+	}
+	authorizationServerMetadata, err := s.resolveExternalAuthorizationServerMetadata(ctx, issuerMetadata, options.LookingGlassSessionID)
+	if err != nil {
+		return nil, err
+	}
+	requestEncryptionSupport = &issuerMetadata.CredentialRequestEncryption
+	if len(issuerMetadata.CredentialResponseEncryption.AlgValuesSupported) > 0 {
+		encryptionSupport = issuerMetadata.CredentialResponseEncryption
+	}
 	// One proof, unless the Issuer's metadata carries batch_credential_issuance
 	// (OpenID4VCI 1.0 Section 12.2.4).
-	proofCount := 1
-	if issuerMetadata, metaErr := s.resolveExternalIssuerMetadata(ctx, s.issuerBaseURL+"/oid4vci", options.LookingGlassSessionID); metaErr == nil && issuerMetadata != nil {
-		reqEnc := issuerMetadata.CredentialRequestEncryption
-		requestEncryptionSupport = &reqEnc
-		if len(issuerMetadata.CredentialResponseEncryption.AlgValuesSupported) > 0 {
-			encryptionSupport = issuerMetadata.CredentialResponseEncryption
-		}
-		proofCount = batchCredentialProofCount(
-			issuerMetadata.BatchCredentialIssuanceSize,
-			issuerMetadata.BatchCredentialIssuanceAdvertised,
-		)
-	}
+	proofCount := batchCredentialProofCount(
+		issuerMetadata.BatchCredentialIssuanceSize,
+		issuerMetadata.BatchCredentialIssuanceAdvertised,
+	)
 
 	issuerAudience := s.oid4vciIssuerAudience()
 	var (
@@ -4587,7 +4592,15 @@ func (s *walletHarnessServer) issueCredentialForWallet(ctx context.Context, wall
 		credentialPayload = deferredPayload
 	}
 
-	primaryCredential, err := s.storeIssuedCredentials(ctx, wallet, credentialPayload, proofKeys, credentialConfigID, strings.TrimSpace(options.CredentialFormat), nil)
+	primaryCredential, err := s.storeIssuedCredentials(
+		ctx,
+		wallet,
+		credentialPayload,
+		proofKeys,
+		credentialConfigID,
+		strings.TrimSpace(options.CredentialFormat),
+		s.issuedCredentialValidator(ctx, issuerMetadata, authorizationServerMetadata, options.LookingGlassSessionID),
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -5033,6 +5046,9 @@ func (s *walletHarnessServer) createCredentialProofJWTs(
 // during issuance of multiple Credentials as a batch (e.g., one of the
 // Credentials could not be stored) MUST be treated as the overall issuance
 // flow failing", so when one Credential fails, none of the response is kept.
+//
+// validate checks the issuer signature of each Credential before it is stored,
+// whoever issued it (issuedCredentialValidator).
 func (s *walletHarnessServer) storeIssuedCredentials(
 	ctx context.Context,
 	wallet *walletMaterial,
@@ -5101,10 +5117,8 @@ func (s *walletHarnessServer) storeIssuedCredentials(
 			strings.TrimSpace(credentialFormatHint),
 			summaryFormat(summarizeCredential(credential)),
 		)
-		if validate != nil {
-			if err := validate(credential, credentialFormat); err != nil {
-				return fail(&walletAPIError{Status: http.StatusBadGateway, Code: "wallet_import_failed", Description: err.Error()})
-			}
+		if err := validate(credential, credentialFormat); err != nil {
+			return fail(&walletAPIError{Status: http.StatusBadGateway, Code: "wallet_import_failed", Description: err.Error()})
 		}
 		thumbprint := credentialHolderKeyThumbprint(credential, credentialFormat)
 		proofIndex, offered := proofIndexes[thumbprint]

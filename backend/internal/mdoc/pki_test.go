@@ -1,6 +1,7 @@
 package mdoc
 
 import (
+	"crypto/rand"
 	"crypto/x509"
 	"reflect"
 	"testing"
@@ -81,6 +82,9 @@ func TestDSProfileConformsToAnnexB(t *testing.T) {
 	}
 	if !hasExtension(ds, "2.5.29.18") {
 		t.Error("DS must carry issuerAltName (Table B.3)")
+	}
+	if len(ds.URIs) != 1 || ds.URIs[0].String() != "https://issuer.test/oid4vci" {
+		t.Errorf("DS subjectAltName URIs = %v, want the Credential Issuer Identifier", ds.URIs)
 	}
 	if string(ds.AuthorityKeyId) != string(iaca.SubjectKeyId) {
 		t.Error("DS authorityKeyId must match the IACA subjectKeyId (Table B.3)")
@@ -182,6 +186,63 @@ func TestLoadOrCreateIssuerPKIPersists(t *testing.T) {
 	}
 	if !reflect.DeepEqual(firstDSKey, secondDSKey) {
 		t.Error("DS private key must be stable across reloads")
+	}
+}
+
+// TestLoadIssuerPKIReissuesADocumentSignerThatNamesAnotherIssuer covers a store
+// whose document signer certificate names no Credential Issuer, and one whose
+// issuer URL has changed. The certificate is replaced and persisted. The trust
+// anchor and the signing key stay.
+func TestLoadIssuerPKIReissuesADocumentSignerThatNamesAnotherIssuer(t *testing.T) {
+	dir := t.TempDir()
+	stored, err := GenerateIssuerPKI(testPKIParams())
+	if err != nil {
+		t.Fatalf("GenerateIssuerPKI: %v", err)
+	}
+	template := *stored.dsCert
+	template.URIs = nil
+	template.ExtraExtensions = nil
+	for _, extension := range stored.dsCert.Extensions {
+		if extension.Id.Equal(oidIssuerAltName) {
+			template.ExtraExtensions = append(template.ExtraExtensions, extension)
+		}
+	}
+	unnamed, err := x509.CreateCertificate(rand.Reader, &template, stored.iacaCert, &stored.dsKey.PublicKey, stored.iacaKey)
+	if err != nil {
+		t.Fatalf("CreateCertificate: %v", err)
+	}
+	if stored.dsCert, err = x509.ParseCertificate(unnamed); err != nil {
+		t.Fatalf("ParseCertificate: %v", err)
+	}
+	if err := stored.persist(dir); err != nil {
+		t.Fatalf("persist: %v", err)
+	}
+
+	for _, issuer := range []string{"https://issuer.test/oid4vci", "https://moved.test/oid4vci"} {
+		loaded, err := LoadOrCreateIssuerPKI(dir, DefaultPKIParams(issuer))
+		if err != nil {
+			t.Fatalf("LoadOrCreateIssuerPKI(%s): %v", issuer, err)
+		}
+		ds := loaded.DocumentSignerCertificate()
+		if len(ds.URIs) != 1 || ds.URIs[0].String() != issuer {
+			t.Fatalf("DS subjectAltName URIs = %v, want %s", ds.URIs, issuer)
+		}
+		if !loaded.IACACertificate().Equal(stored.iacaCert) || !loaded.DocumentSignerKey().Equal(stored.dsKey) {
+			t.Fatal("the trust anchor and the signing key must not change")
+		}
+		if err := validateDocumentSignerCertificate(ds); err != nil {
+			t.Fatalf("reissued certificate: %v", err)
+		}
+		if _, err := ds.Verify(x509.VerifyOptions{Roots: stored.TrustAnchors(), KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}); err != nil {
+			t.Fatalf("reissued certificate must chain to the stored IACA: %v", err)
+		}
+		again, err := LoadOrCreateIssuerPKI(dir, DefaultPKIParams(issuer))
+		if err != nil {
+			t.Fatalf("LoadOrCreateIssuerPKI again: %v", err)
+		}
+		if !again.DocumentSignerCertificate().Equal(ds) {
+			t.Fatal("the reissued certificate must be persisted")
+		}
 	}
 }
 

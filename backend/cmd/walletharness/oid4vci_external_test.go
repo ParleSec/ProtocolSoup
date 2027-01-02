@@ -238,7 +238,7 @@ func TestValidateImportedCredentialRefusesNotEvaluatedMdoc(t *testing.T) {
 	// this exercises exactly the "arbitrary external issuer, no trust
 	// anchor available" path A3c item 4 describes -- not a resolvable-but-
 	// unresolved JWKS lookup.
-	parsed, err := server.validateImportedCredential(context.Background(), credential, "mso_mdoc", nil, nil, "")
+	parsed, err := server.validateImportedCredential(context.Background(), credential, "mso_mdoc", nil, nil, false, "")
 	if err == nil {
 		t.Fatalf("validateImportedCredential accepted an mdoc credential with no issuer trust anchor; parsed=%+v", parsed)
 	}
@@ -258,7 +258,7 @@ func TestValidateImportedCredentialAcceptsMdocWithIACA(t *testing.T) {
 	server := &walletHarnessServer{deviceKey: deviceKey, httpClient: http.DefaultClient}
 	credential := issueMdocBoundTo(t, server, &deviceKey.PublicKey)
 
-	parsed, err := server.validateImportedCredential(context.Background(), credential, "mso_mdoc", nil, nil, "")
+	parsed, err := server.validateImportedCredential(context.Background(), credential, "mso_mdoc", nil, nil, false, "")
 	if err != nil {
 		t.Fatalf("validateImportedCredential with IACA: %v", err)
 	}
@@ -661,7 +661,7 @@ func TestImportDirectCredentialParsesAsTheRequestedFormat(t *testing.T) {
 		if result == nil || result.IssuedCredential == nil || result.IssuedCredential.CredentialFormat != requestedFormat {
 			t.Fatalf("import as %s recorded %+v", requestedFormat, result)
 		}
-		parsed, err := server.validateImportedCredential(context.Background(), credential, requestedFormat, nil, nil, "")
+		parsed, err := server.validateImportedCredential(context.Background(), credential, requestedFormat, nil, nil, false, "")
 		if err != nil {
 			t.Fatalf("validateImportedCredential as %s: %v", requestedFormat, err)
 		}

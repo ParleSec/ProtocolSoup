@@ -1406,6 +1406,67 @@ func TestDirectPostPolicyDeniesSDJWTWithoutIssuerCertificateChain(t *testing.T) 
 	assertPolicyDeniedWithCode(t, resultPayload, "credential_signature_invalid")
 }
 
+// TestDirectPostPolicyBindsSDJWTIssuerToItsCertificate presents an SD-JWT VC
+// that names the deployment's own issuer in iss, signed under a certificate
+// authority the verifier also trusts. The result reports iss as the Issuer only
+// when the certificate names it, refuses a certificate that names someone else,
+// and reports the certificate subject when the certificate names nobody.
+func TestDirectPostPolicyBindsSDJWTIssuerToItsCertificate(t *testing.T) {
+	const iss = "https://issuer.example/oid4vci"
+	for _, tc := range []struct {
+		name       string
+		dnsNames   []string
+		wantIssuer string
+	}{
+		{name: "names iss", dnsNames: []string{"issuer.example"}, wantIssuer: iss},
+		{name: "names another issuer", dnsNames: []string{"other.example"}},
+		{name: "names nobody", wantIssuer: "CN=Shared CA Issuer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			leafKey, chainDER := createECDSACertificateChain(t, tc.dnsNames, "Shared CA Issuer")
+			t.Setenv("OID4VP_SD_JWT_TRUST_ANCHOR_PEM", encodeCertificateChainPEM(chainDER[1:]))
+			env := newCombinedVCServer(t)
+			defer env.Server.Close()
+
+			wallet := issueCredentialForWallet(t, env.Server.URL, "alice")
+			issuerJWT, disclosures, _ := strings.Cut(wallet.CredentialJWT, "~")
+			decoded, err := crypto.DecodeTokenWithoutValidation(issuerJWT)
+			if err != nil {
+				t.Fatalf("decode issued credential: %v", err)
+			}
+			claims := jwt.MapClaims(decoded.Payload)
+			claims["iss"] = iss
+			delete(claims, "status")
+			token := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
+			token.Header["typ"] = "dc+sd-jwt"
+			token.Header["x5c"] = []string{base64.StdEncoding.EncodeToString(chainDER[0])}
+			signed, err := token.SignedString(leafKey)
+			if err != nil {
+				t.Fatalf("sign credential: %v", err)
+			}
+			wallet.CredentialJWT = signed + "~" + disclosures
+
+			createPayload := createVPRequest(t, env.Server.URL, "direct_post")
+			postWalletResponse(t, env.Server.URL, env.KeySet, createPayload, wallet, "")
+			resultPayload := fetchVerificationResult(t, env.Server.URL, createPayload)
+			if tc.wantIssuer == "" {
+				assertPolicyDeniedWithCode(t, resultPayload, "credential_issuer_untrusted")
+			} else {
+				assertPolicyAllowed(t, resultPayload)
+			}
+			result, _ := resultPayload["result"].(map[string]interface{})
+			evidence, _ := result["credential_evidence"].(map[string]interface{})
+			if got, _ := evidence["issuer"].(string); got != tc.wantIssuer {
+				t.Fatalf("reported issuer = %q, want %q", got, tc.wantIssuer)
+			}
+			fullClaims, _ := evidence["full_claims"].(map[string]interface{})
+			if fullClaims["iss"] != iss {
+				t.Fatalf("the iss claim must stay visible as presented, got %v", fullClaims["iss"])
+			}
+		})
+	}
+}
+
 func TestDirectPostFlowSurvivesVerifierRestartWithPersistentState(t *testing.T) {
 	dataDir := t.TempDir()
 	env1 := newCombinedVCServerWithOptions(t, combinedServerOptions{
@@ -3641,9 +3702,12 @@ func TestSDJWTIssuerRequiresTrustedLeafOnlyX5C(t *testing.T) {
 		return signed + "~"
 	}
 
-	issuerJWK, err := verifier.sdJWTIssuerJWK(build(chainDER[:1]))
+	issuerJWK, issuer, err := verifier.sdJWTIssuer(build(chainDER[:1]))
 	if err != nil {
-		t.Fatalf("sdJWTIssuerJWK: %v", err)
+		t.Fatalf("sdJWTIssuer: %v", err)
+	}
+	if issuer != "https://issuer.example" {
+		t.Fatalf("issuer = %q, want the iss the certificate names", issuer)
 	}
 	publicKey, err := issuerJWK.ToPublicKey()
 	if err != nil {
@@ -3653,7 +3717,7 @@ func TestSDJWTIssuerRequiresTrustedLeafOnlyX5C(t *testing.T) {
 	if err != nil || !valid {
 		t.Fatalf("issuer key did not verify credential: valid=%v err=%v", valid, err)
 	}
-	if _, err := verifier.sdJWTIssuerJWK(build(chainDER)); err == nil ||
+	if _, _, err := verifier.sdJWTIssuer(build(chainDER)); err == nil ||
 		!strings.Contains(err.Error(), "exclude the trust anchor") {
 		t.Fatalf("root-inclusive x5c error = %v", err)
 	}
@@ -3666,13 +3730,13 @@ func TestSDJWTIssuerRequiresTrustedLeafOnlyX5C(t *testing.T) {
 	}
 	otherRoots := x509.NewCertPool()
 	otherRoots.AddCert(otherRoot)
-	if _, err := (&Plugin{sdJWTIssuerTrustAnchors: otherRoots}).sdJWTIssuerJWK(build(chainDER[:1])); err == nil ||
+	if _, _, err := (&Plugin{sdJWTIssuerTrustAnchors: otherRoots}).sdJWTIssuer(build(chainDER[:1])); err == nil ||
 		!strings.Contains(err.Error(), "issuer x5c chain is untrusted") {
 		t.Fatalf("unconfigured root error = %v", err)
 	}
 
 	// A verifier with no trust anchor accepts no SD-JWT VC issuer.
-	if _, err := (&Plugin{}).sdJWTIssuerJWK(build(chainDER[:1])); err == nil ||
+	if _, _, err := (&Plugin{}).sdJWTIssuer(build(chainDER[:1])); err == nil ||
 		!strings.Contains(err.Error(), "no SD-JWT VC issuer trust anchor is configured") {
 		t.Fatalf("missing trust anchor error = %v", err)
 	}
@@ -3791,7 +3855,7 @@ func TestTrustedW3CIssuerKeys(t *testing.T) {
 	}
 
 	// An mso_mdoc is never accepted through the Verifiable Presentation path.
-	_, err = verifier.trustedIssuerKeys(credentialFormatMsoMdoc, "", &vc.ParsedCredential{})
+	_, _, err = verifier.trustedIssuerKeys(credentialFormatMsoMdoc, "", &vc.ParsedCredential{})
 	if policyErr, ok := asVerifierPolicyError(err); !ok || policyErr.Code != "credential_format_mismatch" {
 		t.Fatalf("mso_mdoc in a Verifiable Presentation: %v", err)
 	}

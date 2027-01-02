@@ -57,7 +57,11 @@ issuer issued: the issuer keeps none (OID4VCI 1.0 Section 15.3). A `dc+sd-jwt`
 credential is accepted when its `x5c` chain reaches a root in
 `OID4VP_SD_JWT_TRUST_ANCHOR_PEM` or the root the issuer of the same deployment
 persisted (SD-JWT VC draft 11 Section 3.5, HAIP 1.0 Section 6.1.1), and is
-otherwise denied with `credential_signature_invalid`. The `mso_mdoc` path uses
+otherwise denied with `credential_signature_invalid`. When its leaf
+certificate names an issuer, in a subjectAltName URI or, without one, a DNS
+name, that name has to match `iss`, or the credential is denied with
+`credential_issuer_untrusted`. When the leaf names no issuer, the result
+reports the certificate's subject as the issuer. The `mso_mdoc` path uses
 the configured IACA trust anchors. For `jwt_vc_json` and `ldp_vc` the
 verifier trusts one issuer, the Credential Issuer of the same
 deployment, by the keys it publishes; a credential from any other issuer is

@@ -1,21 +1,24 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-jose/go-jose/v4"
+	"github.com/golang-jwt/jwt/v5"
 )
 
 // The issuer and authorization server roles. Each scenario is a Credential
 // Issuer identified by https://<host>/scenarios/<scenario>, so its metadata
 // sits where OpenID4VCI 1.0 Section 12.2.2 and RFC 8414 Section 3 insert the
 // well-known path: /.well-known/openid-credential-issuer/scenarios/<scenario>
-// and /.well-known/oauth-authorization-server/scenarios/<scenario>. No
-// scenario issues a real Credential, so the counterparty holds no
-// credential-signing key.
+// and /.well-known/oauth-authorization-server/scenarios/<scenario>. One
+// scenario, CW-H021, issues a Credential. No wallet holds a trust anchor for
+// the key that signs it.
 
 const counterpartyConfigurationID = "ConformanceCounterpartySDJWT"
 
@@ -64,6 +67,9 @@ var issuerScenarios = map[string]func(c *counterparty, metadata map[string]inter
 	// wallet's DPoP proof with use_dpop_nonce but supplies no DPoP-Nonce
 	// header (see handleCWH004Token).
 	"cw-h004": nil,
+	// CW-H021: an otherwise ordinary issuer whose SD-JWT VC is signed under a
+	// CA no wallet trusts.
+	"cw-h021": nil,
 	// ISS-014: an authorization server that does not announce the iss
 	// parameter of RFC 9207.
 	"iss-014": nil,
@@ -86,7 +92,7 @@ var issuerScenarios = map[string]func(c *counterparty, metadata map[string]inter
 
 // preAuthorizedScenarios run a pre-authorized_code grant whose code the
 // counterparty's Token Endpoint redeems.
-var preAuthorizedScenarios = map[string]bool{"ci-010": true, "cw-072": true, "cw-072-plaintext": true, "cw-h004": true, "cw-101": true}
+var preAuthorizedScenarios = map[string]bool{"ci-010": true, "cw-072": true, "cw-072-plaintext": true, "cw-h004": true, "cw-h021": true, "cw-101": true}
 
 // authorizationCodeScenarios have an authorization server that uses the
 // authorization_code grant with PKCE S256 and no PAR, and does not announce
@@ -126,6 +132,7 @@ func (c *counterparty) registerIssuerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /scenarios/{scenario}/credential-offer", c.handleCredentialOffer)
 	mux.HandleFunc("POST /scenarios/{scenario}/token", c.handleToken)
 	mux.HandleFunc("POST /scenarios/ci-010/credential", c.handleCI010Credential)
+	mux.HandleFunc("POST /scenarios/cw-h021/credential", c.handleCWH021Credential)
 	mux.HandleFunc("POST /scenarios/cw-072/credential", c.handleCW072Credential)
 	mux.HandleFunc("POST /scenarios/cw-072-plaintext/credential", c.handleCW072PlaintextCredential)
 	for scenario, endpoints := range unusedEndpoints {
@@ -323,6 +330,33 @@ func (c *counterparty) handleCI010Credential(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"credentials": []interface{}{}})
+}
+
+// handleCWH021Credential issues an SD-JWT VC that validates in every way but
+// one. Its signature verifies with the certificate in its x5c header, that
+// certificate names the iss, and the chain leaves its trust anchor out as HAIP
+// 1.0 Section 6.1.1 requires. The trust anchor is one no wallet holds.
+func (c *counterparty) handleCWH021Credential(w http.ResponseWriter, r *http.Request) {
+	if !c.bearer(w, r, "cw-h021") {
+		return
+	}
+	issuer := c.scenarioURL("cw-h021")
+	now := time.Now().UTC()
+	token := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{
+		"iss": issuer,
+		"sub": "conformance-counterparty-subject",
+		"vct": issuer + "/vct",
+		"iat": now.Unix(),
+		"exp": now.Add(accessTokenLifetime).Unix(),
+	})
+	token.Header["typ"] = "dc+sd-jwt"
+	token.Header["x5c"] = []string{base64.StdEncoding.EncodeToString(c.credentialCertificate)}
+	signed, err := token.SignedString(c.credentialKey)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error", "error_description": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"credentials": []map[string]string{{"credential": signed + "~"}}})
 }
 
 // decryptCredentialRequest reads and decrypts the wallet's encrypted

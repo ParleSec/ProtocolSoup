@@ -1571,11 +1571,12 @@ func (p *Plugin) verifySDJWTPresentation(session *requestSession, rawPresentatio
 		fullClaims = map[string]interface{}{}
 	}
 
+	// The issuer is not validated yet, so iss is shown among the claims and
+	// not reported as the Issuer.
 	outcome.unvalidatedEvidence = []models.OID4VPCredentialEvidence{{
 		Format:          credentialFormatDCSdJWT,
 		VCT:             strings.TrimSpace(asString(issuerToken.Payload["vct"])),
 		Subject:         credSubject,
-		Issuer:          strings.TrimSpace(asString(issuerToken.Payload["iss"])),
 		FullClaims:      fullClaims,
 		DisclosedClaims: disclosedClaims,
 	}}
@@ -1975,7 +1976,7 @@ func (p *Plugin) validatePresentedCredentials(
 		// The issuer's verification key comes from the verifier's own trust
 		// configuration, never from anything the issuer kept about the
 		// credential (issuer_trust.go).
-		issuerKeys, err := p.trustedIssuerKeys(credentialFormat, rawCredential, parsedCredential)
+		issuerKeys, issuer, err := p.trustedIssuerKeys(credentialFormat, rawCredential, parsedCredential)
 		if err != nil {
 			return nil, err
 		}
@@ -2019,7 +2020,7 @@ func (p *Plugin) validatePresentedCredentials(
 			Doctype:            strings.TrimSpace(parsedCredential.Doctype),
 			CredentialTypes:    dedupeStrings(parsedCredential.CredentialTypes),
 			ExpandedTypes:      dedupeStrings(parsedCredential.ExpandedTypes),
-			Issuer:             strings.TrimSpace(parsedCredential.Issuer),
+			Issuer:             issuer,
 			RequiredClaimPaths: nil,
 			DisclosedClaims:    credentialEvidence.DisclosedClaims,
 			FullClaims:         credentialEvidence.FullClaims,

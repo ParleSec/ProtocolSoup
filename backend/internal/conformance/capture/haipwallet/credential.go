@@ -2,6 +2,8 @@ package haipwallet
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"strings"
@@ -148,6 +150,68 @@ func counterpartyPlaintextResponse(ctx context.Context, env *capture.Env) (confo
 		return "", fmt.Errorf("the counterparty answered with %q rather than plaintext application/json", hopHeader(credential.ResponseHeaders, "Content-Type"))
 	}
 	return refused(result, "unencrypted application/json")
+}
+
+// issuerSignatureThroughX5C checks the x5c header of the Credential the wallet
+// stored against HAIP 1.0 Section 6.1.1: the leaf's key verifies the issuer
+// signature, no certificate is self-signed, and the leaf names the
+// Credential's iss.
+func issuerSignatureThroughX5C(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
+	result, err := preAuthorizedHAIPImport(ctx, env)
+	if err != nil {
+		return "", err
+	}
+	credential, _ := result.Body["credential_jwt"].(string)
+	issuerJWT, _, _ := strings.Cut(credential, "~")
+	header, claims, err := capture.JWTParts(issuerJWT)
+	if err != nil {
+		return "", fmt.Errorf("issuer-signed JWT: %w", err)
+	}
+	if err := verifySignedUnderX5C("the issuer-signed", header, issuerJWT); err != nil {
+		return "", err
+	}
+	leaf, err := x5cLeaf(header)
+	if err != nil {
+		return "", err
+	}
+	iss, _ := claims["iss"].(string)
+	for _, name := range leaf.URIs {
+		if name.String() == iss {
+			return conformance.OutcomeAccepted, nil
+		}
+	}
+	return "", fmt.Errorf("the x5c leaf names %v, not the iss %q", leaf.URIs, iss)
+}
+
+// x5cLeaf parses the first certificate of an x5c header.
+func x5cLeaf(header map[string]any) (*x509.Certificate, error) {
+	chain, _ := header["x5c"].([]any)
+	if len(chain) == 0 {
+		return nil, fmt.Errorf("the issuer-signed JWT has no x5c header")
+	}
+	encoded, _ := chain[0].(string)
+	der, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("decode the x5c leaf: %w", err)
+	}
+	return x509.ParseCertificate(der)
+}
+
+// counterpartyUntrustedIssuerCA imports the counterparty's cw-h021 offer,
+// whose SD-JWT VC is signed under a CA the wallet does not trust.
+func counterpartyUntrustedIssuerCA(ctx context.Context, env *capture.Env) (conformance.ArtefactOutcome, error) {
+	link, err := counterpartyOfferLink(env, "cw-h021")
+	if err != nil {
+		return "", err
+	}
+	result, err := importCredential(ctx, env, map[string]any{"offer": link})
+	if err != nil {
+		return "", err
+	}
+	if _, err := completedHop(result, stepCredential); err != nil {
+		return "", fmt.Errorf("%w: %s", err, walletError(result))
+	}
+	return refused(result, "issuer signature")
 }
 
 // dpopNonceHandled checks that every Token and Credential Request carried a

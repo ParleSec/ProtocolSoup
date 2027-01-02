@@ -670,6 +670,49 @@ func TestCWH004ChallengesWithoutADPoPNonceHeader(t *testing.T) {
 	}
 }
 
+// TestCWH021IssuesACredentialUnderAnUntrustedCA checks the Credential is one a
+// wallet can refuse for its trust anchor alone: it verifies with its x5c leaf,
+// which names the iss, and x5c holds no self-signed certificate.
+func TestCWH021IssuesACredentialUnderAnUntrustedCA(t *testing.T) {
+	server := newTestServer(t)
+	accessToken := redeemOffer(t, server.URL, "cw-h021")
+	if resp, _ := postForm(t, server.URL+"/scenarios/cw-h021/credential", nil, http.Header{"Authorization": {"Bearer wrong"}}); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("an unknown access token must be refused, got %d", resp.StatusCode)
+	}
+	resp, body := postForm(t, server.URL+"/scenarios/cw-h021/credential", nil, http.Header{"Authorization": {"Bearer " + accessToken}})
+	credentials, _ := decodeJSON(t, body)["credentials"].([]interface{})
+	if resp.StatusCode != http.StatusOK || len(credentials) != 1 {
+		t.Fatalf("cw-h021 credential response: %d %s", resp.StatusCode, body)
+	}
+	serialized, _ := credentials[0].(map[string]interface{})["credential"].(string)
+	var leaf *x509.Certificate
+	token, err := jwt.Parse(strings.TrimSuffix(serialized, "~"), func(token *jwt.Token) (interface{}, error) {
+		x5c, _ := token.Header["x5c"].([]interface{})
+		if token.Header["typ"] != "dc+sd-jwt" || len(x5c) != 1 {
+			return nil, fmt.Errorf("header = %v", token.Header)
+		}
+		der, err := base64.StdEncoding.DecodeString(x5c[0].(string))
+		if err != nil {
+			return nil, err
+		}
+		leaf, err = x509.ParseCertificate(der)
+		if err != nil {
+			return nil, err
+		}
+		return leaf.PublicKey, nil
+	}, jwt.WithValidMethods([]string{"ES256"}))
+	if err != nil {
+		t.Fatalf("the credential must verify with its x5c leaf: %v", err)
+	}
+	issuer := token.Claims.(jwt.MapClaims)["iss"]
+	if issuer != "http://counterparty.test/scenarios/cw-h021" || len(leaf.URIs) != 1 || leaf.URIs[0].String() != issuer {
+		t.Fatalf("iss = %v and the certificate names %v, want the scenario's Credential Issuer in both", issuer, leaf.URIs)
+	}
+	if leaf.IsCA || leaf.CheckSignatureFrom(leaf) == nil {
+		t.Fatal("x5c must leave the trust anchor out")
+	}
+}
+
 func TestCI010CredentialEndpointAnswersAnEmptyCredentialsArray(t *testing.T) {
 	server := newTestServer(t)
 	accessToken := redeemOffer(t, server.URL, "ci-010")

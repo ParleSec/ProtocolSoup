@@ -709,6 +709,7 @@ func (s *walletHarnessServer) importDirectCredential(
 		input.CredentialFormat,
 		issuerMetadata,
 		authorizationServerMetadata,
+		false,
 		input.LookingGlassSessionID,
 	)
 	if err != nil {
@@ -1355,19 +1356,7 @@ func (s *walletHarnessServer) completeExternalCredentialImport(
 		proofKeys,
 		selectedConfigurationID,
 		firstNonEmpty(strings.TrimSpace(credentialFormatHint), input.CredentialFormat),
-		func(credential string, credentialFormat string) error {
-			if _, validateErr := s.validateImportedCredential(
-				ctx,
-				credential,
-				credentialFormat,
-				issuerMetadata,
-				authorizationServerMetadata,
-				input.LookingGlassSessionID,
-			); validateErr != nil {
-				return fmt.Errorf("validate issuer signature: %v", validateErr)
-			}
-			return nil
-		},
+		s.issuedCredentialValidator(ctx, issuerMetadata, authorizationServerMetadata, input.LookingGlassSessionID),
 	)
 	if err != nil {
 		return nil, err
@@ -1920,12 +1909,43 @@ func (s *walletHarnessServer) requestExternalCredential(
 	}, accessToken, tokenType, nil, lookingGlassSessionID)
 }
 
+// issuedCredentialValidator returns the check storeIssuedCredentials runs on
+// each Credential of a Credential Response. issuerMetadata is the metadata of
+// the Credential Issuer that returned it.
+func (s *walletHarnessServer) issuedCredentialValidator(
+	ctx context.Context,
+	issuerMetadata *resolvedExternalIssuerMetadata,
+	authorizationServerMetadata *resolvedAuthorizationServerMetadata,
+	lookingGlassSessionID string,
+) func(credential string, credentialFormat string) error {
+	return func(credential string, credentialFormat string) error {
+		if _, err := s.validateImportedCredential(
+			ctx,
+			credential,
+			credentialFormat,
+			issuerMetadata,
+			authorizationServerMetadata,
+			true,
+			lookingGlassSessionID,
+		); err != nil {
+			return fmt.Errorf("validate issuer signature: %v", err)
+		}
+		return nil
+	}
+}
+
+// validateImportedCredential verifies the issuer signature of a credential
+// before the wallet keeps it. fromIssuer says the credential arrived in a
+// Credential Response of the issuer issuerMetadata describes. It is false for a
+// credential given to the wallet directly, whose metadata was looked up from
+// the iss of the credential itself.
 func (s *walletHarnessServer) validateImportedCredential(
 	ctx context.Context,
 	credential string,
 	credentialFormat string,
 	issuerMetadata *resolvedExternalIssuerMetadata,
 	authorizationServerMetadata *resolvedAuthorizationServerMetadata,
+	fromIssuer bool,
 	lookingGlassSessionID string,
 ) (*vc.ParsedCredential, error) {
 	registry := vc.DefaultCredentialFormatRegistry()
@@ -1965,6 +1985,9 @@ func (s *walletHarnessServer) validateImportedCredential(
 		Credential:         strings.TrimSpace(credential),
 		ParsedCredential:   parsedCredential,
 		IssuerTrustAnchors: s.mdocIssuerRoots,
+		// The issuer comparison above holds iss to credential_issuer only when
+		// iss is an https URL.
+		IssuedByNamedIssuer: fromIssuer && issuerMetadata != nil && sameURLIdentifier(parsedCredential.Issuer, issuerMetadata.CredentialIssuer),
 	}
 	actualFormat := strings.TrimSpace(parsedCredential.Format)
 	// mso_mdoc trust is x5chain → IACA, not JWKS. Skip JWKS lookup.

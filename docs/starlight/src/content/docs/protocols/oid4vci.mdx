@@ -332,8 +332,9 @@ Signature Mechanism, the SD-JWT VC MUST be rejected." Every SD-JWT VC this
 issuer signs supports both, and both lead to the same ES256 key:
 
 - **X.509 Certificates.** The JOSE header carries `x5c`: the signer's
-  certificate, leaf first, without the trust anchor. It chains to the issuer's
-  IACA root, which a wallet or verifier configures as a trust anchor.
+  certificate, leaf first, without the trust anchor. It names `iss` in a
+  subjectAltName URI and chains to the issuer's IACA root, which a wallet or
+  verifier configures as a trust anchor.
 - **JWT VC Issuer Metadata.** `iss` is an HTTPS URL, and
   `/.well-known/jwt-vc-issuer/oid4vci` returns `issuer` and a `jwks` holding
   the key. The header's `kid` is that key's RFC 7638 thumbprint.
