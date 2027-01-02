@@ -121,7 +121,7 @@ func TestVerifyIssuerSignedWithX5Chain(t *testing.T) {
 	mso := BuildMSO(vd, deviceCOSEKey, DocTypeMDL, validity)
 	msoBytes, _ := EncodeMSOBytes(mso)
 
-	issuerAuth, err := BuildIssuerAuth(msoBytes, pki.DocumentSignerKey(), pki.DocumentSignerChain())
+	issuerAuth, err := BuildIssuerAuth(msoBytes, testDocumentSigner(t, pki).Key, testDocumentSigner(t, pki).Chain())
 	if err != nil {
 		t.Fatalf("BuildIssuerAuth with chain: %v", err)
 	}
@@ -161,7 +161,7 @@ func TestVerifyIssuerSignedRejectsSignedOutsideCertificateValidity(t *testing.T)
 		t.Fatalf("rejected for another reason: %v", err)
 	}
 
-	cert := pki.DocumentSignerCertificate()
+	cert := testDocumentSigner(t, pki).Certificate
 	for _, signed := range []time.Time{cert.NotBefore, cert.NotAfter} {
 		if err := validateSignedWithinCertificate(ValidityInfo{Signed: signed}, cert); err != nil {
 			t.Errorf("signed %s at the edge of the validity period must be accepted: %v", signed, err)
@@ -460,7 +460,7 @@ func TestDocumentSignerCertificateProfileRejectsInvalidFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateIssuerPKI: %v", err)
 	}
-	valid := pki.DocumentSignerCertificate()
+	valid := testDocumentSigner(t, pki).Certificate
 	tests := []struct {
 		name   string
 		mutate func(*x509.Certificate)
@@ -516,7 +516,7 @@ func TestIssuerAuthSignatureBindsRFC9360X5ChainLeaf(t *testing.T) {
 		ValidityInfo{Signed: now, ValidFrom: now, ValidUntil: now.Add(time.Hour)},
 	)
 	msoBytes, _ := EncodeMSOBytes(mso)
-	issuerAuth, err := BuildIssuerAuth(msoBytes, signerPKI.DocumentSignerKey(), otherPKI.DocumentSignerChain())
+	issuerAuth, err := BuildIssuerAuth(msoBytes, testDocumentSigner(t, signerPKI).Key, testDocumentSigner(t, otherPKI).Chain())
 	if err != nil {
 		t.Fatalf("BuildIssuerAuth: %v", err)
 	}

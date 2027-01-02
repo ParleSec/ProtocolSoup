@@ -170,8 +170,11 @@ encrypted-credential-request material together in one end-to-end HAIP demo.
 | `SHOWCASE_DPOP_RESOURCE_NONCE_REQUIRED` | Enables the RFC 9449 §9 nonce challenge, as a separate nonce space, at `/oid4vci/credential`, `/oid4vci/deferred_credential`, and `/oid4vci/notification` (on in the hosted deployment) | `false` |
 
 When `SHOWCASE_DATA_DIR` is configured, the issuer persists its PKI under
-`mdoc/` (unless `SHOWCASE_MDOC_PKI_PATH` names another directory). It persists
-no issued Credential.
+`mdoc/` (unless `SHOWCASE_MDOC_PKI_PATH` names another directory). It writes
+the next document signer there a day before the current certificate has less
+than an MSO's validity (180 days) left, and the next IACA root with its link
+certificate 180 days before the current root's five-year usage period ends.
+It persists no issued Credential.
 
 ## Development Notes
 

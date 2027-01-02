@@ -131,6 +131,17 @@ func init() {
 			conformance.KindFailing: "The signed date sits inside the issuer-signed MSO and the issuer sets it within its own document-signer certificate's validity period, so no presentation can change it without breaking the IssuerAuth signature, and a certificate with another validity period put in the x5chain does not chain to an IACA root the verifier is configured with and is refused at path validation first.",
 		},
 	})
+	// An IACA re-key happens once in a root's usage period, years apart, so no
+	// run against a deployment can produce one.
+	noRekey := "The issuer generates a link certificate when it replaces its IACA root, a lead time before the end of the root's usage period of five years. No request makes it do so, so a run against a deployment cannot produce one."
+	for _, id := range []string{"MDOC-008", "MDOC-009"} {
+		capture.Register(id, capture.Entry{
+			Unavailable: map[conformance.ArtefactKind]string{
+				conformance.KindPassing: noRekey,
+				conformance.KindFailing: noRekey,
+			},
+		})
+	}
 }
 
 // presentConformant presents an unaltered mDL; the verifier must allow it.

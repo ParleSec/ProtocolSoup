@@ -189,6 +189,10 @@ type Plugin struct {
 	// verifier can read each root's SubjectKeyIdentifier for the HAIP mso_mdoc
 	// Authority Key Identifier Trusted Authorities Query (HAIP 1.0 Section 5).
 	mdocTrustAnchorCerts []*x509.Certificate
+	// issuerRoots tracks the root file the issuer of this deployment writes,
+	// so the three fields above follow it when a root is replaced
+	// (issuerTrust).
+	issuerRoots issuerRootWatch
 
 	// dataDir is the configured persistence root. When set, the auto-generated
 	// x509_hash request-signing certificate is persisted under it so the
@@ -251,6 +255,7 @@ func (p *Plugin) Initialize(ctx context.Context, config plugin.PluginConfig) err
 	if err := p.initSDJWTIssuerTrustAnchors(strings.TrimSpace(config.DataDir)); err != nil {
 		return fmt.Errorf("configure SD-JWT issuer trust anchors: %w", err)
 	}
+	p.issuerRoots.watch(strings.TrimSpace(config.DataDir))
 	if dataDir := strings.TrimSpace(config.DataDir); dataDir != "" {
 		if err := p.loadRequestSessions(filepath.Join(dataDir, "vc", "oid4vp_request_sessions")); err != nil {
 			return fmt.Errorf("load oid4vp request sessions: %w", err)

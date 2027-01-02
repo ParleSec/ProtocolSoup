@@ -8,13 +8,16 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
@@ -70,6 +73,69 @@ func (p *Plugin) initSDJWTIssuerTrustAnchors(dataDir string) error {
 		p.sdJWTIssuerTrustAnchors = pool
 	}
 	return nil
+}
+
+// issuerRootWatch remembers the state of the root file the issuer of this
+// deployment writes (localIssuerRootPaths). The issuer adds a certificate to
+// that file when it generates a replacement root, a lead time before any
+// credential chains to it, and the verifier has to trust that root by then
+// without being restarted.
+type issuerRootWatch struct {
+	mu      sync.Mutex
+	enabled bool
+	dataDir string
+	stamp   string
+}
+
+// watch records the file's current state as the one already loaded.
+func (w *issuerRootWatch) watch(dataDir string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.enabled, w.dataDir, w.stamp = true, dataDir, localIssuerRootStamp(dataDir)
+}
+
+// localIssuerRootStamp identifies the content of the issuer's root file by
+// size and modification time. The issuer replaces the file by rename, so it is
+// never read half written.
+func localIssuerRootStamp(dataDir string) string {
+	var stamp strings.Builder
+	for _, path := range localIssuerRootPaths(dataDir) {
+		if info, err := os.Stat(path); err == nil {
+			fmt.Fprintf(&stamp, "%s|%d|%d;", path, info.Size(), info.ModTime().UnixNano())
+		}
+	}
+	return stamp.String()
+}
+
+// issuerTrustAnchors is the verifier's issuer trust configuration at one
+// moment: the IACA root pool for mso_mdoc, the same roots parsed, and the
+// root pool for SD-JWT VC x5c chains.
+type issuerTrustAnchors struct {
+	mdoc      *x509.CertPool
+	mdocCerts []*x509.Certificate
+	sdJWT     *x509.CertPool
+}
+
+// issuerTrust returns the trust anchors to verify with now. When the issuer's
+// root file has changed since it was last read, both sets are loaded again
+// first. A file that cannot be loaded leaves the anchors as they were, and the
+// load is tried again on the next call.
+func (p *Plugin) issuerTrust() issuerTrustAnchors {
+	p.issuerRoots.mu.Lock()
+	defer p.issuerRoots.mu.Unlock()
+	if p.issuerRoots.enabled {
+		if stamp := localIssuerRootStamp(p.issuerRoots.dataDir); stamp != p.issuerRoots.stamp {
+			mdocErr := p.initMdocTrustAnchors(p.issuerRoots.dataDir)
+			sdJWTErr := p.initSDJWTIssuerTrustAnchors(p.issuerRoots.dataDir)
+			if err := errors.Join(mdocErr, sdJWTErr); err != nil {
+				log.Printf("OID4VP: issuer trust anchors could not be reloaded: %v", err)
+			} else {
+				p.issuerRoots.stamp = stamp
+				log.Printf("OID4VP: issuer trust anchors reloaded (%d IACA roots)", len(p.mdocTrustAnchorCerts))
+			}
+		}
+	}
+	return issuerTrustAnchors{mdoc: p.mdocTrustAnchors, mdocCerts: p.mdocTrustAnchorCerts, sdJWT: p.sdJWTIssuerTrustAnchors}
 }
 
 // trustedIssuerKeys determines the key or keys the verifier accepts for the
@@ -436,7 +502,8 @@ func externalHTTPSClient(resource string) *http.Client {
 // of that certificate otherwise. A certificate that names another Issuer is
 // refused (vc.CertificateIssuer).
 func (p *Plugin) sdJWTIssuer(rawCredential string) (crypto.JWK, string, error) {
-	if p.sdJWTIssuerTrustAnchors == nil {
+	trustAnchors := p.issuerTrust().sdJWT
+	if trustAnchors == nil {
 		return crypto.JWK{}, "", fmt.Errorf("no SD-JWT VC issuer trust anchor is configured")
 	}
 	envelope, err := vc.ParseSDJWTEnvelope(rawCredential)
@@ -459,7 +526,7 @@ func (p *Plugin) sdJWTIssuer(rawCredential string) (crypto.JWK, string, error) {
 			return crypto.JWK{}, "", fmt.Errorf("issuer x5c must exclude the trust anchor")
 		}
 	}
-	leaf, err := crypto.ValidateCertificateChainAgainstRoots(chain, p.sdJWTIssuerTrustAnchors, time.Now().UTC())
+	leaf, err := crypto.ValidateCertificateChainAgainstRoots(chain, trustAnchors, time.Now().UTC())
 	if err != nil {
 		return crypto.JWK{}, "", fmt.Errorf("issuer x5c chain is untrusted: %w", err)
 	}

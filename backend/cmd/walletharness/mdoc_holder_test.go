@@ -68,7 +68,7 @@ func issueMdocBoundTo(t *testing.T, s *walletHarnessServer, boundKey *ecdsa.Publ
 	if err != nil {
 		t.Fatalf("EncodeMSOBytes: %v", err)
 	}
-	issuerAuth, err := mdoc.BuildIssuerAuth(msoBytes, pki.DocumentSignerKey(), pki.DocumentSignerChain())
+	issuerAuth, err := mdoc.BuildIssuerAuth(msoBytes, testDocumentSigner(t, pki).Key, testDocumentSigner(t, pki).Chain())
 	if err != nil {
 		t.Fatalf("BuildIssuerAuth: %v", err)
 	}
@@ -626,4 +626,14 @@ func TestSummarizeCredentialMdoc(t *testing.T) {
 	if _, ok := nsClaims["age_over_18"]; !ok {
 		t.Fatalf("expected disclosed age_over_18 element in summary claims, got %v", nsClaims)
 	}
+}
+
+// testDocumentSigner returns the issuer PKI's current document signer.
+func testDocumentSigner(t testing.TB, pki *mdoc.IssuerPKI) mdoc.DocumentSigner {
+	t.Helper()
+	signer, err := pki.DocumentSigner(time.Now())
+	if err != nil {
+		t.Fatalf("document signer: %v", err)
+	}
+	return signer
 }

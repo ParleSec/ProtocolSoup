@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"os"
@@ -110,13 +111,13 @@ func issueMdocForVerifierWithProtectedHeader(t *testing.T, deviceKey *ecdsa.Priv
 	}
 	var issuerAuth []byte
 	if protected == nil {
-		issuerAuth, err = mdoc.BuildIssuerAuth(msoBytes, pki.DocumentSignerKey(), pki.DocumentSignerChain())
+		issuerAuth, err = mdoc.BuildIssuerAuth(msoBytes, testDocumentSigner(t, pki).Key, testDocumentSigner(t, pki).Chain())
 	} else {
 		unprotected := intcose.UnprotectedHeader{}
-		if err := intcose.SetX5Chain(unprotected, pki.DocumentSignerChain()); err != nil {
+		if err := intcose.SetX5Chain(unprotected, testDocumentSigner(t, pki).Chain()); err != nil {
 			t.Fatalf("SetX5Chain: %v", err)
 		}
-		issuerAuth, err = intcose.Sign1Untagged(msoBytes, nil, pki.DocumentSignerKey(), protected, unprotected)
+		issuerAuth, err = intcose.Sign1Untagged(msoBytes, nil, testDocumentSigner(t, pki).Key, protected, unprotected)
 	}
 	if err != nil {
 		t.Fatalf("sign IssuerAuth: %v", err)
@@ -651,4 +652,74 @@ func TestMdocVPTokenIsKeyedByCredentialQueryID(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestVerifierFollowsTheIssuerRootFile checks that the verifier trusts a root
+// the issuer adds to its root file without being restarted: the issuer writes
+// a replacement root there a lead time before any credential chains to it.
+func TestVerifierFollowsTheIssuerRootFile(t *testing.T) {
+	first, err := mdoc.GenerateIssuerPKI(mdoc.DefaultPKIParams("https://issuer.test/oid4vci"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := mdoc.GenerateIssuerPKI(mdoc.DefaultPKIParams("https://issuer.test/oid4vci"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataDir := t.TempDir()
+	t.Setenv("SHOWCASE_MDOC_PKI_PATH", "")
+	t.Setenv("MDOC_IACA_ROOT_PEM", "")
+	t.Setenv("MDOC_IACA_ROOT_PEM_FILE", "")
+	t.Setenv("OID4VP_SD_JWT_TRUST_ANCHOR_PEM", "")
+	t.Setenv("OID4VP_SD_JWT_TRUST_ANCHOR_PEM_FILE", "")
+	rootFile := filepath.Join(dataDir, "mdoc", "iaca_root.pem")
+	if err := os.MkdirAll(filepath.Dir(rootFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rootFile, first.IACARootPEM(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	p := NewPlugin()
+	if err := p.initMdocTrustAnchors(dataDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.initSDJWTIssuerTrustAnchors(dataDir); err != nil {
+		t.Fatal(err)
+	}
+	p.issuerRoots.watch(dataDir)
+
+	trustsSecond := func(anchors issuerTrustAnchors) (mdocTrust, sdJWTTrust bool) {
+		leaf := testDocumentSigner(t, second).Certificate
+		options := x509.VerifyOptions{CurrentTime: time.Now(), KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}
+		options.Roots = anchors.mdoc
+		_, mdocErr := leaf.Verify(options)
+		options.Roots = anchors.sdJWT
+		_, sdJWTErr := leaf.Verify(options)
+		return mdocErr == nil, sdJWTErr == nil
+	}
+	if mdocTrust, sdJWTTrust := trustsSecond(p.issuerTrust()); mdocTrust || sdJWTTrust || len(p.issuerTrust().mdocCerts) != 1 {
+		t.Fatal("the verifier trusts a root that is not in the issuer's root file")
+	}
+
+	if err := os.WriteFile(rootFile, append(first.IACARootPEM(), second.IACARootPEM()...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	anchors := p.issuerTrust()
+	if mdocTrust, sdJWTTrust := trustsSecond(anchors); !mdocTrust || !sdJWTTrust {
+		t.Fatalf("the verifier does not trust a root added to the issuer's root file (mso_mdoc %v, dc+sd-jwt %v)", mdocTrust, sdJWTTrust)
+	}
+	if len(anchors.mdocCerts) != 2 {
+		t.Errorf("%d IACA roots retained for the Authority Key Identifier query, want 2", len(anchors.mdocCerts))
+	}
+}
+
+// testDocumentSigner returns the issuer PKI's current document signer.
+func testDocumentSigner(t testing.TB, pki *mdoc.IssuerPKI) mdoc.DocumentSigner {
+	t.Helper()
+	signer, err := pki.DocumentSigner(time.Now())
+	if err != nil {
+		t.Fatalf("document signer: %v", err)
+	}
+	return signer
 }

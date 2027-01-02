@@ -158,7 +158,8 @@ func (p *Plugin) verifyMdocPresentation(session *requestSession, rawPresentation
 		addPolicyReason(result, "vp_token_invalid", fmt.Sprintf("mso_mdoc vp_token did not contain a decodable DeviceResponse: %v", err))
 		return outcome, false
 	}
-	if p.mdocTrustAnchors == nil {
+	trustAnchors := p.issuerTrust().mdoc
+	if trustAnchors == nil {
 		addPolicyReason(result, "mdoc_trust_anchor_unavailable", "no ISO/IEC 18013-5 IACA trust anchor is configured for mso_mdoc verification")
 		return outcome, false
 	}
@@ -188,7 +189,7 @@ func (p *Plugin) verifyMdocPresentation(session *requestSession, rawPresentation
 		return outcome, false
 	}
 
-	docs, verr := mdoc.VerifyDeviceResponse(deviceResponse, transcriptBytes, p.mdocTrustAnchors, time.Now().UTC())
+	docs, verr := mdoc.VerifyDeviceResponse(deviceResponse, transcriptBytes, trustAnchors, time.Now().UTC())
 	if verr != nil {
 		// A device-authentication failure is most often a SessionTranscript
 		// mismatch; the error chain distinguishes issuer vs device failures.

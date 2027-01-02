@@ -61,8 +61,9 @@ func (p *Plugin) handleStatusList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Plugin) signStatusListToken() (string, error) {
-	if p.mdocPKI == nil || p.mdocPKI.DocumentSignerKey() == nil {
-		return "", fmt.Errorf("certificate-backed status list signer is unavailable")
+	signer, err := p.documentSigner()
+	if err != nil {
+		return "", fmt.Errorf("certificate-backed status list signer is unavailable: %w", err)
 	}
 	// Every allocated entry is initially valid, so the bitstring is all zeroes.
 	// Allocated indices are nevertheless tracked uniquely to avoid credential
@@ -88,17 +89,6 @@ func (p *Plugin) signStatusListToken() (string, error) {
 		},
 	})
 	token.Header["typ"] = "statuslist+jwt"
-	chain := p.mdocPKI.DocumentSignerChain()
-	if len(chain) == 0 {
-		return "", fmt.Errorf("certificate-backed status list signer chain is unavailable")
-	}
-	x5c := make([]string, 0, len(chain))
-	for _, certificate := range chain {
-		if certificate == nil {
-			return "", fmt.Errorf("certificate-backed status list signer chain contains an empty certificate")
-		}
-		x5c = append(x5c, base64.StdEncoding.EncodeToString(certificate.Raw))
-	}
-	token.Header["x5c"] = x5c
-	return token.SignedString(p.mdocPKI.DocumentSignerKey())
+	token.Header["x5c"] = documentSignerX5C(signer)
+	return token.SignedString(signer.Key)
 }

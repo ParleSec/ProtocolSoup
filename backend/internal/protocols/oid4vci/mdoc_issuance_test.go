@@ -94,7 +94,7 @@ func TestDocumentSignerCertificateCoversRoundedSignedTime(t *testing.T) {
 	defer server.Close()
 
 	now := time.Now().UTC()
-	documentSigner := testPlugin.mdocPKI.DocumentSignerCertificate()
+	documentSigner := testDocumentSigner(t, testPlugin.mdocPKI).Certificate
 	if earliest := now.Add(-credentialTimeRounding); documentSigner.NotBefore.After(earliest) {
 		t.Errorf("document signer notBefore %s is after %s, the earliest rounded signed time", documentSigner.NotBefore, earliest)
 	}
@@ -595,4 +595,14 @@ func TestMsoMdocRejectsNonECDeviceKey(t *testing.T) {
 	if credentialResp.StatusCode == http.StatusOK {
 		t.Fatal("expected mso_mdoc issuance to reject an RSA device key")
 	}
+}
+
+// testDocumentSigner returns the issuer PKI's current document signer.
+func testDocumentSigner(t testing.TB, pki *mdoc.IssuerPKI) mdoc.DocumentSigner {
+	t.Helper()
+	signer, err := pki.DocumentSigner(time.Now())
+	if err != nil {
+		t.Fatalf("document signer: %v", err)
+	}
+	return signer
 }

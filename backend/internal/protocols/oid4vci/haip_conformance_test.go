@@ -1922,7 +1922,7 @@ func TestCredentialRequestEncryptionKeyIsDedicated(t *testing.T) {
 	env := newTestEnvironment(t)
 	defer env.Server.Close()
 
-	signer := env.Plugin.mdocPKI.DocumentSignerKey()
+	signer := testDocumentSigner(t, env.Plugin.mdocPKI).Key
 	if env.Plugin.requestEncryptionKey == nil {
 		t.Fatal("request encryption key was not initialised")
 	}
@@ -2308,7 +2308,7 @@ func TestIACACRLIsServedAtTheCertificateDistributionPoint(t *testing.T) {
 	env := newTestEnvironment(t)
 	defer env.Server.Close()
 
-	signer := env.Plugin.mdocPKI.DocumentSignerCertificate()
+	signer := testDocumentSigner(t, env.Plugin.mdocPKI).Certificate
 	if len(signer.CRLDistributionPoints) != 1 {
 		t.Fatalf("document-signer cRLDistributionPoints = %v, want one URI", signer.CRLDistributionPoints)
 	}

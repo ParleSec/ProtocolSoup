@@ -454,7 +454,9 @@ func (p *Plugin) RegisterRoutes(router chi.Router) {
 	offerCapture.Post("/par", p.handlePushedAuthorizationRequest)
 	offerCapture.Post("/credential", p.handleCredential)
 	router.Get("/status-lists/{listID}", p.handleStatusList)
-	router.Get(mdoc.CRLDistributionPath, p.handleIACACRL)
+	router.Get(mdoc.CRLDistributionPrefix+"{name}", p.handleIACACRL)
+	router.Get("/iaca/roots", p.handleIACARoots)
+	router.Get("/iaca/link-certificates", p.handleIACALinkCertificates)
 	router.Get("/credential-types/university-degree", p.handleUniversityDegreeTypeMetadata)
 	router.Get("/contexts/university-degree/v1", p.handleUniversityDegreeContext)
 	router.Post("/nonce", p.handleNonce)
@@ -959,26 +961,107 @@ func (p *Plugin) issuerID() string {
 	return p.baseURL + "/oid4vci"
 }
 
-// handleIACACRL serves the CRL that the IACA root and the document-signer
-// certificate name in cRLDistributionPoints. RFC 5280 Section 4.2.1.13: "When
+// handleIACACRL serves the CRL of the IACA root whose certificate names the
+// requested URI in cRLDistributionPoints, as do the certificates that root
+// issued. Each root has its own CRL. RFC 5280 Section 4.2.1.13: "When
 // the HTTP or FTP URI scheme is used, the URI MUST point to a single DER
 // encoded CRL as specified in [RFC2585]. HTTP server implementations accessed
 // via the URI SHOULD specify the media type application/pkix-crl in the
 // content-type header field of the response."
-func (p *Plugin) handleIACACRL(w http.ResponseWriter, _ *http.Request) {
+func (p *Plugin) handleIACACRL(w http.ResponseWriter, r *http.Request) {
 	if p.mdocPKI == nil {
 		writeServerError(w, "issue IACA CRL", fmt.Errorf("issuer PKI is unavailable"))
 		return
 	}
-	der, err := p.mdocPKI.RevocationList(time.Now())
+	distributionPoint := p.issuerID() + mdoc.CRLDistributionPrefix + chi.URLParam(r, "name")
+	der, found, err := p.mdocPKI.RevocationList(time.Now(), distributionPoint)
 	if err != nil {
 		writeServerError(w, "issue IACA CRL", err)
+		return
+	}
+	if !found {
+		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("Content-Type", "application/pkix-crl")
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(der)
+}
+
+// handleIACARoots serves every current IACA root certificate as PEM: the
+// trust anchors for what this issuer signs. A replacement root is listed from
+// the moment it is generated, before any certificate chains to it, and a
+// replaced root until it expires. ISO/IEC 18013-5 clause B.1.2 calls the time
+// between the two the lead time, "time required to create and disseminate the
+// IACA root certificate before its usage period."
+func (p *Plugin) handleIACARoots(w http.ResponseWriter, _ *http.Request) {
+	if p.mdocPKI == nil {
+		writeServerError(w, "serve IACA roots", fmt.Errorf("issuer PKI is unavailable"))
+		return
+	}
+	// Reading the signer brings the PKI up to date, so a root that is due is
+	// generated and listed even when nothing has been signed lately.
+	if _, err := p.documentSigner(); err != nil {
+		writeServerError(w, "serve IACA roots", err)
+		return
+	}
+	writePEMCertificates(w, p.mdocPKI.IACARootPEM())
+}
+
+// handleIACALinkCertificates serves the link certificate of each current IACA
+// root that replaced another. ISO/IEC 18013-5 clause B.1.3: "The IA should
+// generate and distribute an IACA link certificate when doing an IACA re-key.
+// The link certificate establishes a trust path from the old IACA root
+// certificate to the new one." The response is empty until a root is replaced.
+func (p *Plugin) handleIACALinkCertificates(w http.ResponseWriter, _ *http.Request) {
+	if p.mdocPKI == nil {
+		writeServerError(w, "serve IACA link certificates", fmt.Errorf("issuer PKI is unavailable"))
+		return
+	}
+	if _, err := p.documentSigner(); err != nil {
+		writeServerError(w, "serve IACA link certificates", err)
+		return
+	}
+	writePEMCertificates(w, p.mdocPKI.IACALinkPEM())
+}
+
+// writePEMCertificates writes PEM certificates with the media type RFC 8555
+// Section 9.1 registers for them, application/pem-certificate-chain.
+func writePEMCertificates(w http.ResponseWriter, pemBytes []byte) {
+	w.Header().Set("Content-Type", "application/pem-certificate-chain")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(pemBytes)
+}
+
+// documentSigner returns the document signer key and certificate to sign with
+// now. The issuer PKI replaces them before the certificate has too little
+// validity left for what is signed (mdoc.IssuerPKI.DocumentSigner). A failure
+// there can name the store path, so it is logged and not returned: callers
+// put this error in responses.
+func (p *Plugin) documentSigner() (mdoc.DocumentSigner, error) {
+	if p.mdocPKI == nil {
+		return mdoc.DocumentSigner{}, fmt.Errorf("issuer PKI is unavailable")
+	}
+	signer, err := p.mdocPKI.DocumentSigner(time.Now())
+	if err != nil {
+		log.Printf("OID4VCI: document signer unavailable: %v", err)
+		return mdoc.DocumentSigner{}, fmt.Errorf("document signer is unavailable")
+	}
+	return signer, nil
+}
+
+// documentSignerX5C is the x5c JOSE header parameter for a JWT the document signer
+// signs: its certificate chain, leaf first and without the trust anchor, each
+// certificate base64 (not base64url) encoded DER (RFC 7515 Section 4.1.6).
+func documentSignerX5C(signer mdoc.DocumentSigner) []string {
+	chain := signer.Chain()
+	x5c := make([]string, 0, len(chain))
+	for _, certificate := range chain {
+		x5c = append(x5c, base64.StdEncoding.EncodeToString(certificate.Raw))
+	}
+	return x5c
 }
 
 // initIssuerPKI loads or creates the persistent ISO/IEC 18013-5 issuer PKI.
@@ -1001,10 +1084,15 @@ func (p *Plugin) initIssuerPKI(dataDir string) error {
 		params.Organization = org
 	}
 
+	// The document signer signs MSOs, SD-JWT VCs, status list tokens and
+	// signed metadata; the longest-lived of them decides when it is replaced.
+	params.DSSignedValidity = max(msoValidity, jwtCredentialLifetime)
+
 	pki, err := mdoc.LoadOrCreateIssuerPKI(storeDir, params)
 	if err != nil {
 		return err
 	}
+	pki.SetLogf(log.Printf)
 	p.mdocPKI = pki
 	requestEncryptionKey, err := loadOrCreateRequestEncryptionKey(storeDir)
 	if err != nil {

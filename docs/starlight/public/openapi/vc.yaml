@@ -651,22 +651,76 @@ paths:
               schema: {type: string}
         "404":
           description: Unknown status list.
-  /oid4vci/crl/mdl-iaca.crl:
+  /oid4vci/crl/{name}:
     get:
       tags: [OID4VCI]
-      summary: Retrieve the IACA certificate revocation list
+      summary: Retrieve an IACA root's certificate revocation list
       description: >-
-        The CRL named by cRLDistributionPoints in the IACA root and the
-        document-signer certificate. A single DER-encoded CRL signed by the
-        IACA (RFC 5280 Section 4.2.1.13, RFC 2585).
+        The CRL named by cRLDistributionPoints in one IACA root and in the
+        certificates that root issued. A single DER-encoded CRL signed by
+        that root (RFC 5280 Section 4.2.1.13, RFC 2585). Each root has its
+        own CRL.
       operationId: vcGetIACACRL
       security: []
+      parameters:
+        - name: name
+          in: path
+          required: true
+          description: The last path segment of the cRLDistributionPoints URI.
+          schema: {type: string}
       responses:
         "200":
           description: DER-encoded X.509 v2 CRL.
           content:
             application/pkix-crl:
               schema: {type: string, format: binary}
+        "404":
+          description: No current IACA root names this distribution point.
+        "500":
+          description: The issuer PKI is unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+  /oid4vci/iaca/roots:
+    get:
+      tags: [OID4VCI]
+      summary: Retrieve the IACA root certificates
+      description: >-
+        Every current IACA root certificate, oldest first: the trust anchors
+        for what this issuer signs. A replacement root is listed from the
+        moment it is generated, before any certificate chains to it, and a
+        replaced root until it expires.
+      operationId: vcGetIACARoots
+      security: []
+      responses:
+        "200":
+          description: PEM certificates.
+          content:
+            application/pem-certificate-chain:
+              schema: {type: string}
+        "500":
+          description: The issuer PKI is unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+  /oid4vci/iaca/link-certificates:
+    get:
+      tags: [OID4VCI]
+      summary: Retrieve the IACA link certificates
+      description: >-
+        The link certificate of each current IACA root that replaced another,
+        signed by the replaced root (ISO/IEC 18013-5 clause B.1.3). The body
+        is empty until a root is replaced.
+      operationId: vcGetIACALinkCertificates
+      security: []
+      responses:
+        "200":
+          description: PEM certificates, or an empty body.
+          content:
+            application/pem-certificate-chain:
+              schema: {type: string}
         "500":
           description: The issuer PKI is unavailable.
           content:

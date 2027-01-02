@@ -4091,6 +4091,54 @@ requirements:
         file: backend/internal/protocols/oid4vci/mdoc_issuance_test.go
         name: TestDocumentSignerCertificateCoversRoundedSignedTime
 
+  - id: MDOC-008
+    specification: iso18013-5
+    section: "B.1.1"
+    level: SHALL
+    title: IACA link certificate profile
+    question: "What profile must an IACA link certificate follow?"
+    statement: >-
+      If an IACA link certificate is created, it shall use the IACA link
+      certificate profile as defined in B.1.3.
+    roles: [issuer]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vci
+      flow: oid4vci-pre-authorized
+      credential_format: mso_mdoc
+    implementation:
+      - backend/internal/mdoc/pki.go
+    tests:
+      - package: ./internal/mdoc
+        file: backend/internal/mdoc/pki_test.go
+        name: TestIACARootIsReplacedWithALinkCertificate
+
+  - id: MDOC-009
+    specification: iso18013-5
+    section: "B.1.3"
+    level: SHOULD
+    title: IACA link certificate generated and distributed at an IACA re-key
+    question: "Should an issuing authority publish a link certificate when it replaces its IACA root key?"
+    statement: >-
+      The IA should generate and distribute an IACA link certificate when
+      doing an IACA re-key.
+    roles: [issuer]
+    applicability: applicable
+    looking_glass:
+      protocol: oid4vci
+      flow: oid4vci-pre-authorized
+      credential_format: mso_mdoc
+    implementation:
+      - backend/internal/mdoc/pki.go
+      - backend/internal/protocols/oid4vci/plugin.go
+    tests:
+      - package: ./internal/mdoc
+        file: backend/internal/mdoc/pki_test.go
+        name: TestIACARootIsReplacedWithALinkCertificate
+      - package: ./internal/protocols/oid4vci
+        file: backend/internal/protocols/oid4vci/jwt_vc_issuer_metadata_test.go
+        name: TestIACARootsAndLinkCertificatesArePublished
+
   - id: SDJWT-001
     specification: rfc9901
     section: "4.1"

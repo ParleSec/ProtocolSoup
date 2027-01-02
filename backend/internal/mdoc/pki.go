@@ -4,10 +4,11 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
+	"crypto/sha1" // #nosec G505 -- key identifier derivation mandated by ISO/IEC 18013-5 Annex B, not a security use
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -49,15 +51,15 @@ const (
 	// pkiStoreFile is the on-disk name for the persisted issuer PKI bundle.
 	pkiStoreFile = "mdoc_issuer_pki.json"
 
-	// iacaRootFile is a standalone copy of the IACA root certificate, written
-	// so a verifier can be configured to trust it without parsing the
-	// full bundle.
+	// iacaRootFile holds every current IACA root certificate, written so a
+	// verifier can be configured to trust them without parsing the full
+	// bundle. It gains a certificate when a root is replaced.
 	iacaRootFile = "iaca_root.pem"
 
-	// CRLDistributionPath is the path, below the issuer identifier, of the CRL
-	// that both certificates name in cRLDistributionPoints. The issuer serves
-	// RevocationList there.
-	CRLDistributionPath = "/crl/mdl-iaca.crl"
+	// CRLDistributionPrefix is the path, below the issuer identifier, under
+	// which each IACA root's CRL is served. A root and the certificates it
+	// issues name its CRL in cRLDistributionPoints.
+	CRLDistributionPrefix = "/crl/"
 
 	// crlValidity is the interval between a CRL's thisUpdate and nextUpdate.
 	crlValidity = 7 * 24 * time.Hour
@@ -90,9 +92,31 @@ type PKIParams struct {
 	IACAValidity time.Duration
 	// DSValidity is the document signer lifetime (at most 457 days, Table B.3).
 	DSValidity time.Duration
-	// CRLDistribution is the HTTP CRL distribution point URI, mandatory in
-	// both profiles (Table B.1 / B.3, CRLDistributionPoints).
-	CRLDistribution string
+	// DSSignedValidity is the longest validity period of anything the document
+	// signer key signs. The document signer is replaced once its certificate
+	// has less than this left, so nothing it signs is still valid after the
+	// certificate expires. Zero replaces it only once it has expired.
+	DSSignedValidity time.Duration
+	// DSLeadTime is how long before a document signer comes into use its
+	// certificate is generated and published (PublishedDocumentSignerCertificates),
+	// so a relying party that caches the issuer's key set has the key before
+	// anything is signed with it.
+	DSLeadTime time.Duration
+	// IACAUsagePeriod is how long after its notBefore an IACA root issues
+	// document signer certificates. ISO/IEC 18013-5 clause B.1.2 names it:
+	// "usage period: time during which end entity certificates will be
+	// issued", and says of the private key usage period "The recommended
+	// period is between 3 to 5 years."
+	IACAUsagePeriod time.Duration
+	// IACALeadTime is how long before the end of a root's usage period its
+	// replacement is generated and published, with a link certificate. Clause
+	// B.1.2: "lead times: time required to create and disseminate the IACA
+	// root certificate before its usage period."
+	IACALeadTime time.Duration
+	// CRLDistributionBase is the HTTP URI prefix of the CRL distribution
+	// points, mandatory in every profile (Tables B.1 to B.3,
+	// CRLDistributionPoints). Each root's CRL is served below it.
+	CRLDistributionBase string
 	// IssuerAltNameURI is the issuer contact URI carried in issuerAltName,
 	// mandatory in both profiles (Table B.1 / B.3, IssuerAltName).
 	IssuerAltNameURI string
@@ -111,15 +135,18 @@ func DefaultPKIParams(issuerID string) PKIParams {
 		base = "https://issuer.protocolsoup.example"
 	}
 	return PKIParams{
-		Country:          "US",
-		Organization:     "ProtocolSoup",
-		IACACommonName:   "ProtocolSoup mDL IACA Root",
-		DSCommonName:     "ProtocolSoup mDL Document Signer",
-		IACAValidity:     10 * 365 * 24 * time.Hour,
-		DSValidity:       365 * 24 * time.Hour,
-		CRLDistribution:  base + CRLDistributionPath,
-		IssuerAltNameURI: base,
-		CredentialIssuer: base,
+		Country:             "US",
+		Organization:        "ProtocolSoup",
+		IACACommonName:      "ProtocolSoup mDL IACA Root",
+		DSCommonName:        "ProtocolSoup mDL Document Signer",
+		IACAValidity:        10 * 365 * 24 * time.Hour,
+		DSValidity:          365 * 24 * time.Hour,
+		DSLeadTime:          24 * time.Hour,
+		IACAUsagePeriod:     5 * 365 * 24 * time.Hour,
+		IACALeadTime:        180 * 24 * time.Hour,
+		CRLDistributionBase: base + CRLDistributionPrefix,
+		IssuerAltNameURI:    base,
+		CredentialIssuer:    base,
 	}
 }
 
@@ -146,7 +173,21 @@ func (p PKIParams) validate() error {
 	if p.DSValidity > p.IACAValidity {
 		return errors.New("mdoc: DS validity must not exceed IACA validity")
 	}
-	if strings.TrimSpace(p.CRLDistribution) == "" {
+	if p.DSSignedValidity < 0 || p.DSLeadTime < 0 || p.DSSignedValidity+p.DSLeadTime >= p.DSValidity-certificateBackdate {
+		return fmt.Errorf("mdoc: DS signed validity %s plus lead time %s must be shorter than the DS validity %s less the %s backdate, or no certificate could be signed with", p.DSSignedValidity, p.DSLeadTime, p.DSValidity, certificateBackdate)
+	}
+	if p.IACAUsagePeriod <= 0 || p.IACALeadTime < 0 || p.IACALeadTime >= p.IACAUsagePeriod {
+		return fmt.Errorf("mdoc: IACA usage period %s must be positive and longer than the lead time %s", p.IACAUsagePeriod, p.IACALeadTime)
+	}
+	// Clause B.1.2: the validity period is "the sum of" the longest validity
+	// of the end entity certificates, the usage period and the lead times. The
+	// lead time here is spent inside the previous root's usage period, so the
+	// root has to cover its own usage period and the last certificate issued
+	// in it.
+	if p.IACAValidity < certificateBackdate+p.IACAUsagePeriod+p.DSValidity {
+		return fmt.Errorf("mdoc: IACA validity %s does not cover its usage period %s and a DS certificate issued at the end of it (%s)", p.IACAValidity, p.IACAUsagePeriod, p.DSValidity)
+	}
+	if strings.TrimSpace(p.CRLDistributionBase) == "" {
 		return errors.New("mdoc: CRL distribution point is required (Table B.1 / B.3)")
 	}
 	if strings.TrimSpace(p.IssuerAltNameURI) == "" {
@@ -166,70 +207,377 @@ func (p PKIParams) credentialIssuerURI() (*url.URL, error) {
 	return parsed, nil
 }
 
-// IssuerPKI holds the persistent IACA root and the document signer chained to
-// it. The document-signer private key signs IssuerAuth; the document-signer
-// certificate (leaf only, the IACA root is the verifier's trust anchor and is
-// excluded) is carried in the COSE x5chain.
+// iacaRoot is one IACA root. key is kept for as long as the certificate is
+// valid, because the root signs its CRL for as long as any certificate it
+// issued can be. link is the link certificate the previous root issued for
+// this one, nil for a root that replaced none.
+type iacaRoot struct {
+	cert *x509.Certificate
+	key  *ecdsa.PrivateKey
+	link *x509.Certificate
+}
+
+// IssuerPKI holds the persistent IACA roots and the document signers chained
+// to them. Both are replaced over time without a gap: a replacement is
+// generated and published a lead time before it comes into use, and what it
+// replaces stays published until it expires.
 type IssuerPKI struct {
-	iacaCert  *x509.Certificate
-	iacaKey   *ecdsa.PrivateKey
-	dsCert    *x509.Certificate
-	dsKey     *ecdsa.PrivateKey
+	params    PKIParams
+	dir       string
 	createdAt time.Time
+	logf      func(format string, args ...any)
+
+	// mu guards everything below.
+	mu sync.Mutex
+	// roots holds the unexpired IACA roots, oldest first.
+	roots []*iacaRoot
+	// signer signs now. next is generated a lead time before it takes over.
+	// retired holds the certificates of replaced signers that have not expired.
+	signer  DocumentSigner
+	next    *DocumentSigner
+	retired []*x509.Certificate
+	// unsaved is set while the store on disk is behind this state.
+	unsaved      bool
+	lastStoreErr string
 }
 
-// DocumentSignerKey returns the document-signer private key used to sign
-// IssuerAuth (COSE_Sign1).
-func (p *IssuerPKI) DocumentSignerKey() *ecdsa.PrivateKey { return p.dsKey }
+// DocumentSigner is a document signer private key with its certificate. The
+// key signs IssuerAuth (COSE_Sign1) and the issuer's certificate-backed JWTs.
+type DocumentSigner struct {
+	Key         *ecdsa.PrivateKey
+	Certificate *x509.Certificate
+}
 
-// DocumentSignerChain returns the x5chain to embed in IssuerAuth: the document
-// signer certificate leaf-first, excluding the IACA root (ISO/IEC 18013-5
-// clause 9.1.2.4 / RFC 9360 Section 2 -- the trust anchor is configured at the
+// Chain returns the x5chain to embed beside a signature: the document signer
+// certificate leaf-first, excluding the IACA root (ISO/IEC 18013-5 clause
+// 9.1.2.4 / RFC 9360 Section 2 -- the trust anchor is configured at the
 // verifier, not carried in the chain).
-func (p *IssuerPKI) DocumentSignerChain() []*x509.Certificate {
-	return []*x509.Certificate{p.dsCert}
+func (s DocumentSigner) Chain() []*x509.Certificate {
+	return []*x509.Certificate{s.Certificate}
 }
 
-// IACACertificate returns the IACA root certificate (the verifier trust anchor).
-func (p *IssuerPKI) IACACertificate() *x509.Certificate { return p.iacaCert }
+// SetLogf sets where the PKI reports what it does on its own: generating and
+// bringing into use a document signer or an IACA root, and a failed write of
+// the store.
+func (p *IssuerPKI) SetLogf(logf func(format string, args ...any)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.logf = logf
+}
 
-// DocumentSignerCertificate returns the document signer leaf certificate.
-func (p *IssuerPKI) DocumentSignerCertificate() *x509.Certificate { return p.dsCert }
+func (p *IssuerPKI) log(format string, args ...any) {
+	if p.logf != nil {
+		p.logf(format, args...)
+	}
+}
 
-// TrustAnchors returns a certificate pool containing the IACA root, suitable
-// for VerifyIssuerSigned.
+// DocumentSigner returns the key and certificate to sign with at now. A reader
+// validates the certificate at the time it verifies, so a signature is only
+// useful while its certificate is valid: once the certificate has less than
+// DSSignedValidity left, the next signer takes over. ISO/IEC 18013-5 does not
+// say when an issuing authority replaces its document signer; the OpenID
+// Foundation conformance suite's issuer follows the same rule, giving its
+// certificate a validity period that covers every MSO signed under it.
+//
+// The key and certificate are returned together so a caller never pairs one
+// signer's key with another's certificate. A replaced private key is
+// discarded; its certificate stays published until it expires.
+//
+// A failed write of the store does not fail the call: the signer is valid
+// without it, the failure is reported through SetLogf, and the write is tried
+// again on the next call.
+func (p *IssuerPKI) DocumentSigner(now time.Time) (DocumentSigner, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.advance(now.UTC()); err != nil {
+		return DocumentSigner{}, err
+	}
+	return p.signer, nil
+}
+
+// PublishedDocumentSignerCertificates returns the certificates whose keys an
+// issuer that publishes its signing keys lists at now: the signer in use
+// first, then the next signer once it has been generated, then each replaced
+// signer whose certificate has not expired, newest first. Credentials signed
+// under a replaced signer can still be valid, and the next signer is listed
+// before it signs anything so that a cached copy of the list already has it.
+func (p *IssuerPKI) PublishedDocumentSignerCertificates(now time.Time) ([]*x509.Certificate, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.advance(now.UTC()); err != nil {
+		return nil, err
+	}
+	published := []*x509.Certificate{p.signer.Certificate}
+	if p.next != nil {
+		published = append(published, p.next.Certificate)
+	}
+	return append(published, p.retired...), nil
+}
+
+// advance brings the PKI to now: it drops what has expired, generates and
+// publishes a replacement IACA root and the next document signer once their
+// lead times begin, moves to the next signer once the current one's
+// certificate can no longer cover what it signs, and writes the store when
+// any of that changed it. The caller holds mu.
+func (p *IssuerPKI) advance(now time.Time) error {
+	if err := p.advanceRoots(now); err != nil {
+		return err
+	}
+	if err := p.advanceSigner(now); err != nil {
+		return err
+	}
+	p.save()
+	return nil
+}
+
+// usageEnd is when root stops issuing document signer certificates.
+func (p *IssuerPKI) usageEnd(root *iacaRoot) time.Time {
+	return root.cert.NotBefore.Add(p.params.IACAUsagePeriod)
+}
+
+// advanceRoots drops expired roots and, once the newest root is within
+// IACALeadTime of the end of its usage period, generates its replacement and
+// the link certificate from one to the other (clause B.1.3: "The IA should
+// generate and distribute an IACA link certificate when doing an IACA
+// re-key."). The replacement is a trust anchor from then on and issues
+// document signer certificates once the usage period ends (issuingRoot).
+func (p *IssuerPKI) advanceRoots(now time.Time) error {
+	live := p.roots[:0:0]
+	for _, root := range p.roots {
+		if !now.After(root.cert.NotAfter) {
+			live = append(live, root)
+		}
+	}
+	if len(live) != len(p.roots) {
+		p.roots, p.unsaved = live, true
+	}
+
+	var previous *iacaRoot
+	if len(p.roots) > 0 {
+		previous = p.roots[len(p.roots)-1]
+		if now.Before(p.usageEnd(previous).Add(-p.params.IACALeadTime)) {
+			return nil
+		}
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return fmt.Errorf("mdoc: generate IACA key: %w", err)
+	}
+	cert, err := buildIACACertificate(p.params, key, now)
+	if err != nil {
+		return err
+	}
+	root := &iacaRoot{cert: cert, key: key}
+	if previous == nil && p.signer.Certificate != nil {
+		p.log("mdoc: every IACA root had expired; generated a new root (notAfter %s) that no link certificate leads to", cert.NotAfter.UTC().Format(time.RFC3339))
+	} else if previous != nil {
+		root.link, err = buildIACALinkCertificate(p.params, previous, cert, now)
+		if err != nil {
+			return err
+		}
+		p.log("mdoc: generated the next IACA root (notAfter %s) and its link certificate; it issues document signer certificates from %s",
+			cert.NotAfter.UTC().Format(time.RFC3339), p.usageEnd(previous).UTC().Format(time.RFC3339))
+	}
+	p.roots, p.unsaved = append(p.roots, root), true
+	return nil
+}
+
+// issuingRoot is the root that issues a document signer certificate at now:
+// the newest root whose predecessor's usage period has ended, so a replacement
+// root is published for its lead time before any certificate chains to it.
+func (p *IssuerPKI) issuingRoot(now time.Time) *iacaRoot {
+	for i := len(p.roots) - 1; i > 0; i-- {
+		if !now.Before(p.usageEnd(p.roots[i-1])) {
+			return p.roots[i]
+		}
+	}
+	return p.roots[0]
+}
+
+// documentSignerDue reports whether something signed at now and valid for
+// DSSignedValidity would outlive cert.
+func (p *IssuerPKI) documentSignerDue(cert *x509.Certificate, now time.Time) bool {
+	return now.Add(p.params.DSSignedValidity).After(cert.NotAfter)
+}
+
+// advanceSigner generates the next document signer DSLeadTime before the
+// current one is due for replacement, and moves to it once it is due.
+func (p *IssuerPKI) advanceSigner(now time.Time) error {
+	if kept := unexpired(p.retired, now); len(kept) != len(p.retired) {
+		p.retired, p.unsaved = kept, true
+	}
+	due := p.signer.Certificate == nil || p.documentSignerDue(p.signer.Certificate, now)
+	if p.next != nil && p.documentSignerDue(p.next.Certificate, now) {
+		// The service was not asked for a signer for so long that the next one
+		// aged out before it was used.
+		p.next, p.unsaved = nil, true
+	}
+	if p.next == nil && (due || p.documentSignerDue(p.signer.Certificate, now.Add(p.params.DSLeadTime))) {
+		next, err := p.newDocumentSigner(now)
+		if err != nil {
+			return err
+		}
+		p.next, p.unsaved = &next, true
+		if !due {
+			p.log("mdoc: generated the next document signer certificate (notAfter %s); it signs from %s",
+				next.Certificate.NotAfter.UTC().Format(time.RFC3339),
+				p.signer.Certificate.NotAfter.Add(-p.params.DSSignedValidity).UTC().Format(time.RFC3339))
+		}
+	}
+	if !due {
+		return nil
+	}
+	if replaced := p.signer.Certificate; replaced != nil {
+		p.retired = unexpired(append([]*x509.Certificate{replaced}, p.retired...), now)
+		p.log("mdoc: document signer certificate replaced (previous notAfter %s, new notAfter %s)",
+			replaced.NotAfter.UTC().Format(time.RFC3339), p.next.Certificate.NotAfter.UTC().Format(time.RFC3339))
+	}
+	p.signer, p.next, p.unsaved = *p.next, nil, true
+	return nil
+}
+
+// newDocumentSigner generates a key and has the issuing root certify it.
+func (p *IssuerPKI) newDocumentSigner(now time.Time) (DocumentSigner, error) {
+	root := p.issuingRoot(now)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return DocumentSigner{}, fmt.Errorf("mdoc: generate DS key: %w", err)
+	}
+	cert, err := buildDocumentSignerCertificate(p.params, root.cert, root.key, &key.PublicKey, now)
+	if err != nil {
+		return DocumentSigner{}, err
+	}
+	if p.documentSignerDue(cert, now) {
+		return DocumentSigner{}, fmt.Errorf("mdoc: the IACA root expires %s, too soon to issue a document signer certificate that outlasts what it signs (%s)", root.cert.NotAfter.UTC().Format(time.RFC3339), p.params.DSSignedValidity)
+	}
+	return DocumentSigner{Key: key, Certificate: cert}, nil
+}
+
+// save writes the store when it is behind. A failure leaves unsaved set, so
+// the next call tries again, and is reported once per distinct error.
+func (p *IssuerPKI) save() {
+	if !p.unsaved || p.dir == "" {
+		p.unsaved = false
+		return
+	}
+	if err := p.persist(p.dir); err != nil {
+		if msg := err.Error(); msg != p.lastStoreErr {
+			p.lastStoreErr = msg
+			p.log("mdoc: the issuer PKI store at %q could not be written and is behind what the issuer signs with; a restart before it is written loses the newest keys: %v", p.dir, err)
+		}
+		return
+	}
+	p.unsaved, p.lastStoreErr = false, ""
+}
+
+func unexpired(certs []*x509.Certificate, now time.Time) []*x509.Certificate {
+	kept := make([]*x509.Certificate, 0, len(certs))
+	for _, cert := range certs {
+		if !now.After(cert.NotAfter) {
+			kept = append(kept, cert)
+		}
+	}
+	return kept
+}
+
+// IACACertificate returns the IACA root the current document signer
+// certificate chains to.
+func (p *IssuerPKI) IACACertificate() *x509.Certificate {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.signerRoot().cert
+}
+
+func (p *IssuerPKI) signerRoot() *iacaRoot {
+	for _, root := range p.roots {
+		if p.signer.Certificate != nil && p.signer.Certificate.CheckSignatureFrom(root.cert) == nil {
+			return root
+		}
+	}
+	return p.roots[len(p.roots)-1]
+}
+
+// IACACertificates returns every current IACA root, oldest first. All of them
+// are trust anchors: a replacement from the moment it is generated, a replaced
+// root until it expires.
+func (p *IssuerPKI) IACACertificates() []*x509.Certificate {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	certs := make([]*x509.Certificate, 0, len(p.roots))
+	for _, root := range p.roots {
+		certs = append(certs, root.cert)
+	}
+	return certs
+}
+
+// IACALinkCertificates returns the link certificate of each current root that
+// replaced another, oldest first. Each is signed by the replaced root, so a
+// relying party that trusts the replaced root can establish trust in the new
+// one (clause B.1.3: "The link certificate establishes a trust path from the
+// old IACA root certificate to the new one.").
+func (p *IssuerPKI) IACALinkCertificates() []*x509.Certificate {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var links []*x509.Certificate
+	for _, root := range p.roots {
+		if root.link != nil {
+			links = append(links, root.link)
+		}
+	}
+	return links
+}
+
+// TrustAnchors returns a certificate pool containing every current IACA root,
+// suitable for VerifyIssuerSigned.
 func (p *IssuerPKI) TrustAnchors() *x509.CertPool {
 	pool := x509.NewCertPool()
-	pool.AddCert(p.iacaCert)
+	for _, cert := range p.IACACertificates() {
+		pool.AddCert(cert)
+	}
 	return pool
 }
 
 // Country returns the issuing country code from the IACA subject.
 func (p *IssuerPKI) Country() string {
-	if len(p.iacaCert.Subject.Country) > 0 {
-		return p.iacaCert.Subject.Country[0]
+	if country := p.IACACertificate().Subject.Country; len(country) > 0 {
+		return country[0]
 	}
 	return ""
 }
 
 // Organization returns the issuing organisation from the IACA subject.
 func (p *IssuerPKI) Organization() string {
-	if len(p.iacaCert.Subject.Organization) > 0 {
-		return p.iacaCert.Subject.Organization[0]
+	if organization := p.IACACertificate().Subject.Organization; len(organization) > 0 {
+		return organization[0]
 	}
 	return ""
 }
 
-// IACARootPEM returns the IACA root certificate PEM, the value a verifier loads
-// as its configured mdoc trust anchor.
+// IACARootPEM returns every current IACA root certificate as PEM, the value a
+// verifier loads as its configured mdoc trust anchors.
 func (p *IssuerPKI) IACARootPEM() []byte {
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: p.iacaCert.Raw})
+	return certsPEM(p.IACACertificates())
 }
 
-// RevocationList returns the current DER-encoded CRL, issued and signed by the
-// IACA, for the certificates this PKI has issued. RFC 5280 Section 4.2.1.13:
+// IACALinkPEM returns the current IACA link certificates as PEM.
+func (p *IssuerPKI) IACALinkPEM() []byte {
+	return certsPEM(p.IACALinkCertificates())
+}
+
+func certsPEM(certs []*x509.Certificate) []byte {
+	var out []byte
+	for _, cert := range certs {
+		out = append(out, certPEM(cert)...)
+	}
+	return out
+}
+
+// RevocationList returns the current DER-encoded CRL of the IACA root whose
+// certificate names distributionPoint in cRLDistributionPoints, issued and
+// signed by that root, for the certificates it has issued. The second result
+// is false when no current root names it. RFC 5280 Section 4.2.1.13:
 // "When the HTTP or FTP URI scheme is used, the URI MUST point to a single DER
-// encoded CRL as specified in [RFC2585]." The IACA has revoked no certificate,
+// encoded CRL as specified in [RFC2585]." No root has revoked a certificate,
 // so the list is empty, and RFC 5280 Section 5.1.2.6 applies: "When there are
 // no revoked certificates, the revoked certificates list MUST be absent."
 //
@@ -239,18 +587,26 @@ func (p *IssuerPKI) IACARootPEM() []byte {
 // state: it rises with time across restarts, and "if the this update field
 // (Section 5.1.2.4) in the two CRLs are not identical, the CRL numbers MUST be
 // different."
-func (p *IssuerPKI) RevocationList(now time.Time) ([]byte, error) {
-	thisUpdate := now.UTC().Truncate(time.Second)
-	der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
-		SignatureAlgorithm: x509.ECDSAWithSHA256,
-		Number:             big.NewInt(thisUpdate.Unix()),
-		ThisUpdate:         thisUpdate,
-		NextUpdate:         thisUpdate.Add(crlValidity),
-	}, p.iacaCert, p.iacaKey)
-	if err != nil {
-		return nil, fmt.Errorf("mdoc: create IACA CRL: %w", err)
+func (p *IssuerPKI) RevocationList(now time.Time, distributionPoint string) ([]byte, bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, root := range p.roots {
+		if len(root.cert.CRLDistributionPoints) != 1 || root.cert.CRLDistributionPoints[0] != distributionPoint {
+			continue
+		}
+		thisUpdate := now.UTC().Truncate(time.Second)
+		der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+			SignatureAlgorithm: x509.ECDSAWithSHA256,
+			Number:             big.NewInt(thisUpdate.Unix()),
+			ThisUpdate:         thisUpdate,
+			NextUpdate:         thisUpdate.Add(crlValidity),
+		}, root.cert, root.key)
+		if err != nil {
+			return nil, true, fmt.Errorf("mdoc: create IACA CRL: %w", err)
+		}
+		return der, true, nil
 	}
-	return der, nil
+	return nil, false, nil
 }
 
 // GenerateIssuerPKI builds a fresh IACA root and a document signer chained to
@@ -260,46 +616,29 @@ func GenerateIssuerPKI(params PKIParams) (*IssuerPKI, error) {
 		return nil, err
 	}
 	now := time.Now().UTC()
-
-	iacaKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return nil, fmt.Errorf("mdoc: generate IACA key: %w", err)
-	}
-	dsKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return nil, fmt.Errorf("mdoc: generate DS key: %w", err)
-	}
-
-	iacaCert, err := buildIACACertificate(params, iacaKey, now)
-	if err != nil {
+	pki := &IssuerPKI{params: params, createdAt: now}
+	if err := pki.advance(now); err != nil {
 		return nil, err
 	}
-	dsCert, err := buildDocumentSignerCertificate(params, iacaCert, iacaKey, &dsKey.PublicKey, now)
-	if err != nil {
-		return nil, err
-	}
-
-	return &IssuerPKI{
-		iacaCert:  iacaCert,
-		iacaKey:   iacaKey,
-		dsCert:    dsCert,
-		dsKey:     dsKey,
-		createdAt: now,
-	}, nil
+	return pki, nil
 }
 
 // LoadOrCreateIssuerPKI returns the issuer PKI persisted under dir. On first run
 // it generates and writes the IACA and DS material; on subsequent runs it loads
-// the same keys and certificates so the trust anchor and signing key remain
-// stable across restarts (device binding and verifier trust depend on this). An
-// empty dir yields an ephemeral in-memory PKI (development and tests only).
+// the same keys and certificates so the trust anchors remain stable across
+// restarts (verifier trust depends on this). Document signers and roots
+// generated later are written to the same store. An empty dir yields an
+// ephemeral in-memory PKI (development and tests only).
 //
-// The certificate of a loaded document signer is issued again, by the same IACA
-// for the same key, when it does not name params.CredentialIssuer: a store that
-// predates that name, or a deployment whose issuer URL changed. Neither the
-// trust anchor nor the signing key changes, so credentials already issued stay
-// valid and no verifier or wallet has to be configured again.
+// The certificate of a loaded document signer is issued again when it does not
+// name params.CredentialIssuer: a store that predates that name, or a
+// deployment whose issuer URL changed (nameCredentialIssuer). Neither a trust
+// anchor nor a signing key changes, so credentials already issued stay valid
+// and no verifier or wallet has to be configured again.
 func LoadOrCreateIssuerPKI(dir string, params PKIParams) (*IssuerPKI, error) {
+	if err := params.validate(); err != nil {
+		return nil, err
+	}
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
 		return GenerateIssuerPKI(params)
@@ -313,47 +652,70 @@ func LoadOrCreateIssuerPKI(dir string, params PKIParams) (*IssuerPKI, error) {
 		if loadErr != nil {
 			return nil, fmt.Errorf("mdoc: load PKI from %q: %w", path, loadErr)
 		}
-		if pki.documentSignerNames(params.CredentialIssuer) {
-			return pki, nil
-		}
-		if err := pki.reissueDocumentSigner(params, time.Now().UTC()); err != nil {
+		pki.params, pki.dir = params, dir
+		if err := pki.nameCredentialIssuer(); err != nil {
 			return nil, fmt.Errorf("mdoc: reissue document signer from %q: %w", path, err)
-		}
-		if err := pki.persist(dir); err != nil {
-			return nil, fmt.Errorf("mdoc: persist reissued document signer to %q: %w", dir, err)
 		}
 		return pki, nil
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		return nil, fmt.Errorf("mdoc: stat PKI store %q: %w", path, statErr)
 	}
 
-	pki, err := GenerateIssuerPKI(params)
-	if err != nil {
+	now := time.Now().UTC()
+	pki := &IssuerPKI{params: params, createdAt: now}
+	if err := pki.advanceRoots(now); err != nil {
 		return nil, err
 	}
+	if err := pki.advanceSigner(now); err != nil {
+		return nil, err
+	}
+	// The first write has to succeed: a PKI that exists only in memory would
+	// be replaced, trust anchor included, on the next start.
 	if err := pki.persist(dir); err != nil {
 		return nil, fmt.Errorf("mdoc: persist new PKI to %q: %w", dir, err)
 	}
+	pki.dir, pki.unsaved = dir, false
 	return pki, nil
 }
 
-// documentSignerNames reports whether the document signer certificate names
-// credentialIssuer, and nothing else, as its subjectAltName URI.
-func (p *IssuerPKI) documentSignerNames(credentialIssuer string) bool {
-	return len(p.dsCert.URIs) == 1 && p.dsCert.URIs[0].String() == credentialIssuer
+// nameCredentialIssuer issues again the certificate of the document signer in
+// use, and of the next one, when it does not name params.CredentialIssuer, and
+// nothing else, as its subjectAltName URI. The root that issued the certificate
+// issues the new one for the same key and the same validity period, so the
+// signer is still replaced when it was going to be and the published keys do
+// not change. The certificate of a replaced signer is left as it is: nothing
+// more is signed under it. The store is written by the next call that advances
+// the PKI.
+func (p *IssuerPKI) nameCredentialIssuer() error {
+	signers := []*DocumentSigner{&p.signer}
+	if p.next != nil {
+		signers = append(signers, p.next)
+	}
+	for _, signer := range signers {
+		cert := signer.Certificate
+		if len(cert.URIs) == 1 && cert.URIs[0].String() == p.params.CredentialIssuer {
+			continue
+		}
+		root := p.issuerOf(cert)
+		if root == nil {
+			return fmt.Errorf("no IACA root in the store issued the document signer certificate with serial %s", cert.SerialNumber)
+		}
+		reissued, err := issueDocumentSignerCertificate(p.params, root.cert, root.key, &signer.Key.PublicKey, cert.NotBefore, cert.NotAfter)
+		if err != nil {
+			return err
+		}
+		signer.Certificate, p.unsaved = reissued, true
+	}
+	return nil
 }
 
-// reissueDocumentSigner replaces the document signer certificate with one the
-// same IACA issues for the same key under params.
-func (p *IssuerPKI) reissueDocumentSigner(params PKIParams, now time.Time) error {
-	if err := params.validate(); err != nil {
-		return err
+// issuerOf returns the root that issued cert, or nil when none did.
+func (p *IssuerPKI) issuerOf(cert *x509.Certificate) *iacaRoot {
+	for _, root := range p.roots {
+		if cert.CheckSignatureFrom(root.cert) == nil {
+			return root
+		}
 	}
-	dsCert, err := buildDocumentSignerCertificate(params, p.iacaCert, p.iacaKey, &p.dsKey.PublicKey, now)
-	if err != nil {
-		return err
-	}
-	p.dsCert = dsCert
 	return nil
 }
 
@@ -394,7 +756,8 @@ func buildIACACertificate(params PKIParams, key *ecdsa.PrivateKey, now time.Time
 		MaxPathLenZero:        true, // pathLenConstraint = 0
 		SignatureAlgorithm:    x509.ECDSAWithSHA256,
 		SubjectKeyId:          skid,
-		CRLDistributionPoints: []string{params.CRLDistribution},
+		// Each root has its own CRL, so its distribution point is its own.
+		CRLDistributionPoints: []string{params.CRLDistributionBase + "mdl-iaca-" + hex.EncodeToString(skid) + ".crl"},
 		ExtraExtensions:       []pkix.Extension{ianExt},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
@@ -409,8 +772,22 @@ func buildIACACertificate(params PKIParams, key *ecdsa.PrivateKey, now time.Time
 }
 
 // buildDocumentSignerCertificate builds the mDL document signer leaf signed by
-// the IACA per ISO/IEC 18013-5 Table B.3 (clause B.1.1.3).
+// the IACA per ISO/IEC 18013-5 Table B.3 (clause B.1.1.3), valid from now.
 func buildDocumentSignerCertificate(params PKIParams, iaca *x509.Certificate, iacaKey *ecdsa.PrivateKey, dsPub *ecdsa.PublicKey, now time.Time) (*x509.Certificate, error) {
+	// The validity period is measured from the backdated notBefore, so it
+	// equals params.DSValidity and stays inside the Table B.3 maximum. The
+	// IACA is backdated by the same amount, so the DS is never valid before it.
+	notBefore := now.Add(-certificateBackdate)
+	notAfter := notBefore.Add(params.DSValidity)
+	if notAfter.After(iaca.NotAfter) {
+		notAfter = iaca.NotAfter // DS must not outlive the IACA (Table B.3 note).
+	}
+	return issueDocumentSignerCertificate(params, iaca, iacaKey, dsPub, notBefore, notAfter)
+}
+
+// issueDocumentSignerCertificate has the IACA certify dsPub as an mDL document
+// signer for the given validity period, per ISO/IEC 18013-5 Table B.3.
+func issueDocumentSignerCertificate(params PKIParams, iaca *x509.Certificate, iacaKey *ecdsa.PrivateKey, dsPub *ecdsa.PublicKey, notBefore, notAfter time.Time) (*x509.Certificate, error) {
 	serial, err := randomSerial()
 	if err != nil {
 		return nil, err
@@ -423,19 +800,9 @@ func buildDocumentSignerCertificate(params PKIParams, iaca *x509.Certificate, ia
 	if err != nil {
 		return nil, err
 	}
-
 	credentialIssuer, err := params.credentialIssuerURI()
 	if err != nil {
 		return nil, err
-	}
-
-	// The validity period is measured from the backdated notBefore, so it
-	// equals params.DSValidity and stays inside the Table B.3 maximum. The
-	// IACA is backdated by the same amount, so the DS is never valid before it.
-	notBefore := now.Add(-certificateBackdate)
-	notAfter := notBefore.Add(params.DSValidity)
-	if notAfter.After(iaca.NotAfter) {
-		notAfter = iaca.NotAfter // DS must not outlive the IACA (Table B.3 note).
 	}
 
 	template := &x509.Certificate{
@@ -457,7 +824,8 @@ func buildDocumentSignerCertificate(params PKIParams, iaca *x509.Certificate, ia
 		SignatureAlgorithm:    x509.ECDSAWithSHA256,
 		SubjectKeyId:          skid,
 		AuthorityKeyId:        iaca.SubjectKeyId,
-		CRLDistributionPoints: []string{params.CRLDistribution},
+		// A certificate is listed on the CRL of the root that issued it.
+		CRLDistributionPoints: iaca.CRLDistributionPoints,
 		ExtraExtensions:       []pkix.Extension{ianExt},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, iaca, dsPub, iacaKey)
@@ -467,6 +835,53 @@ func buildDocumentSignerCertificate(params PKIParams, iaca *x509.Certificate, ia
 	cert, err := x509.ParseCertificate(der)
 	if err != nil {
 		return nil, fmt.Errorf("mdoc: parse DS certificate: %w", err)
+	}
+	return cert, nil
+}
+
+// buildIACALinkCertificate builds the link certificate the old root issues for
+// the new root's key, per ISO/IEC 18013-5 Table B.2 (clause B.1.3).
+func buildIACALinkCertificate(params PKIParams, old *iacaRoot, newRoot *x509.Certificate, now time.Time) (*x509.Certificate, error) {
+	serial, err := randomSerial()
+	if err != nil {
+		return nil, err
+	}
+	ianExt, err := issuerAltNameExtension(params.IssuerAltNameURI)
+	if err != nil {
+		return nil, err
+	}
+	template := &x509.Certificate{
+		SerialNumber: serial,
+		// Table B.2 Subject: "Same exact binary value as Issuer in the new IACA
+		// root certificate." CreateCertificate takes the issuer from the old
+		// root's subject, as Table B.2 Issuer requires.
+		RawSubject: newRoot.RawIssuer,
+		NotBefore:  now.Add(-certificateBackdate),
+		// Table B.2 Not after: "Date shall not be after the "Not After" date of
+		// the old IACA root certificate."
+		NotAfter: old.cert.NotAfter,
+		// Table B.2 Key usage (critical): keyCertSign and cRLSign only.
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		MaxPathLen:            0,
+		MaxPathLenZero:        true, // pathLenConstraint = 0
+		SignatureAlgorithm:    x509.ECDSAWithSHA256,
+		// Table B.2 Subject key identifier: of the new root's key, so it equals
+		// the new root's own. Authority key identifier: "Same value as the
+		// subject key identifier of the old IACA root certificate".
+		SubjectKeyId:          newRoot.SubjectKeyId,
+		AuthorityKeyId:        old.cert.SubjectKeyId,
+		CRLDistributionPoints: old.cert.CRLDistributionPoints,
+		ExtraExtensions:       []pkix.Extension{ianExt},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, old.cert, newRoot.PublicKey, old.key)
+	if err != nil {
+		return nil, fmt.Errorf("mdoc: create IACA link certificate: %w", err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, fmt.Errorf("mdoc: parse IACA link certificate: %w", err)
 	}
 	return cert, nil
 }
@@ -483,12 +898,13 @@ func randomSerial() (*big.Int, error) {
 	return n.Add(n, big.NewInt(1)), nil
 }
 
-// subjectKeyID computes a 160-bit key identifier from the subjectPublicKey BIT
-// STRING using the RFC 7093 Section 2 method 1 derivation (the leftmost 160 bits
-// of SHA-256), which RFC 5280 Section 4.2.1.2 permits as a SubjectKeyIdentifier
-// generation method and which Tables B.1 and B.3 mandate be present. IACA SKI
-// and DS authorityKeyIdentifier are derived by this same function, so chain
-// matching stays consistent.
+// subjectKeyID computes the key identifier ISO/IEC 18013-5 Tables B.1, B.2 and
+// B.3 specify for the subject key identifier: "SHA-1 hash of the subject
+// public key BIT STRING value (excluding tag, length, and number of unused
+// bits)." It identifies the key; nothing relies on it for integrity. A DS
+// certificate's authorityKeyIdentifier and a link certificate's are copied
+// from the issuing root's certificate, so chain matching stays consistent with
+// a root generated before this derivation was used.
 func subjectKeyID(pub *ecdsa.PublicKey) ([]byte, error) {
 	der, err := x509.MarshalPKIXPublicKey(pub)
 	if err != nil {
@@ -501,8 +917,8 @@ func subjectKeyID(pub *ecdsa.PublicKey) ([]byte, error) {
 	if _, err := asn1.Unmarshal(der, &spki); err != nil {
 		return nil, fmt.Errorf("mdoc: parse subjectPublicKeyInfo for SKI: %w", err)
 	}
-	sum := sha256.Sum256(spki.SubjectPublicKey.Bytes)
-	return sum[:20], nil
+	sum := sha1.Sum(spki.SubjectPublicKey.Bytes) // #nosec G401 -- identifier derivation mandated by ISO/IEC 18013-5 Annex B
+	return sum[:], nil
 }
 
 // issuerAltNameExtension builds the non-critical issuerAltName extension (RFC
@@ -520,46 +936,106 @@ func issuerAltNameExtension(uri string) (pkix.Extension, error) {
 
 // persistedIssuerPKI is the JSON serialisation of the issuer PKI. Private keys
 // are PEM-encoded SEC1 (EC PRIVATE KEY); certificates are PEM CERTIFICATE.
+// Replaced document signers are stored as certificates only.
 type persistedIssuerPKI struct {
-	IACACertPEM string    `json:"iaca_cert_pem"`
-	IACAKeyPEM  string    `json:"iaca_key_pem"`
-	DSCertPEM   string    `json:"ds_cert_pem"`
-	DSKeyPEM    string    `json:"ds_key_pem"`
-	CreatedAt   time.Time `json:"created_at"`
+	Roots             []persistedRoot  `json:"iaca_roots,omitempty"`
+	Signer            *persistedSigner `json:"document_signer,omitempty"`
+	NextSigner        *persistedSigner `json:"next_document_signer,omitempty"`
+	RetiredDSCertPEMs []string         `json:"retired_ds_cert_pems,omitempty"`
+	CreatedAt         time.Time        `json:"created_at"`
+
+	// The four members below are how a store written before roots and
+	// signers were replaced holds its one root and one signer. They are read
+	// so that an existing deployment keeps its trust anchor, and are not
+	// written.
+	IACACertPEM string `json:"iaca_cert_pem,omitempty"`
+	IACAKeyPEM  string `json:"iaca_key_pem,omitempty"`
+	DSCertPEM   string `json:"ds_cert_pem,omitempty"`
+	DSKeyPEM    string `json:"ds_key_pem,omitempty"`
 }
 
+type persistedRoot struct {
+	CertPEM     string `json:"cert_pem"`
+	KeyPEM      string `json:"key_pem"`
+	LinkCertPEM string `json:"link_cert_pem,omitempty"`
+}
+
+type persistedSigner struct {
+	CertPEM string `json:"cert_pem"`
+	KeyPEM  string `json:"key_pem"`
+}
+
+func certPEM(cert *x509.Certificate) string {
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}))
+}
+
+func encodeSigner(signer DocumentSigner) (*persistedSigner, error) {
+	keyPEM, err := encodeECPrivatePEM(signer.Key)
+	if err != nil {
+		return nil, err
+	}
+	return &persistedSigner{CertPEM: certPEM(signer.Certificate), KeyPEM: keyPEM}, nil
+}
+
+func decodeSigner(persisted persistedSigner) (DocumentSigner, error) {
+	cert, err := parseCertPEM(persisted.CertPEM)
+	if err != nil {
+		return DocumentSigner{}, fmt.Errorf("cert: %w", err)
+	}
+	key, err := parseECPrivatePEM(persisted.KeyPEM)
+	if err != nil {
+		return DocumentSigner{}, fmt.Errorf("key: %w", err)
+	}
+	return DocumentSigner{Key: key, Certificate: cert}, nil
+}
+
+// persist writes the bundle and the trust anchor file. The caller holds mu, or
+// is the only holder of p.
 func (p *IssuerPKI) persist(dir string) error {
-	iacaKeyPEM, err := encodeECPrivatePEM(p.iacaKey)
-	if err != nil {
+	persisted := persistedIssuerPKI{CreatedAt: p.createdAt}
+	var anchors []byte
+	for _, root := range p.roots {
+		keyPEM, err := encodeECPrivatePEM(root.key)
+		if err != nil {
+			return err
+		}
+		stored := persistedRoot{CertPEM: certPEM(root.cert), KeyPEM: keyPEM}
+		if root.link != nil {
+			stored.LinkCertPEM = certPEM(root.link)
+		}
+		persisted.Roots = append(persisted.Roots, stored)
+		anchors = append(anchors, stored.CertPEM...)
+	}
+	var err error
+	if persisted.Signer, err = encodeSigner(p.signer); err != nil {
 		return err
 	}
-	dsKeyPEM, err := encodeECPrivatePEM(p.dsKey)
-	if err != nil {
-		return err
+	if p.next != nil {
+		if persisted.NextSigner, err = encodeSigner(*p.next); err != nil {
+			return err
+		}
 	}
-	persisted := persistedIssuerPKI{
-		IACACertPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: p.iacaCert.Raw})),
-		IACAKeyPEM:  iacaKeyPEM,
-		DSCertPEM:   string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: p.dsCert.Raw})),
-		DSKeyPEM:    dsKeyPEM,
-		CreatedAt:   p.createdAt,
+	for _, cert := range p.retired {
+		persisted.RetiredDSCertPEMs = append(persisted.RetiredDSCertPEMs, certPEM(cert))
 	}
 	data, err := json.MarshalIndent(persisted, "", "  ")
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(dir, pkiStoreFile)
+	if err := writeFileAtomic(filepath.Join(dir, pkiStoreFile), data); err != nil {
+		return err
+	}
+	// The verifier reads its trust anchors from this file, so it is part of
+	// the store: a root missing from it is a root the verifier does not trust.
+	return writeFileAtomic(filepath.Join(dir, iacaRootFile), anchors)
+}
+
+func writeFileAtomic(path string, data []byte) error {
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		return err
-	}
-	// Write a standalone IACA root PEM so a verifier can be configured to trust
-	// it directly as a trust anchor. Best effort; the bundle is canonical.
-	_ = os.WriteFile(filepath.Join(dir, iacaRootFile), p.IACARootPEM(), 0o600)
-	return nil
+	return os.Rename(tmp, path)
 }
 
 func loadIssuerPKI(path string) (*IssuerPKI, error) {
@@ -571,33 +1047,51 @@ func loadIssuerPKI(path string) (*IssuerPKI, error) {
 	if err := json.Unmarshal(raw, &persisted); err != nil {
 		return nil, fmt.Errorf("invalid PKI store JSON: %w", err)
 	}
-	iacaCert, err := parseCertPEM(persisted.IACACertPEM)
-	if err != nil {
-		return nil, fmt.Errorf("iaca cert: %w", err)
+	pki := &IssuerPKI{createdAt: persisted.CreatedAt}
+	if pki.createdAt.IsZero() {
+		pki.createdAt = time.Now().UTC()
 	}
-	iacaKey, err := parseECPrivatePEM(persisted.IACAKeyPEM)
-	if err != nil {
-		return nil, fmt.Errorf("iaca key: %w", err)
+	if len(persisted.Roots) == 0 && persisted.IACACertPEM != "" {
+		persisted.Roots = []persistedRoot{{CertPEM: persisted.IACACertPEM, KeyPEM: persisted.IACAKeyPEM}}
+		persisted.Signer = &persistedSigner{CertPEM: persisted.DSCertPEM, KeyPEM: persisted.DSKeyPEM}
+		pki.unsaved = true
 	}
-	dsCert, err := parseCertPEM(persisted.DSCertPEM)
-	if err != nil {
-		return nil, fmt.Errorf("ds cert: %w", err)
+	if len(persisted.Roots) == 0 || persisted.Signer == nil {
+		return nil, errors.New("the PKI store holds no IACA root or no document signer")
 	}
-	dsKey, err := parseECPrivatePEM(persisted.DSKeyPEM)
-	if err != nil {
-		return nil, fmt.Errorf("ds key: %w", err)
+	for i, stored := range persisted.Roots {
+		root := &iacaRoot{}
+		if root.cert, err = parseCertPEM(stored.CertPEM); err != nil {
+			return nil, fmt.Errorf("iaca root %d cert: %w", i, err)
+		}
+		if root.key, err = parseECPrivatePEM(stored.KeyPEM); err != nil {
+			return nil, fmt.Errorf("iaca root %d key: %w", i, err)
+		}
+		if stored.LinkCertPEM != "" {
+			if root.link, err = parseCertPEM(stored.LinkCertPEM); err != nil {
+				return nil, fmt.Errorf("iaca root %d link cert: %w", i, err)
+			}
+		}
+		pki.roots = append(pki.roots, root)
 	}
-	createdAt := persisted.CreatedAt
-	if createdAt.IsZero() {
-		createdAt = time.Now().UTC()
+	if pki.signer, err = decodeSigner(*persisted.Signer); err != nil {
+		return nil, fmt.Errorf("document signer %w", err)
 	}
-	return &IssuerPKI{
-		iacaCert:  iacaCert,
-		iacaKey:   iacaKey,
-		dsCert:    dsCert,
-		dsKey:     dsKey,
-		createdAt: createdAt,
-	}, nil
+	if persisted.NextSigner != nil {
+		next, err := decodeSigner(*persisted.NextSigner)
+		if err != nil {
+			return nil, fmt.Errorf("next document signer %w", err)
+		}
+		pki.next = &next
+	}
+	for i, encoded := range persisted.RetiredDSCertPEMs {
+		cert, err := parseCertPEM(encoded)
+		if err != nil {
+			return nil, fmt.Errorf("retired ds cert %d: %w", i, err)
+		}
+		pki.retired = append(pki.retired, cert)
+	}
+	return pki, nil
 }
 
 func encodeECPrivatePEM(key *ecdsa.PrivateKey) (string, error) {
