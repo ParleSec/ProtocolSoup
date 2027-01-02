@@ -78,7 +78,7 @@ func buildTestMdocCredentialBoundTo(t *testing.T, boundKey *ecdsa.PublicKey) tes
 	if err != nil {
 		t.Fatalf("EncodeMSOBytes: %v", err)
 	}
-	issuerAuth, err := mdoc.BuildIssuerAuth(msoBytes, pki.DocumentSignerKey(), pki.DocumentSignerChain())
+	issuerAuth, err := mdoc.BuildIssuerAuth(msoBytes, testDocumentSigner(t, pki).Key, testDocumentSigner(t, pki).Chain())
 	if err != nil {
 		t.Fatalf("BuildIssuerAuth: %v", err)
 	}
@@ -90,4 +90,14 @@ func buildTestMdocCredentialBoundTo(t *testing.T, boundKey *ecdsa.PublicKey) tes
 		credential:   base64.RawURLEncoding.EncodeToString(encoded),
 		trustAnchors: pki.TrustAnchors(),
 	}
+}
+
+// testDocumentSigner returns the issuer PKI's current document signer.
+func testDocumentSigner(t testing.TB, pki *mdoc.IssuerPKI) mdoc.DocumentSigner {
+	t.Helper()
+	signer, err := pki.DocumentSigner(time.Now())
+	if err != nil {
+		t.Fatalf("document signer: %v", err)
+	}
+	return signer
 }

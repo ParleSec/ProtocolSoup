@@ -138,9 +138,10 @@ const trustedAuthorityTypeAKI = "aki"
 // enforces on the response, not a decorative hint. Roots without a
 // SubjectKeyIdentifier are skipped, since there is no AKI to advertise.
 func (p *Plugin) mdocTrustedAuthorityAKIs() []string {
-	values := make([]string, 0, len(p.mdocTrustAnchorCerts))
-	seen := make(map[string]struct{}, len(p.mdocTrustAnchorCerts))
-	for _, cert := range p.mdocTrustAnchorCerts {
+	roots := p.issuerTrust().mdocCerts
+	values := make([]string, 0, len(roots))
+	seen := make(map[string]struct{}, len(roots))
+	for _, cert := range roots {
 		if cert == nil || len(cert.SubjectKeyId) == 0 {
 			continue
 		}

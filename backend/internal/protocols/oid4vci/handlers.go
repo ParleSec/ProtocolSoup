@@ -3,7 +3,6 @@ package oid4vci
 import (
 	"context"
 	"crypto/subtle"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -148,12 +147,9 @@ func (p *Plugin) credentialIssuerMetadata(issuerID, nonceEndpoint string) map[st
 }
 
 func (p *Plugin) signCredentialIssuerMetadata(metadata map[string]interface{}) (string, error) {
-	if p.mdocPKI == nil || p.mdocPKI.DocumentSignerKey() == nil {
-		return "", fmt.Errorf("certificate-backed metadata signer is unavailable")
-	}
-	chain := p.mdocPKI.DocumentSignerChain()
-	if len(chain) == 0 {
-		return "", fmt.Errorf("certificate-backed metadata signer chain is unavailable")
+	signer, err := p.documentSigner()
+	if err != nil {
+		return "", fmt.Errorf("certificate-backed metadata signer is unavailable: %w", err)
 	}
 	now := time.Now().UTC()
 	claims := jwt.MapClaims{
@@ -167,15 +163,8 @@ func (p *Plugin) signCredentialIssuerMetadata(metadata map[string]interface{}) (
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
 	token.Header["typ"] = "openidvci-issuer-metadata+jwt"
-	x5c := make([]string, 0, len(chain))
-	for _, certificate := range chain {
-		if certificate == nil {
-			return "", fmt.Errorf("certificate-backed metadata signer chain contains an empty certificate")
-		}
-		x5c = append(x5c, base64.StdEncoding.EncodeToString(certificate.Raw))
-	}
-	token.Header["x5c"] = x5c
-	return token.SignedString(p.mdocPKI.DocumentSignerKey())
+	token.Header["x5c"] = documentSignerX5C(signer)
+	return token.SignedString(signer.Key)
 }
 
 func (p *Plugin) handleUniversityDegreeTypeMetadata(w http.ResponseWriter, r *http.Request) {

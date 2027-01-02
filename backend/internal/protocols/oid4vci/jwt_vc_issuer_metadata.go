@@ -1,11 +1,15 @@
 package oid4vci
 
 import (
+	"crypto/ecdsa"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/ParleSec/ProtocolSoup/internal/crypto"
 	"github.com/ParleSec/ProtocolSoup/internal/lookingglass"
@@ -37,21 +41,40 @@ func (p *Plugin) jwtVCIssuerMetadataPath() string {
 	return jwtVCIssuerWellKnown + "/" + issuerPath
 }
 
-// sdJWTVCSignerJWK is the public key every SD-JWT VC is signed with: the
-// certificate-backed ES256 key whose chain the credential carries in x5c.
-// Its kid is the key's RFC 7638 thumbprint, and the credential's kid header
-// parameter carries the same value: Section 5.2 says "It is RECOMMENDED that
-// the JWT contains a kid JWT header parameter that can be used to look up the
-// public key in the JWK Set included by value or referenced in the JWT VC
-// Issuer Metadata."
-func (p *Plugin) sdJWTVCSignerJWK() (crypto.JWK, error) {
-	if p.mdocPKI == nil || p.mdocPKI.DocumentSignerKey() == nil {
-		return crypto.JWK{}, fmt.Errorf("certificate-backed credential signer is unavailable")
-	}
-	jwk := crypto.JWKFromECPublicKey(&p.mdocPKI.DocumentSignerKey().PublicKey, "")
+// sdJWTVCSignerJWK is the public key of a document signer certificate, the
+// certificate-backed ES256 key an SD-JWT VC is signed with and whose chain the
+// credential carries in x5c. Its kid is the key's RFC 7638 thumbprint, and the
+// credential's kid header parameter carries the same value: Section 5.2 says
+// "It is RECOMMENDED that the JWT contains a kid JWT header parameter that can
+// be used to look up the public key in the JWK Set included by value or
+// referenced in the JWT VC Issuer Metadata."
+func sdJWTVCSignerJWK(certificate *x509.Certificate) crypto.JWK {
+	jwk := crypto.JWKFromECPublicKey(certificate.PublicKey.(*ecdsa.PublicKey), "")
 	jwk.Kid = jwk.Thumbprint()
 	jwk.Use = "sig"
-	return jwk, nil
+	return jwk
+}
+
+// sdJWTVCSignerJWKS is the key set JWT VC Issuer Metadata publishes: the
+// current signing key first, then the next one, listed before anything is
+// signed with it so that a recipient's cached copy of this document already
+// holds it, then the key of each replaced document signer whose certificate
+// has not expired, because an SD-JWT VC signed with one of those can still be
+// valid and its kid has to select a key here.
+func (p *Plugin) sdJWTVCSignerJWKS() (crypto.JWKS, error) {
+	if p.mdocPKI == nil {
+		return crypto.JWKS{}, fmt.Errorf("certificate-backed credential signer is unavailable")
+	}
+	published, err := p.mdocPKI.PublishedDocumentSignerCertificates(time.Now())
+	if err != nil {
+		log.Printf("OID4VCI: document signer unavailable: %v", err)
+		return crypto.JWKS{}, fmt.Errorf("certificate-backed credential signer is unavailable")
+	}
+	keys := make([]crypto.JWK, 0, len(published))
+	for _, certificate := range published {
+		keys = append(keys, sdJWTVCSignerJWK(certificate))
+	}
+	return crypto.JWKS{Keys: keys}, nil
 }
 
 // handleJWTVCIssuerMetadata serves the JWT VC Issuer Metadata configuration.
@@ -62,7 +85,7 @@ func (p *Plugin) sdJWTVCSignerJWK() (crypto.JWK, error) {
 // Metadata MUST include either jwks_uri or jwks in their JWT VC Issuer
 // Metadata, but not both."
 func (p *Plugin) handleJWTVCIssuerMetadata(w http.ResponseWriter, r *http.Request) {
-	signer, err := p.sdJWTVCSignerJWK()
+	jwks, err := p.sdJWTVCSignerJWKS()
 	if err != nil {
 		writeOID4VCIError(w, http.StatusInternalServerError, "server_error", err.Error())
 		return
@@ -70,7 +93,11 @@ func (p *Plugin) handleJWTVCIssuerMetadata(w http.ResponseWriter, r *http.Reques
 	issuer := nowIssuer(p.issuerID())
 	metadata := map[string]interface{}{
 		"issuer": issuer,
-		"jwks":   crypto.JWKS{Keys: []crypto.JWK{signer}},
+		"jwks":   jwks,
+	}
+	kids := make([]string, 0, len(jwks.Keys))
+	for _, key := range jwks.Keys {
+		kids = append(kids, key.Kid)
 	}
 
 	p.emitEvent(
@@ -80,7 +107,7 @@ func (p *Plugin) handleJWTVCIssuerMetadata(w http.ResponseWriter, r *http.Reques
 		map[string]interface{}{
 			"issuer":        issuer,
 			"metadata_path": p.jwtVCIssuerMetadataPath(),
-			"keys":          []string{signer.Kid},
+			"keys":          kids,
 		},
 		lookingglass.Annotation{
 			Type:        lookingglass.AnnotationTypeExplanation,

@@ -181,26 +181,15 @@ func (d *sdJWTCredentialIssuerDriver) IssueCredential(subject string, configurat
 	// SD-JWT VC draft 11 Section 3.5: the chain in x5c, leaf first and
 	// without the trust anchor, or the key kid selects from JWT VC Issuer
 	// Metadata (jwt_vc_issuer_metadata.go).
-	issuerJWK, err := d.plugin.sdJWTVCSignerJWK()
+	signer, err := d.plugin.documentSigner()
 	if err != nil {
-		return nil, err
-	}
-	chain := d.plugin.mdocPKI.DocumentSignerChain()
-	if len(chain) == 0 || chain[0] == nil {
-		return nil, fmt.Errorf("certificate-backed credential signer chain is unavailable")
-	}
-	x5c := make([]string, 0, len(chain))
-	for _, certificate := range chain {
-		if certificate == nil {
-			return nil, fmt.Errorf("certificate-backed credential signer chain contains an empty certificate")
-		}
-		x5c = append(x5c, base64.StdEncoding.EncodeToString(certificate.Raw))
+		return nil, fmt.Errorf("certificate-backed credential signer is unavailable: %w", err)
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
 	token.Header["typ"] = "dc+sd-jwt"
-	token.Header["kid"] = issuerJWK.Kid
-	token.Header["x5c"] = x5c
-	issuerSignedJWT, err := token.SignedString(d.plugin.mdocPKI.DocumentSignerKey())
+	token.Header["kid"] = sdJWTVCSignerJWK(signer.Certificate).Kid
+	token.Header["x5c"] = documentSignerX5C(signer)
+	issuerSignedJWT, err := token.SignedString(signer.Key)
 	if err != nil {
 		return nil, err
 	}
@@ -375,8 +364,9 @@ func (d *msoMdocCredentialIssuerDriver) IssueCredential(subject string, configur
 	if d == nil || d.plugin == nil {
 		return nil, fmt.Errorf("mso_mdoc credential issuer driver is unavailable")
 	}
-	if d.plugin.mdocPKI == nil {
-		return nil, fmt.Errorf("mso_mdoc issuer pki is unavailable")
+	signer, err := d.plugin.documentSigner()
+	if err != nil {
+		return nil, fmt.Errorf("mso_mdoc issuer pki is unavailable: %w", err)
 	}
 	if wallet == nil {
 		return nil, fmt.Errorf("wallet context is required")
@@ -437,7 +427,7 @@ func (d *msoMdocCredentialIssuerDriver) IssueCredential(subject string, configur
 	if err != nil {
 		return nil, fmt.Errorf("encode MSO: %w", err)
 	}
-	issuerAuth, err := mdoc.BuildIssuerAuth(msoBytes, d.plugin.mdocPKI.DocumentSignerKey(), d.plugin.mdocPKI.DocumentSignerChain())
+	issuerAuth, err := mdoc.BuildIssuerAuth(msoBytes, signer.Key, signer.Chain())
 	if err != nil {
 		return nil, fmt.Errorf("sign IssuerAuth: %w", err)
 	}

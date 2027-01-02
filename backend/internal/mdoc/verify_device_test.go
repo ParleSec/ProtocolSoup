@@ -49,7 +49,7 @@ func issueTestCredential(t *testing.T, deviceKey *ecdsa.PrivateKey, validity Val
 	if err != nil {
 		t.Fatalf("EncodeMSOBytes: %v", err)
 	}
-	issuerAuth, err := BuildIssuerAuth(msoBytes, pki.DocumentSignerKey(), pki.DocumentSignerChain())
+	issuerAuth, err := BuildIssuerAuth(msoBytes, testDocumentSigner(t, pki).Key, testDocumentSigner(t, pki).Chain())
 	if err != nil {
 		t.Fatalf("BuildIssuerAuth: %v", err)
 	}

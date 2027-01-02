@@ -69,7 +69,8 @@ OpenID for Verifiable Credential Issuance (OID4VCI 1.0) endpoints exposed by the
 - JWT VC Issuer Metadata at `/.well-known/jwt-vc-issuer/oid4vci`, and every
   SD-JWT VC signed with the certificate-backed ES256 key and carrying `x5c`
   (the certificate names the Credential Issuer Identifier in a subjectAltName
-  URI and is reissued with the same key when that identifier changes),
+  URI and is reissued for the same key and validity period when that
+  identifier changes),
   so a recipient can validate the key by either Issuer Signature Mechanism of
   SD-JWT VC draft 11 Section 3.5
 - Signed Credential Issuer Metadata and HAIP SD-JWT
@@ -128,7 +129,9 @@ The default and lead `credential_configurations_supported` entry is the ISO/IEC 
 | `/deferred_credential` | `POST` | Poll deferred transaction |
 | `/notification` | `POST` | Report the storage outcome for an issued credential |
 | `/status-lists/{listID}` | `GET` | Retrieve the signed OAuth Status List Token used by HAIP SD-JWT VC credentials |
-| `/crl/mdl-iaca.crl` | `GET` | Retrieve the DER-encoded CRL signed by the IACA, at the URI the IACA and document-signer certificates carry in `cRLDistributionPoints` (RFC 5280 Section 4.2.1.13) |
+| `/crl/{name}` | `GET` | Retrieve the DER-encoded CRL of one IACA root, signed by that root, at the URI the root and the certificates it issued carry in `cRLDistributionPoints` (RFC 5280 Section 4.2.1.13). Each root has its own CRL; an unknown name is `404` |
+| `/iaca/roots` | `GET` | Retrieve every current IACA root certificate as PEM (`application/pem-certificate-chain`): the trust anchors for what this issuer signs |
+| `/iaca/link-certificates` | `GET` | Retrieve the IACA link certificates as PEM, one for each current root that replaced another (ISO/IEC 18013-5 clause B.1.3). Empty until a root is replaced |
 | `/credential-types/university-degree` | `GET` | Retrieve ProtocolSoup's HAIP SD-JWT VC Type Metadata |
 | `/contexts/university-degree/v1` | `GET` | Retrieve the JSON-LD context (`application/ld+json`) that defines the terms of the university degree `jwt_vc_json`, `jwt_vc_json-ld` and `ldp_vc` credentials |
 | `/offers/pre-authorized` | `POST` | Create pre-authorized offer |
@@ -175,6 +178,9 @@ The default and lead `credential_configurations_supported` entry is the ISO/IEC 
 - `credential` responses return real artifacts in the negotiated format (`dc+sd-jwt`, `jwt_vc_json`, `jwt_vc_json-ld`, `ldp_vc`, or `mso_mdoc`) from live handler execution using wallet-bound subject data.
 - An SD-JWT VC (`dc+sd-jwt`) names its subject in `sub` with the Mock IdP user id the grant was issued for, the same value the Mock IdP puts in an ID Token's `sub` (SD-JWT VC draft 11 Section 3.2.2.2: "The Issuer MAY use it to provide the Subject identifier known by the Issuer. There is no requirement for a binding to exist between sub and cnf claims."). The holder's key is in `cnf`; `sub` is not a DID and nothing binds it to that key. The offer-creation response and the token events name the same user as `wallet_user_id`.
 - Credential time claims (`iat`/`nbf`/`exp` and mdoc MSO `validityInfo.signed`/`validFrom`/`validUntil`) are rounded to the start of the UTC day per RFC 9901 Section 10.1 so same-dataset credentials issued seconds apart are not linkable by precise issuance time. JWT/SD-JWT lifetime is measured from that rounded instant. The generated IACA and document signer certificates have a `notBefore` 24 hours before the PKI is created, so the day-rounded `signed` is within the document signer certificate's validity period, which a reader checks it against (ISO/IEC 18013-5 clause 9.3.1), from the day the PKI is created.
+- The document signer key and certificate are replaced before the certificate has less validity left than the longest-lived thing the key signs (an MSO, 180 days), so no credential outlives the certificate it was signed under. The next signer is generated 24 hours before it takes over and its key is listed in JWT VC Issuer Metadata from then, so a recipient that cached that document (one hour) has the key before a credential carries its `kid`. A replaced key stays listed until its certificate expires; its private key is discarded. ISO/IEC 18013-5 does not set a replacement schedule.
+- The IACA root issues document signer certificates for five years of its ten (its usage period, ISO/IEC 18013-5 clause B.1.2). 180 days before that ends the issuer generates the next root and a link certificate signed by the current root (clause B.1.3), and publishes both: `/iaca/roots`, `/iaca/link-certificates` and `iaca_root.pem` in the PKI store. No certificate chains to the new root until the usage period ends, and the replaced root stays a trust anchor until it expires. Relying parties that hold the root as static configuration have those 180 days to add the new one.
+- If the PKI store cannot be written, the issuer keeps signing with the keys it holds in memory, logs the failure once and retries on each use. A restart before the store is written loses the newest keys.
 - `mso_mdoc` metadata uses numeric COSE algorithm identifier `-7` for
   credential signing; JWT holder proofs continue to use JOSE `ES256`.
 - The issuer advertises `batch_credential_issuance.batch_size` (20) and accepts
@@ -204,8 +210,8 @@ The default and lead `credential_configurations_supported` entry is the ISO/IEC 
   that signed `IssuerAuth`. Mandatory mDL elements include an identity-derived stylized JPEG
   portrait that is explicitly not presented as a real person's photograph.
   CRL/OCSP revocation requires external trust state.
-  The issuer publishes its IACA CRL at `/crl/mdl-iaca.crl`; ProtocolSoup's own
-  mdoc verification does not fetch it.
+  The issuer publishes each IACA root's CRL at the `/crl/{name}` URI in that
+  root's certificate; ProtocolSoup's own mdoc verification does not fetch it.
 - The issuer keeps no issued Credential, issuer signature or holder key after the Credential Response (OID4VCI 1.0 Sections 15.3 and 15.4.1). A deferred Credential waits in memory until the wallet collects it, or for 30 minutes after it became ready.
 - `c_nonce` freshness is enforced at runtime (`invalid_nonce` on stale replay/mismatch).
 - Client attestation, when presented, is authenticated by real `x5c` chain validation against `OID4VCI_CLIENT_ATTESTATION_TRUST_ANCHOR_PEM` and real signature verification of both the attestation and PoP JWTs — never accepted on trust anchor absence.

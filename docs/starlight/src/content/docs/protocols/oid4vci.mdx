@@ -357,7 +357,9 @@ The hosted wallet and the OID4VP verifier validate through `x5c`.
 | Credential Endpoint | `credential_endpoint` from issuer metadata | Submit proof and request credential issuance |
 | Deferred Credential Endpoint | `deferred_credential_endpoint` from issuer metadata | Poll a pending issuance transaction with `transaction_id` |
 | Status List Endpoint | Credential `status.status_list.uri` | Retrieve the certificate-backed signed OAuth Status List Token |
-| IACA CRL Endpoint | `cRLDistributionPoints` in the IACA and document-signer certificates (`/oid4vci/crl/mdl-iaca.crl`) | Retrieve the DER-encoded CRL signed by the IACA (RFC 5280 Section 4.2.1.13), served as `application/pkix-crl` |
+| IACA CRL Endpoint | `cRLDistributionPoints` in an IACA root and the certificates it issued (`/oid4vci/crl/{name}`) | Retrieve the DER-encoded CRL signed by that IACA root (RFC 5280 Section 4.2.1.13), served as `application/pkix-crl` |
+| IACA Roots Endpoint | `/oid4vci/iaca/roots` | Retrieve every current IACA root certificate as PEM, the trust anchors for what the issuer signs |
+| IACA Link Certificates Endpoint | `/oid4vci/iaca/link-certificates` | Retrieve the link certificate for each IACA root that replaced another (ISO/IEC 18013-5 clause B.1.3) |
 
 ## Illustrative Examples (Non-Normative)
 
