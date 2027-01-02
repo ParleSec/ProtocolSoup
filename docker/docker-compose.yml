@@ -230,7 +230,7 @@ services:
   # issuer's public IACA root out of its PKI volume, which also holds the IACA
   # and document-signer private keys and must not be mounted into the wallet.
   mdoc-trust-anchor:
-    image: alpine:3.24
+    image: alpine:3.25
     container_name: protocolsoup-mdoc-trust-anchor
     command: ["install", "-m", "0644", "/issuer-pki/iaca_root.pem", "/trust/iaca_root.pem"]
     volumes:
@@ -251,7 +251,7 @@ services:
   # volume, which also holds private keys and must not be mounted into the
   # wallet.
   verifier-trust-anchor:
-    image: alpine:3.24
+    image: alpine:3.25
     container_name: protocolsoup-verifier-trust-anchor
     command:
       - /bin/sh
