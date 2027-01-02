@@ -1,7 +1,9 @@
 name: Dependabot Auto-merge
 
-# Keeps dependency updates flowing to master continuously so they do not pile
-# up into a large manual triage batch before each release.
+# Queues auto-merge for patch and minor npm and Go module updates so they do not
+# pile up into a large manual triage batch before each release. A maintainer
+# merges everything else: major updates, GitHub Actions, container images, and
+# the go-protocol-crypto group from dependabot.yml.
 #
 # Requires "Allow auto-merge" in repository settings and required status checks
 # on master. Without required checks, auto-merge lands the pull request
@@ -39,18 +41,45 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Enable auto-merge for patch and minor updates
-        if: steps.metadata.outputs.update-type != 'version-update:semver-major'
+      # An allow-list: an ecosystem or update type this does not name is left
+      # for a maintainer.
+      - name: Decide whether the update may auto-merge
+        id: scope
+        env:
+          ECOSYSTEM: ${{ steps.metadata.outputs.package-ecosystem }}
+          GROUP: ${{ steps.metadata.outputs.dependency-group }}
+          UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
+        run: |
+          reason=""
+          case "$ECOSYSTEM" in
+            npm_and_yarn|go_modules) ;;
+            *) reason="updates in the $ECOSYSTEM ecosystem run with repository credentials or change the deployed images" ;;
+          esac
+          if [ -z "$reason" ] && [ "$GROUP" = "go-protocol-crypto" ]; then
+            reason="it changes a token, signature, or credential library"
+          fi
+          if [ -z "$reason" ]; then
+            case "$UPDATE_TYPE" in
+              version-update:semver-patch|version-update:semver-minor) ;;
+              *) reason="its update type is ${UPDATE_TYPE:-not reported}" ;;
+            esac
+          fi
+          echo "reason=$reason" >> "$GITHUB_OUTPUT"
+
+      - name: Enable auto-merge
+        if: steps.scope.outputs.reason == ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_URL: ${{ github.event.pull_request.html_url }}
         run: gh pr merge --auto --squash "$PR_URL"
 
-      - name: Flag major updates for manual review
-        if: steps.metadata.outputs.update-type == 'version-update:semver-major'
+      # Only when the pull request opens, so a rebase does not repeat the comment.
+      - name: Flag the update for manual review
+        if: steps.scope.outputs.reason != '' && github.event.action == 'opened'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_URL: ${{ github.event.pull_request.html_url }}
+          REASON: ${{ steps.scope.outputs.reason }}
         run: |
           gh pr comment "$PR_URL" \
-            --body "Major version update: auto-merge is not enabled. A maintainer needs to review the upgrade notes before merge."
+            --body "Auto-merge is not enabled: $REASON. A maintainer needs to review the release notes before merge."
