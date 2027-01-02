@@ -7,6 +7,7 @@ import (
 	"crypto/sha1"
 	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -628,9 +629,46 @@ func TestReplacedDocumentSignerIsPersisted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Count(string(stored), "BEGIN EC PRIVATE KEY"); got != 3 {
+	if got := storedPrivateKeys(t, stored); got != 3 {
 		t.Errorf("the store holds %d private keys, want 3 (IACA root, signer in use, next signer)", got)
 	}
+}
+
+// storedPrivateKeys counts the PEM private keys held anywhere in a PKI store,
+// whatever member they are under.
+func storedPrivateKeys(t *testing.T, store []byte) int {
+	t.Helper()
+	var document any
+	if err := json.Unmarshal(store, &document); err != nil {
+		t.Fatalf("PKI store is not JSON: %v", err)
+	}
+	count := 0
+	var walk func(value any)
+	walk = func(value any) {
+		switch value := value.(type) {
+		case string:
+			rest := []byte(value)
+			for {
+				var block *pem.Block
+				if block, rest = pem.Decode(rest); block == nil {
+					return
+				}
+				if strings.HasSuffix(block.Type, "PRIVATE KEY") {
+					count++
+				}
+			}
+		case []any:
+			for _, member := range value {
+				walk(member)
+			}
+		case map[string]any:
+			for _, member := range value {
+				walk(member)
+			}
+		}
+	}
+	walk(document)
+	return count
 }
 
 // TestDocumentSignerKeepsSigningWhenTheStoreCannotBeWritten checks that a
